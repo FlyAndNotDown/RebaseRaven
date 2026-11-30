@@ -8,7 +8,8 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { errorMessage, gitApi } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import { createImageLoader, imageLoadKey } from "@/lib/image-load";
-import type { FileDiff, ImageSide, ImagePair, FileSource } from "@/types/git";
+import type { FileDiff, ImageSide, ImagePair } from "@/types/diff";
+import type { FileSource } from "@/types/git";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"]);
 

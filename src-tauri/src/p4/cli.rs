@@ -681,7 +681,7 @@ pub(super) fn preview_diff(
     args: &[&str],
     path: &str,
     limits: crate::git::DiffLimits,
-) -> AppResult<crate::git::FileDiff> {
+) -> AppResult<crate::diff::FileDiff> {
     if activity::current_cancel().is_some() {
         return Ok(super::parse::parse_single_diff_limited(
             &run_p4_diff(env, args)?,

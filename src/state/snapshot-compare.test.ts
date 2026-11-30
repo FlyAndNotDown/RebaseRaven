@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FileDiff, WorkspaceSnapshot } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
+import type { WorkspaceSnapshot } from "@/types/git";
 import {
   historyGraphChanged,
   keepRemoteBranches,

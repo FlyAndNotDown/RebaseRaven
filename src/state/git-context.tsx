@@ -70,6 +70,7 @@ import {
   shouldRefreshBinaryDiff,
   type RefreshHint,
 } from "@/state/snapshot-compare";
+import type { FileDiff } from "@/types/diff";
 import type {
   AppPrefs,
   PanelLayout,
@@ -78,7 +79,7 @@ import type {
   CommitSummary,
   CompareRevision,
   RevisionComparison,
-  FileDiff,
+
   FileSource,
   LineAction,
   LineRef,

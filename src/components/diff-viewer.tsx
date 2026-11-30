@@ -13,7 +13,8 @@ import { LineEndingNotice } from "@/components/line-ending-notice";
 import { diffOptions } from "@/lib/prefs";
 import { useGitPick } from "@/state/git-context";
 import { useWorkspaceSelect } from "@/state/workspace-context";
-import type { FileDiff, FileSource } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
+import type { FileSource } from "@/types/git";
 
 export type { DiffLineActions } from "@/components/diff-code";
 export type DiffSource = "changes" | "history" | "stash";

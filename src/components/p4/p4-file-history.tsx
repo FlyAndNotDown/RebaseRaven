@@ -16,7 +16,7 @@ import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4Changelist, P4File, P4HistoryCursor, P4Revision } from "@/types/p4";
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 
 export function P4FileHistory({ path }: { path: string }) {
   const { t } = useTranslation();

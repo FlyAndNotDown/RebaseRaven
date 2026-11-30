@@ -94,13 +94,6 @@ export interface CommitSummary {
   path?: string;
 }
 
-export interface DiffLine {
-  kind: "add" | "delete" | "context" | "hunk" | "meta" | string;
-  content: string;
-  oldLineno: number | null;
-  newLineno: number | null;
-}
-
 /** A changed line picked for staging: an addition by its new number, a removal by its old one. */
 export interface LineRef {
   old: number | null;
@@ -109,35 +102,7 @@ export interface LineRef {
 
 export type LineAction = "stage" | "unstage" | "discard";
 
-/** Which whitespace differences a diff leaves out; mirrors `DiffWhitespace` in Rust. */
-export type DiffWhitespace = "none" | "eol" | "all";
-
-/** How a diff is computed; mirrors `DiffOptions` in Rust. */
-export interface DiffOptions {
-  whitespace: DiffWhitespace;
-  /** Show the whole file instead of a few lines around each change. */
-  fullContext: boolean;
-}
-
-export type LineEnding = "crlf" | "lf" | "mixed";
-
-/** Set when a diff is mostly the same text with different line endings. */
-export interface LineEndingChange {
-  from: LineEnding;
-  to: LineEnding;
-}
-
-export interface FileDiff {
-  /** Present when the changes are mostly a line-ending conversion. */
-  lineEndings?: LineEndingChange | null;
-  /** Present only for an actionable Git worktree or index diff. */
-  fingerprint?: string | null;
-  path: string;
-  oldPath: string | null;
-  binary: boolean;
-  truncated: boolean;
-  lines: DiffLine[];
-}
+export type { DiffLine, DiffWhitespace, DiffOptions, LineEnding, LineEndingChange, FileDiff } from "@/types/diff";
 
 /** Where the two sides of a file diff come from; mirrors `FileSource` in Rust. */
 export type FileSource =
@@ -145,19 +110,6 @@ export type FileSource =
   | { kind: "commit"; oid: string; path: string; oldPath: string | null }
   | { kind: "compare"; base: string; head: string; path: string; oldPath: string | null }
   | { kind: "stash"; oid: string; path: string };
-
-export interface ImageSide {
-  dataUrl: string | null;
-  size: number;
-  /** The stored content is a Git LFS pointer, not the image. */
-  lfs: boolean;
-  tooLarge: boolean;
-}
-
-export interface ImagePair {
-  before: ImageSide | null;
-  after: ImageSide | null;
-}
 
 export interface CommitFile {
   path: string;
