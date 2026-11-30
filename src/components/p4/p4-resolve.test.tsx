@@ -9,7 +9,7 @@ import type { P4ResolveView } from "@/types/p4";
 
 const calls = vi.hoisted(() => ({ resolveView: vi.fn(), resolveAccept: vi.fn(), manualResolveView: vi.fn(), manualResolveExternal: vi.fn(), manualResolveApply: vi.fn() }));
 vi.mock("@/state/p4-context", () => ({ useP4: () => ({ ...calls, busy: false }) }));
-vi.mock("@/state/git-context", () => ({ useGitPick: () => ({ prefs: { diffSplit: false }, setDiffOptions: vi.fn() }) }));
+vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => ({ prefs: { diffSplit: false }, setDiffOptions: vi.fn() }) }));
 vi.mock("@/components/p4/p4-diff", () => ({ P4Diff: () => <div>Revision preview</div> }));
 let root: Root, container: HTMLDivElement;
 const close = vi.fn();

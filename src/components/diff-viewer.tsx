@@ -9,7 +9,8 @@ import { DiffSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { DiffToolbar } from "@/components/diff-toolbar";
-import { useGitPick, useGitSelect } from "@/state/git-context";
+import { useWorkspaceSelect } from "@/state/workspace-context";
+import { useGitPick } from "@/state/git-context";
 import type { FileDiff, FileSource } from "@/types/git";
 
 export type { DiffLineActions } from "@/components/diff-code";
@@ -213,6 +214,6 @@ export const DiffLines = memo(function DiffLines({ diff, lineActions, split }: {
   lineActions?: DiffLineActions;
   split?: boolean;
 }) {
-  const preferredSplit = useGitSelect((state) => state.prefs.diffSplit);
+  const preferredSplit = useWorkspaceSelect((state) => state.prefs.diffSplit);
   return <DiffCode diff={diff} lineActions={lineActions} split={split ?? preferredSplit} />;
 });

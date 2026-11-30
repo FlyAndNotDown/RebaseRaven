@@ -4,7 +4,7 @@ import { SyncPopover } from "@/components/sync-popover";
 import { P4WorkspaceActions } from "@/components/p4/p4-workspace-actions";
 import { RepositoryActions, RepositoryRefButton, ToolbarButton } from "@/components/repository-toolbar";
 import { Checkbox } from "@/components/ui/checkbox";
-import { useGitPick } from "@/state/git-context";
+import { useWorkspacePick } from "@/state/workspace-context";
 import { errorMessage } from "@/lib/git";
 import { t, useTranslation } from "@/i18n";
 import { DownloadIcon, RefreshCwIcon } from "lucide-react";
@@ -18,7 +18,7 @@ export function P4Header() {
   useTranslation();
   const p4 = useP4();
   const { connection, busy } = p4;
-  const { prefs, updatePrefs } = useGitPick(["prefs", "updatePrefs"]);
+  const { prefs, updatePrefs } = useWorkspacePick(["prefs", "updatePrefs"]);
   const [openAction, setOpenAction] = useState<"sync" | null>(null);
   const [saving, setSaving] = useState(false);
   const workspaceActions = {

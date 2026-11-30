@@ -14,7 +14,7 @@ import { P4RevisionPicker } from "@/components/p4/p4-revision-picker";
 import { p4Api, relativeToRoot } from "@/lib/p4";
 import { errorMessage } from "@/lib/git";
 import { cn } from "@/lib/utils";
-import { useActivities, useGitPick } from "@/state/git-context";
+import { useActivities, useActivityActions } from "@/state/activity-context";
 import { useP4 } from "@/state/p4-context";
 import type { P4RevisionMode, P4RevisionPath } from "@/types/p4";
 
@@ -25,7 +25,7 @@ export function P4GetRevisionDialog({ target, onClose }: { target: P4RevisionTar
   useTranslation();
   const group = useId();
   const { connection, getRevision, busy: workspaceBusy } = useP4();
-  const { cancelActivity } = useGitPick(["cancelActivity"]);
+  const { cancelActivity } = useActivityActions();
   const path = "path" in target ? target.path : null;
   const recursive = "recursive" in target && target.recursive;
   const changeId = "changeId" in target ? target.changeId : null;

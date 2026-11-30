@@ -23,7 +23,7 @@ import { errorMessage, isCancelled } from "@/lib/git";
 import { depotBase, P4_LOGIN, p4Api } from "@/lib/p4";
 import { notifyP4Error, p4SyncNotice } from "@/lib/p4-output-notice";
 import { sameRepoPath } from "@/lib/format";
-import { useGitPick } from "@/state/git-context";
+import { useWorkspacePick } from "@/state/workspace-context";
 import { repoTabId, type RepoTab } from "@/state/session";
 import { defaultChange, fileKey, finishPendingShelf, mergeOpenedFiles, pendingChangeDescription, refreshPendingSession, savePendingDescription, sameP4Connection, showP4OperationResult, shownFile, updateP4Session, usableP4Session, type PendingShelf, type P4ResolveRequest, type P4Session as Session, type P4View } from "@/state/p4-session";
 import { p4ReadRequest, pendingDiffRequest, pendingRefreshRequest, withP4Login } from "@/state/p4-requests";
@@ -201,7 +201,7 @@ const P4Context = createContext<Store<P4ContextValue> | null>(null);
 export function P4Provider({ children }: { children: ReactNode }) {
   const language = useTranslation().i18n.resolvedLanguage;
   const {runActivity, beginActivity, endActivity} = useActivityActions();
-  const { activeTab, tabs, setTabMeta, retargetRepoTab, refreshRecents, prefs } = useGitPick([
+  const { activeTab, tabs, setTabMeta, retargetRepoTab, refreshRecents, prefs } = useWorkspacePick([
     "activeTab",
     "tabs",
     "setTabMeta",
