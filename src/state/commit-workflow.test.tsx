@@ -94,6 +94,9 @@ function useModel() {
     "commitDraft",
     "loading",
     "prefsReady",
+    "prefs",
+    "updatePrefs",
+    "updatePanelLayout",
     "openPath",
     "chooseRepoKind",
     "selectChange",
@@ -247,7 +250,7 @@ beforeEach(async () => {
     historyRevs: {},
     historyExpanded: {},
   });
-  vi.spyOn(gitApi, "saveSession").mockImplementation(async (value) => value);
+  vi.spyOn(gitApi, "saveSession").mockResolvedValue();
   vi.spyOn(gitApi, "gitExecutables").mockResolvedValue({
     active: "git",
     pathGit: "git",
@@ -310,6 +313,20 @@ afterEach(async () => {
   });
   container.remove();
   vi.restoreAllMocks();
+});
+
+it("preserves a resized panel when an earlier preference save completes", async () => {
+  let finish!: () => void;
+  vi.spyOn(gitApi, "setPrefs").mockImplementation(prefs => new Promise(resolve => { finish = () => resolve(prefs); }));
+  const saveLayouts = vi.spyOn(gitApi, "savePanelLayouts").mockResolvedValue();
+  const layout = { "changes-files": 50, "changes-diff": 50 };
+  let save!: Promise<unknown>;
+  await act(async () => { save = model.updatePrefs({ ...model.prefs, diffSplit: true }); });
+  await act(async () => { model.updatePanelLayout("changes", layout); });
+  expect(saveLayouts).toHaveBeenCalledWith(expect.objectContaining({ changes: layout }));
+  await act(async () => { finish(); await save; });
+  expect(model.prefs.diffSplit).toBe(true);
+  expect(model.prefs.panelLayouts.changes).toEqual(layout);
 });
 
 it("opens the detected Git root when a nested folder matches both systems", async () => {

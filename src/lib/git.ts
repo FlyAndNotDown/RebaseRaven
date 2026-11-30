@@ -4,6 +4,7 @@ import type { LfsState, LfsAction, LfsOutcome } from "@/types/lfs";
 import type { SparseCheckoutState, SparseCheckoutRequest, SparseCheckoutPreview, SparseCheckoutOutcome } from "@/types/sparse-checkout";
 import type {
   AppPrefs,
+  PanelLayouts,
   AppSession,
   BranchInfo,
   BranchList,
@@ -81,13 +82,15 @@ export { errorMessage, isCancelled, GIT_MISSING } from "./native-error";
 
 const GIT_MISSING_EVENT = "rebaseraven-git-missing";
 
+function reportNativeError(error: unknown): never {
+  if (typeof window !== "undefined" && errorCode(error) === "gitMissing") {
+    window.dispatchEvent(new Event(GIT_MISSING_EVENT));
+  }
+  throw error;
+}
+
 function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  return tauriInvoke<T>(command, args).catch((error: unknown) => {
-    if (typeof window !== "undefined" && errorCode(error) === "gitMissing") {
-      window.dispatchEvent(new Event(GIT_MISSING_EVENT));
-    }
-    throw error;
-  });
+  return tauriInvoke<T>(command, args).catch(reportNativeError);
 }
 
 export function subscribeGitMissing(listener: () => void) {
@@ -107,7 +110,7 @@ export const gitApi = {
   listRecents: () => call<RecentRepo[]>("list_recents"),
   forgetRecent: (path: string) => call<RecentRepo[]>("forget_recent", { path }),
   loadSession: () => call<AppSession>("load_session"),
-  saveSession: (session: AppSession) => call<AppSession>("save_session", { session }),
+  saveSession: (session: AppSession) => call<void>("save_session", { session }),
   openRepository: (path: string) =>
     call<WorkspaceSnapshot>("open_repository", { path }),
   initializeRepository: (path: string, branch = "main") =>
@@ -381,7 +384,14 @@ export const gitApi = {
   runMergetool: (repoPath: string, path: string) =>
     call<WorkspaceSnapshot>("run_mergetool", { repoPath, path }),
   getPrefs: () => call<AppPrefs>("get_prefs"),
-  setPrefs: (prefs: AppPrefs) => call<AppPrefs>("set_prefs", { prefs }),
+  savePanelLayouts: (layouts: PanelLayouts) => call<void>("save_panel_layouts", { layouts }),
+  setPrefs: (prefs: AppPrefs) => new Promise<AppPrefs>((resolve, reject) => {
+    const completed = new Channel<{ Ok: AppPrefs } | { Err: unknown }>(result => {
+      if ("Ok" in result) resolve(result.Ok);
+      else reject(result.Err);
+    });
+    void tauriInvoke<void>("set_prefs", { prefs, completed }).catch(reject);
+  }).catch(reportNativeError),
   gitExecutables: () => call<GitExecutables>("git_executables"),
   checkGitExecutable: (path: string) => call<void>("check_git_executable", { path }),
   listSshKeys: () => call<SshKeyList>("list_ssh_keys"),

@@ -42,7 +42,7 @@ it("cancels only the chosen activity, offers a retry, and keeps pending state on
     openRepos: [{ path: "/workspace", vcs: "perforce" }, { path: "/other", vcs: "perforce" }],
     active: tabId,
   });
-  vi.spyOn(gitApi, "saveSession").mockImplementation(async session => session);
+  vi.spyOn(gitApi, "saveSession").mockResolvedValue();
   vi.spyOn(gitApi, "gitExecutables").mockResolvedValue({ pathGit: "/bin/git", active: "/bin/git" });
   const cancel = vi.spyOn(activityApi, "cancel").mockResolvedValueOnce(false).mockResolvedValue(true);
   let model!: ReturnType<typeof useModel>;

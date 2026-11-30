@@ -38,6 +38,8 @@ impl Level {
 pub enum Code {
     AppStarted,
     UiReady,
+    SaveSession,
+    SaveLayout,
     UpdateCheck,
     UpdateDownload,
     UpdateInstall,
@@ -130,7 +132,7 @@ pub(super) enum Category {
 impl Code {
     pub(super) fn category(self) -> Category {
         match self {
-            Self::AppStarted | Self::UiReady => Category::UI,
+            Self::AppStarted | Self::UiReady | Self::SaveSession | Self::SaveLayout => Category::UI,
             Self::UpdateCheck
             | Self::UpdateDownload
             | Self::UpdateInstall
@@ -161,6 +163,8 @@ impl Code {
         match self {
             Self::AppStarted => "Application started",
             Self::UiReady => "Main window ready",
+            Self::SaveSession => "Save workspace session",
+            Self::SaveLayout => "Save panel layout",
             Self::UpdateCheck => "Check for updates",
             Self::UpdateDownload => "Download update",
             Self::UpdateInstall => "Install update",

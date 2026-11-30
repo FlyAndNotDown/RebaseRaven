@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
 import { gitApi, GIT_MISSING, subscribeGitMissing } from "@/lib/git";
 import { defaultPrefs, normalizePrefs, sameLayout } from "@/lib/prefs";
@@ -26,21 +26,42 @@ function useWorkspaceState() {
   const restoredRef = useRef(false);
   const prefsRef = useRef(prefs);
   const prefsRevisionRef = useRef(0);
-  const persistPrefsTimer = useRef<number | null>(null);
+  const lastAppliedPrefs = useRef(0);
   const tabsRef = useRef(tabs);
   const historyRevsMapRef = useRef<Record<string, string[]>>({});
   const historyExpandedMapRef = useRef<Record<string, string[]>>({});
   const p4PendingExpandedRef = useRef<Record<string, string[]>>({});
   const [p4PendingExpanded, setP4PendingExpandedState] = useState<Record<string, string[]>>({});
+  const persistSession = useCallback(() => {
+    if (!restoredRef.current) return;
+    const nextTabs = tabsRef.current;
+    const nextActiveId = activeTabIdRef.current;
+    const repos = nextTabs.filter((tab): tab is RepoTab => tab.kind === "repo");
+    const openRepos = repos.map((tab) => ({ path: tab.path, vcs: tab.vcs }));
+    const openPaths = repos.map((tab) => tab.path);
+    const activeTab = nextTabs.find((tab) => tab.id === nextActiveId);
+    const active = activeTab?.kind === "repo" ? activeTab.id : "welcome";
+    const historyRevs = historyRevsMapRef.current;
+    const historyExpanded = historyExpandedMapRef.current;
+    void gitApi.saveSession({ openPaths, openRepos, active, historyRevs, historyExpanded, p4PendingExpanded:p4PendingExpandedRef.current }).catch(() => undefined);
+  }, []);
+
   const commitTabs = useCallback((next: AppTab[]) => {
+    const previous = tabsRef.current;
     tabsRef.current = next;
     setTabs(next);
-  }, []);
+    if (next.length !== previous.length || next.some((tab, index) => {
+      const prior = previous[index];
+      return tab.id !== prior.id || (tab.kind === "repo" && prior.kind === "repo" && tab.path !== prior.path);
+    })) persistSession();
+  }, [persistSession]);
   const commitActiveTabId = useCallback((next: string) => {
+    if (activeTabIdRef.current === next) return;
     activeTabIdRef.current = next;
     setActivityOwner(next);
     setActiveTabId(next);
-  }, [setActivityOwner]);
+    persistSession();
+  }, [persistSession, setActivityOwner]);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? WELCOME_TAB;
   const setTabMeta = useCallback(
@@ -85,19 +106,6 @@ function useWorkspaceState() {
     },
     [commitActiveTabId, commitTabs, setTabMeta],
   );
-
-  const persistSession = useCallback(() => {
-    const nextTabs = tabsRef.current;
-    const nextActiveId = activeTabIdRef.current;
-    const repos = nextTabs.filter((tab): tab is RepoTab => tab.kind === "repo");
-    const openRepos = repos.map((tab) => ({ path: tab.path, vcs: tab.vcs }));
-    const openPaths = repos.map((tab) => tab.path);
-    const activeTab = nextTabs.find((tab) => tab.id === nextActiveId);
-    const active = activeTab?.kind === "repo" ? activeTab.id : "welcome";
-    const historyRevs = historyRevsMapRef.current;
-    const historyExpanded = historyExpandedMapRef.current;
-    void gitApi.saveSession({ openPaths, openRepos, active, historyRevs, historyExpanded, p4PendingExpanded:p4PendingExpandedRef.current }).catch(() => undefined);
-  }, []);
 
   const savedHistory = useCallback((path: string) => ({
     revs: lookupPathList(historyRevsMapRef.current, path) ?? [],
@@ -203,37 +211,6 @@ function useWorkspaceState() {
     return () => { disposed = true; };
   }, [restoreSession]);
 
-  useEffect(() => {
-    const flushPendingPrefs = () => {
-      if (persistPrefsTimer.current === null) return;
-      window.clearTimeout(persistPrefsTimer.current);
-      persistPrefsTimer.current = null;
-      void gitApi.setPrefs(prefsRef.current).catch(() => undefined);
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") flushPendingPrefs();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("beforeunload", flushPendingPrefs);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("beforeunload", flushPendingPrefs);
-      flushPendingPrefs();
-    };
-  }, []);
-
-  const persistKey = useMemo(() => {
-    const open = tabs
-      .filter((tab): tab is RepoTab => tab.kind === "repo")
-      .map((tab) => `${tab.vcs}\n${tab.path}`);
-    return JSON.stringify([open, activeTabId]);
-  }, [activeTabId, tabs]);
-
-  useEffect(() => {
-    if (!restoredRef.current) return;
-    persistSession();
-  }, [persistKey, persistSession]);
-
   const forgetRecent = useCallback(async (path: string) => {
     try {
       setRecents(await gitApi.forgetRecent(path));
@@ -258,18 +235,17 @@ function useWorkspaceState() {
   }, [persistSession]);
 
   const flushPrefs = useCallback(async (next: AppPrefs) => {
-    prefsRevisionRef.current += 1;
-    if (persistPrefsTimer.current !== null) {
-      window.clearTimeout(persistPrefsTimer.current);
-      persistPrefsTimer.current = null;
-    }
-    const saved = normalizePrefs(await gitApi.setPrefs(next));
+    const revision = ++prefsRevisionRef.current;
+    const result = normalizePrefs(await gitApi.setPrefs(next));
+    if (revision < lastAppliedPrefs.current) return prefsRef.current;
+    lastAppliedPrefs.current = revision;
+    const saved = { ...result, panelLayouts: prefsRef.current.panelLayouts };
     prefsRef.current = saved;
     setPrefs(saved);
     setPrefsReady(true);
     try {
       const executables = await gitApi.gitExecutables();
-      setGitMissing(executables.active === null);
+      if (revision === lastAppliedPrefs.current) setGitMissing(executables.active === null);
     } catch {
       // The choice is already saved. The next launch checks again.
     }
@@ -296,12 +272,8 @@ function useWorkspaceState() {
       ...current,
       panelLayouts: { ...current.panelLayouts, [id]: layout },
     });
-    if (persistPrefsTimer.current !== null) window.clearTimeout(persistPrefsTimer.current);
-    persistPrefsTimer.current = window.setTimeout(() => {
-      persistPrefsTimer.current = null;
-      const next = prefsRef.current;
-      void gitApi.setPrefs(next).then(() => setPrefs(next)).catch(() => undefined);
-    }, 400);
+    setPrefs(prefsRef.current);
+    void gitApi.savePanelLayouts(prefsRef.current.panelLayouts).catch(reportError);
   }, []);
 
   const setDiffOptions = useCallback(async (options: { split?: boolean; ignoreWhitespace?: boolean }) => {

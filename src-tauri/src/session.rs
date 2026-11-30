@@ -134,7 +134,7 @@ fn normalize_path_lists(map: HashMap<String, Vec<String>>) -> HashMap<String, Ve
         .collect()
 }
 
-pub fn save_session(app: &AppHandle, mut session: AppSession) -> AppResult<AppSession> {
+pub fn save_session(app: &AppHandle, mut session: AppSession) -> AppResult<()> {
     session.open_repos = normalize_open_repos(session.open_repos, &session.open_paths);
     session.open_paths = session
         .open_repos
@@ -155,5 +155,5 @@ pub fn save_session(app: &AppHandle, mut session: AppSession) -> AppResult<AppSe
             .unwrap_or_else(|_| "{}".into())
             .as_bytes(),
     )?;
-    Ok(session)
+    Ok(())
 }

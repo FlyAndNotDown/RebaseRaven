@@ -10,6 +10,7 @@ mod git;
 mod locate;
 mod network;
 mod p4;
+mod persistence;
 mod platform;
 mod prefs;
 mod recents;
@@ -37,6 +38,7 @@ use git::{
     BlameHunk, BranchList, CommitDetails, CommitFile, CommitSummary, DirEntry, FileDiff, FileText,
     GitIdentity, RebaseCommit, RebaseStep, RemoteProbe, StashDetails, WorkspaceSnapshot,
 };
+use persistence::{SaveKind, SaveQueue};
 use prefs::AppPrefs;
 use recents::RecentRepo;
 use session::AppSession;
@@ -176,10 +178,21 @@ async fn get_author_avatar(
     Ok(avatars::lookup(prefs, selected, email).await)
 }
 
-// Kept synchronous so rapid saves land in the order they were sent.
 #[tauri::command]
-fn save_session(session: AppSession, app: AppHandle) -> AppResult<AppSession> {
-    session::save_session(&app, session)
+fn save_session(
+    session: AppSession,
+    app: AppHandle,
+    writes: State<'_, SaveQueue>,
+) -> AppResult<()> {
+    writes.enqueue(SaveKind::Session, move || {
+        if session::save_session(&app, session).is_err() {
+            diagnostics::record(
+                diagnostics::Code::SaveSession,
+                diagnostics::Status::Failure,
+                None,
+            );
+        }
+    })
 }
 
 #[tauri::command]
@@ -2450,9 +2463,40 @@ async fn get_prefs(app: AppHandle) -> AppResult<AppPrefs> {
     blocking(move || prefs::load_prefs(&app)).await
 }
 
-// Kept synchronous so rapid saves land in the order they were sent.
 #[tauri::command]
-fn set_prefs(mut prefs: AppPrefs, app: AppHandle) -> AppResult<AppPrefs> {
+fn set_prefs(
+    prefs: AppPrefs,
+    app: AppHandle,
+    writes: State<'_, SaveQueue>,
+    completed: tauri::ipc::Channel<AppResult<AppPrefs>>,
+) -> AppResult<()> {
+    writes.enqueue(SaveKind::Preferences, move || {
+        let _ = completed.send(apply_prefs(prefs, &app));
+    })
+}
+
+#[tauri::command]
+fn save_panel_layouts(
+    layouts: prefs::PanelLayouts,
+    app: AppHandle,
+    writes: State<'_, SaveQueue>,
+) -> AppResult<()> {
+    writes.enqueue(SaveKind::Layout, move || {
+        let result = prefs::load_prefs(&app).and_then(|mut prefs| {
+            prefs.panel_layouts = layouts;
+            prefs::save_prefs(&app, prefs)
+        });
+        if result.is_err() {
+            diagnostics::record(
+                diagnostics::Code::SaveLayout,
+                diagnostics::Status::Failure,
+                None,
+            );
+        }
+    })
+}
+
+fn apply_prefs(mut prefs: AppPrefs, app: &AppHandle) -> AppResult<AppPrefs> {
     let extras = std::mem::take(&mut prefs.extra_git_paths);
     let (git_path, extra_git_paths) = git::prepare_git_prefs(&prefs.git_path, extras)?;
     prefs.git_path = git_path;
@@ -2464,7 +2508,7 @@ fn set_prefs(mut prefs: AppPrefs, app: AppHandle) -> AppResult<AppPrefs> {
     prefs.p4_port = clean_setting(&prefs.p4_port);
     prefs.p4_user = clean_setting(&prefs.p4_user);
     prefs.p4_charset = p4::normalize_charset(&prefs.p4_charset);
-    let saved = prefs::save_prefs(&app, prefs)?;
+    let saved = prefs::save_prefs(app, prefs)?;
     avatars::preferences_changed(&saved);
     git::set_git_executable(&saved.git_path);
     p4::set_p4_executable(&saved.p4_path);
@@ -2655,6 +2699,7 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            app.manage(SaveQueue::start()?);
             let _ = diagnostics::initialize(app.handle());
             if let Ok(prefs) = prefs::load_prefs(app.handle()) {
                 git::set_git_executable(&prefs.git_path);
@@ -2916,6 +2961,7 @@ pub fn run() {
             delete_ssh_key,
             get_prefs,
             set_prefs,
+            save_panel_layouts,
             open_in_terminal,
             sync_watches,
             sync_window_chrome
@@ -2924,6 +2970,7 @@ pub fn run() {
         .expect("error while building RebaseRaven")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<SaveQueue>().finish();
                 app.state::<file_tools::ExternalFiles>().clear();
             }
         });
