@@ -12,7 +12,8 @@ import { WelcomeScreen } from "@/components/welcome-screen";
 import { WorkspaceSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { isP4Missing, subscribeP4Availability } from "@/lib/p4";
-import { WELCOME_TAB_ID, useGitPick } from "@/state/git-context";
+import { useWorkspacePick } from "@/state/workspace-context";
+import { WELCOME_TAB_ID } from "@/state/session";
 import { useAnalytics } from "@/state/use-analytics";
 
 const Workspace = lazy(() => import("@/components/workspace").then((module) => ({ default: module.Workspace })));
@@ -20,9 +21,9 @@ const P4Workspace = lazy(() => import("@/components/p4/p4-workspace").then((modu
 
 export default function App() {
   useAnalytics();
-  const { prefs } = useGitPick(["prefs"]);
+  const { prefs } = useWorkspacePick(["prefs"]);
   useEffect(() => { setLanguagePreference(prefs.language); }, [prefs.language]);
-  const { activeTab, activeTabId, loading, openPanel, setOpenPanel } = useGitPick([
+  const { activeTab, activeTabId, loading, openPanel, setOpenPanel } = useWorkspacePick([
     "activeTab",
     "activeTabId",
     "loading",
@@ -78,7 +79,7 @@ export default function App() {
 
 function MissingToolsBanner() {
   useTranslation();
-  const { gitMissing, setOpenPanel } = useGitPick(["gitMissing", "setOpenPanel"]);
+  const { gitMissing, setOpenPanel } = useWorkspacePick(["gitMissing", "setOpenPanel"]);
   const p4Missing = useSyncExternalStore(subscribeP4Availability, isP4Missing, isP4Missing);
   if (!gitMissing && !p4Missing) return null;
   return (

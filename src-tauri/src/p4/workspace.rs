@@ -34,13 +34,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::diff::FileDiff;
 use crate::error::{AppError, AppResult};
-use crate::git::strip_verbatim_prefix;
+use crate::fsutil::{existing_dir, strip_verbatim_prefix};
 use crate::p4::cli::{self, P4Env};
 use crate::p4::parse::{
     blank_change_spec, classic_client_spec, created_change_id, file_type_is_binary, indexed_groups,
-    known_p4_value, normalize_charset, parse_p4_set, parse_p4config, parse_ztag, path_depth,
-    path_is_within, read_description, set_description, set_spec_field, spec_field,
-    valid_client_name, valid_depot_path, ZtagRecord,
+    known_p4_value, normalize_charset, parse_p4_set, parse_p4config, parse_ztag, path_is_within,
+    read_description, set_description, set_spec_field, spec_field, valid_client_name,
+    valid_depot_path, ZtagRecord,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -145,29 +145,6 @@ pub enum P4Open {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum RepoDetection {
-    Git {
-        path: String,
-    },
-    Perforce {
-        connection: P4Connection,
-    },
-    Ambiguous {
-        path: String,
-        git_path: String,
-        connection: P4Connection,
-    },
-    None {
-        path: String,
-    },
-}
-
-#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct P4ChangePage {
     pub changes: Vec<P4Changelist>,
@@ -255,53 +232,14 @@ struct ConfigFile {
     values: BTreeMap<String, String>,
 }
 
-pub fn detect_repository(path: &str) -> AppResult<RepoDetection> {
-    let start = existing_dir(path)?;
-    let git = git_root(&start)?;
+pub(crate) fn probe_workspace(start: &Path) -> AppResult<Option<P4Connection>> {
     let deadline = Instant::now() + Duration::from_millis(1_500);
-    let p4 = match p4_connection_with(
-        &start,
-        find_config(&start),
+    p4_connection_with(
+        start,
+        find_config(start),
         cli::active_p4().is_some(),
         |env, args| cli::run_p4_probe(env, args, deadline),
-    ) {
-        Ok(value) => value,
-        Err(AppError::P4Missing) if git.is_some() => None,
-        Err(err) => return Err(err),
-    };
-    let selected = start.to_string_lossy().into_owned();
-    match (git, p4) {
-        (Some(git_path), Some(connection)) => pick_closer(&start, selected, git_path, connection),
-        (Some(git_path), None) => Ok(RepoDetection::Git { path: git_path }),
-        (None, Some(connection)) => Ok(RepoDetection::Perforce { connection }),
-        (None, None) => Ok(RepoDetection::None { path: selected }),
-    }
-}
-
-fn pick_closer(
-    start: &Path,
-    selected: String,
-    git_path: String,
-    connection: P4Connection,
-) -> AppResult<RepoDetection> {
-    let git_depth = path_depth(Path::new(&git_path), start);
-    let p4_depth = path_depth(Path::new(&connection.root), start);
-    Ok(match (git_depth, p4_depth) {
-        (Some(git_depth), Some(p4_depth)) if git_depth < p4_depth => {
-            RepoDetection::Git { path: git_path }
-        }
-        (Some(git_depth), Some(p4_depth)) if p4_depth < git_depth => {
-            RepoDetection::Perforce { connection }
-        }
-        (Some(_), Some(_)) => RepoDetection::Ambiguous {
-            path: selected,
-            git_path,
-            connection,
-        },
-        (Some(_), None) => RepoDetection::Git { path: git_path },
-        (None, Some(_)) => RepoDetection::Perforce { connection },
-        (None, None) => RepoDetection::None { path: selected },
-    })
+    )
 }
 
 pub fn open_workspace(
@@ -2162,55 +2100,6 @@ fn read_config(path: &Path) -> Option<BTreeMap<String, String>> {
     Some(parse_p4config(text))
 }
 
-fn git_root(start: &Path) -> AppResult<Option<String>> {
-    let found = crate::git::open_for_detection(start)
-        .map(|repo| strip_verbatim_prefix(&repo.workdir().to_string_lossy()));
-    git_root_result(start, found)
-}
-
-fn git_root_result(start: &Path, found: AppResult<String>) -> AppResult<Option<String>> {
-    match found {
-        Ok(root) => Ok(Some(root)),
-        Err(AppError::GitMissing) => Ok(find_git_dir(start)),
-        Err(err)
-            if err
-                .to_string()
-                .starts_with("fatal: not a git repository (or any of the parent directories):")
-                || err.to_string().starts_with(
-                    "fatal: not a git repository (or any parent up to mount point ",
-                ) =>
-        {
-            Ok(None)
-        }
-        Err(err) => Err(err),
-    }
-}
-
-fn find_git_dir(start: &Path) -> Option<String> {
-    let mut current = Some(start);
-    while let Some(dir) = current {
-        let marker = dir.join(".git");
-        if marker.is_dir() || marker.is_file() {
-            return Some(dir.to_string_lossy().into_owned());
-        }
-        current = dir.parent();
-    }
-    None
-}
-
-fn existing_dir(path: &str) -> AppResult<PathBuf> {
-    let path = strip_verbatim_prefix(path);
-    let start = PathBuf::from(&path);
-    if !start.exists() {
-        return Err(AppError::msg(format!("Folder not found: {path}")));
-    }
-    if start.is_file() {
-        Ok(start.parent().unwrap_or(&start).to_path_buf())
-    } else {
-        Ok(start)
-    }
-}
-
 fn client_exists(env: &P4Env, name: &str) -> AppResult<bool> {
     let stdout = run_ok(env, &["clients", "-e", name], None)?;
     Ok(stdout
@@ -2427,6 +2316,7 @@ fn first_text(preferred: Option<&String>, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::repository_detection::{pick_closer, RepoDetection};
     #[test]
     fn pending_lists_every_shelf_without_reading_its_files() {
         let connection = P4Connection {
@@ -2710,8 +2600,7 @@ mod tests {
                     Ok(format!("... clientName dev-pc\n... clientRoot {p4_root}\n... userName alice\n... serverAddress identity.example.com:1666\n"))
                 }
             }).unwrap().unwrap();
-            let found =
-                pick_closer(&selected, selected_text.clone(), git_root.into(), found).unwrap();
+            let found = pick_closer(&selected, selected_text.clone(), git_root.into(), found);
             let payload = serde_json::to_value(found).unwrap();
             assert_eq!(payload["kind"], expected);
             if expected == "ambiguous" {
@@ -2734,44 +2623,6 @@ mod tests {
             .unwrap()
             .is_none(),
             "an unrelated workspace must not claim a Git folder"
-        );
-    }
-
-    #[test]
-    fn git_discovery_only_treats_absent_repositories_as_an_optional_match() {
-        let temporary = TestDirectory::new("discovery-git-errors");
-        assert!(git_root_result(
-            &temporary.0,
-            Err(AppError::msg(
-                "fatal: not a git repository (or any of the parent directories): .git"
-            ))
-        )
-        .unwrap()
-        .is_none());
-        assert!(git_root_result(
-            &temporary.0,
-            Err(AppError::msg("fatal: not a git repository (or any parent up to mount point /)\nStopping at filesystem boundary.")),
-        ).unwrap().is_none());
-        for message in [
-            "Bare repositories are not supported yet",
-            "fatal: bad config line 1",
-            "fatal: not a git repository: /work/missing.git",
-            "fatal: detected dubious ownership in repository",
-            "Could not start Git",
-        ] {
-            let error = git_root_result(&temporary.0, Err(AppError::msg(message))).unwrap_err();
-            assert_eq!(error.to_string(), message);
-        }
-        fs::write(
-            temporary.0.join(".git"),
-            "gitdir: /work/shared.git/worktrees/example\n",
-        )
-        .unwrap();
-        assert_eq!(
-            git_root_result(&temporary.0, Err(AppError::GitMissing))
-                .unwrap()
-                .unwrap(),
-            temporary.0.to_string_lossy()
         );
     }
 

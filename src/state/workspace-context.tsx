@@ -1,3 +1,4 @@
+import { workspaceApi } from "@/lib/workspace";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
 import { gitApi, GIT_MISSING, subscribeGitMissing } from "@/lib/git";
@@ -43,7 +44,7 @@ function useWorkspaceState() {
     const active = activeTab?.kind === "repo" ? activeTab.id : "welcome";
     const historyRevs = historyRevsMapRef.current;
     const historyExpanded = historyExpandedMapRef.current;
-    void gitApi.saveSession({ openPaths, openRepos, active, historyRevs, historyExpanded, p4PendingExpanded:p4PendingExpandedRef.current }).catch(() => undefined);
+    void workspaceApi.saveSession({ openPaths, openRepos, active, historyRevs, historyExpanded, p4PendingExpanded:p4PendingExpandedRef.current }).catch(() => undefined);
   }, []);
 
   const commitTabs = useCallback((next: AppTab[]) => {
@@ -174,7 +175,7 @@ function useWorkspaceState() {
   useEffect(() => {
     let disposed = false;
     const prefsRevision = prefsRevisionRef.current;
-    const preferences = gitApi.getPrefs().then((loadedPrefs) => {
+    const preferences = workspaceApi.getPrefs().then((loadedPrefs) => {
       if (disposed || prefsRevision !== prefsRevisionRef.current) return;
       const nextPrefs = normalizePrefs(loadedPrefs);
       prefsRef.current = nextPrefs;
@@ -186,8 +187,8 @@ function useWorkspaceState() {
     void (async () => {
       try {
         const [recentsList, session, , executables] = await Promise.all([
-          gitApi.listRecents(),
-          gitApi.loadSession(),
+          workspaceApi.listRecents(),
+          workspaceApi.loadSession(),
           preferences,
           gitApi.gitExecutables().catch(() => null),
         ]);
@@ -213,7 +214,7 @@ function useWorkspaceState() {
 
   const forgetRecent = useCallback(async (path: string) => {
     try {
-      setRecents(await gitApi.forgetRecent(path));
+      setRecents(await workspaceApi.forgetRecent(path));
     } catch (error) {
       reportError(error);
     }
@@ -221,7 +222,7 @@ function useWorkspaceState() {
 
   const refreshRecents = useCallback(async () => {
     try {
-      setRecents(await gitApi.listRecents());
+      setRecents(await workspaceApi.listRecents());
     } catch (error) {
       reportError(error);
     }
@@ -236,7 +237,7 @@ function useWorkspaceState() {
 
   const flushPrefs = useCallback(async (next: AppPrefs) => {
     const revision = ++prefsRevisionRef.current;
-    const result = normalizePrefs(await gitApi.setPrefs(next));
+    const result = normalizePrefs(await workspaceApi.setPrefs(next));
     if (revision < lastAppliedPrefs.current) return prefsRef.current;
     lastAppliedPrefs.current = revision;
     const saved = { ...result, panelLayouts: prefsRef.current.panelLayouts };
@@ -273,7 +274,7 @@ function useWorkspaceState() {
       panelLayouts: { ...current.panelLayouts, [id]: layout },
     });
     setPrefs(prefsRef.current);
-    void gitApi.savePanelLayouts(prefsRef.current.panelLayouts).catch(reportError);
+    void workspaceApi.savePanelLayouts(prefsRef.current.panelLayouts).catch(reportError);
   }, []);
 
   const setDiffOptions = useCallback(async (options: { split?: boolean; ignoreWhitespace?: boolean }) => {

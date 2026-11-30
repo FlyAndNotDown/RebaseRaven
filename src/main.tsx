@@ -1,3 +1,4 @@
+import { WorkspaceNavigationProvider } from "@/state/workspace-navigation";
 import { WorkspaceProvider } from "@/state/workspace-context";
 import React from "react";
 import { P4TreeCacheProvider } from "@/components/p4/p4-tree-cache";
@@ -67,11 +68,13 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       <TooltipProvider>
         <WorkspaceProvider>
           <GitProvider>
-            <P4Provider>
-              <P4TreeCacheProvider><App /></P4TreeCacheProvider>
-              <Toaster position="bottom-right" />
-              <P4DialogHost />
-            </P4Provider>
+            <WorkspaceNavigationProvider>
+              <P4Provider>
+                <P4TreeCacheProvider><App /></P4TreeCacheProvider>
+                <Toaster position="bottom-right" />
+                <P4DialogHost />
+              </P4Provider>
+            </WorkspaceNavigationProvider>
           </GitProvider>
         </WorkspaceProvider>
       </TooltipProvider>

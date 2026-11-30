@@ -1,3 +1,4 @@
+import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { t, useTranslation } from "@/i18n";
 import { useEffect, useState } from "react";
@@ -65,9 +66,9 @@ function joinPath(root: string, relative: string) {
 /** Submodule and worktree sections for the branches sidebar. */
 export function RepoStructure() {
   useTranslation();
-  const { snapshot, openPath, updateSubmodules, beginActivity, endActivity, setOpenPanel, changeSubmodule } = useGitPick([
+  const { openPath } = useWorkspaceNavigation();
+  const { snapshot, updateSubmodules, beginActivity, endActivity, setOpenPanel, changeSubmodule } = useGitPick([
     "snapshot",
-    "openPath",
     "updateSubmodules",
     "beginActivity",
     "endActivity",

@@ -4,10 +4,13 @@
 //! share one reading of Perforce's text formats.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
 
 use crate::diff::{DiffLine, FileDiff};
-use crate::git::strip_verbatim_prefix;
+#[cfg(test)]
+use crate::fsutil::path_depth;
+pub(super) use crate::fsutil::path_is_within;
 
 pub(super) const MAX_DIFF_LINES: usize = 4000;
 
@@ -365,54 +368,6 @@ pub fn normalize_charset(value: &str) -> String {
             value.trim().to_ascii_lowercase()
         }
         _ => String::new(),
-    }
-}
-
-pub fn path_is_within(root: &Path, path: &Path) -> bool {
-    let root = folded_components(root);
-    let path = folded_components(path);
-    !root.is_empty() && path.len() >= root.len() && path[..root.len()] == root[..]
-}
-
-pub fn path_depth(root: &Path, path: &Path) -> Option<usize> {
-    if !path_is_within(root, path) {
-        return None;
-    }
-    Some(folded_components(path).len() - folded_components(root).len())
-}
-
-fn folded_components(path: &Path) -> Vec<String> {
-    let text = strip_verbatim_prefix(&path.to_string_lossy());
-    let path = PathBuf::from(text);
-    let mut components = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !matches!(components.last(), Some(Component::Normal(_))) {
-                    return Vec::new();
-                }
-                components.pop();
-            }
-            _ => components.push(component),
-        }
-    }
-    components
-        .into_iter()
-        .filter_map(|component| match component {
-            Component::CurDir | Component::ParentDir => None,
-            Component::RootDir => Some(String::new()),
-            Component::Prefix(prefix) => Some(fold(&prefix.as_os_str().to_string_lossy())),
-            Component::Normal(part) => Some(fold(&part.to_string_lossy())),
-        })
-        .collect()
-}
-
-fn fold(text: &str) -> String {
-    if cfg!(windows) {
-        text.to_ascii_lowercase()
-    } else {
-        text.to_string()
     }
 }
 

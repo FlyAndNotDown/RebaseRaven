@@ -43,10 +43,9 @@ import type {
   P4RevisionPage,
   P4HistoryCursor,
   P4PathHistoryRequest,
-  RepoDetection,
 } from "@/types/p4";
 import type { FileDiff, ImagePair } from "@/types/diff";
-import { errorCode } from "./native-error";
+import { reportP4Availability, reportP4Error } from "./executable-availability";
 import { pathsIgnoreCase } from "@/lib/format";
 import type { P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";
 import type { P4SpecKind, P4SpecEdit, P4Spec, P4SpecPage, P4LabelFiles, P4LabelTagRequest, P4LabelTagPreview } from "@/types/p4-specs";
@@ -54,32 +53,13 @@ import type { P4StreamWork, P4StreamWorkRequest, P4StreamWorkPreview, P4StreamDi
 
 export { P4_LOGIN, P4_MISSING } from "./native-error";
 
-let missingP4 = false;
-const availabilityListeners = new Set<() => void>();
-
-function reportP4Availability(available: boolean) {
-  if (missingP4 === !available) return;
-  missingP4 = !available;
-  for (const listener of availabilityListeners) listener();
-}
-
-export function isP4Missing() {
-  return missingP4;
-}
-
-export function subscribeP4Availability(listener: () => void) {
-  availabilityListeners.add(listener);
-  return () => { availabilityListeners.delete(listener); };
-}
+export { isP4Missing, subscribeP4Availability } from "./executable-availability";
 
 function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   return invoke<T>(command, args).then((result) => {
     if (command === "p4_open") reportP4Availability(true);
     return result;
-  }).catch((error: unknown) => {
-    if (errorCode(error) === "p4Missing") reportP4Availability(false);
-    throw error;
-  });
+  }).catch(reportP4Error);
 }
 
 async function readWithPreview<T, P>(command: string, args: Record<string, unknown>, onPreview?: (partial: P) => void) {
@@ -111,7 +91,6 @@ export const p4Api = {
   labelFiles: (connection: P4Connection, name: string) => call<P4LabelFiles>("p4_label_files", {connection, name}),
   previewLabelTag: (connection: P4Connection, request: P4LabelTagRequest) => call<P4LabelTagPreview>("p4_preview_label_tag", {connection, request}),
   applyLabelTag: (connection: P4Connection, request: P4LabelTagRequest, fingerprint: string) => call<string>("p4_apply_label_tag", {connection, request, fingerprint}),
-  detectRepository: (path: string) => call<RepoDetection>("detect_repository", { path }),
   open: (path: string, onPreview?: (partial: Extract<P4OpenResult, {status: "ready"}>) => void) =>
     readWithPreview<P4OpenResult, Extract<P4OpenResult, {status: "ready"}>>("p4_open", { path }, onPreview),
   pendingFiles: (connection: P4Connection, paths: string[]) => call<{ change: string; file: P4File }[]>("p4_pending_files", { connection, paths }),

@@ -23,7 +23,6 @@ import { joinRoot } from "@/lib/file-search";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import { emptyBinaryDiff, errorMessage, expandHistoryRevs, gitApi, isCancelled } from "@/lib/git";
-import { p4Api } from "@/lib/p4";
 import type { SparseCheckoutRequest, SparseCheckoutOutcome, SparseCheckoutUpdate } from "@/types/sparse-checkout";
 import type { LfsAction, LfsOutcome, LfsUpdate } from "@/types/lfs";
 import { normalizeRepoPath, sameRepoPath } from "@/lib/format";
@@ -37,12 +36,10 @@ import {
   defaultFetchRemote,
   emptySession,
   findRepoTab,
-  placeOpenedRepoTab,
   primaryRemote,
   reorderAppTabs,
   relocatedSession,
   repoNameFromPath,
-  tabFromPath,
   tabFromSnapshot,
   type AppTab,
   type ChangeSelection,
@@ -54,7 +51,6 @@ import {
   type RepoTab,
   type ResetMode,
   type StashSelection,
-  type VcsKind,
   type View,
 } from "@/state/session";
 import { reconcileChangeSelection } from "@/state/change-selection";
@@ -99,13 +95,6 @@ import type {
 
 export { COMMIT_PAGE, WELCOME_TAB_ID, defaultFetchRemote, primaryRemote };
 export type { Panel } from "./workspace-context";
-export type RepoKindPrompt = {
-  path: string;
-  gitPath: string;
-  client: string;
-  port: string;
-  root: string;
-};
 export type { AppTab, PublishPrompt, RepoTab, ResetMode, StashSelection, View };
 
 function afterPaint() {
@@ -148,8 +137,6 @@ interface GitContextValue {
   prefsReady: boolean;
   /** No usable Git executable is selected. */
   gitMissing: boolean;
-  /** A folder that is both a Git repository and a Perforce workspace. */
-  kindPrompt: RepoKindPrompt | null;
   loading: boolean;
   setOpenPanel: (panel: Panel | null) => void;
   setView: (view: View) => void;
@@ -165,18 +152,14 @@ interface GitContextValue {
   cancelActivity: (id: string) => Promise<void>;
   beginActivity: (label: string, detail?: string, progress?: number, tabId?: string) => string;
   endActivity: (id: string) => void;
+  loadGitTab: (path: string) => Promise<RepoTab>;
   setActiveTab: (id: string) => void;
   openWelcomeTab: () => void;
   closeTab: (id: string) => void;
   reorderTabs: (fromId: string, toId: string, place: "before" | "after") => void;
-  openFolder: () => Promise<void>;
-  openPath: (path: string, vcs?: VcsKind) => Promise<void>;
-  chooseRepoKind: (vcs: VcsKind) => void;
-  dismissRepoKind: () => void;
   setTabMeta: (id: string, name: string) => void;
   retargetRepoTab: (id: string, path: string, name: string, preserveSession?: boolean) => void;
   changeWorktree: (request: WorktreeRequest, preview: WorktreePreview) => Promise<boolean>;
-  cloneRepository: (url: string, destination: string, onActivity?: (id: string) => void) => Promise<boolean>;
   revealRepo: () => Promise<void>;
   openTerminal: () => Promise<void>;
   /** Reloads status, branches, and the open working-tree diff for the active repository. */
@@ -295,8 +278,6 @@ export function GitProvider({children}: {children: ReactNode}) {
   const [operations] = useState(() => new RepositoryOperations());
   const openingPathsRef = useRef(new Set<string>());
   const [publishPrompt, setPublishPrompt] = useState<PublishPrompt | null>(null);
-  const [kindPrompt, setKindPromptState] = useState<RepoKindPrompt | null>(null);
-  const kindPromptRef = useRef<RepoKindPrompt | null>(null);
   const refreshAfterReplayRef = useRef<(tabId?: string) => Promise<void>>(async () => {});
 
   // The refs are the source of truth for callbacks. Every update is computed
@@ -329,11 +310,6 @@ export function GitProvider({children}: {children: ReactNode}) {
     },
     [commitTabs, tabsRef],
   );
-
-  const setKindPrompt = useCallback((next: RepoKindPrompt | null) => {
-    kindPromptRef.current = next;
-    setKindPromptState(next);
-  }, []);
 
   const retargetRepoTab = useCallback((id: string, path: string, name: string, preserveSession = false) => {
     const moved = retargetTab(id, path, name, preserveSession);
@@ -446,142 +422,22 @@ export function GitProvider({children}: {children: ReactNode}) {
     void hydrateRepo(activeTabId);
   }, [activeTabId, hydrateRepo, loading]);
 
-  const openGitPath = useCallback(async (path: string) => {
-    const existing = findRepoTab(tabsRef.current, path, "git");
-    if (existing) {
-      const next = placeOpenedRepoTab(tabsRef.current, existing);
-      if (next !== tabsRef.current) commitTabs(next);
-      setActiveTab(existing.id);
-      return;
-    }
-
-    const pendingKey = `git\n${normalizeRepoPath(path)}`;
-    if (openingPathsRef.current.has(pendingKey)) return;
-    openingPathsRef.current.add(pendingKey);
-    try {
-      const snapshot = await runActivity(t("operations.opening_repository"), path, () =>
-        gitApi.openRepository(path),
-      );
-      const tab = findRepoTab(tabsRef.current, snapshot.repo.path, "git") ?? tabFromSnapshot(snapshot);
-      const current = sessionsRef.current;
-      commitSessions({
-        ...current,
-        [tab.id]: {
-          ...(current[tab.id] ??
-            newSession(snapshot.repo.path)),
-          snapshot,
-        },
-      });
-      const nextTabs = placeOpenedRepoTab(tabsRef.current, tab);
-      if (nextTabs !== tabsRef.current) commitTabs(nextTabs);
-      commitActiveTabId(tab.id);
-      await refreshRecents();
-    } catch (error) {
-      reportError(error);
-    } finally {
-      openingPathsRef.current.delete(pendingKey);
-    }
-  }, [commitActiveTabId, commitSessions, commitTabs, newSession, refreshRecents, runActivity, setActiveTab, tabsRef]);
-
-  const openPerforcePath = useCallback((path: string) => {
-    const existing = findRepoTab(tabsRef.current, path, "perforce");
-    if (existing) {
-      const next = placeOpenedRepoTab(tabsRef.current, existing);
-      if (next !== tabsRef.current) commitTabs(next);
-      setActiveTab(existing.id);
-      return;
-    }
-    const tab = tabFromPath(path, undefined, "perforce");
-    const nextTabs = placeOpenedRepoTab(tabsRef.current, tab);
-    if (nextTabs !== tabsRef.current) commitTabs(nextTabs);
-    commitActiveTabId(tab.id);
-  }, [commitActiveTabId, commitTabs, setActiveTab, tabsRef]);
-
-  const openPath = useCallback(async (path: string, vcs?: VcsKind) => {
-    if (vcs === "git") {
-      await openGitPath(path);
-      return;
-    }
-    if (vcs === "perforce") {
-      openPerforcePath(path);
-      return;
-    }
-    const pendingKey = `detect\n${normalizeRepoPath(path)}`;
-    if (openingPathsRef.current.has(pendingKey)) return;
-    openingPathsRef.current.add(pendingKey);
-    try {
-      const detected = await runActivity(t("operations.opening_repository"), path, () =>
-        p4Api.detectRepository(path),
-      );
-      if (detected.kind === "git") {
-        await openGitPath(detected.path);
-        return;
-      }
-      if (detected.kind === "perforce") {
-        openPerforcePath(detected.connection.root || path);
-        return;
-      }
-      if (detected.kind === "ambiguous") {
-        setKindPrompt({
-          path: detected.path,
-          gitPath: detected.gitPath,
-          client: detected.connection.client,
-          port: detected.connection.port,
-          root: detected.connection.root || path,
-        });
-        return;
-      }
-      toast.error(t("operations.no_git_repository_or_perforce_workspace_found_at", { value: path }));
-    } catch (error) {
-      reportError(error);
-    } finally {
-      openingPathsRef.current.delete(pendingKey);
-    }
-  }, [openGitPath, openPerforcePath, runActivity, setKindPrompt]);
-
-  const chooseRepoKind = useCallback((vcs: VcsKind) => {
-    const prompt = kindPromptRef.current;
-    setKindPrompt(null);
-    if (!prompt) return;
-    if (vcs === "git") void openGitPath(prompt.gitPath);
-    else openPerforcePath(prompt.root);
-  }, [openGitPath, openPerforcePath, setKindPrompt]);
-
-  const dismissRepoKind = useCallback(() => setKindPrompt(null), [setKindPrompt]);
-
-  const openFolder = useCallback(async () => {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: t("operations.open_local_repository"),
+  const loadGitTab = useCallback(async (path: string) => {
+    const snapshot = await runActivity(t("operations.opening_repository"), path, () =>
+      gitApi.openRepository(path),
+    );
+    const tab = findRepoTab(tabsRef.current, snapshot.repo.path, "git") ?? tabFromSnapshot(snapshot);
+    const current = sessionsRef.current;
+    commitSessions({
+      ...current,
+      [tab.id]: {
+        ...(current[tab.id] ??
+          newSession(snapshot.repo.path)),
+        snapshot,
+      },
     });
-    if (typeof selected === "string") {
-      await openPath(selected);
-    }
-  }, [openPath]);
-
-  const cloneRepository = useCallback(
-    async (url: string, destination: string, onActivity?: (id: string) => void) => {
-      try {
-        const path = await runActivity(
-          t("operations.cloning_repository"),
-          url.trim(),
-          (activityId) => {
-            onActivity?.(activityId);
-            return gitApi.cloneRepository(url, destination, activityId);
-          },
-          true,
-        );
-        await openPath(path, "git");
-        return true;
-      } catch (error) {
-        if (isCancelled(error)) toast.info(t("operations.cancelled_cloning_repository"));
-        else reportError(error);
-        return false;
-      }
-    },
-    [openPath, runActivity],
-  );
+    return tab;
+  }, [commitSessions, newSession, runActivity, tabsRef]);
 
   const reorderTabs = useCallback(
     (fromId: string, toId: string, place: "before" | "after") => {
@@ -2579,11 +2435,10 @@ export function GitProvider({children}: {children: ReactNode}) {
       prefs,
       prefsReady,
       gitMissing,
-      kindPrompt,
       loading,
       publishPrompt,
     }),
-    [activeTab, activeTabId, gitMissing, kindPrompt, loading, openPanel, prefs, prefsReady, publishPrompt, recents, session, tabs],
+    [activeTab, activeTabId, gitMissing, loading, openPanel, prefs, prefsReady, publishPrompt, recents, session, tabs],
   );
 
   // Every action reads refs rather than render state, so this object keeps its
@@ -2605,17 +2460,13 @@ export function GitProvider({children}: {children: ReactNode}) {
       beginActivity,
       endActivity,
       setActiveTab,
+      loadGitTab,
       openWelcomeTab,
       closeTab,
       reorderTabs,
-      openFolder,
-      openPath,
-      chooseRepoKind,
-      dismissRepoKind,
       setTabMeta,
       retargetRepoTab,
       changeWorktree,
-      cloneRepository,
       revealRepo,
       openTerminal,
       refreshRepository,
@@ -2710,17 +2561,13 @@ export function GitProvider({children}: {children: ReactNode}) {
       beginActivity,
       endActivity,
       setActiveTab,
+      loadGitTab,
       openWelcomeTab,
       closeTab,
       reorderTabs,
-      openFolder,
-      openPath,
-      chooseRepoKind,
-      dismissRepoKind,
       setTabMeta,
       retargetRepoTab,
       changeWorktree,
-      cloneRepository,
       revealRepo,
       openTerminal,
       refreshRepository,

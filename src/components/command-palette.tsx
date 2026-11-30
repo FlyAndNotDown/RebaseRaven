@@ -1,3 +1,4 @@
+import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { useTranslation } from "@/i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SearchIcon } from "lucide-react";
@@ -27,6 +28,7 @@ const QUIET_LIMIT = 6;
 /** Owns the app-wide shortcuts and the command palette that lists them. */
 export function CommandCenter() {
   const { t } = useTranslation();
+  const { openPath, openFolder } = useWorkspaceNavigation();
   const git = useGitPick([
     "snapshot",
     "recents",
@@ -37,8 +39,6 @@ export function CommandCenter() {
     "setOpenPanel",
     "setView",
     "setActiveTab",
-    "openFolder",
-    "openPath",
     "closeRepo",
     "refreshRepository",
     "fetchRemote",
@@ -158,7 +158,7 @@ export function CommandCenter() {
       );
     }
     list.push(
-      { id: "open", label: t("desktop.commandPalette.open_local_repository"), group: t("desktop.commandPalette.repository"), shortcut: "openRepository", run: () => void git.openFolder() },
+      { id: "open", label: t("desktop.commandPalette.open_local_repository"), group: t("desktop.commandPalette.repository"), shortcut: "openRepository", run: () => void openFolder() },
       { id: "next-tab", label: t("desktop.commandPalette.next_tab"), group: t("desktop.commandPalette.navigate"), shortcut: "nextTab", run: () => cycle(1) },
       { id: "previous-tab", label: t("desktop.commandPalette.previous_tab"), group: t("desktop.commandPalette.navigate"), shortcut: "previousTab", run: () => cycle(-1) },
       { id: "settings", label: t("common.settings"), group: t("desktop.commandPalette.app"), shortcut: "settings", run: () => setOpenPanel("settings") },
@@ -194,11 +194,11 @@ export function CommandCenter() {
         detail: recent.path,
         group: t("desktop.appMenu.recent_repositories"),
         dynamic: true,
-        run: () => void git.openPath(recent.path, recent.vcs ? asVcs(recent.vcs) : undefined),
+        run: () => void openPath(recent.path, recent.vcs ? asVcs(recent.vcs) : undefined),
       });
     }
     return list;
-  }, [t, activeTabId, git, p4, perforceOpen, prefs, recents, repoOpen, setOpenPanel, snapshot, tabs]);
+  }, [t, activeTabId, openPath, openFolder, git, p4, perforceOpen, prefs, recents, repoOpen, setOpenPanel, snapshot, tabs]);
 
   const commandsRef = useRef(commands);
   const panelRef = useRef(openPanel);

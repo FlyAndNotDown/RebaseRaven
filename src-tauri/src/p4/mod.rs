@@ -47,6 +47,7 @@ pub use shelves::{
 pub use streams::{apply_stream, preview_stream, P4StreamPreview, P4StreamRequest};
 pub use switch::{apply_switch, P4SwitchRequest};
 mod workspace;
+pub(crate) use workspace::probe_workspace;
 
 pub use cli::{active_p4, check_p4_executable, p4_on_path, prepare_p4_prefs, set_p4_executable};
 pub use operations::{
@@ -56,15 +57,15 @@ pub use operations::{
 pub use parse::normalize_charset;
 pub use workspace::{
     cancel_depot_search, check_connection, create_workspace, delete_change, delete_shelf, describe,
-    detect_repository, file_action, filelog, get_revision, list_depot, list_depot_dirs, list_dir,
-    list_streams, list_user_clients, list_users, listing_status, locate, login,
-    manual_resolve_apply, manual_resolve_external, manual_resolve_view, move_file, new_change,
-    open_workspace, opened_diff, path_history, pending_files, prepare_client, refresh_pending,
-    reopen, resolve_accept, resolve_view, revert, revert_unchanged, revision_diff,
-    revision_targets, save_change, search_depot, search_submitted, shelf_diff, shelve, submit,
-    submit_shelf, submitted, sync, OpenedFile, P4Auth, P4ChangePage, P4Changelist,
-    P4CheckedConnection, P4Connection, P4CreateRequest, P4DepotEntry, P4Describe, P4DirEntry,
-    P4EntryStatus, P4FileSearch, P4GetRevision, P4HistoryCursor, P4Location, P4ManualResolve,
-    P4Open, P4OpenedDiff, P4PathHistoryRequest, P4ResolveView, P4RevisionPage, P4StreamOption,
-    P4SyncResult, RepoDetection, RevisionOutput, WorkspaceSearch,
+    file_action, filelog, get_revision, list_depot, list_depot_dirs, list_dir, list_streams,
+    list_user_clients, list_users, listing_status, locate, login, manual_resolve_apply,
+    manual_resolve_external, manual_resolve_view, move_file, new_change, open_workspace,
+    opened_diff, path_history, pending_files, prepare_client, refresh_pending, reopen,
+    resolve_accept, resolve_view, revert, revert_unchanged, revision_diff, revision_targets,
+    save_change, search_depot, search_submitted, shelf_diff, shelve, submit, submit_shelf,
+    submitted, sync, OpenedFile, P4Auth, P4ChangePage, P4Changelist, P4CheckedConnection,
+    P4Connection, P4CreateRequest, P4DepotEntry, P4Describe, P4DirEntry, P4EntryStatus,
+    P4FileSearch, P4GetRevision, P4HistoryCursor, P4Location, P4ManualResolve, P4Open,
+    P4OpenedDiff, P4PathHistoryRequest, P4ResolveView, P4RevisionPage, P4StreamOption,
+    P4SyncResult, RevisionOutput, WorkspaceSearch,
 };

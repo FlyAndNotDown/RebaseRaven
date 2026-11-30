@@ -1,12 +1,9 @@
-import { errorCode } from "./native-error";
+import { reportGitError } from "./executable-availability";
 import { Channel, Resource, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { LfsState, LfsAction, LfsOutcome } from "@/types/lfs";
 import type { SparseCheckoutState, SparseCheckoutRequest, SparseCheckoutPreview, SparseCheckoutOutcome } from "@/types/sparse-checkout";
 import type { FileDiff, ImagePair } from "@/types/diff";
 import type {
-  AppPrefs,
-  PanelLayouts,
-  AppSession,
   BranchInfo,
   BranchList,
   CommitDetails,
@@ -30,7 +27,6 @@ import type {
   FileSource,
   LineAction,
   LineRef,
-  RecentRepo,
   PushOptions,
   ReflogEntry,
   RemoteProbe,
@@ -81,23 +77,10 @@ export function emptyBinaryDiff(path: string, oldPath: string | null = null): Fi
 
 export { errorMessage, isCancelled, GIT_MISSING } from "./native-error";
 
-const GIT_MISSING_EVENT = "rebaseraven-git-missing";
-
-function reportNativeError(error: unknown): never {
-  if (typeof window !== "undefined" && errorCode(error) === "gitMissing") {
-    window.dispatchEvent(new Event(GIT_MISSING_EVENT));
-  }
-  throw error;
-}
+export { subscribeGitMissing } from "./executable-availability";
 
 function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  return tauriInvoke<T>(command, args).catch(reportNativeError);
-}
-
-export function subscribeGitMissing(listener: () => void) {
-  const onMissing = () => listener();
-  window.addEventListener(GIT_MISSING_EVENT, onMissing);
-  return () => window.removeEventListener(GIT_MISSING_EVENT, onMissing);
+  return tauriInvoke<T>(command, args).catch(reportGitError);
 }
 
 export const gitApi = {
@@ -108,10 +91,6 @@ export const gitApi = {
   sparseCheckoutState: (repoPath: string) => call<SparseCheckoutState>("sparse_checkout_state", {repoPath}),
   previewSparseCheckout: (repoPath: string, request: SparseCheckoutRequest, fingerprint: string) => call<SparseCheckoutPreview>("preview_sparse_checkout", {repoPath, request, fingerprint}),
   applySparseCheckout: (repoPath: string, request: SparseCheckoutRequest, fingerprint: string, allowIgnoredRemoval: boolean, activityId?: string) => call<SparseCheckoutOutcome>("apply_sparse_checkout", {repoPath, request, fingerprint, allowIgnoredRemoval, activityId:activityId || null}),
-  listRecents: () => call<RecentRepo[]>("list_recents"),
-  forgetRecent: (path: string) => call<RecentRepo[]>("forget_recent", { path }),
-  loadSession: () => call<AppSession>("load_session"),
-  saveSession: (session: AppSession) => call<void>("save_session", { session }),
   openRepository: (path: string) =>
     call<WorkspaceSnapshot>("open_repository", { path }),
   initializeRepository: (path: string, branch = "main") =>
@@ -384,15 +363,6 @@ export const gitApi = {
   openDifftool: (repoPath: string, source: FileSource) => call<void>("open_difftool", { repoPath, source }),
   runMergetool: (repoPath: string, path: string) =>
     call<WorkspaceSnapshot>("run_mergetool", { repoPath, path }),
-  getPrefs: () => call<AppPrefs>("get_prefs"),
-  savePanelLayouts: (layouts: PanelLayouts) => call<void>("save_panel_layouts", { layouts }),
-  setPrefs: (prefs: AppPrefs) => new Promise<AppPrefs>((resolve, reject) => {
-    const completed = new Channel<{ Ok: AppPrefs } | { Err: unknown }>(result => {
-      if ("Ok" in result) resolve(result.Ok);
-      else reject(result.Err);
-    });
-    void tauriInvoke<void>("set_prefs", { prefs, completed }).catch(reject);
-  }).catch(reportNativeError),
   gitExecutables: () => call<GitExecutables>("git_executables"),
   checkGitExecutable: (path: string) => call<void>("check_git_executable", { path }),
   listSshKeys: () => call<SshKeyList>("list_ssh_keys"),
