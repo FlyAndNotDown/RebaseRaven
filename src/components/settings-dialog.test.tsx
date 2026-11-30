@@ -58,3 +58,22 @@ it("keeps provider choices in their Git and Perforce settings sections", async (
   expect(choice.textContent).toContain("Built-in");await act(async () => choice.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true})));
   expect([...document.querySelectorAll('[role="menuitemradio"]')].map(item => item.textContent)).toEqual(["Built-in"]);
 });
+
+it.each(["git", "perforce"] as const)("saves the selected %s executable independently", async section => {
+  const loaded = data();
+  loaded.prefs = { ...prefs, extraGitPaths: ["/custom/git"], extraP4Paths: ["/custom/p4"] };
+  loaded.gitExecutables = { pathGit: "/bin/git", active: "/bin/git" };
+  loaded.p4Executables = { pathP4: "/bin/p4", active: "/bin/p4" };
+  actions.update.mockImplementation(async value => value);
+  await render(section);
+  await act(async () => resolve(loaded));
+  const tool = section === "git" ? "git" : "p4";
+  const picker = [...document.querySelectorAll("button")].find(button => button.textContent?.includes("/bin/" + tool))!;
+  await act(async () => picker.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  const option = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "/custom/" + tool)!;
+  await act(async () => option.click());
+  expect(actions.update).toHaveBeenCalledWith(expect.objectContaining({
+    gitPath: section === "git" ? "/custom/git" : "",
+    p4Path: section === "perforce" ? "/custom/p4" : "",
+  }));
+});
