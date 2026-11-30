@@ -151,6 +151,7 @@
   "settings": "设置",
   "tryAgain": "重试",
   "perforceRejectedThatPassword": "Perforce 拒绝了此密码。",
+  "pendingRefreshFailed": "刷新待处理更改失败：{{message}}",
   "refreshingWorkspace": "正在刷新工作区",
   "submitted": "已提交",
   "savingChangelist": "正在保存变更列表",

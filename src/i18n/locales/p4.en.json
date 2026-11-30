@@ -151,6 +151,7 @@
   "settings": "Settings",
   "tryAgain": "Try again",
   "perforceRejectedThatPassword": "Perforce rejected that password.",
+  "pendingRefreshFailed": "Could not refresh pending changes: {{message}}",
   "refreshingWorkspace": "Refreshing workspace",
   "submitted": "Submitted",
   "savingChangelist": "Saving changelist",
