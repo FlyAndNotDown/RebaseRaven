@@ -1,0 +1,14 @@
+{
+  "kind": "ambiguous",
+  "path": "/work/second/src",
+  "gitPath": "/work/second",
+  "connection": {
+    "root": "/work/second",
+    "port": "perforce.example.com:1666",
+    "user": "alice",
+    "client": "dev-pc",
+    "charset": "",
+    "stream": null,
+    "server": ""
+  }
+}

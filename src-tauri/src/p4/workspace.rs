@@ -144,7 +144,11 @@ pub enum P4Open {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum RepoDetection {
     Git {
         path: String,
@@ -2671,6 +2675,19 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_repository_matches_the_workspace_picker_contract() {
+        let payload = RepoDetection::Ambiguous {
+            path: "/work/second/src".into(),
+            git_path: "/work/second".into(),
+            connection: mutation_connection(Path::new("/work/second")),
+        };
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../../src/test/ambiguous-repository.json"))
+                .unwrap();
+        assert_eq!(serde_json::to_value(payload).unwrap(), expected);
+    }
+
+    #[test]
     fn reachable_ambient_discovery_preserves_same_and_nested_root_selection() {
         let temporary = TestDirectory::new("discovery-roots");
         let inner = temporary.0.join("inner");
@@ -2694,15 +2711,13 @@ mod tests {
             }).unwrap().unwrap();
             let found =
                 pick_closer(&selected, selected_text.clone(), git_root.into(), found).unwrap();
-            assert!(
-                matches!(
-                    (&found, expected),
-                    (RepoDetection::Ambiguous { .. }, "ambiguous")
-                        | (RepoDetection::Git { .. }, "git")
-                        | (RepoDetection::Perforce { .. }, "perforce")
-                ),
-                "{found:?}"
-            );
+            let payload = serde_json::to_value(found).unwrap();
+            assert_eq!(payload["kind"], expected);
+            if expected == "ambiguous" {
+                assert_eq!(payload["gitPath"], git_root);
+                assert_eq!(payload["path"], selected_text);
+                assert_eq!(payload["connection"]["root"], p4_root);
+            }
         }
         assert!(
             p4_connection_with(&temporary.0, None, true, |_, args| {
