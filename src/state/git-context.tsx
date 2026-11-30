@@ -118,18 +118,6 @@ function afterPaint() {
   });
 }
 
-type GenMap = Record<string, number>;
-
-function readGen(map: GenMap, tabId: string) {
-  return map[tabId] ?? 0;
-}
-
-function bumpGen(map: GenMap, tabId: string) {
-  const next = (map[tabId] ?? 0) + 1;
-  map[tabId] = next;
-  return next;
-}
-
 interface GitContextValue {
   recents: RecentRepo[];
   tabs: AppTab[];
@@ -351,12 +339,6 @@ function RepositoryProvider({children}: {children: ReactNode}) {
   const historyExpandedMapRef = useRef<Record<string, string[]>>({});
   const p4PendingExpandedRef = useRef<Record<string, string[]>>({});
   const [p4PendingExpanded, setP4PendingExpandedState] = useState<Record<string, string[]>>({});
-  // Per tab, so a load in one repository cannot cancel a load in another.
-  const historyLoadGen = useRef<GenMap>({});
-  const compareLoadGen = useRef<GenMap>({});
-  const stashLoadGen = useRef<GenMap>({});
-  const changeLoadGen = useRef<GenMap>({});
-
   // The refs are the source of truth for callbacks. Every update is computed
   // from them and handed to React as a plain value, so a render that skips a
   // pending transition can never roll them back.
@@ -452,13 +434,9 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     (
       tabId: string,
       patch: Partial<RepoSession>,
-      generation?: number,
-      scope: "history" | "stash" = "history",
+      isCurrent?: () => boolean,
     ) => {
-      if (generation !== undefined) {
-        const counters = scope === "stash" ? stashLoadGen.current : historyLoadGen.current;
-        if (readGen(counters, tabId) !== generation) return;
-      }
+      if (isCurrent && !isCurrent()) return;
       const current = sessionsRef.current;
       const existing = current[tabId];
       if (!existing) return;
@@ -919,15 +897,6 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     }
   }, [patchSession]);
 
-  const historyEpochRef = useRef<Record<string, number>>({});
-  const historyInflightRef = useRef<Record<string, number>>({});
-
-  const bumpHistoryEpoch = useCallback((tabId: string) => {
-    const next = (historyEpochRef.current[tabId] ?? 0) + 1;
-    historyEpochRef.current[tabId] = next;
-    return next;
-  }, []);
-
   const loadHistoryPage = useCallback(
     async (tabId: string, reset: boolean) => {
       const tab = tabsRef.current.find((item) => item.id === tabId);
@@ -938,20 +907,18 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         return;
       }
 
-      const epoch = reset ? bumpHistoryEpoch(tabId) : (historyEpochRef.current[tabId] ?? 0);
+      const isCurrent = operations.latestRead(tabId, "commits");
       const skip = reset ? 0 : current.commits.length;
       const revs = expandHistoryRevs(current.historyRevs, current.snapshot?.branches.local);
-      historyInflightRef.current[tabId] = (historyInflightRef.current[tabId] ?? 0) + 1;
       patchSession(tabId, { commitsLoading: true });
-      let stale = false;
       try {
         const page = await runActivity(
           reset ? t("operations.loading_history") : t("operations.loading_earlier_history"),
           current.snapshot?.repo.name,
           () => gitApi.getCommits(repoPath, COMMIT_PAGE, skip, undefined, revs, reset ? (commits) => {
-            if (historyEpochRef.current[tabId] === epoch) patchSession(tabId, { commits });
+            if (isCurrent()) patchSession(tabId, { commits });
           } : undefined, reset ? (branches) => {
-            if (historyEpochRef.current[tabId] !== epoch) return;
+            if (!isCurrent()) return;
             const snapshot = sessionsRef.current[tabId]?.snapshot;
             if (snapshot && snapshot.branches === current.snapshot?.branches) {
               patchSession(tabId, { snapshot: { ...snapshot, branches } });
@@ -960,8 +927,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           false,
           tabId,
         );
-        stale = historyEpochRef.current[tabId] !== epoch;
-        if (stale) return;
+        if (!isCurrent()) return;
         const latest = sessionsRef.current[tabId];
         patchSession(tabId, {
           commits: reset ? page : [...(latest?.commits ?? []), ...page],
@@ -970,18 +936,13 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           commitsLoading: false,
         });
       } catch (error) {
-        stale = historyEpochRef.current[tabId] !== epoch;
-        if (stale) return;
+        if (!isCurrent()) return;
         patchSession(tabId, { commitsLoading: false });
         reportError(error);
-      } finally {
-        historyInflightRef.current[tabId] = Math.max(0, (historyInflightRef.current[tabId] ?? 1) - 1);
-        if (stale && historyInflightRef.current[tabId] === 0) {
-          patchSession(tabId, { commitsLoading: false });
-        }
+
       }
     },
-    [bumpHistoryEpoch, patchSession, runActivity],
+    [operations, patchSession, runActivity],
   );
 
   const ensureHistory = useCallback(async () => {
@@ -992,13 +953,16 @@ function RepositoryProvider({children}: {children: ReactNode}) {
   }, [loadHistoryPage]);
 
   // For callers that already marked history stale in their own patch. Bumping
-  // the epoch keeps a page that was in flight from marking it loaded again.
+  // the read token keeps a page that was in flight from marking it loaded again.
   const refetchStaleHistory = useCallback(
     (tabId: string) => {
       if (sessionsRef.current[tabId]?.view === "history") void loadHistoryPage(tabId, true);
-      else bumpHistoryEpoch(tabId);
+      else {
+        operations.invalidateRead(tabId, "commits");
+        patchSession(tabId, { commitsLoading: false });
+      }
     },
-    [bumpHistoryEpoch, loadHistoryPage],
+    [operations, loadHistoryPage, patchSession],
   );
 
   const invalidateHistory = useCallback(
@@ -1007,14 +971,14 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         void loadHistoryPage(tabId, true);
         return;
       }
-      bumpHistoryEpoch(tabId);
+      operations.invalidateRead(tabId, "commits");
       patchSession(tabId, {
         commitsLoaded: false,
         commitsHasMore: true,
         commitsLoading: false,
       });
     },
-    [bumpHistoryEpoch, loadHistoryPage, patchSession],
+    [operations, loadHistoryPage, patchSession],
   );
 
   const loadMoreCommits = useCallback(async () => {
@@ -1026,7 +990,6 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       const current = sessionsRef.current[tabId];
       const next = [...new Set(revs.map((rev) => rev.trim()).filter(Boolean))];
       if (!current || sameRevs(current.historyRevs, next)) return;
-      bumpHistoryEpoch(tabId);
       historyRevsMapRef.current = { ...historyRevsMapRef.current, [current.path]: next };
       patchSession(tabId, {
         historyRevs: next,
@@ -1036,7 +999,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       persistSession(tabsRef.current, activeTabIdRef.current);
       refetchStaleHistory(tabId);
     },
-    [bumpHistoryEpoch, patchSession, persistSession, refetchStaleHistory],
+    [patchSession, persistSession, refetchStaleHistory],
   );
 
   const setHistoryExpanded = useCallback(
@@ -1065,17 +1028,17 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     if (!selection) return {};
     const match = stashes.find((stash) => stash.id === selection.id);
     if (!match) {
-      bumpGen(stashLoadGen.current, tabId);
+      operations.invalidateRead(tabId, "stash");
       return { stashSelection: null, stashDetails: null, stashDiff: null };
     }
     if (match.index !== selection.index) {
       return { stashSelection: { ...selection, index: match.index } };
     }
     return {};
-  }, []);
+  }, [operations]);
 
   const requestChangeDiff = useCallback(async (tabId: string, repoPath: string, selection: ChangeSelection, quiet = false, refreshBinary = true) => {
-    const generation = bumpGen(changeLoadGen.current, tabId);
+    const isCurrent = operations.latestRead(tabId, "change");
     try {
       const changeDiff = await gitApi.getWorkdirDiff(
         repoPath,
@@ -1083,16 +1046,16 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         selection.staged,
         prefsRef.current.diffIgnoreWhitespace,
       );
-      if (readGen(changeLoadGen.current, tabId) !== generation) return;
+      if (!isCurrent()) return;
       if ((refreshBinary && changeDiff.binary) || !sameDiff(sessionsRef.current[tabId]?.changeDiff ?? null, changeDiff)) {
         patchSession(tabId, { changeDiff });
       }
     } catch (error) {
-      if (readGen(changeLoadGen.current, tabId) !== generation || quiet) return;
+      if (!isCurrent() || quiet) return;
       patchSession(tabId, { changeDiff: null });
       reportError(error);
     }
-  }, [patchSession]);
+  }, [operations, patchSession]);
 
   // One worker per repository. A refresh in one repo does not hold up the others,
   // and hints for the same repo still collapse into a single follow-up pass.
@@ -1147,7 +1110,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
               const selection = reconcileChangeSelection(previousSelection, snapshot.status);
               const scopeChanged = selection !== previousSelection;
               const snapshotSame = sameSnapshot(base, snapshot);
-              if (scopeChanged) bumpGen(changeLoadGen.current, tab.id);
+              if (scopeChanged) operations.invalidateRead(tab.id, "change");
               if (!snapshotSame || scopeChanged) {
                 startTransition(() => {
                   patchSession(tab.id, {
@@ -1200,7 +1163,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       const latest = sessionsRef.current[tabId];
       const previousSelection = latest?.changeSelection ?? null;
       const selection = reconcileChangeSelection(previousSelection, snapshot.status);
-      if (selection !== previousSelection) bumpGen(changeLoadGen.current, tabId);
+      if (selection !== previousSelection) operations.invalidateRead(tabId, "change");
       patchSession(tabId, {
         snapshot,
         ...(selection !== previousSelection ? { changeDiff: null, changeSelection: selection } : {}),
@@ -1304,14 +1267,14 @@ function RepositoryProvider({children}: {children: ReactNode}) {
             shown.files.some((file) => file.path === selectedPath)));
       if (alreadyShown) return;
 
-      const generation = bumpGen(historyLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "history");
       const holdPath = current?.historySelection?.path;
       patchSession(tabId, {
         view: "history",
         historySelection: holdPath ? { type: "commit", id, path: holdPath } : { type: "commit", id },
       });
       await afterPaint();
-      if (readGen(historyLoadGen.current, tabId) !== generation) return;
+      if (!isCurrent()) return;
 
       const repoName = sessionsRef.current[tabId]?.snapshot?.repo.name;
       const activityId = beginActivity(t("operations.loading_commit_files"), repoName, undefined, tabId);
@@ -1324,11 +1287,11 @@ function RepositoryProvider({children}: {children: ReactNode}) {
               commitDetails: null,
               historyDiff: null,
             },
-            generation,
+            isCurrent,
           );
         });
         const details = await gitApi.getCommitDetails(repoPath, id);
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         const first = details.files[0];
         startTransition(() => {
           patchSession(
@@ -1338,7 +1301,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
               historySelection: first ? { type: "commit", id, path: first.path } : { type: "commit", id },
               historyDiff: first?.binary ? emptyBinaryDiff(first.path, first.oldPath) : null,
             },
-            generation,
+            isCurrent,
           );
         });
         if (!first || first.binary) {
@@ -1352,20 +1315,20 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           first.path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         startTransition(() => {
-          patchSession(tabId, { historyDiff }, generation);
+          patchSession(tabId, { historyDiff }, isCurrent);
         });
         await afterPaint();
       } catch (error) {
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { commitDetails: null, historyDiff: null }, generation);
+        if (!isCurrent()) return;
+        patchSession(tabId, { commitDetails: null, historyDiff: null }, isCurrent);
         reportError(error);
       } finally {
         endActivity(activityId);
       }
     },
-    [activeRepoPath, beginActivity, endActivity, patchActivity, patchSession],
+    [operations, activeRepoPath, beginActivity, endActivity, patchActivity, patchSession],
   );
 
   const selectCommitFile = useCallback(
@@ -1383,10 +1346,10 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         return;
       }
 
-      const generation = bumpGen(historyLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "history");
       patchSession(tabId, { view: "history", historySelection: { type: "commit", id, path } });
       await afterPaint();
-      if (readGen(historyLoadGen.current, tabId) !== generation) return;
+      if (!isCurrent()) return;
 
       const cached =
         sessionsRef.current[tabId]?.commitDetails?.commit.id === id
@@ -1403,10 +1366,10 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         const details =
           cached ??
           (await gitApi.getCommitDetails(repoPath, id));
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         if (!cached) {
           startTransition(() => {
-            patchSession(tabId, { commitDetails: details }, generation);
+            patchSession(tabId, { commitDetails: details }, isCurrent);
           });
         }
         const file = details.files.find((item) => item.path === path);
@@ -1415,7 +1378,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
             patchSession(
               tabId,
               { commitDetails: details, historyDiff: emptyBinaryDiff(path, file.oldPath) },
-              generation,
+              isCurrent,
             );
           });
           await afterPaint();
@@ -1425,7 +1388,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           patchActivity(activityId, { label: t("operations.loading_file_diff"), detail: path });
         }
         startTransition(() => {
-          patchSession(tabId, { historyDiff: null }, generation);
+          patchSession(tabId, { historyDiff: null }, isCurrent);
         });
         const historyDiff = await gitApi.getCommitDiff(
           repoPath,
@@ -1433,20 +1396,20 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         startTransition(() => {
-          patchSession(tabId, { commitDetails: details, historyDiff }, generation);
+          patchSession(tabId, { commitDetails: details, historyDiff }, isCurrent);
         });
         await afterPaint();
       } catch (error) {
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { historyDiff: null }, generation);
+        if (!isCurrent()) return;
+        patchSession(tabId, { historyDiff: null }, isCurrent);
         reportError(error);
       } finally {
         endActivity(activityId);
       }
     },
-    [activeRepoPath, beginActivity, endActivity, patchActivity, patchSession],
+    [operations, activeRepoPath, beginActivity, endActivity, patchActivity, patchSession],
   );
 
   const loadComparison = useCallback(
@@ -1454,7 +1417,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       const tab = tabsRef.current.find(item => item.id === tabId);
       const repoPath = tab?.kind === "repo" && tab.vcs === "git" ? tab.path : null;
       if (!repoPath) return;
-      const generation = bumpGen(compareLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "compare");
       patchSession(tabId, {
         view: "history",
         comparison: { base, head, files: null, path: null },
@@ -1462,7 +1425,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       });
       try {
         const files = await gitApi.compareRevisions(repoPath, base.rev, head.rev);
-        if (readGen(compareLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         const first = files[0];
         patchSession(tabId, {
           comparison: { base, head, files, path: first?.path ?? null },
@@ -1476,15 +1439,15 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           first.path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(compareLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         patchSession(tabId, { historyDiff });
       } catch (error) {
-        if (readGen(compareLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         patchSession(tabId, { comparison: null, historyDiff: null });
         reportError(error);
       }
     },
-    [patchSession],
+    [operations, patchSession],
   );
 
   const openComparison = useCallback(
@@ -1505,22 +1468,22 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       const tabId = activeTabIdRef.current;
       const current = sessionsRef.current[tabId];
       if (source === "changes") {
-        bumpGen(changeLoadGen.current, tabId);
+        operations.invalidateRead(tabId, "change");
         patchSession(tabId, { changeSelection: null, changeDiff: null });
         return;
       }
       if (source === "stash") {
         const selected = current?.stashSelection;
         if (!selected?.path) return;
-        bumpGen(stashLoadGen.current, tabId);
+        operations.invalidateRead(tabId, "stash");
         patchSession(tabId, {
           stashSelection: { type: "stash", id: selected.id, index: selected.index },
           stashDiff: null,
         });
         return;
       }
-      bumpGen(historyLoadGen.current, tabId);
-      bumpGen(compareLoadGen.current, tabId);
+      operations.invalidateRead(tabId, "history");
+      operations.invalidateRead(tabId, "compare");
       if (current?.comparison) {
         patchSession(tabId, {
           comparison: { ...current.comparison, path: null },
@@ -1535,30 +1498,30 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         historyDiff: null,
       });
     },
-    [patchSession],
+    [operations, patchSession],
   );
 
   const closeStash = useCallback(() => {
     const tabId = activeTabIdRef.current;
-    bumpGen(stashLoadGen.current, tabId);
+    operations.invalidateRead(tabId, "stash");
     patchSession(tabId, { stashSelection: null, stashDetails: null, stashDiff: null });
-  }, [patchSession]);
+  }, [operations, patchSession]);
 
   const closeCommit = useCallback(() => {
     const tabId = activeTabIdRef.current;
-    bumpGen(historyLoadGen.current, tabId);
-    bumpGen(compareLoadGen.current, tabId);
+    operations.invalidateRead(tabId, "history");
+    operations.invalidateRead(tabId, "compare");
     patchSession(tabId, {
       historySelection: null,
       historyDiff: null,
       commitDetails: null,
       comparison: null,
     });
-  }, [patchSession]);
+  }, [operations, patchSession]);
 
   const closeComparison = useCallback(() => {
     const tabId = activeTabIdRef.current;
-    bumpGen(compareLoadGen.current, tabId);
+    operations.invalidateRead(tabId, "compare");
     const selected = sessionsRef.current[tabId]?.historySelection;
     patchSession(tabId, {
       comparison: null,
@@ -1566,7 +1529,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       historySelection: selected ? { type: "commit", id: selected.id } : null,
     });
     if (selected) void selectCommit(selected.id);
-  }, [patchSession, selectCommit]);
+  }, [operations, patchSession, selectCommit]);
 
   const selectCompareFile = useCallback(
     async (path: string) => {
@@ -1576,7 +1539,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       if (!repoPath || !current?.files) return;
       const file = current.files.find((item) => item.path === path);
       if (!file) return;
-      const generation = bumpGen(compareLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "compare");
       patchSession(tabId, {
         comparison: { ...current, path },
         historyDiff: file.binary ? emptyBinaryDiff(path, file.oldPath) : null,
@@ -1590,15 +1553,15 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(compareLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         patchSession(tabId, { historyDiff });
       } catch (error) {
-        if (readGen(compareLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         patchSession(tabId, { historyDiff: null });
         reportError(error);
       }
     },
-    [activeRepoPath, patchSession],
+    [operations, activeRepoPath, patchSession],
   );
 
   const selectStash = useCallback(
@@ -1617,7 +1580,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         return;
       }
 
-      const generation = bumpGen(stashLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "stash");
       patchSession(
         tabId,
         {
@@ -1625,14 +1588,13 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           stashDetails: null,
           stashDiff: null,
         },
-        generation,
-        "stash",
+        isCurrent,
       );
       const repoName = current?.snapshot?.repo.name;
       const activityId = beginActivity(t("operations.loading_stash"), repoName, undefined, tabId);
       try {
         const details = await gitApi.getStashDetails(repoPath, stash.id);
-        if (readGen(stashLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         const first = details.files[0];
         patchSession(
           tabId,
@@ -1643,8 +1605,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
               : { type: "stash", id: stash.id, index: stash.index },
             stashDiff: first?.binary ? emptyBinaryDiff(first.path, first.oldPath) : null,
           },
-          generation,
-          "stash",
+          isCurrent,
         );
         if (!first || first.binary) return;
         patchActivity(activityId, { label: t("operations.loading_file_diff"), detail: first.path });
@@ -1654,17 +1615,17 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           first.path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(stashLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { stashDiff }, generation, "stash");
+        if (!isCurrent()) return;
+        patchSession(tabId, { stashDiff }, isCurrent);
       } catch (error) {
-        if (readGen(stashLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { stashDetails: null, stashDiff: null }, generation, "stash");
+        if (!isCurrent()) return;
+        patchSession(tabId, { stashDetails: null, stashDiff: null }, isCurrent);
         reportError(error);
       } finally {
         endActivity(activityId);
       }
     },
-    [activeRepoPath, beginActivity, endActivity, patchActivity, patchSession],
+    [operations, activeRepoPath, beginActivity, endActivity, patchActivity, patchSession],
   );
 
   const selectStashFile = useCallback(
@@ -1681,7 +1642,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         return;
       }
 
-      const generation = bumpGen(stashLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "stash");
       const index =
         current?.stashSelection?.id === id
           ? current.stashSelection.index
@@ -1694,8 +1655,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           stashSelection: { type: "stash", id, index, path },
           stashDiff: file?.binary ? emptyBinaryDiff(path, file.oldPath) : null,
         },
-        generation,
-        "stash",
+        isCurrent,
       );
       if (file?.binary) return;
 
@@ -1707,17 +1667,17 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(stashLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { stashDiff }, generation, "stash");
+        if (!isCurrent()) return;
+        patchSession(tabId, { stashDiff }, isCurrent);
       } catch (error) {
-        if (readGen(stashLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { stashDiff: null }, generation, "stash");
+        if (!isCurrent()) return;
+        patchSession(tabId, { stashDiff: null }, isCurrent);
         reportError(error);
       } finally {
         endActivity(activityId);
       }
     },
-    [activeRepoPath, beginActivity, endActivity, patchSession],
+    [operations, activeRepoPath, beginActivity, endActivity, patchSession],
   );
 
   const runMutation = useCallback(
@@ -1749,7 +1709,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           const selection = reconcileChangeSelection(currentSelection, snapshot.status);
           const selectionChanged = selection !== currentSelection;
           const headChanged = previous?.repo.headId !== snapshot.repo.headId;
-          if (selectionChanged) bumpGen(changeLoadGen.current, tabId);
+          if (selectionChanged) operations.invalidateRead(tabId, "change");
           patchSession(tabId, {
             snapshot,
             ...(selectionChanged ? { changeDiff: null, changeSelection: selection } : {}),
@@ -2889,50 +2849,49 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     const current = sessionsRef.current[tabId];
     if (!repoPath || !current) return;
     const ws = prefsRef.current.diffIgnoreWhitespace;
+    const reportIfCurrent = (isCurrent: () => boolean) => (error: unknown) => {
+      if (isCurrent()) reportError(error);
+    };
     const jobs: Promise<void>[] = [];
     const change = current.changeSelection;
     if (change) {
-      const generation = bumpGen(changeLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "change");
       jobs.push(
         gitApi.getWorkdirDiff(repoPath, change.path, change.staged, ws).then((changeDiff) => {
-          if (readGen(changeLoadGen.current, tabId) === generation) patchSession(tabId, { changeDiff });
-        }),
+          if (isCurrent()) patchSession(tabId, { changeDiff });
+        }).catch(reportIfCurrent(isCurrent)),
       );
     }
     const comparison = current.comparison;
     const history = current.historySelection;
     if (comparison?.path) {
-      const generation = bumpGen(compareLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "compare");
       jobs.push(
         gitApi
           .compareFileDiff(repoPath, comparison.base.rev, comparison.head.rev, comparison.path, ws)
           .then((historyDiff) => {
-            if (readGen(compareLoadGen.current, tabId) === generation) patchSession(tabId, { historyDiff });
-          }),
+            if (isCurrent()) patchSession(tabId, { historyDiff });
+          }).catch(reportIfCurrent(isCurrent)),
       );
     } else if (history?.path && current.historyDiff && !current.historyDiff.binary) {
-      const generation = bumpGen(historyLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "history");
       jobs.push(
         gitApi.getCommitDiff(repoPath, history.id, history.path, ws).then((historyDiff) => {
-          patchSession(tabId, { historyDiff }, generation);
-        }),
+          patchSession(tabId, { historyDiff }, isCurrent);
+        }).catch(reportIfCurrent(isCurrent)),
       );
     }
     const stash = current.stashSelection;
     if (stash?.path && current.stashDiff && !current.stashDiff.binary) {
-      const generation = bumpGen(stashLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "stash");
       jobs.push(
         gitApi.getStashDiff(repoPath, stash.id, stash.path, ws).then((stashDiff) => {
-          patchSession(tabId, { stashDiff }, generation, "stash");
-        }),
+          patchSession(tabId, { stashDiff }, isCurrent);
+        }).catch(reportIfCurrent(isCurrent)),
       );
     }
-    try {
-      await Promise.all(jobs);
-    } catch (error) {
-      reportError(error);
-    }
-  }, [activeRepoPath, patchSession]);
+    await Promise.all(jobs);
+  }, [operations, activeRepoPath, patchSession]);
 
   const setDiffOptions = useCallback(
     async (options: { split?: boolean; ignoreWhitespace?: boolean }) => {
