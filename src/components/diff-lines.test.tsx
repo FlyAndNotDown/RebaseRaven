@@ -7,7 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
 import type { FileDiff } from "@/types/git";
 
-vi.mock("@/state/git-context", () => ({ useGitSelect: () => false }));
+vi.mock("@/state/workspace-context", () => ({ useWorkspaceSelect: () => false }));
 
 it("dismisses pending discard when the same file and line are replaced", async () => {
   setLanguagePreference("en");

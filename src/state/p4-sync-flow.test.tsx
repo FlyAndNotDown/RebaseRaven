@@ -20,7 +20,7 @@ const model = {
   prefs: { ...defaultPrefs, p4RefreshMinutes: 0 },
 };
 vi.mock("@/state/activity-context", () => ({useActivityActions: () => model}));
-vi.mock("@/state/git-context", () => ({ useGitPick: () => model }));
+vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => model }));
 let state: ReturnType<typeof useP4>, root: Root, host: HTMLDivElement;
 const historyRender = vi.fn();
 function HistorySubscriber() {

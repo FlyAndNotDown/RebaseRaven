@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { WorkspaceProvider } from "@/state/workspace-context";
 import { listen } from "@tauri-apps/api/event";
 import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -295,9 +296,9 @@ beforeEach(async () => {
   root = createRoot(container);
   await act(async () => {
     root.render(
-      <GitProvider>
+      <WorkspaceProvider><GitProvider>
         <Harness />
-      </GitProvider>,
+      </GitProvider></WorkspaceProvider>,
     );
   });
   expect(model.loading).toBe(false);

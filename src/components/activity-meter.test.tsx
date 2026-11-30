@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { WorkspaceProvider } from "@/state/workspace-context";
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -55,7 +56,7 @@ it("cancels only the chosen activity, offers a retry, and keeps pending state on
   document.body.append(host);
   const root = createRoot(host);
   try {
-    await act(async () => root.render(<GitProvider><Harness /></GitProvider>));
+    await act(async () => root.render(<WorkspaceProvider><GitProvider><Harness /></GitProvider></WorkspaceProvider>));
     expect(model.activeTabId).toBe(tabId);
 
     const ids = new Map<string, string>();
