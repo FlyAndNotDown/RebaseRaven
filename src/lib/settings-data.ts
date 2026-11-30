@@ -1,3 +1,4 @@
+import { workspaceApi } from "@/lib/workspace";
 import { gitApi } from "@/lib/git";
 import { p4Api } from "@/lib/p4";
 
@@ -9,7 +10,7 @@ function fulfilled<T>(result: PromiseSettledResult<T>): T | null {
 export async function loadSettingsData() {
   const results = await Promise.allSettled([
     gitApi.getGitIdentity(),
-    gitApi.getPrefs(),
+    workspaceApi.getPrefs(),
     gitApi.listTerminals(),
     gitApi.listEditors(),
     gitApi.getToolConfig(),

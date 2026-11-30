@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { workspaceApi } from "@/lib/workspace";
 import { WorkspaceProvider } from "@/state/workspace-context";
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
@@ -35,14 +36,14 @@ it("cancels only the chosen activity, offers a retry, and keeps pending state on
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   setLanguagePreference("en");
   vi.spyOn(activityApi, "reserve").mockResolvedValue({close: vi.fn(async () => {})});
-  vi.spyOn(gitApi, "getPrefs").mockResolvedValue(defaultPrefs);
-  vi.spyOn(gitApi, "listRecents").mockResolvedValue([]);
-  vi.spyOn(gitApi, "loadSession").mockResolvedValue({
+  vi.spyOn(workspaceApi, "getPrefs").mockResolvedValue(defaultPrefs);
+  vi.spyOn(workspaceApi, "listRecents").mockResolvedValue([]);
+  vi.spyOn(workspaceApi, "loadSession").mockResolvedValue({
     openPaths: [],
     openRepos: [{ path: "/workspace", vcs: "perforce" }, { path: "/other", vcs: "perforce" }],
     active: tabId,
   });
-  vi.spyOn(gitApi, "saveSession").mockResolvedValue();
+  vi.spyOn(workspaceApi, "saveSession").mockResolvedValue();
   vi.spyOn(gitApi, "gitExecutables").mockResolvedValue({ pathGit: "/bin/git", active: "/bin/git" });
   const cancel = vi.spyOn(activityApi, "cancel").mockResolvedValueOnce(false).mockResolvedValue(true);
   let model!: ReturnType<typeof useModel>;

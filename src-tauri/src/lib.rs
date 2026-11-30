@@ -15,6 +15,7 @@ mod persistence;
 mod platform;
 mod prefs;
 mod recents;
+mod repository_detection;
 mod session;
 mod sshkeys;
 mod terminal;
@@ -1547,8 +1548,8 @@ struct P4Executables {
 }
 
 #[tauri::command]
-async fn detect_repository(path: String) -> AppResult<p4::RepoDetection> {
-    blocking(move || p4::detect_repository(&path)).await
+async fn detect_repository(path: String) -> AppResult<repository_detection::RepoDetection> {
+    blocking(move || repository_detection::detect_repository(&path)).await
 }
 
 #[tauri::command]

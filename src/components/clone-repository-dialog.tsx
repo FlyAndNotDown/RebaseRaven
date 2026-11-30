@@ -1,3 +1,6 @@
+import { useWorkspaceNavigation } from "@/state/workspace-navigation";
+import { reportError } from "@/state/repository-error";
+import { useActivityActions } from "@/state/activity-context";
 import { errorCode } from "@/lib/native-error";
 import { activityApi } from "@/lib/activity";
 import { t, useTranslation } from "@/i18n";
@@ -26,7 +29,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { errorMessage } from "@/lib/git";
+import { gitApi, isCancelled, errorMessage } from "@/lib/git";
 import { createExclusiveAction, createLatestRequest } from "@/lib/async-scope";
 import { p4Api } from "@/lib/p4";
 import type { P4Auth, P4ClientOption, P4DepotEntry, P4StreamOption } from "@/types/p4";
@@ -124,7 +127,27 @@ function GitCloneForm({
   onOpenChange: (open: boolean) => void;
 }) {
   useTranslation();
-  const { cloneRepository } = useGitPick(["cloneRepository"]);
+  const { openPath } = useWorkspaceNavigation();
+  const { runActivity } = useActivityActions();
+  async function cloneRepository(url: string, destination: string, onActivity?: (id: string) => void) {
+    try {
+      const path = await runActivity(
+        t("operations.cloning_repository"),
+        url.trim(),
+        (activityId) => {
+          onActivity?.(activityId);
+          return gitApi.cloneRepository(url, destination, activityId);
+        },
+        true,
+      );
+      await openPath(path, "git");
+      return true;
+    } catch (error) {
+      if (isCancelled(error)) toast.info(t("operations.cancelled_cloning_repository"));
+      else reportError(error);
+      return false;
+    }
+  }
   const [url, setUrl] = useState("");
   const [parent, setParent] = useState("");
   const [folder, setFolder] = useState("");
@@ -338,9 +361,9 @@ function P4CloneForm({
   onOpenChange: (open: boolean) => void;
 }) {
   useTranslation();
-  const { prefs, openPath, updatePrefs, beginActivity, endActivity } = useGitPick([
+  const { openPath } = useWorkspaceNavigation();
+  const { prefs, updatePrefs, beginActivity, endActivity } = useGitPick([
     "prefs",
-    "openPath",
     "updatePrefs",
     "beginActivity",
     "endActivity",

@@ -1,5 +1,6 @@
+use crate::error::{AppError, AppResult};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// Writes through a sibling temp file and a rename, so a crash mid-write leaves
 /// the previous file in place instead of a truncated one.
@@ -13,6 +14,80 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+pub fn strip_verbatim_prefix(path: &str) -> String {
+    if !cfg!(windows) {
+        return path.to_string();
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+pub(crate) fn existing_dir(path: &str) -> AppResult<PathBuf> {
+    let path = strip_verbatim_prefix(path);
+    let start = PathBuf::from(&path);
+    if !start.exists() {
+        return Err(AppError::msg(format!("Folder not found: {path}")));
+    }
+    if start.is_file() {
+        Ok(start.parent().unwrap_or(&start).to_path_buf())
+    } else {
+        Ok(start)
+    }
+}
+
+pub fn path_is_within(root: &Path, path: &Path) -> bool {
+    let root = folded_components(root);
+    let path = folded_components(path);
+    !root.is_empty() && path.len() >= root.len() && path[..root.len()] == root[..]
+}
+
+pub fn path_depth(root: &Path, path: &Path) -> Option<usize> {
+    if !path_is_within(root, path) {
+        return None;
+    }
+    Some(folded_components(path).len() - folded_components(root).len())
+}
+
+fn folded_components(path: &Path) -> Vec<String> {
+    let text = strip_verbatim_prefix(&path.to_string_lossy());
+    let path = PathBuf::from(text);
+    let mut components = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(components.last(), Some(Component::Normal(_))) {
+                    return Vec::new();
+                }
+                components.pop();
+            }
+            _ => components.push(component),
+        }
+    }
+    components
+        .into_iter()
+        .filter_map(|component| match component {
+            Component::CurDir | Component::ParentDir => None,
+            Component::RootDir => Some(String::new()),
+            Component::Prefix(prefix) => Some(fold(&prefix.as_os_str().to_string_lossy())),
+            Component::Normal(part) => Some(fold(&part.to_string_lossy())),
+        })
+        .collect()
+}
+
+fn fold(text: &str) -> String {
+    if cfg!(windows) {
+        text.to_ascii_lowercase()
+    } else {
+        text.to_string()
+    }
 }
 
 #[cfg(test)]

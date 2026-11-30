@@ -1,3 +1,4 @@
+import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { t, useTranslation } from "@/i18n";
 import { useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -16,18 +17,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { HoverTip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { disambiguateRepoLabels, displayPath } from "@/lib/format";
-import { useGitPick } from "@/state/git-context";
+import { useWorkspacePick } from "@/state/workspace-context";
 import { asVcs } from "@/state/session";
 import { VcsIcon } from "@/components/vcs-icon";
 
 export function AppMenu() {
   useTranslation();
-  const { recents, openFolder, openPath, setOpenPanel } = useGitPick([
-    "recents",
-    "openFolder",
-    "openPath",
-    "setOpenPanel",
-  ]);
+  const { openFolder, openPath } = useWorkspaceNavigation();
+  const { recents, setOpenPanel } = useWorkspacePick(["recents", "setOpenPanel"]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const [cloneOpen, setCloneOpen] = useState(false);

@@ -269,18 +269,7 @@ pub struct StashInfo {
     pub id: String,
 }
 
-pub fn strip_verbatim_prefix(path: &str) -> String {
-    if !cfg!(windows) {
-        return path.to_string();
-    }
-    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        path.to_string()
-    }
-}
+pub use crate::fsutil::strip_verbatim_prefix;
 
 fn strip_verbatim_path(path: PathBuf) -> PathBuf {
     PathBuf::from(strip_verbatim_prefix(&path.to_string_lossy()))

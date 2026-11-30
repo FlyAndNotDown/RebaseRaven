@@ -1,3 +1,4 @@
+import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { t, useTranslation } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import {
@@ -8,15 +9,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { VcsIcon } from "@/components/vcs-icon";
-import { useGitPick } from "@/state/git-context";
 
 export function RepoKindDialog() {
   useTranslation();
-  const { kindPrompt, chooseRepoKind, dismissRepoKind } = useGitPick([
-    "kindPrompt",
-    "chooseRepoKind",
-    "dismissRepoKind",
-  ]);
+  const { kindPrompt, chooseRepoKind, dismissRepoKind } = useWorkspaceNavigation();
 
   return (
     <Dialog open={kindPrompt !== null} onOpenChange={(open) => !open && dismissRepoKind()}>

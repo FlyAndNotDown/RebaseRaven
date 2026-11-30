@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { WorkspaceNavigationProvider, useWorkspaceNavigation } from "@/state/workspace-navigation";
+import { workspaceApi } from "@/lib/workspace";
 import { WorkspaceProvider } from "@/state/workspace-context";
 import { listen } from "@tauri-apps/api/event";
 import { act, useLayoutEffect } from "react";
@@ -19,7 +21,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { resolveCommitEditor } from "@/state/commit-editor";
 import { activityApi } from "@/lib/activity";
 import detectionPayload from "@/test/ambiguous-repository.json?raw";
-import { p4Api } from "@/lib/p4";
 import { gitApi } from "@/lib/git";
 import { defaultPrefs } from "@/lib/prefs";
 import { setLanguagePreference } from "@/i18n";
@@ -85,7 +86,8 @@ function initial(path: string): WorkspaceSnapshot {
   };
 }
 function useModel() {
-  return useGitPick([
+  const navigation = useWorkspaceNavigation();
+  const git = useGitPick([
     "snapshot",
     "activeTabId",
     "activeTab",
@@ -97,8 +99,6 @@ function useModel() {
     "prefs",
     "updatePrefs",
     "updatePanelLayout",
-    "openPath",
-    "chooseRepoKind",
     "selectChange",
     "changeDiff",
     "setActiveTab",
@@ -119,6 +119,7 @@ function useModel() {
     "retargetRepoTab",
     "closeTab",
   ]);
+  return { ...git, ...navigation };
 }
 function capture(next: ReturnType<typeof useModel>) {
   model = next;
@@ -239,19 +240,19 @@ beforeEach(async () => {
   snapshots = { [A]: initial(A), [B]: initial(B) };
   pending = [];
   vi.spyOn(activityApi, "reserve").mockResolvedValue({close: vi.fn(async () => {})});
-  vi.spyOn(gitApi, "getPrefs").mockResolvedValue({
+  vi.spyOn(workspaceApi, "getPrefs").mockResolvedValue({
     ...defaultPrefs,
     analyticsEnabled: false,
   });
-  vi.spyOn(gitApi, "listRecents").mockResolvedValue([]);
-  vi.spyOn(gitApi, "loadSession").mockResolvedValue({
+  vi.spyOn(workspaceApi, "listRecents").mockResolvedValue([]);
+  vi.spyOn(workspaceApi, "loadSession").mockResolvedValue({
     openPaths: [],
     openRepos: [],
     active: "welcome",
     historyRevs: {},
     historyExpanded: {},
   });
-  vi.spyOn(gitApi, "saveSession").mockResolvedValue();
+  vi.spyOn(workspaceApi, "saveSession").mockResolvedValue();
   vi.spyOn(gitApi, "gitExecutables").mockResolvedValue({
     active: "git",
     pathGit: "git",
@@ -301,7 +302,7 @@ beforeEach(async () => {
   await act(async () => {
     root.render(
       <WorkspaceProvider><GitProvider>
-        <Harness />
+        <WorkspaceNavigationProvider><Harness /></WorkspaceNavigationProvider>
       </GitProvider></WorkspaceProvider>,
     );
   });
@@ -320,7 +321,7 @@ it("waits a full interval after manual fetch before fetching in the background",
   await enablePush();
   vi.useFakeTimers();
   try {
-    vi.spyOn(gitApi, "setPrefs").mockImplementation(async prefs => prefs);
+    vi.spyOn(workspaceApi, "setPrefs").mockImplementation(async prefs => prefs);
     vi.spyOn(gitApi, "fetchRemote").mockResolvedValue(snapshots[A]);
     const background = vi.spyOn(gitApi, "fetchInBackground").mockResolvedValue(snapshots[A]);
     await act(async () => { await model.updatePrefs({ ...model.prefs, autoFetchMinutes: 1 }); });
@@ -337,8 +338,8 @@ it("waits a full interval after manual fetch before fetching in the background",
 
 it("preserves a resized panel when an earlier preference save completes", async () => {
   let finish!: () => void;
-  vi.spyOn(gitApi, "setPrefs").mockImplementation(prefs => new Promise(resolve => { finish = () => resolve(prefs); }));
-  const saveLayouts = vi.spyOn(gitApi, "savePanelLayouts").mockResolvedValue();
+  vi.spyOn(workspaceApi, "setPrefs").mockImplementation(prefs => new Promise(resolve => { finish = () => resolve(prefs); }));
+  const saveLayouts = vi.spyOn(workspaceApi, "savePanelLayouts").mockResolvedValue();
   const layout = { "changes-files": 50, "changes-diff": 50 };
   let save!: Promise<unknown>;
   await act(async () => { save = model.updatePrefs({ ...model.prefs, diffSplit: true }); });
@@ -350,10 +351,23 @@ it("preserves a resized panel when an earlier preference save completes", async 
 });
 
 it("opens the detected Git root when a nested folder matches both systems", async () => {
-  vi.spyOn(p4Api, "detectRepository").mockResolvedValue(JSON.parse(detectionPayload));
+  vi.spyOn(workspaceApi, "detectRepository").mockResolvedValue(JSON.parse(detectionPayload));
   await act(async () => { await model.openPath(B + "/src"); });
   await act(async () => { model.chooseRepoKind("git"); });
   expect(model.snapshot?.repo.path).toBe(B);
+});
+
+it("reuses a Perforce tab at the same root without loading a Git snapshot", async () => {
+  const detected = JSON.parse(detectionPayload);
+  vi.spyOn(workspaceApi, "detectRepository").mockResolvedValue(detected);
+  vi.mocked(gitApi.openRepository).mockClear();
+  await act(async () => { await model.openPath(detected.path); });
+  await act(async () => { model.chooseRepoKind("perforce"); });
+  const tab = model.activeTab;
+  expect(tab).toMatchObject({ kind: "repo", vcs: "perforce", path: detected.connection.root });
+  await act(async () => { await model.openPath(detected.connection.root, "perforce"); });
+  expect(model.activeTab).toBe(tab);
+  expect(gitApi.openRepository).not.toHaveBeenCalled();
 });
 
 it("coalesces watcher events until the rebase has finished", async () => {

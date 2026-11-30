@@ -1,3 +1,4 @@
+import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FolderOpenIcon, InfoIcon, Loader2Icon, RefreshCwIcon } from "lucide-react";
@@ -24,7 +25,8 @@ export function WorktreeDialog({ repoPath, action, onClose, onDone }: {
   onDone: () => void;
 }) {
   const { t } = useTranslation();
-  const { changeWorktree, openPath, tabs } = useGitPick(["changeWorktree", "openPath", "tabs"]);
+  const { openPath } = useWorkspaceNavigation();
+  const { changeWorktree, tabs } = useGitPick(["changeWorktree", "tabs"]);
   const tree = "tree" in action ? action.tree : null;
   const needsFolder = action.kind === "move" || action.kind === "repair";
   const [destination, setDestination] = useState(action.kind === "move" ? `${tree?.path}-moved` : "");
