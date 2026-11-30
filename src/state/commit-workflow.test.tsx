@@ -17,6 +17,8 @@ import { AppToolbar } from "@/components/app-toolbar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { resolveCommitEditor } from "@/state/commit-editor";
 import { activityApi } from "@/lib/activity";
+import detectionPayload from "@/test/ambiguous-repository.json?raw";
+import { p4Api } from "@/lib/p4";
 import { gitApi } from "@/lib/git";
 import { defaultPrefs } from "@/lib/prefs";
 import { setLanguagePreference } from "@/i18n";
@@ -92,6 +94,7 @@ function useModel() {
     "loading",
     "prefsReady",
     "openPath",
+    "chooseRepoKind",
     "setActiveTab",
     "setView",
     "setCommitEditor",
@@ -304,6 +307,13 @@ afterEach(async () => {
   });
   container.remove();
   vi.restoreAllMocks();
+});
+
+it("opens the detected Git root when a nested folder matches both systems", async () => {
+  vi.spyOn(p4Api, "detectRepository").mockResolvedValue(JSON.parse(detectionPayload));
+  await act(async () => { await model.openPath(B + "/src"); });
+  await act(async () => { model.chooseRepoKind("git"); });
+  expect(model.snapshot?.repo.path).toBe(B);
 });
 
 it("coalesces watcher events until the rebase has finished", async () => {
