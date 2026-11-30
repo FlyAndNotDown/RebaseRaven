@@ -1,10 +1,11 @@
 import { pathSegments, sameRepoPath } from "@/lib/format";
 import type { CommitDraft, CommitEditorState } from "./commit-editor";
 export type { CommitDraft } from "./commit-editor";
+import type { FileDiff } from "@/types/diff";
 import type {
   CommitDetails,
   CommitSummary,
-  FileDiff,
+
   RevisionComparison,
   Selection,
   StashDetails,

@@ -5,11 +5,9 @@ use super::history::{
 use super::parse::parse_ztag;
 use super::review::run;
 use super::workspace::{workspace_file_spec, P4Connection};
+use crate::diff::{image_preview, ImagePair, ImageSide, MAX_IMAGE_BYTES};
 use crate::error::{AppError, AppResult};
-use crate::git::{image_preview, ImagePair, ImageSide};
 use serde::Deserialize;
-
-const IMAGE_LIMIT: usize = 20 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(
@@ -55,7 +53,7 @@ fn image(connection: &P4Connection, source: &Version) -> AppResult<Option<ImageS
     if source.absent {
         return Ok(None);
     }
-    let (bytes, truncated) = read_version(connection, source, IMAGE_LIMIT)?;
+    let (bytes, truncated) = read_version(connection, source, MAX_IMAGE_BYTES)?;
     let size = if truncated {
         if let Some(size) = source.size {
             size

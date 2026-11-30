@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { DiffLines } from "@/components/diff-viewer";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 
 vi.mock("@/state/workspace-context", () => ({ useWorkspaceSelect: () => false }));
 

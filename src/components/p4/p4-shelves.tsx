@@ -18,7 +18,7 @@ import { changeSummary, p4ActionStatus, sharedDepotDirectory } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { cn } from "@/lib/utils";
 import { useP4 } from "@/state/p4-context";
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 import type { P4ChangePage, P4Changelist } from "@/types/p4";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 

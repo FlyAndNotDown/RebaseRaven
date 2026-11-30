@@ -28,7 +28,8 @@ import { cn } from "@/lib/utils";
 import { useGitPick, useGitSelect } from "@/state/git-context";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { useRepoChanged } from "@/state/use-repo-changed";
-import type { BlameHunk, CommitSummary, DirEntry, FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
+import type { BlameHunk, CommitSummary, DirEntry } from "@/types/git";
 
 const PAGE = 80;
 const relativePath = (relative: string) => relative;

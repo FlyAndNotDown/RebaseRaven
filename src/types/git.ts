@@ -93,13 +93,6 @@ export interface CommitSummary {
   path?: string;
 }
 
-export interface DiffLine {
-  kind: "add" | "delete" | "context" | "hunk" | "meta" | string;
-  content: string;
-  oldLineno: number | null;
-  newLineno: number | null;
-}
-
 /** A changed line picked for staging: an addition by its new number, a removal by its old one. */
 export interface LineRef {
   old: number | null;
@@ -108,35 +101,12 @@ export interface LineRef {
 
 export type LineAction = "stage" | "unstage" | "discard";
 
-export interface FileDiff {
-  /** Present only for an actionable Git worktree or index diff. */
-  fingerprint?: string | null;
-  path: string;
-  oldPath: string | null;
-  binary: boolean;
-  truncated: boolean;
-  lines: DiffLine[];
-}
-
 /** Where the two sides of a file diff come from; mirrors `FileSource` in Rust. */
 export type FileSource =
   | { kind: "workdir"; path: string; staged: boolean }
   | { kind: "commit"; oid: string; path: string; oldPath: string | null }
   | { kind: "compare"; base: string; head: string; path: string; oldPath: string | null }
   | { kind: "stash"; oid: string; path: string };
-
-export interface ImageSide {
-  dataUrl: string | null;
-  size: number;
-  /** The stored content is a Git LFS pointer, not the image. */
-  lfs: boolean;
-  tooLarge: boolean;
-}
-
-export interface ImagePair {
-  before: ImageSide | null;
-  after: ImageSide | null;
-}
 
 export interface CommitFile {
   path: string;

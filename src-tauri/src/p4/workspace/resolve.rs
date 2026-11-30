@@ -2,8 +2,8 @@
 use super::{
     empty_diff, env_for, field, run_ok, workspace_directory_path, workspace_file_spec, P4Connection,
 };
+use crate::diff::FileDiff;
 use crate::error::{AppError, AppResult};
-use crate::git::FileDiff;
 use crate::p4::cli::{self, P4Env};
 use crate::p4::parse::{file_type_is_binary, parse_ztag, valid_depot_path};
 use serde::Serialize;

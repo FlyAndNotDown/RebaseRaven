@@ -674,7 +674,7 @@ pub(super) fn preview_diff(
     env: &P4Env,
     args: &[&str],
     path: &str,
-) -> AppResult<crate::git::FileDiff> {
+) -> AppResult<crate::diff::FileDiff> {
     if activity::current_cancel().is_some() {
         return Ok(super::parse::parse_single_diff(
             &run_p4_diff(env, args)?,

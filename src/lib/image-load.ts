@@ -1,4 +1,5 @@
-import type { FileSource, ImagePair } from "@/types/git";
+import type { ImagePair } from "@/types/diff";
+import type { FileSource } from "@/types/git";
 
 export function imageLoadKey(repoPath: string, source: unknown): string {
   return JSON.stringify([repoPath, source]);

@@ -12,6 +12,7 @@ use serde::Serialize;
 
 #[cfg(test)]
 use crate::activity::{cancel_activity, with_cancel};
+use crate::diff::{DiffLine, FileDiff};
 use crate::error::{AppError, AppResult};
 
 // Submodules share this module's imports and helpers through `use super::*`.
@@ -186,25 +187,6 @@ pub struct CommitSummary {
 pub struct CommitRefLabel {
     pub name: String,
     pub kind: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffLine {
-    pub kind: String,
-    pub content: String,
-    pub old_lineno: Option<u32>,
-    pub new_lineno: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileDiff {
-    pub path: String,
-    pub old_path: Option<String>,
-    pub binary: bool,
-    pub truncated: bool,
-    pub lines: Vec<DiffLine>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -9,8 +9,8 @@ use super::parse::{parse_single_diff, parse_ztag, spec_field};
 use super::review::{number, pending_change, run};
 use super::stream_specs::{fingerprint, loaded, stream_path, P4StreamSpec};
 use super::workspace::{env_for, P4Connection};
+use crate::diff::FileDiff;
 use crate::error::{AppError, AppResult};
-use crate::git::FileDiff;
 
 const STALE: &str =
     "The stream, workspace, or changelist changed. Preview the stream operation again.";

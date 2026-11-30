@@ -1,4 +1,4 @@
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 
 export type P4StreamKind = "mainline" | "development" | "release" | "virtual" | "task" | "sparsedev" | "sparserel";
 export type P4ParentView = "inherit" | "noinherit";

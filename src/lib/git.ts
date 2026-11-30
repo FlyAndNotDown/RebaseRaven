@@ -2,6 +2,7 @@ import { errorCode } from "./native-error";
 import { Channel, Resource, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { LfsState, LfsAction, LfsOutcome } from "@/types/lfs";
 import type { SparseCheckoutState, SparseCheckoutRequest, SparseCheckoutPreview, SparseCheckoutOutcome } from "@/types/sparse-checkout";
+import type { FileDiff, ImagePair } from "@/types/diff";
 import type {
   AppPrefs,
   PanelLayouts,
@@ -20,12 +21,12 @@ import type {
   ConflictView,
   RebaseCommit,
   RebaseStep,
-  FileDiff,
+
   StashDetails,
   StatusSnapshot,
   GitExecutables,
   GitIdentity,
-  ImagePair,
+
   FileSource,
   LineAction,
   LineRef,

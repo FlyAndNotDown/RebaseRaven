@@ -11,7 +11,8 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { DiffToolbar } from "@/components/diff-toolbar";
 import { useWorkspaceSelect } from "@/state/workspace-context";
 import { useGitPick } from "@/state/git-context";
-import type { FileDiff, FileSource } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
+import type { FileSource } from "@/types/git";
 
 export type { DiffLineActions } from "@/components/diff-code";
 export type DiffSource = "changes" | "history" | "stash";

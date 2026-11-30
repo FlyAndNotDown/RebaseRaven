@@ -2,6 +2,7 @@ mod activity;
 mod askpass;
 mod avatars;
 mod diagnostics;
+mod diff;
 mod editor;
 mod error;
 mod file_tools;
@@ -33,9 +34,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(not(windows))]
 const APP_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 
+use diff::FileDiff;
 use error::{AppError, AppResult};
 use git::{
-    BlameHunk, BranchList, CommitDetails, CommitFile, CommitSummary, DirEntry, FileDiff, FileText,
+    BlameHunk, BranchList, CommitDetails, CommitFile, CommitSummary, DirEntry, FileText,
     GitIdentity, RebaseCommit, RebaseStep, RemoteProbe, StashDetails, WorkspaceSnapshot,
 };
 use persistence::{SaveKind, SaveQueue};
@@ -451,7 +453,7 @@ async fn get_commit_diff(
 }
 
 #[tauri::command]
-async fn get_image_pair(repo_path: String, source: git::FileSource) -> AppResult<git::ImagePair> {
+async fn get_image_pair(repo_path: String, source: git::FileSource) -> AppResult<diff::ImagePair> {
     with_repo_async(repo_path, move |repo| git::image_pair(repo, &source)).await
 }
 
@@ -1654,7 +1656,7 @@ async fn p4_revision_diff(
     depot_path: String,
     rev: String,
     ignore_whitespace: Option<bool>,
-) -> AppResult<git::FileDiff> {
+) -> AppResult<diff::FileDiff> {
     blocking(move || {
         p4::revision_diff(
             &connection,
@@ -1670,7 +1672,7 @@ async fn p4_revision_diff(
 async fn p4_image_pair(
     connection: p4::P4Connection,
     source: p4::P4FileSource,
-) -> AppResult<git::ImagePair> {
+) -> AppResult<diff::ImagePair> {
     blocking(move || p4::image_pair(&connection, &source)).await
 }
 
@@ -1899,7 +1901,7 @@ async fn p4_stream_change_diff(
     connection: p4::P4Connection,
     request: p4::P4StreamDiffRequest,
     ignore_whitespace: Option<bool>,
-) -> AppResult<git::FileDiff> {
+) -> AppResult<diff::FileDiff> {
     blocking(move || {
         p4::stream_change_diff(&connection, &request, ignore_whitespace.unwrap_or(false))
     })

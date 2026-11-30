@@ -1,4 +1,5 @@
-import type { FileDiff, LineRef } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
+import type { LineRef } from "@/types/git";
 import type { DemoFile } from "./demo-data";
 
 export type DemoChanges = {

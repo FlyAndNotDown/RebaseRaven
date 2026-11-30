@@ -32,8 +32,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::diff::FileDiff;
 use crate::error::{AppError, AppResult};
-use crate::git::{strip_verbatim_prefix, FileDiff};
+use crate::git::strip_verbatim_prefix;
 use crate::p4::cli::{self, P4Env};
 use crate::p4::parse::{
     blank_change_spec, classic_client_spec, created_change_id, file_type_is_binary, indexed_groups,
@@ -2303,7 +2304,7 @@ pub(super) fn content_file_diff(
     }
     let text = String::from_utf8_lossy(bytes);
     let count = text.lines().count();
-    let mut lines = vec![crate::git::DiffLine {
+    let mut lines = vec![crate::diff::DiffLine {
         kind: "hunk".to_string(),
         content: if deleted {
             format!("@@ -1,{count} +0,0 @@")
@@ -2323,7 +2324,7 @@ pub(super) fn content_file_diff(
                 lines,
             };
         }
-        lines.push(crate::git::DiffLine {
+        lines.push(crate::diff::DiffLine {
             kind: if deleted { "delete" } else { "add" }.to_string(),
             content: line.to_string(),
             old_lineno: deleted.then_some((index as u32) + 1),

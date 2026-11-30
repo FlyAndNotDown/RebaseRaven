@@ -45,7 +45,7 @@ import type {
   P4PathHistoryRequest,
   RepoDetection,
 } from "@/types/p4";
-import type { FileDiff, ImagePair } from "@/types/git";
+import type { FileDiff, ImagePair } from "@/types/diff";
 import { errorCode } from "./native-error";
 import { pathsIgnoreCase } from "@/lib/format";
 import type { P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";

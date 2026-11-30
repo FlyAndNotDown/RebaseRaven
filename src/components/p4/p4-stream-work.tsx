@@ -13,7 +13,7 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { p4ComparisonDiff } from "@/lib/p4-comparison";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { useP4 } from "@/state/p4-context";
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 import type { P4StreamDiffRequest, P4StreamWork, P4StreamWorkPreview, P4StreamWorkRequest } from "@/types/p4-stream-specs";
 
 

@@ -1,4 +1,4 @@
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 import type { P4Changelist, P4Connection, P4File, P4OpenedDiff } from "@/types/p4";
 import { sameRepoPath } from "@/lib/format";
 

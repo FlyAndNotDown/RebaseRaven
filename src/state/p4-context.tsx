@@ -29,7 +29,7 @@ import { defaultChange, fileKey, finishPendingShelf, mergeOpenedFiles, pendingCh
 import { p4ReadRequest, pendingDiffRequest, pendingRefreshRequest, withP4Login } from "@/state/p4-requests";
 import { acquireP4Mutation, invalidateP4Session } from "@/state/p4-mutations";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 import type {
   P4FileApproval,
   P4CleanRequest,

@@ -1,4 +1,4 @@
-use crate::{blocking, error::AppResult, git, p4};
+use crate::{blocking, diff, error::AppResult, p4};
 
 #[tauri::command]
 pub(crate) async fn p4_list_shelves(
@@ -32,7 +32,7 @@ pub(crate) async fn p4_shelf_diff(
     depot_path: String,
     change_id: String,
     ignore_whitespace: Option<bool>,
-) -> AppResult<git::FileDiff> {
+) -> AppResult<diff::FileDiff> {
     blocking(move || {
         p4::shelf_diff(
             &connection,

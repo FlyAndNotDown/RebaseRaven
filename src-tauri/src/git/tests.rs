@@ -2364,7 +2364,7 @@ fn image_pairs_read_each_side_and_flag_lfs_pointers() {
     assert_eq!(pair.before.unwrap().size, png_v1.len() as u64);
     assert_eq!(pair.after.unwrap().size, png_v2.len() as u64);
 
-    let pointer = image_side(
+    let pointer = crate::diff::image_side(
         "big.png",
         b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 9\n",
     );

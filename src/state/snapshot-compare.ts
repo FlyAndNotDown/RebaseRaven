@@ -1,5 +1,6 @@
 import { normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
-import type { FileDiff, FileStatus, WorkspaceSnapshot } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
+import type { FileStatus, WorkspaceSnapshot } from "@/types/git";
 
 export function keepRemoteBranches(
   previous: WorkspaceSnapshot | null | undefined,

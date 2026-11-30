@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { changeRange, hunkChanges, lineRefs, splitRows } from "./diff-select";
-import type { DiffLine } from "@/types/git";
+import type { DiffLine } from "@/types/diff";
 
 const line = (kind: string, oldLineno: number | null, newLineno: number | null): DiffLine => ({
   kind,

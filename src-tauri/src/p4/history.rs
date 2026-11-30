@@ -6,8 +6,8 @@ use super::review::run;
 use super::workspace::{
     content_file_diff, env_for, workspace_directory_path, workspace_file_spec, P4Connection,
 };
+use crate::diff::FileDiff;
 use crate::error::{AppError, AppResult};
-use crate::git::FileDiff;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;

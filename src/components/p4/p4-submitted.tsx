@@ -23,7 +23,7 @@ import { errorMessage } from "@/lib/git";
 import { changeSummary } from "@/lib/p4";
 import { cn } from "@/lib/utils";
 import { type useP4, useP4Pick } from "@/state/p4-context";
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 import type { P4Changelist } from "@/types/p4";
 
 interface SubmittedSearch {

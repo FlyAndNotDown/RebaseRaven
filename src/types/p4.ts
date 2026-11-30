@@ -1,4 +1,4 @@
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 
 export type P4OpenedDiff = FileDiff | { unavailable: "missing" | "permissionDenied" | "unreadable" };
 

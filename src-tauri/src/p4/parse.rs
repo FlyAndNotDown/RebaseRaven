@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use crate::git::{strip_verbatim_prefix, DiffLine, FileDiff};
+use crate::diff::{DiffLine, FileDiff};
+use crate::git::strip_verbatim_prefix;
 
 pub(super) const MAX_DIFF_LINES: usize = 4000;
 
