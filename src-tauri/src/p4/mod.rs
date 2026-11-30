@@ -19,6 +19,7 @@ mod review;
 mod scan_review;
 pub use scan_review::FileApproval;
 mod shelves;
+pub(crate) mod shelves_commands;
 mod specs;
 pub use specs::{
     apply_label_tag, delete_spec, label_files, list_specs, preview_label_tag, read_spec, save_spec,

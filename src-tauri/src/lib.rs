@@ -1649,24 +1649,6 @@ async fn p4_opened_diff(
 }
 
 #[tauri::command]
-async fn p4_shelf_diff(
-    connection: p4::P4Connection,
-    depot_path: String,
-    change_id: String,
-    ignore_whitespace: Option<bool>,
-) -> AppResult<git::FileDiff> {
-    blocking(move || {
-        p4::shelf_diff(
-            &connection,
-            &depot_path,
-            &change_id,
-            ignore_whitespace.unwrap_or(false),
-        )
-    })
-    .await
-}
-
-#[tauri::command]
 async fn p4_revision_diff(
     connection: p4::P4Connection,
     depot_path: String,
@@ -2071,30 +2053,6 @@ async fn p4_revert_unchanged(
 }
 
 #[tauri::command]
-async fn p4_submit_shelf(
-    connection: p4::P4Connection,
-    change_id: String,
-    description: String,
-) -> AppResult<()> {
-    blocking(move || p4::submit_shelf(&connection, &change_id, &description)).await
-}
-
-#[tauri::command]
-async fn p4_shelve(
-    connection: p4::P4Connection,
-    change_id: String,
-    files: Option<Vec<String>>,
-) -> AppResult<()> {
-    let files = files.unwrap_or_default();
-    blocking(move || p4::shelve(&connection, &change_id, &files)).await
-}
-
-#[tauri::command]
-async fn p4_delete_shelf(connection: p4::P4Connection, change_id: String) -> AppResult<()> {
-    blocking(move || p4::delete_shelf(&connection, &change_id)).await
-}
-
-#[tauri::command]
 async fn p4_resolve_view(
     connection: p4::P4Connection,
     path: String,
@@ -2269,49 +2227,6 @@ async fn p4_apply_reconcile(
 ) -> AppResult<String> {
     blocking(move || p4::apply_reconcile(&connection, &files, &change_id, &fingerprint, &scopes))
         .await
-}
-
-#[tauri::command]
-async fn p4_list_shelves(
-    connection: p4::P4Connection,
-    user: String,
-    client: String,
-    before: Option<u64>,
-) -> AppResult<p4::P4ChangePage> {
-    blocking(move || p4::list_shelves(&connection, &user, &client, before)).await
-}
-
-#[tauri::command]
-async fn p4_shelf_detail(
-    connection: p4::P4Connection,
-    change_id: String,
-    pending: Option<bool>,
-) -> AppResult<p4::P4Changelist> {
-    blocking(move || {
-        if pending.unwrap_or(false) {
-            p4::pending_shelf_detail(&connection, &change_id)
-        } else {
-            p4::shelf_detail(&connection, &change_id)
-        }
-    })
-    .await
-}
-
-#[tauri::command]
-async fn p4_preview_unshelve(
-    connection: p4::P4Connection,
-    request: p4::P4UnshelveRequest,
-) -> AppResult<p4::P4OperationPreview> {
-    blocking(move || p4::preview_unshelve(&connection, &request)).await
-}
-
-#[tauri::command]
-async fn p4_restore_shelf(
-    connection: p4::P4Connection,
-    request: p4::P4UnshelveRequest,
-    fingerprint: Option<String>,
-) -> AppResult<Vec<String>> {
-    blocking(move || p4::restore_shelf(&connection, &request, fingerprint.as_deref())).await
 }
 
 #[tauri::command]
@@ -2876,7 +2791,7 @@ pub fn run() {
             p4_list_clients,
             p4_describe,
             p4_opened_diff,
-            p4_shelf_diff,
+            p4::shelves_commands::p4_shelf_diff,
             p4_revision_diff,
             p4_filelog,
             p4_path_history,
@@ -2920,9 +2835,9 @@ pub fn run() {
             p4_reopen,
             p4_revert,
             p4_revert_unchanged,
-            p4_submit_shelf,
-            p4_shelve,
-            p4_delete_shelf,
+            p4::shelves_commands::p4_submit_shelf,
+            p4::shelves_commands::p4_shelve,
+            p4::shelves_commands::p4_delete_shelf,
             p4_resolve_view,
             p4_manual_resolve_view,
             p4_manual_resolve_apply,
@@ -2937,10 +2852,10 @@ pub fn run() {
             p4_apply_reconcile,
             p4_file_action,
             p4_preview_integrate,
-            p4_list_shelves,
-            p4_shelf_detail,
-            p4_preview_unshelve,
-            p4_restore_shelf,
+            p4::shelves_commands::p4_list_shelves,
+            p4::shelves_commands::p4_shelf_detail,
+            p4::shelves_commands::p4_preview_unshelve,
+            p4::shelves_commands::p4_restore_shelf,
             p4_preview_stream,
             p4_apply_stream,
             p4_apply_integrate,
