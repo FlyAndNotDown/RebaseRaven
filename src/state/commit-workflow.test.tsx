@@ -109,6 +109,7 @@ function useModel() {
     "deleteBranch",
     "commitAndPush",
     "pushRemote",
+    "fetchRemote",
     "publishPrompt",
     "confirmPublish",
     "undoLastCommit",
@@ -313,6 +314,25 @@ afterEach(async () => {
   });
   container.remove();
   vi.restoreAllMocks();
+});
+
+it("waits a full interval after manual fetch before fetching in the background", async () => {
+  await enablePush();
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(gitApi, "setPrefs").mockImplementation(async prefs => prefs);
+    vi.spyOn(gitApi, "fetchRemote").mockResolvedValue(snapshots[A]);
+    const background = vi.spyOn(gitApi, "fetchInBackground").mockResolvedValue(snapshots[A]);
+    await act(async () => { await model.updatePrefs({ ...model.prefs, autoFetchMinutes: 1 }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await act(async () => { await model.fetchRemote(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+    expect(background).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(background).toHaveBeenCalledExactlyOnceWith(A, expect.any(String), false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("preserves a resized panel when an earlier preference save completes", async () => {
