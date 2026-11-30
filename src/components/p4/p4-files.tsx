@@ -226,7 +226,8 @@ export function P4Files() {
                 <div className={fileQuery.active || mode !== "workspace" ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
                   {seenModes.has("workspace") ? (
                     <FileTreeRoot key={connectionKey} entry={workspaceRoot} selected={selected} onOpenDirectory={chooseDirectory} menu={fileMenu} revealKey={reveal?.mode === "workspace" ? reveal.id : undefined}>
-                    <WorkspaceTree
+                    <P4DirectoryTree
+                      mode="workspace"
                       key={connectionKey}
                       selected={selected}
                       onSelect={choose}
@@ -241,7 +242,8 @@ export function P4Files() {
                 <div className={fileQuery.active || mode !== "depot" ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
                   {seenModes.has("depot") ? (
                     <FileTreeRoot key={connectionKey} entry={depotRoot} selected={selected} onOpenDirectory={chooseDirectory} menu={fileMenu} revealKey={reveal?.mode === "depot" ? reveal.id : undefined}>
-                    <DepotTree
+                    <P4DirectoryTree
+                      mode="depot"
                       key={connectionKey}
                       selected={selected}
                       onSelect={choose}
@@ -343,32 +345,16 @@ export function P4Files() {
   );
 }
 
-function WorkspaceTree({
-  selected,
-  onSelect,
-  onSelectDirectory,
-  onResolved,
-  reveal,
-  menu,
-}: {
-  selected: string | null;
-  onSelect: (path: string) => void;
-  onSelectDirectory: (path: string) => void;
-  onResolved: (path: string) => void;
-  reveal: TreeReveal | null;
-  menu: (entry: FileTreeEntry) => ReactNode;
-}) {
-  useTranslation();
-  const { connection, listDir, filesEpoch } = useP4Pick(["connection", "listDir", "filesEpoch"]);
+function useP4DirectoryTree(mode: "workspace" | "depot", reveal: TreeReveal | null, onResolved: (path: string) => void) {
+  const { connection, listDir, listDepot, filesEpoch } = useP4Pick(["connection", "listDir", "listDepot", "filesEpoch"]);
   const root = connection?.root ?? "";
-  const cache = useTreeCache("workspace");
+  const depot = mode === "depot";
+  const cache = useTreeCache(mode);
   const cached = connection ? cache?.get(connection) : undefined;
   const [entries, setEntries] = useState<Record<string, P4TreeEntry[]>>(() => cached?.epoch === filesEpoch ? cached.entries : {});
-  const displayedEntries = useMemo(() => includeVersionedParents(entries), [entries]);
   const [open, setOpen] = useState<Set<string>>(() => new Set(cached?.open ?? []));
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState<ReadonlySet<string>>(() => new Set());
-  const loadingNames = useMemo(() => new Set([...loading].filter(path => !entries[path])), [entries, loading]);
   const pending = useRef(new Set<string>());
   const openRef = useRef(open);
   const epochRef = useRef(cached?.epoch ?? filesEpoch);
@@ -386,93 +372,117 @@ function WorkspaceTree({
     if (connection && entries[""]) cache?.set(connection, {entries, open: [...open], epoch: filesEpoch});
   }, [cache, connection, entries, filesEpoch, open]);
 
+
+  const readDirectory = useCallback((path: string, onNames?: (entries: P4DirEntry[]) => void) =>
+    depot ? listDepot(path) : listDir(path ? relativeToRoot(root, path) : "", onNames),
+    [depot, listDepot, listDir, root],
+  );
+
+  const load = useCallback((path: string, live: () => boolean) =>
+    publishDirectory(path, depot, connection, names => readDirectory(path, names), setEntries, live),
+    [connection, depot, readDirectory],
+  );
+
   useEffect(() => {
     let live = true;
-    void publishDirectory("", false, connection, names => listDir("", names), setEntries, () => live && liveRef.current).catch(
-      () => {
-        if (live) setFailed(true);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [connection, listDir]);
+    void load("", () => live).catch(() => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, [load]);
 
   useEffect(() => {
     if (epochRef.current === filesEpoch) return;
     epochRef.current = filesEpoch;
     let live = true;
-    const dirs = ["", ...openRef.current];
-    for (const dir of new Set(dirs)) {
-      void publishDirectory(
-        dir,
-        false,
-        connection,
-        names => listDir(dir ? relativeToRoot(root, dir) : "", names),
-        setEntries,
-        () => live && liveRef.current,
-      ).catch(() => {});
+    for (const path of new Set(["", ...openRef.current])) {
+      void load(path, () => live).catch(() => {});
     }
-    return () => {
-      live = false;
-    };
-  }, [connection, filesEpoch, listDir, root]);
+    return () => { live = false; };
+  }, [filesEpoch, load]);
 
-  const loadWorkspace = useCallback(
-    (dir: string) => listDir(dir ? relativeToRoot(root, dir) : ""),
-    [listDir, root],
-  );
-  useRevealTree(reveal, loadWorkspace, setEntries, setOpen, onResolved, (directories) => {
+  useRevealTree(reveal, readDirectory, setEntries, setOpen, onResolved, directories => {
     for (const directory of directories) {
-      void annotateDirectory(directory, false, connection, setEntries, () => liveRef.current);
+      void annotateDirectory(directory, depot, connection, setEntries, () => liveRef.current);
     }
   });
 
-  async function toggle(path: string) {
-    if (open.has(path)) {
-      setOpen((current) => {
-        const next = new Set(current);
-        next.delete(path);
-        return next;
-      });
+  function expand(path: string) {
+    setOpen(current => new Set(current).add(path));
+  }
+  function collapse(path: string) {
+    setOpen(current => withoutPath(current, path));
+  }
+
+  async function loadChildren(path: string, onLoaded?: () => void, onFailure?: () => void) {
+    if (pending.current.has(path)) return;
+    if (entries[path]) {
+      onLoaded?.();
       return;
     }
-    setOpen(current => new Set(current).add(path));
-    if (!entries[path] && !pending.current.has(path)) {
-      pending.current.add(path);
-      setLoading(current => new Set(current).add(path));
-      try {
-        await publishDirectory(
-          path,
-          false,
-          connection,
-          names => listDir(relativeToRoot(root, path), names),
-          setEntries,
-          () => liveRef.current,
-        );
-      } catch {
-        if (liveRef.current) setOpen(current => {
-          const next = new Set(current);
-          next.delete(path);
-          return next;
-        });
-        return;
-      } finally {
-        pending.current.delete(path);
-        if (liveRef.current) setLoading(current => {
-          const next = new Set(current);
-          next.delete(path);
-          return next;
-        });
-      }
+    pending.current.add(path);
+    setLoading(current => new Set(current).add(path));
+    try {
+      await load(path, () => liveRef.current);
+      if (liveRef.current) onLoaded?.();
+    } catch {
+      if (liveRef.current) onFailure?.();
+    } finally {
+      pending.current.delete(path);
+      if (liveRef.current) setLoading(current => withoutPath(current, path));
+    }
+  }
+
+  return { entries, open, loading, failed, expand, collapse, loadChildren, isPending: (path: string) => pending.current.has(path) };
+}
+
+function withoutPath(paths: ReadonlySet<string>, path: string) {
+  const next = new Set(paths);
+  next.delete(path);
+  return next;
+}
+
+function P4DirectoryTree({
+  mode,
+  selected,
+  onSelect,
+  onSelectDirectory,
+  onResolved,
+  reveal,
+  menu,
+}: {
+  mode: "workspace" | "depot";
+  selected: string | null;
+  onSelect: (path: string) => void;
+  onSelectDirectory: (path: string) => void;
+  onResolved: (path: string) => void;
+  reveal: TreeReveal | null;
+  menu: (entry: FileTreeEntry) => ReactNode;
+}) {
+  const { t } = useTranslation();
+  const tree = useP4DirectoryTree(mode, reveal, onResolved);
+  const { entries, open, loading } = tree;
+  const workspace = mode === "workspace";
+  const displayedEntries = useMemo(() => workspace ? includeVersionedParents(entries) : entries, [entries, workspace]);
+  const loadingNames = useMemo(() => workspace ? new Set([...loading].filter(path => !entries[path])) : loading, [entries, loading, workspace]);
+
+  function toggle(path: string) {
+    if (!workspace && tree.isPending(path)) return;
+    if (open.has(path)) {
+      tree.collapse(path);
+      return;
+    }
+    if (workspace) {
+      tree.expand(path);
+      void tree.loadChildren(path, undefined, () => tree.collapse(path));
+    } else {
+      void tree.loadChildren(path, () => tree.expand(path));
     }
   }
 
   if (!entries[""]) {
-    if (failed) {
-      return <p className="px-3 py-2 text-xs text-muted-foreground">{t("p4.couldNotReadTheWorkspaceFolder")}</p>;
+    if (tree.failed) {
+      return <p className="px-3 py-2 text-xs text-muted-foreground">{t(workspace ? "p4.couldNotReadTheWorkspaceFolder" : "p4.couldNotReadTheDepot")}</p>;
     }
-    return <FileTreeSkeleton fill label={t("p4.loadingWorkspace")} />;
+    return <FileTreeSkeleton fill label={t(workspace ? "p4.loadingWorkspace" : "p4.loadingDepot")} />;
   }
   return (
     <VirtualFileTree
@@ -486,126 +496,6 @@ function WorkspaceTree({
       onOpenFile={onSelect}
       onOpenDirectory={onSelectDirectory}
       loading={loadingNames}
-      menu={menu}
-    />
-  );
-}
-
-function DepotTree({
-  selected,
-  onSelect,
-  onSelectDirectory,
-  onResolved,
-  reveal,
-  menu,
-}: {
-  selected: string | null;
-  onSelect: (path: string) => void;
-  onSelectDirectory: (path: string) => void;
-  onResolved: (path: string) => void;
-  reveal: TreeReveal | null;
-  menu: (entry: FileTreeEntry) => ReactNode;
-}) {
-  useTranslation();
-  const { connection, listDepot, filesEpoch } = useP4Pick(["connection", "listDepot", "filesEpoch"]);
-  const cache = useTreeCache("depot");
-  const cached = connection ? cache?.get(connection) : undefined;
-  const [entries, setEntries] = useState<Record<string, P4TreeEntry[]>>(() => cached?.epoch === filesEpoch ? cached.entries : {});
-  const [open, setOpen] = useState<Set<string>>(() => new Set(cached?.open ?? []));
-  const [failed, setFailed] = useState(false);
-  const [loading, setLoading] = useState<ReadonlySet<string>>(() => new Set());
-  const pending = useRef(new Set<string>());
-  const openRef = useRef(open);
-  const epochRef = useRef(cached?.epoch ?? filesEpoch);
-  const liveRef = useRef(true);
-  useEffect(() => {
-    openRef.current = open;
-  }, [open]);
-  useEffect(() => {
-    liveRef.current = true;
-    return () => {
-      liveRef.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    if (connection && entries[""]) cache?.set(connection, {entries, open: [...open], epoch: filesEpoch});
-  }, [cache, connection, entries, filesEpoch, open]);
-
-  useEffect(() => {
-    let live = true;
-    void publishDirectory("", true, connection, () => listDepot(""), setEntries, () => live && liveRef.current).catch(
-      () => {
-        if (live) setFailed(true);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [connection, listDepot]);
-
-  useEffect(() => {
-    if (epochRef.current === filesEpoch) return;
-    epochRef.current = filesEpoch;
-    let live = true;
-    const dirs = ["", ...openRef.current];
-    for (const dir of new Set(dirs)) {
-      void publishDirectory(dir, true, connection, () => listDepot(dir), setEntries, () => live && liveRef.current).catch(
-        () => {},
-      );
-    }
-    return () => {
-      live = false;
-    };
-  }, [connection, filesEpoch, listDepot]);
-
-  useRevealTree(reveal, listDepot, setEntries, setOpen, onResolved, (directories) => {
-    for (const directory of directories) {
-      void annotateDirectory(directory, true, connection, setEntries, () => liveRef.current);
-    }
-  });
-
-  async function toggle(path: string) {
-    if (pending.current.has(path)) return;
-    if (open.has(path)) {
-      setOpen((current) => {
-        const next = new Set(current);
-        next.delete(path);
-        return next;
-      });
-      return;
-    }
-    if (!entries[path]) {
-      pending.current.add(path);setLoading(current => new Set(current).add(path));
-      try {
-        await publishDirectory(path, true, connection, () => listDepot(path), setEntries, () => liveRef.current);
-      } catch {
-        return;
-      } finally {
-        pending.current.delete(path);
-        if (liveRef.current) setLoading(current => {const next=new Set(current);next.delete(path);return next;});
-      }
-    }
-    if (liveRef.current) setOpen((current) => new Set(current).add(path));
-  }
-
-  if (!entries[""]) {
-    if (failed) {
-      return <p className="px-3 py-2 text-xs text-muted-foreground">{t("p4.couldNotReadTheDepot")}</p>;
-    }
-    return <FileTreeSkeleton fill label={t("p4.loadingDepot")} />;
-  }
-  return (
-    <VirtualFileTree
-      dir=""
-      depth={1}
-      revealKey={reveal?.id}
-      entries={entries}
-      open={open}
-      selected={selected}
-      onToggle={(path) => void toggle(path)}
-      onOpenFile={onSelect}
-      onOpenDirectory={onSelectDirectory}
-      loading={loading}
       menu={menu}
     />
   );
