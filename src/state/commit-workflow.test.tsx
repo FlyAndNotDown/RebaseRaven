@@ -95,6 +95,8 @@ function useModel() {
     "prefsReady",
     "openPath",
     "chooseRepoKind",
+    "selectChange",
+    "changeDiff",
     "setActiveTab",
     "setView",
     "setCommitEditor",
@@ -498,6 +500,18 @@ it("retains the editor when an open worktree tab is retargeted", async () => {
   });
   expect(input().value).toBe("Retain relocated draft");
   expect(resolveCommitEditor(model).amend).toBe(true);
+});
+
+it("discards a delayed diff after reopening the same repository", async () => {
+  const diff = { path: "file.txt", oldPath: null, binary: false, truncated: false, lines: [] };
+  let finish!: (value: typeof diff) => void;
+  vi.spyOn(gitApi, "getWorkdirDiff").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  let request!: Promise<void>;
+  await act(async () => { request = model.selectChange(diff.path, true); });
+  await act(async () => { model.closeTab(model.activeTabId); });
+  await open(A);
+  await act(async () => { finish(diff); await request; });
+  expect(model.changeDiff).toBeNull();
 });
 
 it("does not clear a reopened repository session when an older commit completes", async () => {
