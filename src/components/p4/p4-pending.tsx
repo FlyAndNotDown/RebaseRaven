@@ -4,7 +4,7 @@ import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-strea
 import { PendingShelfGroup, ShelfReadError } from "@/components/p4/p4-pending-shelf";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
+import { FolderInputIcon, GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
 import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
@@ -17,6 +17,9 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import {
@@ -42,14 +45,15 @@ export function P4Pending() {
   const p4 = useP4Pick([
     "busy", "connection", "createChange", "deleteChange", "deleteSelectedShelf",
     "description", "diff", "diffLoading", "dismissResolveRequest", "loadPendingShelf",
-    "pending", "pendingShelves", "placeFiles", "resolveRequest", "revertPaths",
+    "pending", "pendingShelves", "placeFiles", "placeInNewChange", "resolveRequest", "revertPaths",
     "revertUnchanged", "saveChange", "selectChange", "selectFile", "selectedChange",
     "selectedFile", "selectedShelved", "shelveFiles", "shelveSelected", "submitChange",
-    "submitShelf",
+    "submitFiles", "submitShelf",
   ]);
   const [streamWorkOpen, setStreamWorkOpen] = useState(false);
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [creating, setCreating] = useState(false);
+  const [filesDialog, setFilesDialog] = useState<{ mode: "move" | "submit"; paths: string[] } | null>(null);
   const [changeDialog, setChangeDialog] = useState<ChangeDialogRequest | null>(null);
   const [deletingChange, setDeletingChange] = useState<string | null>(null);
   const [deleteFailed, setDeleteFailed] = useState(false);
@@ -255,6 +259,9 @@ export function P4Pending() {
   function openedMenu(entry: PendingFile, file: PendingDragFile) {
     const targets = openedSelection(p4.pending, picked, file, entry.action);
     const canShelve = targets.some((item) => item.change !== "default");
+    const chosen = new Set(targets.map((item) => item.path));
+    // The server refuses to submit a file that still needs resolving.
+    const hasConflict = p4.pending.some((change) => change.files.some((item) => !item.shelved && chosen.has(item.depotPath) && item.status === "conflict"));
     return (
       <ContextMenuContent className="min-w-44">
         {entry.status === "conflict" ? (
@@ -270,6 +277,32 @@ export function P4Pending() {
             <ContextMenuSeparator />
           </>
         ) : null}
+        <ContextMenuSeparator />
+        <ContextMenuSub>
+          <ContextMenuSubTrigger disabled={p4.busy}>
+            <FolderInputIcon />{t("p4.moveToChangelist")}</ContextMenuSubTrigger>
+          <ContextMenuSubContent className="max-h-80 min-w-56 overflow-y-auto">
+            {p4.pending.map((change) => (
+              <ContextMenuItem
+                key={change.id}
+                disabled={p4.busy || targets.every((item) => item.change === change.id)}
+                onSelect={() => moveOpened(targets, change.id)}
+              >
+                <span className="shrink-0 font-mono text-xs">{change.id === "default" ? t("p4.defaultChange") : change.id}</span>
+                <span className="min-w-0 truncate text-muted-foreground">{changeSummary(change.description)}</span>
+              </ContextMenuItem>
+            ))}
+            <ContextMenuSeparator />
+            <ContextMenuItem disabled={p4.busy} onSelect={() => setFilesDialog({ mode: "move", paths: targets.map((item) => item.path) })}>
+              <PlusIcon />{t("p4.moveToNewChangelist")}</ContextMenuItem>
+          </ContextMenuSubContent>
+        </ContextMenuSub>
+        <ContextMenuItem
+          disabled={p4.busy || hasConflict}
+          onSelect={() => setFilesDialog({ mode: "submit", paths: targets.map((item) => item.path) })}
+        >
+          <SendIcon />{t("p4.submitSelectedFiles")}</ContextMenuItem>
+        <ContextMenuSeparator />
         <ContextMenuItem disabled={p4.busy} onSelect={() => void p4.revertUnchanged({ paths: targets.map((item) => item.path) })}>
           <UndoDotIcon />{t("p4.revertUnchanged")}
         </ContextMenuItem>
@@ -295,6 +328,12 @@ export function P4Pending() {
         ) : null}
       </ContextMenuContent>
     );
+  }
+
+  function moveOpened(files: { change: string; path: string }[], target: string) {
+    setExpanded((current) => new Set(current ?? openChanges).add(target));
+    setPicked(new Set());
+    void p4.placeFiles(files.map((item) => ({ ...item, shelved: false })), target, false);
   }
 
   async function shelveOpened(files: { change: string; path: string }[]) {
@@ -556,6 +595,23 @@ export function P4Pending() {
         onOpenChange={setCreating}
         onCreate={p4.createChange}
       />
+      <NewChangeDialog
+        open={filesDialog !== null}
+        busy={p4.busy}
+        title={filesDialog?.mode === "submit" ? t("p4.submitSelectedFiles") : t("p4.moveToNewChangelist")}
+        hint={filesDialog?.mode === "submit" ? t("p4.submitsTheseFilesInANewChangelist") : t("p4.movesTheseFilesIntoANewChangelist")}
+        action={filesDialog?.mode === "submit" ? t("p4.submitChangelist") : t("p4.createAndMove")}
+        busyAction={filesDialog?.mode === "submit" ? t("p4.submitting") : t("p4.moving")}
+        onOpenChange={(open) => { if (!open) setFilesDialog(null); }}
+        onCreate={async (description) => {
+          if (!filesDialog) return false;
+          const done = filesDialog.mode === "submit"
+            ? await p4.submitFiles(filesDialog.paths, description)
+            : await p4.placeInNewChange(filesDialog.paths, description);
+          if (done) setPicked(new Set());
+          return done;
+        }}
+      />
       <Dialog open={deletingChange !== null} onOpenChange={(open) => !open && !p4.busy && setDeletingChange(null)}>
         <DialogContent>
           <DialogHeader>
@@ -634,11 +690,19 @@ function acceptsDrop(files: PendingDragFile[] | null, targetChange: string, shel
 function NewChangeDialog({
   open,
   busy,
+  title,
+  hint,
+  action,
+  busyAction,
   onOpenChange,
   onCreate,
 }: {
   open: boolean;
   busy: boolean;
+  title?: string;
+  hint?: string;
+  action?: string;
+  busyAction?: string;
   onOpenChange: (open: boolean) => void;
   onCreate: (description: string) => Promise<boolean>;
 }) {
@@ -655,8 +719,8 @@ function NewChangeDialog({
     >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{t("p4.newChangelist")}</DialogTitle>
-          <DialogDescription>{t("p4.createsAnEmptyNumberedChangelistOnThisClient")}</DialogDescription>
+          <DialogTitle>{title ?? t("p4.newChangelist")}</DialogTitle>
+          <DialogDescription>{hint ?? t("p4.createsAnEmptyNumberedChangelistOnThisClient")}</DialogDescription>
         </DialogHeader>
         <Textarea
           value={description}
@@ -677,7 +741,7 @@ function NewChangeDialog({
             }}
           >
             {busy ? <Loader2Icon className="animate-spin" /> : null}
-            {busy ? t("p4.creating") : t("p4.create")}
+            {busy ? busyAction ?? t("p4.creating") : action ?? t("p4.create")}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -117,6 +117,10 @@ interface P4ContextValue {
   submitShelf: (changeId: string, description: string) => Promise<boolean>;
   saveChange: (changeId: string, description: string) => Promise<boolean>;
   createChange: (description: string) => Promise<boolean>;
+  /** Creates a changelist with this description and moves the opened files into it. */
+  placeInNewChange: (paths: string[], description: string) => Promise<boolean>;
+  /** Creates a changelist for these opened files and submits it; nothing else is submitted. */
+  submitFiles: (paths: string[], description: string) => Promise<boolean>;
   deleteChange: (changeId: string) => Promise<boolean>;
   renameFile: (source: string, destination: string) => Promise<boolean>;
   listShelves: (user: string, client: string, before: number | null) => Promise<P4ChangePage>;
@@ -732,6 +736,60 @@ export function P4Provider({ children }: { children: ReactNode }) {
         await reloadPending(current, saved);
         return true;
       } catch (caught) {
+        report(caught);
+        return false;
+      } finally {
+        endActivity(id);
+        release();
+      }
+    },
+    [lockMutation, beginActivity, endActivity, guard, reloadPending, report],
+  );
+
+  const placeInNewChange = useCallback(
+    async (paths: string[], description: string) => {
+      const current = sessionRef.current;
+      if (!current || paths.length === 0 || !description.trim()) return false;
+      const release = lockMutation(current, t("p4.moving"));
+      if (!release) return false;
+      const id = beginActivity(t("p4.moving"));
+      let created: string | undefined;
+      try {
+        created = await guard(current.connection, () => p4Api.newChange(current.connection, description));
+        await guard(current.connection, () => p4Api.reopen(current.connection, created as string, paths));
+        toast.success(t("p4.moved"));
+        return true;
+      } catch (caught) {
+        report(caught);
+        return false;
+      } finally {
+        // An empty changelist can be left behind when the move fails; show it either way.
+        await reloadPending(current, created, false, paths).catch(report);
+        endActivity(id);
+        release();
+      }
+    },
+    [lockMutation, beginActivity, endActivity, guard, reloadPending, report],
+  );
+
+  const submitFiles = useCallback(
+    async (paths: string[], description: string) => {
+      const current = sessionRef.current;
+      if (!current || paths.length === 0 || !description.trim()) return false;
+      const release = lockMutation(current, t("p4.submittingChangelist"), "submit");
+      if (!release) return false;
+      const id = beginActivity(t("p4.submitting"));
+      let created: string | undefined;
+      try {
+        created = await guard(current.connection, () => p4Api.newChange(current.connection, description));
+        await guard(current.connection, () => p4Api.reopen(current.connection, created as string, paths));
+        await guard(current.connection, () => p4Api.submit(current.connection, created as string, description));
+        toast.success(t("p4.submitted"));
+        await reloadPending(current).catch(report);
+        return true;
+      } catch (caught) {
+        // The files stay in the new changelist when the server rejects the submit.
+        await reloadPending(current, created).catch(() => {});
         report(caught);
         return false;
       } finally {
@@ -1775,6 +1833,8 @@ export function P4Provider({ children }: { children: ReactNode }) {
       submitShelf,
       saveChange,
       createChange,
+      placeInNewChange,
+      submitFiles,
       deleteChange,
       renameFile,
       listShelves,
@@ -1855,6 +1915,8 @@ export function P4Provider({ children }: { children: ReactNode }) {
       mutationLabels,
       connection,
       createChange,
+      placeInNewChange,
+      submitFiles,
       deleteChange,
       renameFile,
       listShelves,
