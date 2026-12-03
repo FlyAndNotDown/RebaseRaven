@@ -1,6 +1,8 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { DIFF_STEP_EVENT, useRegisterDiffNavigator } from "@/components/diff-nav";
 import { useDiffSearch } from "@/components/diff-search";
+import { blockRows, changeBlocks, currentBlock, stepBlock } from "@/lib/diff-nav";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -13,6 +15,8 @@ import type { DiffLine, FileDiff, LineAction, LineRef } from "@/types/git";
 
 const DIFF_ROW_HEIGHT = 20;
 const DIFF_GUTTER = "5.25rem";
+/** A jump leaves this much room above the change, so a little context shows first. */
+const CHANGE_READING_LINE = 3 * DIFF_ROW_HEIGHT;
 const NO_PICKS: ReadonlySet<number> = new Set();
 
 type Highlighter = (lines: { kind: string; text: string }[], language: string) => TokenRange[][] | null;
@@ -104,6 +108,51 @@ export const DiffCode = memo(function DiffCode({
     let offset = 0;
     return splitHeights.map(height => {const top = offset; offset += height; return top;});
   }, [splitHeights]);
+  const blockTops = useMemo(() => {
+    const rowOf = blockRows(changeBlocks(diff.lines), pairs);
+    return rowOf.map((row) => searchOffsets?.[row] ?? row * DIFF_ROW_HEIGHT);
+  }, [diff, pairs, searchOffsets]);
+  const [currentChange, setCurrentChange] = useState(-1);
+  const changeNav = useRef({ viewport: null as HTMLDivElement | null, tops: blockTops, current: -1 });
+  useLayoutEffect(() => {
+    changeNav.current = { viewport: rows.viewport, tops: blockTops, current: currentChange };
+  }, [rows.viewport, blockTops, currentChange]);
+  useEffect(() => {
+    const node = rows.viewport;
+    if (!node) return;
+    const update = () => {
+      const atEnd = node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
+      setCurrentChange(currentBlock(blockTops, { scrollTop: node.scrollTop, height: node.clientHeight, atEnd }, CHANGE_READING_LINE, DIFF_ROW_HEIGHT));
+    };
+    update();
+    node.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => {
+      node.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, [rows.viewport, blockTops]);
+  const stepChange = useCallback((delta: number) => {
+    const { viewport: node, tops, current } = changeNav.current;
+    const target = stepBlock(current, delta, tops.length);
+    if (!node || target === null) return;
+    node.scrollTo({ top: Math.max(0, tops[target] - CHANGE_READING_LINE) });
+  }, []);
+  useRegisterDiffNavigator(blockTops.length > 0 ? {
+    hasPrevious: stepBlock(currentChange, -1, blockTops.length) !== null,
+    hasNext: stepBlock(currentChange, 1, blockTops.length) !== null,
+    step: stepChange,
+  } : null);
+  useEffect(() => {
+    const onStep = (event: Event) => {
+      const node = changeNav.current.viewport;
+      if (!node || node.getClientRects().length === 0) return;
+      stepChange((event as CustomEvent<number>).detail);
+    };
+    window.addEventListener(DIFF_STEP_EVENT, onStep);
+    return () => window.removeEventListener(DIFF_STEP_EVENT, onStep);
+  }, [stepChange]);
   const { id: matchId, line: matchLine, start: matchStart, end: matchEnd } = search?.active ?? {};
   const pendingJump = useRef<"requested" | "waitingForRow" | null>(null);
   const viewport = rows.viewport;

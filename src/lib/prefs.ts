@@ -1,6 +1,7 @@
 import type { AppPrefs, DiffOptions, PanelLayout, PanelLayouts } from "@/types/git";
 import { pathsIgnoreCase } from "@/lib/format";
 import { normalizeHttpProxy } from "@/lib/network";
+import { normalizeShortcutOverrides } from "@/lib/shortcut-config";
 import { normalizeLanguage } from "@/i18n/language";
 
 export const SIDEBAR_VIEWS = ["changes", "history", "stash", "files"] as const;
@@ -59,6 +60,7 @@ export const defaultPrefs: AppPrefs = {
   diffIgnoreWhitespace: false,
   diffIgnoreLineEndings: false,
   diffFullContext: false,
+  shortcutOverrides: {},
   autoFetchMinutes: 60,
   fetchPrune: false,
   gitPath: "",
@@ -249,6 +251,7 @@ export function normalizePrefs(prefs: Partial<AppPrefs> | null | undefined): App
     diffIgnoreWhitespace: prefs?.diffIgnoreWhitespace === true,
     diffIgnoreLineEndings: prefs?.diffIgnoreLineEndings === true,
     diffFullContext: prefs?.diffFullContext === true,
+    shortcutOverrides: normalizeShortcutOverrides(prefs?.shortcutOverrides),
     autoFetchMinutes:
       typeof prefs?.autoFetchMinutes === "number" && prefs.autoFetchMinutes >= 0
         ? Math.round(prefs.autoFetchMinutes)

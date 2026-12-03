@@ -9,12 +9,14 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { HoverTip } from "@/components/ui/tooltip";
 import { VcsIcon } from "@/components/vcs-icon";
 import { disambiguateRepoLabels, displayPath, formatRelativeTime } from "@/lib/format";
-import { formatCombo, SHORTCUTS } from "@/lib/shortcuts";
+import { formatCombo } from "@/lib/shortcuts";
 import { useGitPick } from "@/state/git-context";
 import { asVcs } from "@/state/session";
+import { useShortcuts } from "@/state/use-shortcuts";
 
 export function WelcomeScreen() {
   useTranslation();
+  const shortcuts = useShortcuts();
   const { recents, openFolder, openPath, forgetRecent, setOpenPanel } = useGitPick([
     "recents", "openFolder", "openPath", "forgetRecent", "setOpenPanel",
   ]);
@@ -44,7 +46,7 @@ export function WelcomeScreen() {
                   <span>{t("desktop.appMenu.open_local_repository")}</span>
                   <span className="text-xs font-normal opacity-70">{t("desktop.welcomeScreen.choose_a_repository_or_workspace_folder")}</span>
                 </span>
-                <Kbd className="shrink-0 bg-primary-foreground/15 text-primary-foreground">{formatCombo(SHORTCUTS.openRepository[0])}</Kbd>
+                {shortcuts.openRepository[0] ? <Kbd className="shrink-0 bg-primary-foreground/15 text-primary-foreground">{formatCombo(shortcuts.openRepository[0])}</Kbd> : null}
               </Button>
               <Button variant="outline" className="h-auto w-full justify-start gap-3 px-4 py-3 text-left" onClick={() => setCloneOpen(true)}>
                 <DownloadIcon className="size-5 shrink-0" />
@@ -101,7 +103,7 @@ export function WelcomeScreen() {
             )}
             <div className="mt-5 flex flex-wrap items-center gap-2">
               <Button variant="ghost" size="sm" onClick={() => setOpenPanel("settings")}><SettingsIcon />{t("desktop.welcomeScreen.set_up_tools")}</Button>
-              <Button variant="ghost" size="sm" onClick={() => setOpenPanel("palette")}><SearchIcon />{t("desktop.welcomeScreen.commands")}<Kbd>{formatCombo(SHORTCUTS.palette[0])}</Kbd></Button>
+              <Button variant="ghost" size="sm" onClick={() => setOpenPanel("palette")}><SearchIcon />{t("desktop.welcomeScreen.commands")}{shortcuts.palette[0] ? <Kbd>{formatCombo(shortcuts.palette[0])}</Kbd> : null}</Button>
             </div>
           </section>
         </div>

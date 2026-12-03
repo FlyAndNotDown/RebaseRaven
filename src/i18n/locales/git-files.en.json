@@ -1,4 +1,6 @@
 {
+  "previousChange": "Previous change",
+  "nextChange": "Next change",
   "submodule": "Submodule",
   "files": "Files",
   "selectFile": "Select a file",

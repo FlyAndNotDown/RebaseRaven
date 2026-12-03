@@ -1,4 +1,6 @@
 {
+  "previousChange": "上一处差异",
+  "nextChange": "下一处差异",
   "submodule": "子模块",
   "files": "文件",
   "selectFile": "选择一个文件",

@@ -1,3 +1,4 @@
+import type { ShortcutOverrides } from "@/lib/shortcut-config";
 
 export type FileKind =
   | "added"
@@ -370,6 +371,8 @@ export interface AppPrefs {
   diffIgnoreWhitespace: boolean;
   diffIgnoreLineEndings: boolean;
   diffFullContext: boolean;
+  /** Key bindings the user changed; the rest use the defaults. */
+  shortcutOverrides: ShortcutOverrides;
   /** Minutes between background fetches of the open repository; 0 turns them off. */
   autoFetchMinutes: number;
   /** Remove remote-tracking branches that are gone from the remote when fetching. */
