@@ -1,5 +1,7 @@
 import { errorCode } from "@/lib/native-error";
 import { p4Api } from "@/lib/p4";
+import { defaultDiffOptions } from "@/lib/prefs";
+import type { DiffOptions } from "@/types/git";
 import type { P4Changelist, P4Connection } from "@/types/p4";
 
 export async function withP4Login<T>(request: () => Promise<T>, login: () => Promise<void>): Promise<T> {
@@ -12,10 +14,10 @@ export async function withP4Login<T>(request: () => Promise<T>, login: () => Pro
   }
 }
 
-export function pendingDiffRequest(connection: P4Connection, change: string, file: string, shelved: boolean, ignoreWhitespace = false) {
+export function pendingDiffRequest(connection: P4Connection, change: string, file: string, shelved: boolean, options: DiffOptions = defaultDiffOptions) {
   return () => shelved
-    ? p4Api.shelfDiff(connection, file, change, ignoreWhitespace)
-    : p4Api.openedDiff(connection, file, ignoreWhitespace);
+    ? p4Api.shelfDiff(connection, file, change, options)
+    : p4Api.openedDiff(connection, file, options);
 }
 
 /** Passive reads must never turn an expired ticket into a login prompt. */

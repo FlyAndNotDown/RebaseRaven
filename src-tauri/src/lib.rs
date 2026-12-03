@@ -34,8 +34,9 @@ const APP_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 
 use error::{AppError, AppResult};
 use git::{
-    BlameHunk, BranchList, CommitDetails, CommitFile, CommitSummary, DirEntry, FileDiff, FileText,
-    GitIdentity, RebaseCommit, RebaseStep, RemoteProbe, StashDetails, WorkspaceSnapshot,
+    BlameHunk, BranchList, CommitDetails, CommitFile, CommitSummary, DiffOptions, DirEntry,
+    FileDiff, FileText, GitIdentity, RebaseCommit, RebaseStep, RemoteProbe, StashDetails,
+    WorkspaceSnapshot,
 };
 use prefs::AppPrefs;
 use recents::RecentRepo;
@@ -334,11 +335,11 @@ async fn get_workdir_diff(
     repo_path: String,
     path: String,
     staged: bool,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<git::WorkdirDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    let options = options.unwrap_or_default();
     with_repo_async(repo_path, move |repo| {
-        git::workdir_diff(repo, &path, staged, ignore_whitespace)
+        git::workdir_diff(repo, &path, staged, options)
     })
     .await
 }
@@ -428,11 +429,11 @@ async fn get_commit_diff(
     repo_path: String,
     oid: String,
     path: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<FileDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    let options = options.unwrap_or_default();
     with_workdir(repo_path, move |root| {
-        git::commit_file_diff(root, &oid, &path, ignore_whitespace)
+        git::commit_file_diff(root, &oid, &path, options)
     })
     .await
 }
@@ -460,11 +461,11 @@ async fn compare_file_diff(
     base: String,
     head: String,
     path: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<FileDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    let options = options.unwrap_or_default();
     with_repo_async(repo_path, move |repo| {
-        git::compare_file_diff(repo, &base, &head, &path, ignore_whitespace)
+        git::compare_file_diff(repo, &base, &head, &path, options)
     })
     .await
 }
@@ -1314,11 +1315,11 @@ async fn get_stash_diff(
     repo_path: String,
     oid: String,
     path: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<FileDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    let options = options.unwrap_or_default();
     with_repo_async(repo_path, move |repo| {
-        git::stash_file_diff(repo, &oid, &path, ignore_whitespace)
+        git::stash_file_diff(repo, &oid, &path, options)
     })
     .await
 }
@@ -1630,9 +1631,9 @@ async fn p4_describe(connection: p4::P4Connection, change_id: String) -> AppResu
 async fn p4_opened_diff(
     connection: p4::P4Connection,
     path: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<p4::P4OpenedDiff> {
-    blocking(move || p4::opened_diff(&connection, &path, ignore_whitespace.unwrap_or(false))).await
+    blocking(move || p4::opened_diff(&connection, &path, options.unwrap_or_default())).await
 }
 
 #[tauri::command]
@@ -1640,14 +1641,14 @@ async fn p4_shelf_diff(
     connection: p4::P4Connection,
     depot_path: String,
     change_id: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<git::FileDiff> {
     blocking(move || {
         p4::shelf_diff(
             &connection,
             &depot_path,
             &change_id,
-            ignore_whitespace.unwrap_or(false),
+            options.unwrap_or_default(),
         )
     })
     .await
@@ -1658,17 +1659,10 @@ async fn p4_revision_diff(
     connection: p4::P4Connection,
     depot_path: String,
     rev: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<git::FileDiff> {
-    blocking(move || {
-        p4::revision_diff(
-            &connection,
-            &depot_path,
-            &rev,
-            ignore_whitespace.unwrap_or(false),
-        )
-    })
-    .await
+    blocking(move || p4::revision_diff(&connection, &depot_path, &rev, options.unwrap_or_default()))
+        .await
 }
 
 #[tauri::command]
@@ -1692,10 +1686,9 @@ async fn p4_annotate(
 async fn p4_compare_files(
     connection: p4::P4Connection,
     request: p4::P4CompareRequest,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<p4::P4Comparison> {
-    blocking(move || p4::compare_files(&connection, &request, ignore_whitespace.unwrap_or(false)))
-        .await
+    blocking(move || p4::compare_files(&connection, &request, options.unwrap_or_default())).await
 }
 
 #[tauri::command]
@@ -1903,12 +1896,10 @@ async fn p4_apply_stream_work(
 async fn p4_stream_change_diff(
     connection: p4::P4Connection,
     request: p4::P4StreamDiffRequest,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<git::FileDiff> {
-    blocking(move || {
-        p4::stream_change_diff(&connection, &request, ignore_whitespace.unwrap_or(false))
-    })
-    .await
+    blocking(move || p4::stream_change_diff(&connection, &request, options.unwrap_or_default()))
+        .await
 }
 
 #[tauri::command]
@@ -2085,9 +2076,9 @@ async fn p4_delete_shelf(connection: p4::P4Connection, change_id: String) -> App
 async fn p4_resolve_view(
     connection: p4::P4Connection,
     path: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<p4::P4ResolveView> {
-    blocking(move || p4::resolve_view(&connection, &path, ignore_whitespace.unwrap_or(false))).await
+    blocking(move || p4::resolve_view(&connection, &path, options.unwrap_or_default())).await
 }
 
 #[tauri::command]

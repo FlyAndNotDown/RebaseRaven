@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PANEL_LAYOUTS,
   defaultPrefs,
+  diffOptions,
   normalizeHistoryShell,
   normalizeLayout,
   normalizePanelLayouts,
@@ -113,6 +114,8 @@ describe("normalizePrefs", () => {
       changesTree: true,
       diffSplit: false,
       diffIgnoreWhitespace: false,
+      diffIgnoreLineEndings: false,
+      diffFullContext: false,
       autoFetchMinutes: 15,
       fetchPrune: true,
     });
@@ -181,5 +184,29 @@ describe("automatic Perforce resolve preference", () => {
     expect(normalizePrefs({}).p4AutoResolveAfterSync).toBe(false);
     expect(normalizePrefs({ p4AutoResolveAfterSync: true }).p4AutoResolveAfterSync).toBe(true);
     expect(normalizePrefs({ p4AutoResolveAfterSync: false }).p4AutoResolveAfterSync).toBe(false);
+  });
+});
+
+describe("diff options", () => {
+  const prefs = (diffIgnoreWhitespace: boolean, diffIgnoreLineEndings: boolean, diffFullContext = false) =>
+    ({ diffIgnoreWhitespace, diffIgnoreLineEndings, diffFullContext });
+
+  it("combines the diff preferences into one options object", () => {
+    expect(diffOptions(prefs(false, false))).toEqual({ whitespace: "none", fullContext: false });
+    expect(diffOptions(prefs(false, true))).toEqual({ whitespace: "eol", fullContext: false });
+    expect(diffOptions(prefs(true, false))).toEqual({ whitespace: "all", fullContext: false });
+    expect(diffOptions(prefs(true, true))).toEqual({ whitespace: "all", fullContext: false });
+    expect(diffOptions(prefs(false, false, true))).toEqual({ whitespace: "none", fullContext: true });
+  });
+
+  it("returns the same object for the same settings, so selectors stay stable", () => {
+    expect(diffOptions(prefs(false, true, true))).toBe(diffOptions(prefs(false, true, true)));
+  });
+
+  it("defaults the newer options off for older preferences", () => {
+    expect(normalizePrefs({ diffIgnoreWhitespace: true }).diffIgnoreLineEndings).toBe(false);
+    expect(normalizePrefs({ diffIgnoreLineEndings: true }).diffIgnoreLineEndings).toBe(true);
+    expect(normalizePrefs({}).diffFullContext).toBe(false);
+    expect(normalizePrefs({ diffFullContext: true }).diffFullContext).toBe(true);
   });
 });

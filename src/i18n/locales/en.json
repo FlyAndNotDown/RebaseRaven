@@ -337,7 +337,11 @@
       "repository": "Repository",
       "view": "View",
       "app": "App",
-      "branches": "Branches"
+      "branches": "Branches",
+      "show_line_ending_changes": "Show line-ending changes",
+      "hide_line_ending_changes": "Hide line-ending changes",
+      "show_full_file": "Show whole file in diffs",
+      "show_changed_lines_only": "Show only changed lines in diffs"
     },
     "networkSettings": {
       "system_proxy": "System proxy",

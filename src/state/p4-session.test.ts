@@ -245,3 +245,15 @@ describe("workspace request ownership", () => {
     expect(sessions.size).toBe(0);
   });
 });
+
+describe("fileKey", () => {
+  it("tells apart diffs computed with different options", () => {
+    const keys = [
+      fileKey("42", "//depot/a.txt", false),
+      fileKey("42", "//depot/a.txt", false, { whitespace: "all", fullContext: false }),
+      fileKey("42", "//depot/a.txt", false, { whitespace: "none", fullContext: true }),
+      fileKey("42", "//depot/a.txt", false, { whitespace: "all", fullContext: true }),
+    ];
+    expect(new Set(keys).size).toBe(4);
+  });
+});

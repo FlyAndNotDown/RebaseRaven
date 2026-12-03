@@ -29,7 +29,7 @@ import { DEFAULT_HISTORY_EXPANDED, renamedRemoteViews } from "@/lib/remote-refs"
 import { repositoryUndoAction } from "@/state/repository-actions";
 import { canClearCommitEditor, commitEditorSubmission, editCommitEditor, type CommitEditorState } from "@/state/commit-editor";
 import type { BranchDeletionOwner } from "@/lib/branch-deletion";
-import { defaultPrefs, normalizePrefs, sameLayout } from "@/lib/prefs";
+import { defaultPrefs, diffOptions, normalizePrefs, sameLayout } from "@/lib/prefs";
 import {
   COMMIT_PAGE,
   WELCOME_TAB_ID,
@@ -273,7 +273,7 @@ interface GitContextValue {
   stashPop: (id: string) => Promise<void>;
   stashDrop: (id: string) => Promise<void>;
   updatePrefs: (prefs: AppPrefs) => Promise<AppPrefs>;
-  setDiffOptions: (options: { split?: boolean; ignoreWhitespace?: boolean }) => Promise<void>;
+  setDiffOptions: (options: { split?: boolean; ignoreWhitespace?: boolean; ignoreLineEndings?: boolean; fullContext?: boolean }) => Promise<void>;
   updatePanelLayout: (id: PanelLayoutId, layout: PanelLayout) => void;
 }
 
@@ -1081,7 +1081,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         repoPath,
         selection.path,
         selection.staged,
-        prefsRef.current.diffIgnoreWhitespace,
+        diffOptions(prefsRef.current),
       );
       if (readGen(changeLoadGen.current, tabId) !== generation) return;
       if ((refreshBinary && changeDiff.binary) || !sameDiff(sessionsRef.current[tabId]?.changeDiff ?? null, changeDiff)) {
@@ -1350,7 +1350,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           repoPath,
           id,
           first.path,
-          prefsRef.current.diffIgnoreWhitespace,
+          diffOptions(prefsRef.current),
         );
         if (readGen(historyLoadGen.current, tabId) !== generation) return;
         startTransition(() => {
@@ -1431,7 +1431,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           repoPath,
           id,
           path,
-          prefsRef.current.diffIgnoreWhitespace,
+          diffOptions(prefsRef.current),
         );
         if (readGen(historyLoadGen.current, tabId) !== generation) return;
         startTransition(() => {
@@ -1474,7 +1474,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           base.rev,
           head.rev,
           first.path,
-          prefsRef.current.diffIgnoreWhitespace,
+          diffOptions(prefsRef.current),
         );
         if (readGen(compareLoadGen.current, tabId) !== generation) return;
         patchSession(tabId, { historyDiff });
@@ -1588,7 +1588,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           current.base.rev,
           current.head.rev,
           path,
-          prefsRef.current.diffIgnoreWhitespace,
+          diffOptions(prefsRef.current),
         );
         if (readGen(compareLoadGen.current, tabId) !== generation) return;
         patchSession(tabId, { historyDiff });
@@ -1652,7 +1652,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           repoPath,
           stash.id,
           first.path,
-          prefsRef.current.diffIgnoreWhitespace,
+          diffOptions(prefsRef.current),
         );
         if (readGen(stashLoadGen.current, tabId) !== generation) return;
         patchSession(tabId, { stashDiff }, generation, "stash");
@@ -1705,7 +1705,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           repoPath,
           id,
           path,
-          prefsRef.current.diffIgnoreWhitespace,
+          diffOptions(prefsRef.current),
         );
         if (readGen(stashLoadGen.current, tabId) !== generation) return;
         patchSession(tabId, { stashDiff }, generation, "stash");
@@ -2888,7 +2888,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     const tabId = activeTabIdRef.current;
     const current = sessionsRef.current[tabId];
     if (!repoPath || !current) return;
-    const ws = prefsRef.current.diffIgnoreWhitespace;
+    const ws = diffOptions(prefsRef.current);
     const jobs: Promise<void>[] = [];
     const change = current.changeSelection;
     if (change) {
@@ -2935,19 +2935,16 @@ function RepositoryProvider({children}: {children: ReactNode}) {
   }, [activeRepoPath, patchSession]);
 
   const setDiffOptions = useCallback(
-    async (options: { split?: boolean; ignoreWhitespace?: boolean }) => {
+    async (options: { split?: boolean; ignoreWhitespace?: boolean; ignoreLineEndings?: boolean; fullContext?: boolean }) => {
       const before = prefsRef.current;
       await updatePrefs({
         ...before,
         diffSplit: options.split ?? before.diffSplit,
         diffIgnoreWhitespace: options.ignoreWhitespace ?? before.diffIgnoreWhitespace,
+        diffIgnoreLineEndings: options.ignoreLineEndings ?? before.diffIgnoreLineEndings,
+        diffFullContext: options.fullContext ?? before.diffFullContext,
       });
-      if (
-        options.ignoreWhitespace !== undefined &&
-        options.ignoreWhitespace !== before.diffIgnoreWhitespace
-      ) {
-        await reloadDiffs();
-      }
+      if (diffOptions(prefsRef.current) !== diffOptions(before)) await reloadDiffs();
     },
     [reloadDiffs, updatePrefs],
   );

@@ -337,7 +337,11 @@
       "repository": "仓库",
       "view": "视图",
       "app": "应用",
-      "branches": "分支"
+      "branches": "分支",
+      "show_line_ending_changes": "显示行尾更改",
+      "hide_line_ending_changes": "隐藏行尾更改",
+      "show_full_file": "差异中显示完整文件",
+      "show_changed_lines_only": "差异中只显示改动附近的行"
     },
     "networkSettings": {
       "system_proxy": "系统代理",

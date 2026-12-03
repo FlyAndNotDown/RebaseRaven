@@ -1,4 +1,5 @@
-import type { FileDiff } from "@/types/git";
+import { defaultDiffOptions } from "@/lib/prefs";
+import type { DiffOptions, FileDiff } from "@/types/git";
 import type { P4Changelist, P4Connection, P4File, P4OpenedDiff } from "@/types/p4";
 import { sameRepoPath } from "@/lib/format";
 
@@ -191,8 +192,9 @@ export function finishPendingShelf(
   return { ...next, selectedFile: shown.path, selectedShelved: shown.shelved, diff: null, diffFor: "" };
 }
 
-export function fileKey(change: string, file: string | null, shelved: boolean, ignoreWhitespace = false) {
-  return `${change}\n${file ?? ""}\n${shelved ? "shelf" : "open"}${ignoreWhitespace ? "\nignoreWhitespace" : ""}`;
+export function fileKey(change: string, file: string | null, shelved: boolean, options: DiffOptions = defaultDiffOptions) {
+  const mode = [options.whitespace === "none" ? "" : options.whitespace, options.fullContext ? "full" : ""].filter(Boolean).join("+");
+  return `${change}\n${file ?? ""}\n${shelved ? "shelf" : "open"}${mode ? `\n${mode}` : ""}`;
 }
 
 export function shownFile(files: P4File[], preferred?: { path: string | null; shelved: boolean }) {

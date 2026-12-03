@@ -15,6 +15,8 @@ import { cn } from "@/lib/utils";
 import { useGitSelect } from "@/state/git-context";
 import { p4ComparisonDiff } from "@/lib/p4-comparison";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
+import { diffOptions } from "@/lib/prefs";
+import { LineEndingNotice } from "@/components/line-ending-notice";
 
 async function copyPath(value: string) {
   if (!value) {
@@ -54,17 +56,18 @@ export function P4Diff({
   const before = textSource?.before;
   const after = textSource?.after;
   const path = textSource?.path;
+  const options = diffOptions(prefs);
   const { diff, error } = useMemo(() => {
-    if (!prefs.diffIgnoreWhitespace || !originalDiff || originalDiff.binary ||
+    if (options.whitespace === "none" || !originalDiff || originalDiff.binary ||
         path === undefined || before === undefined || after === undefined) {
       return { diff: originalDiff, error: null };
     }
     try {
-      return { diff: p4ComparisonDiff({ kind: "text", path, before, after }, true), error: null };
+      return { diff: p4ComparisonDiff({ kind: "text", path, before, after }, options), error: null };
     } catch (caught) {
       return { diff: originalDiff, error: p4DisplayError(caught) };
     }
-  }, [prefs.diffIgnoreWhitespace, originalDiff, path, before, after]);
+  }, [options, originalDiff, path, before, after]);
   const loading = originalLoading;
 
   const sideBySide = prefs.diffSplit;
@@ -112,7 +115,10 @@ export function P4Diff({
           {t("p4.noTextDifferences")}
         </div>
       ) : (
-        <DiffLines diff={diff} split={sideBySide} />
+        <>
+          <LineEndingNotice change={diff.lineEndings} />
+          <DiffLines diff={diff} split={sideBySide} />
+        </>
       )}
       {diff.truncated && !image ? (
         <div className="shrink-0 border-t px-3 py-1.5 text-[11px] text-muted-foreground">{t("p4.diffTruncated")}</div>

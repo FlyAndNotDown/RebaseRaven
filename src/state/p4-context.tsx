@@ -1,4 +1,5 @@
 import { errorCode } from "@/lib/native-error";
+import { diffOptions } from "@/lib/prefs";
 import { useActivityActions } from "./activity-context";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
 import { createStore, shallowEqual, type Store } from "./store";
@@ -210,9 +211,9 @@ export function P4Provider({ children }: { children: ReactNode }) {
     "prefs",
   ]);
   const [session, setSession] = useState<Session | null>(null);
-  const ignoreWhitespace = prefs.diffIgnoreWhitespace;
-  const whitespaceRef = useRef(ignoreWhitespace);
-  useLayoutEffect(() => { whitespaceRef.current = ignoreWhitespace; }, [ignoreWhitespace]);
+  const diffOpts = diffOptions(prefs);
+  const diffOptsRef = useRef(diffOpts);
+  useLayoutEffect(() => { diffOptsRef.current = diffOpts; }, [diffOpts]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{message: string; code?: string} | null>(null);
   const [submittedBusy, setSubmittedBusy] = useState<ReadonlySet<string>>(() => new Set());
@@ -364,12 +365,12 @@ export function P4Provider({ children }: { children: ReactNode }) {
     if (current.view !== "pending") return;
     const file = current.selectedFile;
     if (!file || (current.selectedShelved && current.pendingShelves?.[current.selectedChange]?.status !== "ready")) return;
-    const whitespace = whitespaceRef.current;
-    const key = fileKey(current.selectedChange, file, current.selectedShelved, whitespace);
+    const options = diffOptsRef.current;
+    const key = fileKey(current.selectedChange, file, current.selectedShelved, options);
     if (current.diffFor === key) return;
     const token = nextToken(diffTokens.current, current.tabId);
     void p4ReadRequest(
-      pendingDiffRequest(current.connection, current.selectedChange, file, current.selectedShelved, whitespace),
+      pendingDiffRequest(current.connection, current.selectedChange, file, current.selectedShelved, options),
       quiet,
       (request) => guard(current.connection, request),
     )
@@ -377,14 +378,14 @@ export function P4Provider({ children }: { children: ReactNode }) {
         if (token !== diffTokens.current.get(current.tabId)) return;
         const latest = cache.current.get(current.tabId);
         if (!latest || !sameP4Connection(latest.connection, current.connection) ||
-          fileKey(latest.selectedChange, latest.selectedFile, latest.selectedShelved, whitespaceRef.current) !== key) return;
+          fileKey(latest.selectedChange, latest.selectedFile, latest.selectedShelved, diffOptsRef.current) !== key) return;
         updateSession(current.tabId, (value) => ({ ...value, diff, diffFor: key }));
       })
       .catch((caught) => {
         if (token !== diffTokens.current.get(current.tabId)) return;
         const latest = cache.current.get(current.tabId);
         if (!latest || !sameP4Connection(latest.connection, current.connection) ||
-          fileKey(latest.selectedChange, latest.selectedFile, latest.selectedShelved, whitespaceRef.current) !== key) return;
+          fileKey(latest.selectedChange, latest.selectedFile, latest.selectedShelved, diffOptsRef.current) !== key) return;
         updateSession(current.tabId, (value) => ({ ...value, diff: quiet ? value.diff : null, diffFor: key }));
         if (!quiet) report(caught);
       });
@@ -394,14 +395,14 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const selectedFile = visibleSession?.selectedFile ?? null;
   const selectedShelved = visibleSession?.selectedShelved ?? false;
   const selectedChange = visibleSession?.selectedChange ?? "default";
-  const diffKey = connection && selectedFile ? fileKey(selectedChange, selectedFile, selectedShelved, ignoreWhitespace) : "";
+  const diffKey = connection && selectedFile ? fileKey(selectedChange, selectedFile, selectedShelved, diffOpts) : "";
   const diffLoading = diffKey !== "" && visibleSession?.diffFor !== diffKey &&
     !(selectedShelved && visibleSession?.pendingShelves?.[selectedChange]?.status === "error");
 
   useEffect(() => {
     const current = sessionRef.current;
     if (current?.view === "pending") requestDiff(current);
-  }, [ignoreWhitespace, requestDiff]);
+  }, [diffOpts, requestDiff]);
 
   const reloadPending = useCallback(async (target: Session, selectId?: string, quiet = false, touched?: string[]) => {
     const owner = cache.current.get(target.tabId);
@@ -862,8 +863,8 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const shelfDiff = useCallback(async (path: string, changeId: string) => {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
-    return guard(current.connection, () => p4Api.shelfDiff(current.connection, path, changeId, ignoreWhitespace));
-  }, [guard, ignoreWhitespace]);
+    return guard(current.connection, () => p4Api.shelfDiff(current.connection, path, changeId, diffOpts));
+  }, [guard, diffOpts]);
 
   const previewUnshelve = useCallback(async (request: P4UnshelveRequest) => {
     const current = sessionRef.current;
@@ -1159,9 +1160,9 @@ export function P4Provider({ children }: { children: ReactNode }) {
     async (path: string) => {
       const current = sessionRef.current;
       if (!current) return null;
-      return guard(current.connection, () => p4Api.resolveView(current.connection, path, ignoreWhitespace));
+      return guard(current.connection, () => p4Api.resolveView(current.connection, path, diffOpts));
     },
-    [guard, ignoreWhitespace],
+    [guard, diffOpts],
   );
 
   const resolveAccept = useCallback(
@@ -1571,16 +1572,16 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const compareFiles = useCallback(async (request: P4CompareRequest) => {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
-    return guard(current.connection, () => p4Api.compareFiles(current.connection, request, ignoreWhitespace));
-  }, [guard, ignoreWhitespace]);
+    return guard(current.connection, () => p4Api.compareFiles(current.connection, request, diffOpts));
+  }, [guard, diffOpts]);
 
   const revisionDiff = useCallback(
     async (depotPath: string, rev: string) => {
       const current = sessionRef.current;
       if (!current) return null;
-      return guard(current.connection, () => p4Api.revisionDiff(current.connection, depotPath, rev, ignoreWhitespace));
+      return guard(current.connection, () => p4Api.revisionDiff(current.connection, depotPath, rev, diffOpts));
     },
-    [guard, ignoreWhitespace],
+    [guard, diffOpts],
   );
 
   const searchSubmitted = useCallback(
@@ -1726,13 +1727,13 @@ export function P4Provider({ children }: { children: ReactNode }) {
       work: () => read(c => p4Api.streamWork(c)),
       previewWork: request => read(c => p4Api.previewStreamWork(c, request)),
       applyWork: (request, fingerprint) => write(c => p4Api.applyStreamWork(c, request, fingerprint), true, t("p4.streamWork.updating")),
-      changeDiff: request => read(c => p4Api.streamChangeDiff(c, request, ignoreWhitespace)),
+      changeDiff: request => read(c => p4Api.streamChangeDiff(c, request, diffOpts)),
       read: path => read(c => p4Api.readStreamSpec(c, path)),
       template: setup => read(c => p4Api.newStreamSpec(c, setup)),
       save: (edit, fingerprint) => write(c => p4Api.saveStreamSpec(c, edit, fingerprint), true),
       remove: (path, fingerprint) => write(c => p4Api.deleteStreamSpec(c, path, fingerprint), true),
     }};
-  }, [guard, lockMutation, beginActivity, endActivity, reloadPending, report, ignoreWhitespace]);
+  }, [guard, lockMutation, beginActivity, endActivity, reloadPending, report, diffOpts]);
 
   const value = useMemo<P4ContextValue>(
     () => ({

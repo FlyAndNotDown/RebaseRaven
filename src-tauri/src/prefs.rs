@@ -58,6 +58,10 @@ pub struct AppPrefs {
     pub diff_split: bool,
     #[serde(default)]
     pub diff_ignore_whitespace: bool,
+    #[serde(default)]
+    pub diff_ignore_line_endings: bool,
+    #[serde(default)]
+    pub diff_full_context: bool,
     /// Minutes between background fetches; 0 turns them off.
     #[serde(default = "default_auto_fetch_minutes")]
     pub auto_fetch_minutes: u32,
@@ -182,6 +186,8 @@ impl Default for AppPrefs {
             changes_tree: false,
             diff_split: false,
             diff_ignore_whitespace: false,
+            diff_ignore_line_endings: false,
+            diff_full_context: false,
             auto_fetch_minutes: default_auto_fetch_minutes(),
             fetch_prune: false,
             git_path: String::new(),

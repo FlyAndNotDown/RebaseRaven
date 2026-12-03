@@ -1,4 +1,4 @@
-import { Columns2Icon, ExternalLinkIcon, PilcrowIcon, SquarePenIcon } from "lucide-react";
+import { Columns2Icon, CornerDownLeftIcon, ExternalLinkIcon, PilcrowIcon, SquarePenIcon, UnfoldVerticalIcon } from "lucide-react";
 import { toast } from "sonner";
 import { DiffSearchButton } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
@@ -19,12 +19,16 @@ export function DiffToolbar({ textual, source, line = null, split, allowExternal
   const { prefs, setDiffOptions } = useGitPick(["prefs", "setDiffOptions"]);
   const sideBySide = split ?? prefs.diffSplit;
   const ignoreWhitespace = prefs.diffIgnoreWhitespace;
+  const fullContext = prefs.diffFullContext;
+  const ignoreLineEndings = prefs.diffIgnoreLineEndings || ignoreWhitespace;
   const report = (operation: Promise<unknown>) => { void operation.catch(error => toast.error(errorMessage(error))); };
   return <div className="flex shrink-0 items-center gap-1">
     {textual ? <>
       <DiffSearchButton />
       <HoverTip label={t("git-files.sideBySide")}><Button type="button" size="icon-xs" variant={sideBySide ? "secondary" : "ghost"} aria-pressed={sideBySide} aria-label={t("git-files.sideBySide")} onClick={() => void setDiffOptions({ split: !sideBySide })}><Columns2Icon /></Button></HoverTip>
+      <HoverTip label={fullContext ? t("git-files.fullFileHint") : t("git-files.showFullFile")}><Button type="button" size="icon-xs" variant={fullContext ? "secondary" : "ghost"} aria-pressed={fullContext} aria-label={t("git-files.showFullFile")} onClick={() => void setDiffOptions({ fullContext: !fullContext })}><UnfoldVerticalIcon /></Button></HoverTip>
       <HoverTip label={ignoreWhitespace ? t("git-files.whitespaceHint") : t("git-files.hideWhitespace")}><Button type="button" size="icon-xs" variant={ignoreWhitespace ? "secondary" : "ghost"} aria-pressed={ignoreWhitespace} aria-label={t("git-files.hideWhitespace")} onClick={() => void setDiffOptions({ ignoreWhitespace: !ignoreWhitespace })}><PilcrowIcon /></Button></HoverTip>
+      <HoverTip label={ignoreLineEndings ? t("git-files.lineEndingsHint") : t("git-files.hideLineEndings")}><Button type="button" size="icon-xs" variant={ignoreLineEndings ? "secondary" : "ghost"} aria-pressed={ignoreLineEndings} aria-label={t("git-files.hideLineEndings")} disabled={ignoreWhitespace} onClick={() => void setDiffOptions({ ignoreLineEndings: !prefs.diffIgnoreLineEndings })}><CornerDownLeftIcon /></Button></HoverTip>
     </> : null}
     {source && allowExternalDiff ? <HoverTip label={t("git-files.openDiffTool")}><Button type="button" size="icon-xs" variant="ghost" aria-label={t("git-files.openDiffTool")} onClick={() => report(openExternalDiff(source))}><ExternalLinkIcon /></Button></HoverTip> : null}
     {source ? <HoverTip label={t("git-files.openEditor")}><Button type="button" size="icon-xs" variant="ghost" aria-label={t("git-files.openEditor")} onClick={() => report(openDiffEditor(source, line))}><SquarePenIcon /></Button></HoverTip> : null}

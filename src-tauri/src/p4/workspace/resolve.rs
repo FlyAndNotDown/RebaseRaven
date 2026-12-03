@@ -3,7 +3,7 @@ use super::{
     empty_diff, env_for, field, run_ok, workspace_directory_path, workspace_file_spec, P4Connection,
 };
 use crate::error::{AppError, AppResult};
-use crate::git::FileDiff;
+use crate::git::{DiffOptions, FileDiff};
 use crate::p4::cli::{self, P4Env};
 use crate::p4::parse::{file_type_is_binary, parse_ztag, valid_depot_path};
 use serde::Serialize;
@@ -29,7 +29,7 @@ pub struct P4ResolveView {
 pub fn resolve_view(
     connection: &P4Connection,
     path: &str,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<P4ResolveView> {
     let path = path.trim();
     if path.is_empty() {
@@ -41,7 +41,7 @@ pub fn resolve_view(
     let preview = run_ok(&env, &["-ztag", "resolve", "-n", "-o", &spec], None)?;
     let (facts, pending_resolves) = pending_resolve_facts(&preview, &spec)
         .ok_or_else(|| AppError::msg("This file does not need resolve."))?;
-    let (diff, comparable, working_copy) = resolve_diff(&env, &facts, ignore_whitespace);
+    let (diff, comparable, working_copy) = resolve_diff(&env, &facts, options);
     Ok(P4ResolveView {
         path: facts.depot.clone(),
         summary: resolve_summary(&facts),
@@ -74,7 +74,7 @@ pub(in crate::p4) fn resolve_file_versions(
         binary: false,
         size: None,
     };
-    let view = resolve_view(connection, path, false)?;
+    let view = resolve_view(connection, path, DiffOptions::default())?;
     if !view.comparable {
         return Err(AppError::msg("The two sides cannot be compared."));
     }
@@ -544,11 +544,7 @@ fn auto_merge_available(env: &P4Env, spec: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn resolve_diff(
-    env: &P4Env,
-    facts: &ResolveFacts,
-    ignore_whitespace: bool,
-) -> (FileDiff, bool, bool) {
+fn resolve_diff(env: &P4Env, facts: &ResolveFacts, options: DiffOptions) -> (FileDiff, bool, bool) {
     let depot = facts.depot.clone();
     let end = if facts.end_rev.is_empty() {
         facts.start_rev.clone()
@@ -559,14 +555,14 @@ fn resolve_diff(
         return (empty_diff(&depot), false, false);
     }
     let incoming = incoming_resolve_spec(facts);
-    let unified = cli::unified_diff(ignore_whitespace);
+    let unified = cli::unified_diff(options);
     if depot == facts.from_file {
-        if let Ok(diff) = cli::preview_diff(env, &["diff", unified, "-f", &incoming], &depot) {
+        if let Ok(diff) = cli::preview_diff(env, &["diff", &unified, "-f", &incoming], &depot) {
             return (diff, true, true);
         }
     }
     let have = format!("{depot}#have");
-    match cli::preview_diff(env, &["diff2", unified, &have, &incoming], &depot) {
+    match cli::preview_diff(env, &["diff2", &unified, &have, &incoming], &depot) {
         Ok(diff) => (diff, true, false),
         Err(_) => (empty_diff(&depot), false, false),
     }

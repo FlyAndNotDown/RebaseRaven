@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use crate::activity;
 use crate::diagnostics::{Code, CommandOutput, CommandTrace, Status};
 use crate::error::{AppError, AppResult, P4_PROBE_TIMEOUT as PROBE_TIMEOUT};
+use crate::git::{DiffOptions, DiffWhitespace};
 
 struct P4Bin {
     selected: String,
@@ -647,11 +648,16 @@ pub(super) fn run_label_preview(env: &P4Env, args: &[&str]) -> AppResult<String>
     result.and_then(finish)
 }
 
-pub(super) fn unified_diff(ignore_whitespace: bool) -> &'static str {
-    if ignore_whitespace {
-        "-duw"
+pub(super) fn unified_diff(options: DiffOptions) -> String {
+    let context = if options.full_context {
+        crate::git::FULL_CONTEXT_LINES
     } else {
-        "-du"
+        ""
+    };
+    match options.whitespace {
+        DiffWhitespace::None => format!("-du{context}"),
+        DiffWhitespace::Eol => format!("-du{context}l"),
+        DiffWhitespace::All => format!("-du{context}w"),
     }
 }
 

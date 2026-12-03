@@ -205,6 +205,9 @@ pub struct FileDiff {
     pub binary: bool,
     pub truncated: bool,
     pub lines: Vec<DiffLine>,
+    /// Set when the changes are mostly a line-ending conversion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_endings: Option<LineEndingChange>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -240,12 +240,12 @@ fn stash_diff_includes_tracked_and_untracked_files() {
     assert_eq!(kind("gone.txt"), Some("deleted"), "{:?}", details.files);
     assert_eq!(kind("extra.txt"), Some("untracked"), "{:?}", details.files);
 
-    let tracked = stash_file_diff(&repo, &id, "tracked.txt", false).unwrap();
+    let tracked = stash_file_diff(&repo, &id, "tracked.txt", DiffOptions::default()).unwrap();
     assert!(tracked
         .lines
         .iter()
         .any(|line| line.content.contains("changed")));
-    let extra = stash_file_diff(&repo, &id, "extra.txt", false).unwrap();
+    let extra = stash_file_diff(&repo, &id, "extra.txt", DiffOptions::default()).unwrap();
     assert!(
         extra
             .lines
@@ -729,17 +729,26 @@ fn merge_commit_lists_files_against_first_parent() {
         .map(|file| file.path.as_str())
         .collect();
     assert_eq!(paths, vec!["side.txt"]);
-    let patch = commit_file_diff(repo.workdir(), head.id(), "side.txt", false).unwrap();
+    let patch = commit_file_diff(
+        repo.workdir(),
+        head.id(),
+        "side.txt",
+        DiffOptions::default(),
+    )
+    .unwrap();
     assert!(patch
         .lines
         .iter()
         .any(|line| line.kind == "add" && line.content == "side"));
-    assert!(
-        commit_file_diff(repo.workdir(), head.id(), "main.txt", false)
-            .unwrap()
-            .lines
-            .is_empty()
-    );
+    assert!(commit_file_diff(
+        repo.workdir(),
+        head.id(),
+        "main.txt",
+        DiffOptions::default()
+    )
+    .unwrap()
+    .lines
+    .is_empty());
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -750,7 +759,13 @@ fn commit_details_preserve_wrapped_subjects_and_message_paragraphs() {
     commit_file(&repo, &root, "navigation.txt", "routes\n", message);
     let details = commit_details(repo.workdir(), "HEAD").unwrap();
     assert_eq!(details.message, message);
-    let patch = commit_file_diff(repo.workdir(), "HEAD", "navigation.txt", false).unwrap();
+    let patch = commit_file_diff(
+        repo.workdir(),
+        "HEAD",
+        "navigation.txt",
+        DiffOptions::default(),
+    )
+    .unwrap();
     assert!(patch
         .lines
         .iter()
@@ -1108,7 +1123,7 @@ fn status_and_search_keep_literal_backslashes_through_file_actions() {
         .unwrap();
     assert!(search.hits.iter().any(|hit| hit.path == literal));
     assert!(search.hits.iter().any(|hit| hit.path == nested));
-    let diff = workdir_diff(&repo, &selected.path, false, false)
+    let diff = workdir_diff(&repo, &selected.path, false, DiffOptions::default())
         .unwrap()
         .diff;
     assert_eq!(diff.path, literal);
@@ -2139,7 +2154,7 @@ fn pick_lines(
     staged: bool,
     pick: impl Fn(&str) -> bool,
 ) -> (Vec<LineRef>, String) {
-    let review = workdir_diff(repo, path, staged, false).unwrap();
+    let review = workdir_diff(repo, path, staged, DiffOptions::default()).unwrap();
     let lines = review
         .diff
         .lines
@@ -2231,7 +2246,7 @@ fn part_of_a_new_file_can_be_staged() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "base.txt", "base\n", "base");
     fs::write(root.join("new.txt"), "alpha\nbeta\ngamma\n").unwrap();
-    let diff = workdir_diff(&repo, "new.txt", false, false).unwrap();
+    let diff = workdir_diff(&repo, "new.txt", false, DiffOptions::default()).unwrap();
     assert_eq!(diff.diff.lines[0].kind, "hunk");
     assert_eq!(diff.diff.lines.len(), 4);
 
@@ -2301,9 +2316,15 @@ fn hiding_whitespace_drops_indentation_only_changes() {
         "base",
     );
     fs::write(root.join("file.txt"), "fn main() {\n    body();\n}\n").unwrap();
-    let shown = workdir_diff(&repo, "file.txt", false, false).unwrap();
+    let shown = workdir_diff(&repo, "file.txt", false, DiffOptions::default()).unwrap();
     assert!(shown.diff.lines.iter().any(|line| line.kind == "add"));
-    let hidden = workdir_diff(&repo, "file.txt", false, true).unwrap();
+    let hidden = workdir_diff(
+        &repo,
+        "file.txt",
+        false,
+        DiffOptions::with_whitespace(DiffWhitespace::All),
+    )
+    .unwrap();
     assert!(!hidden
         .diff
         .lines

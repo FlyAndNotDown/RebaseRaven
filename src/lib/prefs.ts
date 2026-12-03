@@ -1,4 +1,4 @@
-import type { AppPrefs, PanelLayout, PanelLayouts } from "@/types/git";
+import type { AppPrefs, DiffOptions, PanelLayout, PanelLayouts } from "@/types/git";
 import { pathsIgnoreCase } from "@/lib/format";
 import { normalizeHttpProxy } from "@/lib/network";
 import { normalizeLanguage } from "@/i18n/language";
@@ -17,6 +17,31 @@ export const DEFAULT_PANEL_LAYOUTS: PanelLayouts = {
   fileHistory: { "file-commits": 42, "file-diff": 58 },
 };
 
+const diffOptionsCache = new Map<string, DiffOptions>();
+
+/**
+ * The options the diff commands take. Ignoring all whitespace already covers line endings.
+ * The same settings always give the same object, so it is safe in selectors and dependency lists.
+ */
+export function diffOptions(
+  prefs: Pick<AppPrefs, "diffIgnoreWhitespace" | "diffIgnoreLineEndings" | "diffFullContext">,
+): DiffOptions {
+  const whitespace = prefs.diffIgnoreWhitespace ? "all" : prefs.diffIgnoreLineEndings ? "eol" : "none";
+  const key = `${whitespace}:${prefs.diffFullContext}`;
+  let options = diffOptionsCache.get(key);
+  if (!options) {
+    options = { whitespace, fullContext: prefs.diffFullContext };
+    diffOptionsCache.set(key, options);
+  }
+  return options;
+}
+
+export const defaultDiffOptions: DiffOptions = diffOptions({
+  diffIgnoreWhitespace: false,
+  diffIgnoreLineEndings: false,
+  diffFullContext: false,
+});
+
 export const defaultPrefs: AppPrefs = {
   language: "system",
   analyticsEnabled: true,
@@ -32,6 +57,8 @@ export const defaultPrefs: AppPrefs = {
   changesTree: false,
   diffSplit: false,
   diffIgnoreWhitespace: false,
+  diffIgnoreLineEndings: false,
+  diffFullContext: false,
   autoFetchMinutes: 60,
   fetchPrune: false,
   gitPath: "",
@@ -220,6 +247,8 @@ export function normalizePrefs(prefs: Partial<AppPrefs> | null | undefined): App
     changesTree: prefs?.changesTree === true,
     diffSplit: prefs?.diffSplit === true,
     diffIgnoreWhitespace: prefs?.diffIgnoreWhitespace === true,
+    diffIgnoreLineEndings: prefs?.diffIgnoreLineEndings === true,
+    diffFullContext: prefs?.diffFullContext === true,
     autoFetchMinutes:
       typeof prefs?.autoFetchMinutes === "number" && prefs.autoFetchMinutes >= 0
         ? Math.round(prefs.autoFetchMinutes)

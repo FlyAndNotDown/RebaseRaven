@@ -109,5 +109,12 @@
   "beforeEdits": "编辑前",
   "mergedResult": "合并结果",
   "expandFolder": "展开 {{name}}",
-  "collapseFolder": "收起 {{name}}"
+  "collapseFolder": "收起 {{name}}",
+  "hideLineEndings": "隐藏行尾改动",
+  "lineEndingsHint": "行尾改动已隐藏；显示行尾改动后才能按行暂存",
+  "lineEndingsChanged": "行尾已从 {{from}} 改为 {{to}}",
+  "ignoreLineEndings": "忽略行尾差异",
+  "lineEndingMixed": "混合",
+  "showFullFile": "显示完整文件",
+  "fullFileHint": "正在显示完整文件；点击只显示改动附近的行"
 }

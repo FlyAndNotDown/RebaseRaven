@@ -25,6 +25,112 @@ pub(super) struct ParsedLine {
     pub new_lineno: Option<u32>,
 }
 
+/// Which whitespace differences a diff leaves out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffWhitespace {
+    /// Show every difference.
+    #[default]
+    None,
+    /// Leave out differences in line endings only.
+    Eol,
+    /// Leave out every whitespace difference.
+    All,
+}
+
+/// How a diff is computed. Every command that previews a diff takes one of these.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DiffOptions {
+    pub whitespace: DiffWhitespace,
+    /// Show the whole file instead of three lines around each change.
+    pub full_context: bool,
+}
+
+#[cfg(test)]
+impl DiffOptions {
+    pub fn with_whitespace(whitespace: DiffWhitespace) -> Self {
+        Self {
+            whitespace,
+            full_context: false,
+        }
+    }
+}
+
+/// More context than any file preview can hold, so git prints the whole file.
+const FULL_CONTEXT_GIT: &str = "-U1000000";
+pub(crate) const FULL_CONTEXT_LINES: &str = "1000000";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineEnding {
+    Crlf,
+    Lf,
+    Mixed,
+}
+
+/// A diff whose changed lines are mostly the same text with different line endings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LineEndingChange {
+    pub from: LineEnding,
+    pub to: LineEnding,
+}
+
+fn line_ending_of(lines: usize, carriage_returns: usize) -> LineEnding {
+    if carriage_returns == 0 {
+        LineEnding::Lf
+    } else if carriage_returns == lines {
+        LineEnding::Crlf
+    } else {
+        LineEnding::Mixed
+    }
+}
+
+/// Detects a diff that is largely a line-ending change.
+///
+/// Takes the changed lines as `(is_added, text)`, where text keeps a trailing `\r`.
+/// The two sides must repeat most of each other's text and differ in line endings.
+pub(crate) fn detect_line_ending_change<'a>(
+    changed: impl IntoIterator<Item = (bool, &'a str)>,
+) -> Option<LineEndingChange> {
+    let mut removed = Vec::new();
+    let mut added: HashMap<&str, usize> = HashMap::new();
+    let (mut removed_cr, mut added_cr, mut added_total) = (0, 0, 0);
+    for (is_added, text) in changed {
+        let has_cr = text.ends_with('\r');
+        let text = text.trim_end_matches('\r');
+        if is_added {
+            *added.entry(text).or_default() += 1;
+            added_cr += usize::from(has_cr);
+            added_total += 1;
+        } else {
+            removed.push(text);
+            removed_cr += usize::from(has_cr);
+        }
+    }
+    if removed.is_empty() || added_total == 0 {
+        return None;
+    }
+    let from = line_ending_of(removed.len(), removed_cr);
+    let to = line_ending_of(added_total, added_cr);
+    if from == to {
+        return None;
+    }
+    let matched = removed
+        .iter()
+        .filter(|text| match added.get_mut(*text) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                true
+            }
+            _ => false,
+        })
+        .count();
+    // At least 80% of both sides must be repeated text.
+    let mostly_same = matched * 5 >= removed.len() * 4 && matched * 5 >= added_total * 4;
+    mostly_same.then_some(LineEndingChange { from, to })
+}
+
 #[derive(Debug, Serialize)]
 pub struct WorkdirDiff {
     #[serde(flatten)]
@@ -49,21 +155,21 @@ pub fn workdir_diff(
     repo: &Repository,
     path: &str,
     staged: bool,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<WorkdirDiff> {
     let rel = to_git_path(path);
-    let mut preview = tracked_diff_preview(repo, &[], staged, ignore_whitespace, &rel)?;
+    let mut preview = tracked_diff_preview(repo, &[], staged, options, &rel)?;
     if !staged
         && !preview.diff.truncated
         && !preview.diff.binary
         && preview.diff.lines.is_empty()
         && is_untracked(repo, &rel)
     {
-        let (bytes, truncated) = untracked_diff_bytes(repo, &rel, ignore_whitespace)?;
+        let (bytes, truncated) = untracked_diff_bytes(repo, &rel, options)?;
         let mut diff = file_diff_from_parsed(&parse_unified_diff(&bytes, &rel), &rel);
         diff.truncated |= truncated;
-        let fingerprint =
-            (!ignore_whitespace && !diff.binary).then(|| diff_fingerprint(&rel, false, &bytes));
+        let fingerprint = (options.whitespace == DiffWhitespace::None && !diff.binary)
+            .then(|| diff_fingerprint(&rel, false, &bytes));
         preview = WorkdirDiff { diff, fingerprint };
     }
     Ok(preview)
@@ -74,10 +180,10 @@ pub fn workdir_diff(
 pub(super) fn untracked_diff_bytes(
     repo: &Repository,
     path: &str,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<(Vec<u8>, bool)> {
     ensure_inside_workdir(repo, path)?;
-    let mut args = diff_args(ignore_whitespace);
+    let mut args = diff_args(options);
     args.extend(["--no-index", "--", "/dev/null", path]);
     let mut child = spawn_git_stdout(repo.workdir(), &args)?;
     let mut bytes = Vec::new();
@@ -202,21 +308,21 @@ pub fn compare_file_diff(
     base: &str,
     head: &str,
     path: &str,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<FileDiff> {
     let base = peel_commit(repo, base.trim())?.id().to_string();
     let head = peel_commit(repo, head.trim())?.id().to_string();
-    diff_between(repo, &base, &head, path, ignore_whitespace)
+    diff_between(repo, &base, &head, path, options)
 }
 
 pub fn commit_file_diff(
     root: &Path,
     oid: &str,
     path: &str,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<FileDiff> {
     let path = to_git_path(path);
-    let mut args = patch_args("diff-tree", ignore_whitespace);
+    let mut args = patch_args("diff-tree", options);
     args.extend([
         "--root",
         "--diff-merges=first-parent",
@@ -236,26 +342,26 @@ pub(super) fn diff_between(
     base: &str,
     head: &str,
     path: &str,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<FileDiff> {
     let rel = to_git_path(path);
-    Ok(tracked_diff_preview(repo, &[base, head], false, ignore_whitespace, &rel)?.diff)
+    Ok(tracked_diff_preview(repo, &[base, head], false, options, &rel)?.diff)
 }
 
 fn tracked_diff_preview(
     repo: &Repository,
     revisions: &[&str],
     staged: bool,
-    ignore_whitespace: bool,
+    options: DiffOptions,
     path: &str,
 ) -> AppResult<WorkdirDiff> {
-    let args = tracked_diff_args(revisions, staged, ignore_whitespace, path);
+    let args = tracked_diff_args(revisions, staged, options, path);
     patch_preview(
         repo.workdir(),
         &args,
         path,
         staged,
-        revisions.is_empty() && !ignore_whitespace,
+        revisions.is_empty() && options.whitespace == DiffWhitespace::None,
     )
 }
 
@@ -341,22 +447,22 @@ pub(super) fn git_diff_bytes(
     repo: &Repository,
     revisions: &[&str],
     staged: bool,
-    ignore_whitespace: bool,
+    options: DiffOptions,
     path: &str,
 ) -> AppResult<Vec<u8>> {
     run_git_stdout(
         repo.workdir(),
-        &tracked_diff_args(revisions, staged, ignore_whitespace, path),
+        &tracked_diff_args(revisions, staged, options, path),
     )
 }
 
 fn tracked_diff_args<'a>(
     revisions: &[&'a str],
     staged: bool,
-    ignore_whitespace: bool,
+    options: DiffOptions,
     path: &'a str,
 ) -> Vec<&'a str> {
-    let mut args = diff_args(ignore_whitespace);
+    let mut args = diff_args(options);
     if staged {
         args.push("--cached");
     }
@@ -366,11 +472,11 @@ fn tracked_diff_args<'a>(
     args
 }
 
-fn diff_args(ignore_whitespace: bool) -> Vec<&'static str> {
-    patch_args("diff", ignore_whitespace)
+fn diff_args(options: DiffOptions) -> Vec<&'static str> {
+    patch_args("diff", options)
 }
 
-fn patch_args(command: &'static str, ignore_whitespace: bool) -> Vec<&'static str> {
+fn patch_args(command: &'static str, options: DiffOptions) -> Vec<&'static str> {
     let mut args = vec![
         "--literal-pathspecs",
         "-c",
@@ -386,10 +492,16 @@ fn patch_args(command: &'static str, ignore_whitespace: bool) -> Vec<&'static st
         "--no-textconv",
         "--src-prefix=a/",
         "--dst-prefix=b/",
-        "-U3",
+        if options.full_context {
+            FULL_CONTEXT_GIT
+        } else {
+            "-U3"
+        },
     ];
-    if ignore_whitespace {
-        args.push("-w");
+    match options.whitespace {
+        DiffWhitespace::None => {}
+        DiffWhitespace::Eol => args.push("--ignore-cr-at-eol"),
+        DiffWhitespace::All => args.push("-w"),
     }
     args
 }
@@ -408,6 +520,7 @@ pub(super) fn file_diff_from_parsed(parsed: &ParsedDiff, fallback: &str) -> File
             binary: true,
             truncated: false,
             lines: Vec::new(),
+            line_endings: None,
         };
     }
     let mut lines = Vec::new();
@@ -448,12 +561,19 @@ pub(super) fn file_diff_from_parsed(parsed: &ParsedDiff, fallback: &str) -> File
             break;
         }
     }
+    let line_endings = detect_line_ending_change(
+        lines
+            .iter()
+            .filter(|line| line.kind == "add" || line.kind == "delete")
+            .map(|line| (line.kind == "add", line.content.as_str())),
+    );
     FileDiff {
         path,
         old_path,
         binary: false,
         truncated,
         lines,
+        line_endings,
     }
 }
 
@@ -655,7 +775,7 @@ fn unquote_git_path(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_unified_diff;
+    use super::*;
 
     #[test]
     fn preview_hashes_the_full_patch_with_bounded_display_lines() {
@@ -730,5 +850,78 @@ Binary files a/icon.png and b/icon.png differ
         let parsed = parse_unified_diff(raw.as_bytes(), "icon.png");
         assert!(parsed.binary);
         assert!(parsed.hunks.is_empty());
+    }
+
+    fn changed(text: &str) -> Vec<(bool, &str)> {
+        // `lines()` would drop the trailing carriage return these tests rely on.
+        text.split('\n')
+            .map(|line| (line.starts_with('+'), &line[1..]))
+            .collect()
+    }
+
+    #[test]
+    fn whole_file_line_ending_conversion_is_detected() {
+        let cr = "\r";
+        let removed: Vec<String> = (0..20).map(|n| format!("-line {n}{cr}")).collect();
+        let mut added: Vec<String> = (0..20).map(|n| format!("+line {n}")).collect();
+        added.extend((0..3).map(|n| format!("+new {n}")));
+        let text = [removed, added].concat().join("\n");
+        assert_eq!(
+            detect_line_ending_change(changed(&text)),
+            Some(LineEndingChange {
+                from: LineEnding::Crlf,
+                to: LineEnding::Lf
+            })
+        );
+    }
+
+    #[test]
+    fn a_real_rewrite_or_matching_endings_is_not_a_line_ending_change() {
+        let cr = "\r";
+        let rewrite = format!("-one{cr}\n-two{cr}\n+uno\n+dos");
+        assert_eq!(detect_line_ending_change(changed(&rewrite)), None);
+        let same = format!("-one{cr}\n-two{cr}\n+two{cr}\n+one{cr}");
+        assert_eq!(detect_line_ending_change(changed(&same)), None);
+        assert_eq!(detect_line_ending_change(changed("+only added")), None);
+    }
+
+    #[test]
+    fn whitespace_modes_pick_the_git_flag() {
+        assert!(!patch_args("diff", DiffOptions::default()).contains(&"-w"));
+        assert!(
+            patch_args("diff", DiffOptions::with_whitespace(DiffWhitespace::All)).contains(&"-w")
+        );
+        let eol = patch_args("diff", DiffOptions::with_whitespace(DiffWhitespace::Eol));
+        assert!(eol.contains(&"--ignore-cr-at-eol") && !eol.contains(&"-w"));
+    }
+
+    #[test]
+    fn full_context_asks_git_for_the_whole_file() {
+        let normal = patch_args("diff", DiffOptions::default());
+        assert!(normal.contains(&"-U3") && !normal.contains(&"-U1000000"));
+        let full = patch_args(
+            "diff",
+            DiffOptions {
+                full_context: true,
+                ..DiffOptions::default()
+            },
+        );
+        assert!(full.contains(&"-U1000000") && !full.contains(&"-U3"));
+    }
+
+    #[test]
+    fn git_diff_reports_a_line_ending_change() {
+        let cr = "\r";
+        let raw = format!(
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-one{cr}\n-two{cr}\n+one\n+two\n"
+        );
+        let diff = file_diff_from_parsed(&parse_unified_diff(raw.as_bytes(), "a.txt"), "a.txt");
+        assert_eq!(
+            diff.line_endings,
+            Some(LineEndingChange {
+                from: LineEnding::Crlf,
+                to: LineEnding::Lf
+            })
+        );
     }
 }
