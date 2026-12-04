@@ -94,7 +94,12 @@ pub fn stream_work(connection: &P4Connection) -> AppResult<P4StreamWork> {
         &["stream", "-o", &format!("{path}@{head_change}")],
     )?;
     let (diff, resolve_output) = if opened.is_some() {
-        let mut diff = cli::preview_diff(&env_for(connection), &["diff", "-As", "-du"], &path)?;
+        let mut diff = cli::preview_diff(
+            &env_for(connection),
+            &["diff", "-As", "-du"],
+            &path,
+            crate::git::DiffLimits::default(),
+        )?;
         diff.path = path.clone();
         (diff, run(connection, &["stream", "resolve", "-n"])?)
     } else {
@@ -493,6 +498,7 @@ pub fn stream_change_diff(
         &env_for(connection),
         &["diff2", "-As", &cli::unified_diff(options), &before, &after],
         &request.path,
+        options.limits(),
     );
     let mut diff = match preview {
         Ok(diff) => diff,

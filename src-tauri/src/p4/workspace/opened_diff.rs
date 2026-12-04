@@ -51,7 +51,12 @@ pub fn opened_diff(
         )
         .map(P4OpenedDiff::File);
     }
-    let mut diff = cli::preview_diff(&env, &["diff", &cli::unified_diff(options), &spec], path)?;
+    let mut diff = cli::preview_diff(
+        &env,
+        &["diff", &cli::unified_diff(options), &spec],
+        path,
+        options.limits(),
+    )?;
     diff.binary |= file_type_is_binary(&field(&record, "type"));
     Ok(P4OpenedDiff::File(diff))
 }

@@ -47,6 +47,43 @@ pub struct DiffOptions {
     pub full_context: bool,
 }
 
+/// How much of a diff to read and show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffLimits {
+    /// Displayed rows, hunk headers included.
+    pub lines: usize,
+    /// Bytes of raw diff output read before giving up.
+    pub bytes: usize,
+}
+
+impl Default for DiffLimits {
+    fn default() -> Self {
+        Self {
+            lines: MAX_DIFF_LINES,
+            bytes: MAX_TEXT_BYTES as usize,
+        }
+    }
+}
+
+/// A whole-file diff carries every unchanged line, so it needs far more room than the
+/// changes alone; otherwise the changes past the first few thousand lines go missing.
+/// The diff list is virtualized, so reading and parsing are what set this bound.
+const FULL_CONTEXT_MAX_LINES: usize = 200_000;
+const FULL_CONTEXT_MAX_BYTES: usize = 16_000_000;
+
+impl DiffOptions {
+    pub fn limits(&self) -> DiffLimits {
+        if self.full_context {
+            DiffLimits {
+                lines: FULL_CONTEXT_MAX_LINES,
+                bytes: FULL_CONTEXT_MAX_BYTES,
+            }
+        } else {
+            DiffLimits::default()
+        }
+    }
+}
+
 #[cfg(test)]
 impl DiffOptions {
     pub fn with_whitespace(whitespace: DiffWhitespace) -> Self {
@@ -166,7 +203,11 @@ pub fn workdir_diff(
         && is_untracked(repo, &rel)
     {
         let (bytes, truncated) = untracked_diff_bytes(repo, &rel, options)?;
-        let mut diff = file_diff_from_parsed(&parse_unified_diff(&bytes, &rel), &rel);
+        let mut diff = file_diff_from_parsed(
+            &parse_unified_diff(&bytes, &rel),
+            &rel,
+            options.limits().lines,
+        );
         diff.truncated |= truncated;
         let fingerprint = (options.whitespace == DiffWhitespace::None && !diff.binary)
             .then(|| diff_fingerprint(&rel, false, &bytes));
@@ -186,14 +227,15 @@ pub(super) fn untracked_diff_bytes(
     let mut args = diff_args(options);
     args.extend(["--no-index", "--", "/dev/null", path]);
     let mut child = spawn_git_stdout(repo.workdir(), &args)?;
+    let max_bytes = options.limits().bytes;
     let mut bytes = Vec::new();
     child
         .stdout
         .take()
         .ok_or_else(|| AppError::msg("Could not read Git diff"))?
-        .take(MAX_TEXT_BYTES + 1)
+        .take(max_bytes as u64 + 1)
         .read_to_end(&mut bytes)?;
-    let truncated = bytes.len() as u64 > MAX_TEXT_BYTES;
+    let truncated = bytes.len() > max_bytes;
     if truncated {
         stop_child(&mut child);
         bytes.truncate(
@@ -334,7 +376,7 @@ pub fn commit_file_diff(
         "--",
         &path,
     ]);
-    Ok(patch_preview(root, &args, &path, false, false)?.diff)
+    Ok(patch_preview(root, &args, &path, false, false, options.limits())?.diff)
 }
 
 pub(super) fn diff_between(
@@ -362,6 +404,7 @@ fn tracked_diff_preview(
         path,
         staged,
         revisions.is_empty() && options.whitespace == DiffWhitespace::None,
+        options.limits(),
     )
 }
 
@@ -371,13 +414,14 @@ fn patch_preview(
     path: &str,
     staged: bool,
     fingerprint: bool,
+    limits: DiffLimits,
 ) -> AppResult<WorkdirDiff> {
     let mut child = spawn_git_stdout(root, args)?;
     let reader = child
         .stdout
         .take()
         .ok_or_else(|| AppError::msg("Could not read Git diff"))?;
-    let (result, stopped_early) = read_diff_preview(reader, path, staged, fingerprint)?;
+    let (result, stopped_early) = read_diff_preview(reader, path, staged, fingerprint, limits)?;
     if stopped_early {
         child.finish_preview();
     } else {
@@ -393,6 +437,7 @@ fn read_diff_preview(
     path: &str,
     staged: bool,
     fingerprint: bool,
+    limits: DiffLimits,
 ) -> AppResult<(WorkdirDiff, bool)> {
     let mut digest = fingerprint.then(|| fingerprint_hasher(path, staged));
     let mut preview = Vec::new();
@@ -413,9 +458,7 @@ fn read_diff_preview(
         }
         // Allow space for patch headers and missing-newline markers as well as displayed rows.
         for part in chunk.split_inclusive(|byte| *byte == b'\n') {
-            if lines >= 2 * MAX_DIFF_LINES + 16
-                || preview.len() + part.len() > MAX_TEXT_BYTES as usize
-            {
+            if lines >= 2 * limits.lines + 16 || preview.len() + part.len() > limits.bytes {
                 truncated = true;
                 if !preview.ends_with(b"\n") {
                     preview.truncate(
@@ -434,7 +477,7 @@ fn read_diff_preview(
             break;
         }
     }
-    let mut diff = file_diff_from_parsed(&parse_unified_diff(&preview, path), path);
+    let mut diff = file_diff_from_parsed(&parse_unified_diff(&preview, path), path, limits.lines);
     diff.truncated |= truncated;
     let stopped_early = truncated && !fingerprint;
     let fingerprint = digest
@@ -506,7 +549,11 @@ fn patch_args(command: &'static str, options: DiffOptions) -> Vec<&'static str> 
     args
 }
 
-pub(super) fn file_diff_from_parsed(parsed: &ParsedDiff, fallback: &str) -> FileDiff {
+pub(super) fn file_diff_from_parsed(
+    parsed: &ParsedDiff,
+    fallback: &str,
+    max_lines: usize,
+) -> FileDiff {
     let path = if parsed.path.is_empty() {
         fallback.to_string()
     } else {
@@ -526,7 +573,7 @@ pub(super) fn file_diff_from_parsed(parsed: &ParsedDiff, fallback: &str) -> File
     let mut lines = Vec::new();
     let mut truncated = false;
     for hunk in &parsed.hunks {
-        if lines.len() >= MAX_DIFF_LINES {
+        if lines.len() >= max_lines {
             truncated = true;
             break;
         }
@@ -537,7 +584,7 @@ pub(super) fn file_diff_from_parsed(parsed: &ParsedDiff, fallback: &str) -> File
             new_lineno: None,
         });
         for line in &hunk.lines {
-            if lines.len() >= MAX_DIFF_LINES {
+            if lines.len() >= max_lines {
                 truncated = true;
                 break;
             }
@@ -783,14 +830,26 @@ mod tests {
         for _ in 0..400_000 {
             patch.extend_from_slice(b"+example setting is enabled\n");
         }
-        let (preview, stopped) =
-            super::read_diff_preview(patch.as_slice(), "example.txt", false, true).unwrap();
+        let (preview, stopped) = super::read_diff_preview(
+            patch.as_slice(),
+            "example.txt",
+            false,
+            true,
+            DiffLimits::default(),
+        )
+        .unwrap();
         assert!(!stopped);
         assert_eq!(preview.diff.lines.len(), super::MAX_DIFF_LINES);
         assert!(preview.diff.truncated);
         let mut reader = std::io::Cursor::new(&patch);
-        let (history, stopped) =
-            super::read_diff_preview(&mut reader, "example.txt", false, false).unwrap();
+        let (history, stopped) = super::read_diff_preview(
+            &mut reader,
+            "example.txt",
+            false,
+            false,
+            DiffLimits::default(),
+        )
+        .unwrap();
         assert!(stopped && history.diff.truncated);
         assert!(reader.position() < patch.len() as u64);
         assert_eq!(history.diff.lines.len(), preview.diff.lines.len());
@@ -838,6 +897,59 @@ index 1111111..2222222 100644
         assert!(!hunk.lines[3].content.ends_with(b"\n"));
         assert_eq!(hunk.lines[3].old_lineno, Some(3));
         assert_eq!(hunk.lines[3].new_lineno, Some(3));
+    }
+
+    /// A whole-file diff of a long file: one change near the top, one near the end.
+    fn long_whole_file_patch(total: usize) -> Vec<u8> {
+        let mut patch =
+            format!("diff --git a/a.h b/a.h\n--- a/a.h\n+++ b/a.h\n@@ -1,{total} +1,{total} @@\n")
+                .into_bytes();
+        for index in 0..total {
+            let mark = if index == 10 || index == total - 10 {
+                "-"
+            } else {
+                " "
+            };
+            patch.extend_from_slice(format!("{mark}line {index}\n").as_bytes());
+            if mark == "-" {
+                patch.extend_from_slice(format!("+LINE {index}\n").as_bytes());
+            }
+        }
+        patch
+    }
+
+    #[test]
+    fn a_whole_file_diff_keeps_changes_past_the_normal_line_limit() {
+        let patch = long_whole_file_patch(MAX_DIFF_LINES + 1200);
+        let whole = DiffOptions {
+            whitespace: DiffWhitespace::None,
+            full_context: true,
+        };
+        let (preview, _) =
+            super::read_diff_preview(patch.as_slice(), "a.h", false, false, whole.limits())
+                .unwrap();
+        assert!(!preview.diff.truncated);
+        let added: Vec<&str> = preview
+            .diff
+            .lines
+            .iter()
+            .filter(|line| line.kind == "add")
+            .map(|line| line.content.as_str())
+            .collect();
+        assert_eq!(
+            added,
+            ["LINE 10", &format!("LINE {}", MAX_DIFF_LINES + 1190)]
+        );
+        // The normal limit still applies to a diff of the changes alone.
+        let (preview, _) = super::read_diff_preview(
+            patch.as_slice(),
+            "a.h",
+            false,
+            false,
+            DiffOptions::default().limits(),
+        )
+        .unwrap();
+        assert!(preview.diff.truncated);
     }
 
     #[test]
@@ -915,7 +1027,11 @@ Binary files a/icon.png and b/icon.png differ
         let raw = format!(
             "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-one{cr}\n-two{cr}\n+one\n+two\n"
         );
-        let diff = file_diff_from_parsed(&parse_unified_diff(raw.as_bytes(), "a.txt"), "a.txt");
+        let diff = file_diff_from_parsed(
+            &parse_unified_diff(raw.as_bytes(), "a.txt"),
+            "a.txt",
+            DiffLimits::default().lines,
+        );
         assert_eq!(
             diff.line_endings,
             Some(LineEndingChange {

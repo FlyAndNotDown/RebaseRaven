@@ -676,6 +676,7 @@ pub fn shelf_diff(
         &env,
         &["diff2", &cli::unified_diff(options), &have, &shelf],
         depot_path,
+        options.limits(),
     )
 }
 

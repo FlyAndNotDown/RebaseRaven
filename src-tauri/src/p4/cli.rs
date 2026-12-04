@@ -680,23 +680,25 @@ pub(super) fn preview_diff(
     env: &P4Env,
     args: &[&str],
     path: &str,
+    limits: crate::git::DiffLimits,
 ) -> AppResult<crate::git::FileDiff> {
     if activity::current_cancel().is_some() {
-        return Ok(super::parse::parse_single_diff(
+        return Ok(super::parse::parse_single_diff_limited(
             &run_p4_diff(env, args)?,
             path,
+            limits.lines,
         ));
     }
-    let (mut bytes, truncated) = read_p4_prefix(
-        env,
-        args,
-        2_000_000,
-        Some(super::parse::MAX_DIFF_LINES * 2 + 16),
-    )?;
+    let (mut bytes, truncated) =
+        read_p4_prefix(env, args, limits.bytes, Some(limits.lines * 2 + 16))?;
     if truncated && !bytes.ends_with(b"\n") {
         bytes.truncate(bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1));
     }
-    let mut diff = super::parse::parse_single_diff(&String::from_utf8_lossy(&bytes), path);
+    let mut diff = super::parse::parse_single_diff_limited(
+        &String::from_utf8_lossy(&bytes),
+        path,
+        limits.lines,
+    );
     diff.truncated |= truncated;
     Ok(diff)
 }

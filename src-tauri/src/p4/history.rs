@@ -339,6 +339,7 @@ pub fn compare_files(
             &env_for(connection),
             &["diff2", &cli::unified_diff(options), before, after],
             path,
+            options.limits(),
         )?;
         return Ok(P4Comparison::Diff { diff });
     }

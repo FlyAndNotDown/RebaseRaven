@@ -557,12 +557,22 @@ fn resolve_diff(env: &P4Env, facts: &ResolveFacts, options: DiffOptions) -> (Fil
     let incoming = incoming_resolve_spec(facts);
     let unified = cli::unified_diff(options);
     if depot == facts.from_file {
-        if let Ok(diff) = cli::preview_diff(env, &["diff", &unified, "-f", &incoming], &depot) {
+        if let Ok(diff) = cli::preview_diff(
+            env,
+            &["diff", &unified, "-f", &incoming],
+            &depot,
+            options.limits(),
+        ) {
             return (diff, true, true);
         }
     }
     let have = format!("{depot}#have");
-    match cli::preview_diff(env, &["diff2", &unified, &have, &incoming], &depot) {
+    match cli::preview_diff(
+        env,
+        &["diff2", &unified, &have, &incoming],
+        &depot,
+        options.limits(),
+    ) {
         Ok(diff) => (diff, true, false),
         Err(_) => (empty_diff(&depot), false, false),
     }

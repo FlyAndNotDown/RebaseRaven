@@ -8,8 +8,6 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::git::{strip_verbatim_prefix, DiffLine, FileDiff};
 
-pub(super) const MAX_DIFF_LINES: usize = 4000;
-
 pub type ZtagRecord = BTreeMap<String, String>;
 
 pub fn parse_ztag(text: &str) -> Vec<ZtagRecord> {
@@ -421,18 +419,28 @@ pub fn parse_describe_diffs(text: &str) -> Vec<FileDiff> {
         .into_iter()
         .filter_map(|section| {
             let path = section.path?;
-            Some(diff_from_section(&path, section.binary, &section.body))
+            Some(diff_from_section(
+                &path,
+                section.binary,
+                &section.body,
+                crate::git::DiffLimits::default().lines,
+            ))
         })
         .collect()
 }
 
 pub fn parse_single_diff(text: &str, path: &str) -> FileDiff {
+    parse_single_diff_limited(text, path, crate::git::DiffLimits::default().lines)
+}
+
+/// Like `parse_single_diff`, keeping at most `max_lines` rows.
+pub fn parse_single_diff_limited(text: &str, path: &str, max_lines: usize) -> FileDiff {
     let sections = split_sections(text);
     if let Some(section) = sections.iter().find(|section| section.path.is_some()) {
         let file = section.path.clone().unwrap_or_else(|| path.to_string());
-        return diff_from_section(&file, section.binary, &section.body);
+        return diff_from_section(&file, section.binary, &section.body, max_lines);
     }
-    diff_from_section(path, false, text)
+    diff_from_section(path, false, text, max_lines)
 }
 
 struct DiffSection {
@@ -489,7 +497,7 @@ fn header_path(line: &str) -> Option<(String, bool)> {
     Some((path.to_string(), binary))
 }
 
-fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
+fn diff_from_section(path: &str, binary: bool, body: &str, max_lines: usize) -> FileDiff {
     if binary || body_is_binary(body) {
         return FileDiff {
             path: path.to_string(),
@@ -509,7 +517,7 @@ fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
     for raw in body.split('\n') {
         let line = raw.trim_end_matches('\r');
         if let Some((old_start, new_start)) = parse_hunk_header(line) {
-            if lines.len() >= MAX_DIFF_LINES {
+            if lines.len() >= max_lines {
                 truncated = true;
                 break;
             }
@@ -533,7 +541,7 @@ fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
         if origin != '+' && origin != '-' && origin != ' ' {
             continue;
         }
-        if lines.len() >= MAX_DIFF_LINES {
+        if lines.len() >= max_lines {
             truncated = true;
             break;
         }
@@ -964,6 +972,37 @@ error: something failed for //depot/main/Other.ini#1
         assert_eq!(flag(DiffWhitespace::None, true), "-du1000000");
         assert_eq!(flag(DiffWhitespace::Eol, true), "-du1000000l");
         assert_eq!(flag(DiffWhitespace::All, true), "-du1000000w");
+    }
+
+    #[test]
+    fn a_whole_file_diff_keeps_changes_past_the_normal_line_limit() {
+        use crate::git::{DiffLimits, DiffOptions, DiffWhitespace};
+        let total = DiffLimits::default().lines + 1200;
+        let mut text = format!("--- a.h\n+++ a.h\n@@ -1,{total} +1,{total} @@\n");
+        for index in 0..total {
+            if index == 10 || index == total - 10 {
+                text.push_str(&format!("-line {index}\n+LINE {index}\n"));
+            } else {
+                text.push_str(&format!(" line {index}\n"));
+            }
+        }
+        let whole = DiffOptions {
+            whitespace: DiffWhitespace::All,
+            full_context: true,
+        };
+        let diff = parse_single_diff_limited(&text, "a.h", whole.limits().lines);
+        assert!(!diff.truncated);
+        let added: Vec<&str> = diff
+            .lines
+            .iter()
+            .filter(|line| line.kind == "add")
+            .map(|line| line.content.as_str())
+            .collect();
+        assert_eq!(
+            added,
+            ["LINE 10".to_string(), format!("LINE {}", total - 10)]
+        );
+        assert!(parse_single_diff(&text, "a.h").truncated);
     }
 
     #[test]
