@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useTranslation } from "react-i18next";
 import { DIFF_STEP_EVENT, useRegisterDiffNavigator } from "@/components/diff-nav";
 import { useDiffSearch } from "@/components/diff-search";
-import { blockRows, changeBlocks, currentBlock, stepBlock } from "@/lib/diff-nav";
+import { blockAtScroll, blockRows, changeBlocks, jumpTop, stepBlock } from "@/lib/diff-nav";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -112,32 +112,48 @@ export const DiffCode = memo(function DiffCode({
     const rowOf = blockRows(changeBlocks(diff.lines), pairs);
     return rowOf.map((row) => searchOffsets?.[row] ?? row * DIFF_ROW_HEIGHT);
   }, [diff, pairs, searchOffsets]);
-  const [currentChange, setCurrentChange] = useState(-1);
+  const [stepped, setCurrentChange] = useState(-1);
+  // A reloaded diff can have fewer changes than the one the position was taken in.
+  const currentChange = Math.min(stepped, blockTops.length - 1);
   const changeNav = useRef({ viewport: null as HTMLDivElement | null, tops: blockTops, current: -1 });
   useLayoutEffect(() => {
     changeNav.current = { viewport: rows.viewport, tops: blockTops, current: currentChange };
   }, [rows.viewport, blockTops, currentChange]);
+  // After a jump the position is the one stepped to. Layout changes (row heights are estimated
+  // and move once the pane is measured) and a reload of the same file must not re-derive it;
+  // only the user's own scrolling, a search jump, or another file does.
+  const followScroll = useRef(true);
+  const locate = useCallback(() => {
+    const { viewport: node, tops } = changeNav.current;
+    if (!node || !followScroll.current) return;
+    setCurrentChange(blockAtScroll(tops, node.scrollTop, CHANGE_READING_LINE));
+  }, []);
   useEffect(() => {
     const node = rows.viewport;
     if (!node) return;
-    const update = () => {
-      const atEnd = node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
-      setCurrentChange(currentBlock(blockTops, { scrollTop: node.scrollTop, height: node.clientHeight, atEnd }, CHANGE_READING_LINE, DIFF_ROW_HEIGHT));
-    };
-    update();
-    node.addEventListener("scroll", update, { passive: true });
-    const observer = new ResizeObserver(update);
-    observer.observe(node);
+    followScroll.current = true;
+    locate();
+    const area = node.closest("[data-slot=scroll-area]") ?? node;
+    const takeOver = () => { followScroll.current = true; };
+    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    for (const name of inputs) area.addEventListener(name, takeOver, { capture: true, passive: true });
+    node.addEventListener("scroll", locate, { passive: true });
     return () => {
-      node.removeEventListener("scroll", update);
-      observer.disconnect();
+      for (const name of inputs) area.removeEventListener(name, takeOver, { capture: true });
+      node.removeEventListener("scroll", locate);
     };
-  }, [rows.viewport, blockTops]);
+  }, [rows.viewport, diff.path, locate]);
+  useEffect(() => {
+    locate();
+  }, [blockTops, locate]);
   const stepChange = useCallback((delta: number) => {
     const { viewport: node, tops, current } = changeNav.current;
     const target = stepBlock(current, delta, tops.length);
     if (!node || target === null) return;
-    node.scrollTo({ top: Math.max(0, tops[target] - CHANGE_READING_LINE) });
+    followScroll.current = false;
+    changeNav.current.current = target;
+    setCurrentChange(target);
+    node.scrollTo({ top: jumpTop(tops[target], CHANGE_READING_LINE, Math.max(0, node.scrollHeight - node.clientHeight)) });
   }, []);
   useRegisterDiffNavigator(blockTops.length > 0 ? {
     hasPrevious: stepBlock(currentChange, -1, blockTops.length) !== null,
@@ -159,6 +175,7 @@ export const DiffCode = memo(function DiffCode({
 
   useLayoutEffect(() => {
     pendingJump.current = matchId === undefined ? null : "requested";
+    if (matchId !== undefined) followScroll.current = true;
   }, [viewport, matchId, matchLine, matchStart, matchEnd, search?.navigationId, diff.path, split]);
 
   // A distant match takes two renders: scroll to its virtual row, then align the mark once it mounts.

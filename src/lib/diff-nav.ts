@@ -23,25 +23,16 @@ export function blockRows(blocks: number[], pairs: SplitRow[] | null): number[] 
   return blocks.map((line) => rowOfLine.get(line) ?? 0);
 }
 
-/**
- * The block the view is on: the last one whose top has reached the reading line
- * near the top of the viewport. At the very end of the scroll range, the last
- * block that is on screen counts, since the view cannot scroll further.
- */
-export function currentBlock(
-  tops: number[],
-  view: { scrollTop: number; height: number; atEnd: boolean },
-  readingLine: number,
-  rowHeight: number,
-): number {
+/** The last block whose top has reached the reading line near the top of the viewport. */
+export function blockAtScroll(tops: number[], scrollTop: number, readingLine: number): number {
   let current = -1;
-  for (let index = 0; index < tops.length; index += 1) {
-    const reached = tops[index] <= view.scrollTop + readingLine + 1;
-    const visibleAtEnd = view.atEnd && tops[index] <= view.scrollTop + view.height - rowHeight;
-    if (reached || visibleAtEnd) current = index;
-    else break;
-  }
+  for (let index = 0; index < tops.length && tops[index] <= scrollTop + readingLine + 1; index += 1) current = index;
   return current;
+}
+
+/** Where to scroll so a block sits at the reading line; the end of the scroll range may cut it short. */
+export function jumpTop(blockTop: number, readingLine: number, maxScroll: number): number {
+  return Math.max(0, Math.min(blockTop - readingLine, maxScroll));
 }
 
 /** The block to move to, or null when already at the first or last one. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { splitRows } from "@/lib/diff-select";
-import { blockRows, changeBlocks, currentBlock, stepBlock } from "@/lib/diff-nav";
+import { blockAtScroll, blockRows, changeBlocks, jumpTop, stepBlock } from "@/lib/diff-nav";
 import type { DiffLine } from "@/types/git";
 
 const line = (kind: string): DiffLine => ({ kind, content: kind, oldLineno: null, newLineno: null });
@@ -21,14 +21,27 @@ describe("diff navigation", () => {
     expect(blockRows([2, 7], null)).toEqual([2, 7]);
   });
 
-  it("picks the block at the reading line, or the last visible one at the end", () => {
+  it("picks the block at the reading line when the user scrolled", () => {
     const tops = [100, 400, 700];
-    const view = (scrollTop: number, atEnd = false) => ({ scrollTop, height: 300, atEnd });
-    expect(currentBlock(tops, view(0), 60, 20)).toBe(-1);
-    expect(currentBlock(tops, view(50), 60, 20)).toBe(0);
-    expect(currentBlock(tops, view(350), 60, 20)).toBe(1);
-    expect(currentBlock(tops, view(450, false), 60, 20)).toBe(1);
-    expect(currentBlock(tops, view(450, true), 60, 20)).toBe(2);
+    expect(blockAtScroll(tops, 0, 60)).toBe(-1);
+    expect(blockAtScroll(tops, 50, 60)).toBe(0);
+    expect(blockAtScroll(tops, 350, 60)).toBe(1);
+    expect(blockAtScroll(tops, 1000, 60)).toBe(2);
+  });
+
+  it("clamps a jump to the scroll range", () => {
+    expect(jumpTop(500, 60, 1000)).toBe(440);
+    expect(jumpTop(30, 60, 1000)).toBe(0);
+    expect(jumpTop(900, 60, 600)).toBe(600);
+  });
+
+  it("cuts jumps to changes in the last screen short, yet each still has its own step", () => {
+    const tops = [400, 440, 480];
+    expect(tops.map((top) => jumpTop(top, 60, 380))).toEqual([340, 380, 380]);
+    expect(stepBlock(0, 1, tops.length)).toBe(1);
+    expect(stepBlock(1, 1, tops.length)).toBe(2);
+    expect(stepBlock(2, 1, tops.length)).toBeNull();
+    expect(stepBlock(2, -1, tops.length)).toBe(1);
   });
 
   it("steps one block and stops at the ends", () => {
