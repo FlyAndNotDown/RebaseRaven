@@ -1,4 +1,5 @@
 import { errorCode } from "./native-error";
+import { defaultDiffOptions } from "@/lib/prefs";
 import { Channel, Resource, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { LfsState, LfsAction, LfsOutcome } from "@/types/lfs";
 import type { SparseCheckoutState, SparseCheckoutRequest, SparseCheckoutPreview, SparseCheckoutOutcome } from "@/types/sparse-checkout";
@@ -51,6 +52,7 @@ import type {
   SshKeyList,
   SshKeyPreview,
   WorkspaceSnapshot,
+  DiffOptions,
 } from "@/types/git";
 
 export function isRemoteTrackingBranch(name: string, remotes: string[] = []) {
@@ -141,8 +143,8 @@ export const gitApi = {
     }
   },
   getBranches: (repoPath: string) => call<BranchList>("get_branches", { repoPath }),
-  getWorkdirDiff: (repoPath: string, path: string, staged: boolean, ignoreWhitespace = false) =>
-    call<FileDiff>("get_workdir_diff", { repoPath, path, staged, ignoreWhitespace }),
+  getWorkdirDiff: (repoPath: string, path: string, staged: boolean, options: DiffOptions = defaultDiffOptions) =>
+    call<FileDiff>("get_workdir_diff", { repoPath, path, staged, options }),
   listDirectory: (repoPath: string, path: string) =>
     call<DirEntry[]>("list_directory", { repoPath, path }),
   openFileSearch: async (repoPath: string) => {
@@ -161,14 +163,14 @@ export const gitApi = {
     call<CommitDetails>("get_commit_details", { repoPath, oid }),
   getCommitMessage: (repoPath: string, oid: string) =>
     call<string>("get_commit_message", {repoPath, oid}),
-  getCommitDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("get_commit_diff", { repoPath, oid, path, ignoreWhitespace }),
+  getCommitDiff: (repoPath: string, oid: string, path: string, options: DiffOptions = defaultDiffOptions) =>
+    call<FileDiff>("get_commit_diff", { repoPath, oid, path, options }),
   getImagePair: (repoPath: string, source: FileSource) =>
     call<ImagePair>("get_image_pair", { repoPath, source }),
   compareRevisions: (repoPath: string, base: string, head: string) =>
     call<CommitFile[]>("compare_revisions", { repoPath, base, head }),
-  compareFileDiff: (repoPath: string, base: string, head: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("compare_file_diff", { repoPath, base, head, path, ignoreWhitespace }),
+  compareFileDiff: (repoPath: string, base: string, head: string, path: string, options: DiffOptions = defaultDiffOptions) =>
+    call<FileDiff>("compare_file_diff", { repoPath, base, head, path, options }),
   stagePaths: (repoPath: string, paths: string[]) =>
     call<StatusSnapshot>("stage_paths", { repoPath, paths }),
   unstagePaths: (repoPath: string, paths: string[]) =>
@@ -351,8 +353,8 @@ export const gitApi = {
     call<WorkspaceSnapshot>("stash_drop", { repoPath, id }),
   getStashDetails: (repoPath: string, oid: string) =>
     call<StashDetails>("get_stash_details", { repoPath, oid }),
-  getStashDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("get_stash_diff", { repoPath, oid, path, ignoreWhitespace }),
+  getStashDiff: (repoPath: string, oid: string, path: string, options: DiffOptions = defaultDiffOptions) =>
+    call<FileDiff>("get_stash_diff", { repoPath, oid, path, options }),
   getGitIdentity: () => call<GitIdentity>("get_git_identity"),
   setGitIdentity: (identity: GitIdentity) =>
     call<GitIdentity>("set_git_identity", { identity }),

@@ -7,7 +7,7 @@ use super::workspace::{
     content_file_diff, env_for, workspace_directory_path, workspace_file_spec, P4Connection,
 };
 use crate::error::{AppError, AppResult};
-use crate::git::FileDiff;
+use crate::git::{DiffOptions, FileDiff};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
@@ -301,13 +301,14 @@ fn empty_diff(path: &str, binary: bool) -> FileDiff {
         binary,
         truncated: false,
         lines: Vec::new(),
+        line_endings: None,
     }
 }
 
 pub fn compare_files(
     connection: &P4Connection,
     request: &P4CompareRequest,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<P4Comparison> {
     let base = version(connection, &request.path, &request.base)?;
     let head = version(connection, &request.path, &request.head)?;
@@ -336,8 +337,9 @@ pub fn compare_files(
     if let (Some(before), Some(after)) = (&base.spec, &head.spec) {
         let diff = cli::preview_diff(
             &env_for(connection),
-            &["diff2", cli::unified_diff(ignore_whitespace), before, after],
+            &["diff2", &cli::unified_diff(options), before, after],
             path,
+            options.limits(),
         )?;
         return Ok(P4Comparison::Diff { diff });
     }

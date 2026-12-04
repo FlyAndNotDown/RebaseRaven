@@ -1,3 +1,4 @@
+import type { ShortcutOverrides } from "@/lib/shortcut-config";
 
 export type FileKind =
   | "added"
@@ -108,7 +109,27 @@ export interface LineRef {
 
 export type LineAction = "stage" | "unstage" | "discard";
 
+/** Which whitespace differences a diff leaves out; mirrors `DiffWhitespace` in Rust. */
+export type DiffWhitespace = "none" | "eol" | "all";
+
+/** How a diff is computed; mirrors `DiffOptions` in Rust. */
+export interface DiffOptions {
+  whitespace: DiffWhitespace;
+  /** Show the whole file instead of a few lines around each change. */
+  fullContext: boolean;
+}
+
+export type LineEnding = "crlf" | "lf" | "mixed";
+
+/** Set when a diff is mostly the same text with different line endings. */
+export interface LineEndingChange {
+  from: LineEnding;
+  to: LineEnding;
+}
+
 export interface FileDiff {
+  /** Present when the changes are mostly a line-ending conversion. */
+  lineEndings?: LineEndingChange | null;
   /** Present only for an actionable Git worktree or index diff. */
   fingerprint?: string | null;
   path: string;
@@ -348,6 +369,10 @@ export interface AppPrefs {
   diffSplit: boolean;
   /** Hide whitespace-only changes in diffs; line staging is off while set. */
   diffIgnoreWhitespace: boolean;
+  diffIgnoreLineEndings: boolean;
+  diffFullContext: boolean;
+  /** Key bindings the user changed; the rest use the defaults. */
+  shortcutOverrides: ShortcutOverrides;
   /** Minutes between background fetches of the open repository; 0 turns them off. */
   autoFetchMinutes: number;
   /** Remove remote-tracking branches that are gone from the remote when fetching. */

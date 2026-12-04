@@ -45,7 +45,8 @@ import type {
   P4PathHistoryRequest,
   RepoDetection,
 } from "@/types/p4";
-import type { FileDiff, ImagePair } from "@/types/git";
+import type { DiffOptions, FileDiff, ImagePair } from "@/types/git";
+import { defaultDiffOptions } from "@/lib/prefs";
 import { errorCode } from "./native-error";
 import { pathsIgnoreCase } from "@/lib/format";
 import type { P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";
@@ -95,8 +96,8 @@ export const p4Api = {
   streamWork: (connection: P4Connection) => call<P4StreamWork>("p4_stream_work", {connection}),
   previewStreamWork: (connection: P4Connection, request: P4StreamWorkRequest) => call<P4StreamWorkPreview>("p4_preview_stream_work", {connection, request}),
   applyStreamWork: (connection: P4Connection, request: P4StreamWorkRequest, fingerprint: string) => call<P4StreamWork>("p4_apply_stream_work", {connection, request, fingerprint}),
-  streamChangeDiff: (connection: P4Connection, request: P4StreamDiffRequest, ignoreWhitespace = false) =>
-    call<FileDiff>("p4_stream_change_diff", {connection, request, ignoreWhitespace}),
+  streamChangeDiff: (connection: P4Connection, request: P4StreamDiffRequest, options: DiffOptions = defaultDiffOptions) =>
+    call<FileDiff>("p4_stream_change_diff", {connection, request, options}),
 
   newStreamSpec: (connection: P4Connection, setup: P4StreamSetup) => call<P4StreamSpec>("p4_new_stream_spec", {connection, setup}),
   readStreamSpec: (connection: P4Connection, path: string) => call<P4StreamSpec>("p4_read_stream_spec", {connection, path}),
@@ -147,18 +148,18 @@ export const p4Api = {
     call<string[]>("p4_list_clients", { connection, user }),
   describe: (connection: P4Connection, changeId: string) =>
     call<P4Describe>("p4_describe", { connection, changeId }),
-  openedDiff: (connection: P4Connection, path: string, ignoreWhitespace = false) =>
-    call<P4OpenedDiff>("p4_opened_diff", { connection, path, ignoreWhitespace }),
+  openedDiff: (connection: P4Connection, path: string, options: DiffOptions = defaultDiffOptions) =>
+    call<P4OpenedDiff>("p4_opened_diff", { connection, path, options }),
   revisionTargets: (connection: P4Connection, changeId: string) => call<string[]>("p4_revision_targets", { connection, changeId }),
-  shelfDiff: (connection: P4Connection, depotPath: string, changeId: string, ignoreWhitespace = false) =>
-    call<FileDiff>("p4_shelf_diff", { connection, depotPath, changeId, ignoreWhitespace }),
+  shelfDiff: (connection: P4Connection, depotPath: string, changeId: string, options: DiffOptions = defaultDiffOptions) =>
+    call<FileDiff>("p4_shelf_diff", { connection, depotPath, changeId, options }),
   imagePair: (connection: P4Connection, source: P4FileSource) => call<ImagePair>("p4_image_pair", {connection, source}),
   annotate: (connection: P4Connection, depotPath: string, revision: string) => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision }),
-  compareFiles: (connection: P4Connection, request: P4CompareRequest, ignoreWhitespace = false) =>
-    call<P4Comparison>("p4_compare_files", { connection, request, ignoreWhitespace })
-      .then((result) => p4ComparisonDiff(result, ignoreWhitespace)),
-  revisionDiff: (connection: P4Connection, depotPath: string, rev: string, ignoreWhitespace = false) =>
-    call<FileDiff>("p4_revision_diff", { connection, depotPath, rev, ignoreWhitespace }),
+  compareFiles: (connection: P4Connection, request: P4CompareRequest, options: DiffOptions = defaultDiffOptions) =>
+    call<P4Comparison>("p4_compare_files", { connection, request, options })
+      .then((result) => p4ComparisonDiff(result, options)),
+  revisionDiff: (connection: P4Connection, depotPath: string, rev: string, options: DiffOptions = defaultDiffOptions) =>
+    call<FileDiff>("p4_revision_diff", { connection, depotPath, rev, options }),
   filelog: (connection: P4Connection, path: string, cursor: P4HistoryCursor | null = null) =>
     call<P4RevisionPage>("p4_filelog", { connection, path, cursor }),
   pathHistory: (connection: P4Connection, path: string, request: P4PathHistoryRequest) =>
@@ -217,8 +218,8 @@ export const p4Api = {
   manualResolveExternal: (connection: P4Connection, path: string, text: string, fingerprint: string, tool: string) => call<string>("p4_manual_resolve_external", { connection, path, text, fingerprint, tool }),
   manualResolveApply: (connection: P4Connection, path: string, text: string, fingerprint: string) =>
     call<void>("p4_manual_resolve_apply", { connection, path, text, fingerprint }),
-  resolveView: (connection: P4Connection, path: string, ignoreWhitespace = false) =>
-    call<P4ResolveView>("p4_resolve_view", { connection, path, ignoreWhitespace }),
+  resolveView: (connection: P4Connection, path: string, options: DiffOptions = defaultDiffOptions) =>
+    call<P4ResolveView>("p4_resolve_view", { connection, path, options }),
   resolveAccept: (connection: P4Connection, path: string, mode: "yours" | "theirs" | "merge") =>
     call<void>("p4_resolve_accept", { connection, path, mode }),
   sync: (connection: P4Connection, paths: string[], activityId?: string, autoResolve = false) =>

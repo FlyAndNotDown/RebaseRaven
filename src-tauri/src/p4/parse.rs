@@ -8,8 +8,6 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::git::{strip_verbatim_prefix, DiffLine, FileDiff};
 
-pub(super) const MAX_DIFF_LINES: usize = 4000;
-
 pub type ZtagRecord = BTreeMap<String, String>;
 
 pub fn parse_ztag(text: &str) -> Vec<ZtagRecord> {
@@ -421,18 +419,28 @@ pub fn parse_describe_diffs(text: &str) -> Vec<FileDiff> {
         .into_iter()
         .filter_map(|section| {
             let path = section.path?;
-            Some(diff_from_section(&path, section.binary, &section.body))
+            Some(diff_from_section(
+                &path,
+                section.binary,
+                &section.body,
+                crate::git::DiffLimits::default().lines,
+            ))
         })
         .collect()
 }
 
 pub fn parse_single_diff(text: &str, path: &str) -> FileDiff {
+    parse_single_diff_limited(text, path, crate::git::DiffLimits::default().lines)
+}
+
+/// Like `parse_single_diff`, keeping at most `max_lines` rows.
+pub fn parse_single_diff_limited(text: &str, path: &str, max_lines: usize) -> FileDiff {
     let sections = split_sections(text);
     if let Some(section) = sections.iter().find(|section| section.path.is_some()) {
         let file = section.path.clone().unwrap_or_else(|| path.to_string());
-        return diff_from_section(&file, section.binary, &section.body);
+        return diff_from_section(&file, section.binary, &section.body, max_lines);
     }
-    diff_from_section(path, false, text)
+    diff_from_section(path, false, text, max_lines)
 }
 
 struct DiffSection {
@@ -461,7 +469,8 @@ fn split_sections(text: &str) -> Vec<DiffSection> {
             };
             continue;
         }
-        current.body.push_str(line);
+        // Keep the carriage return: diff_from_section needs it to see a line-ending change.
+        current.body.push_str(raw);
         current.body.push('\n');
     }
     if current.path.is_some() || !current.body.trim().is_empty() {
@@ -488,7 +497,7 @@ fn header_path(line: &str) -> Option<(String, bool)> {
     Some((path.to_string(), binary))
 }
 
-fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
+fn diff_from_section(path: &str, binary: bool, body: &str, max_lines: usize) -> FileDiff {
     if binary || body_is_binary(body) {
         return FileDiff {
             path: path.to_string(),
@@ -496,9 +505,11 @@ fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
             binary: true,
             truncated: false,
             lines: Vec::new(),
+            line_endings: None,
         };
     }
     let mut lines = Vec::new();
+    let mut changed: Vec<(bool, &str)> = Vec::new();
     let mut truncated = false;
     let mut old_no = 0_u32;
     let mut new_no = 0_u32;
@@ -506,7 +517,7 @@ fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
     for raw in body.split('\n') {
         let line = raw.trim_end_matches('\r');
         if let Some((old_start, new_start)) = parse_hunk_header(line) {
-            if lines.len() >= MAX_DIFF_LINES {
+            if lines.len() >= max_lines {
                 truncated = true;
                 break;
             }
@@ -530,11 +541,14 @@ fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
         if origin != '+' && origin != '-' && origin != ' ' {
             continue;
         }
-        if lines.len() >= MAX_DIFF_LINES {
+        if lines.len() >= max_lines {
             truncated = true;
             break;
         }
         let content = line[origin.len_utf8()..].to_string();
+        if origin != ' ' {
+            changed.push((origin == '+', &raw[origin.len_utf8()..]));
+        }
         let (kind, old_lineno, new_lineno) = match origin {
             '+' => {
                 let lineno = lineno(new_no);
@@ -567,6 +581,7 @@ fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
         binary: false,
         truncated,
         lines,
+        line_endings: crate::git::detect_line_ending_change(changed),
     }
 }
 
@@ -910,5 +925,149 @@ error: something failed for //depot/main/Other.ini#1
         assert_eq!(diff.lines[2].new_lineno, Some(3));
         assert_eq!(diff.lines[3].old_lineno, Some(4));
         assert_eq!(diff.lines[3].new_lineno, Some(4));
+    }
+
+    #[test]
+    fn p4_diff_flags_a_line_ending_change_and_keeps_real_edits() {
+        let cr = "\r";
+        let mut text = String::from("--- a.cpp\n+++ a.cpp\n@@ -1,6 +1,7 @@\n");
+        for n in 0..6 {
+            text.push_str(&format!("-line {n}{cr}\n"));
+        }
+        for n in 0..6 {
+            text.push_str(&format!("+line {n}\n"));
+        }
+        text.push_str("+extra\n");
+        let diff = parse_single_diff(&text, "a.cpp");
+        assert_eq!(
+            diff.line_endings,
+            Some(crate::git::LineEndingChange {
+                from: crate::git::LineEnding::Crlf,
+                to: crate::git::LineEnding::Lf
+            })
+        );
+        let deleted = diff.lines.iter().filter(|line| line.kind == "delete");
+        assert_eq!(deleted.count(), 6);
+        assert!(diff.lines.iter().all(|line| !line.content.contains('\r')));
+    }
+
+    #[test]
+    fn p4_diff_with_matching_endings_has_no_line_ending_change() {
+        let text = "--- a.cpp\n+++ a.cpp\n@@ -1,1 +1,1 @@\n-old\n+new\n";
+        assert_eq!(parse_single_diff(text, "a.cpp").line_endings, None);
+    }
+
+    #[test]
+    fn p4_whitespace_modes_pick_the_diff_flag() {
+        use crate::git::{DiffOptions, DiffWhitespace};
+        let flag = |whitespace, full_context| {
+            crate::p4::cli::unified_diff(DiffOptions {
+                whitespace,
+                full_context,
+            })
+        };
+        assert_eq!(flag(DiffWhitespace::None, false), "-du");
+        assert_eq!(flag(DiffWhitespace::Eol, false), "-dul");
+        assert_eq!(flag(DiffWhitespace::All, false), "-duw");
+        assert_eq!(flag(DiffWhitespace::None, true), "-du1000000");
+        assert_eq!(flag(DiffWhitespace::Eol, true), "-du1000000l");
+        assert_eq!(flag(DiffWhitespace::All, true), "-du1000000w");
+    }
+
+    #[test]
+    fn a_whole_file_diff_keeps_changes_past_the_normal_line_limit() {
+        use crate::git::{DiffLimits, DiffOptions, DiffWhitespace};
+        let total = DiffLimits::default().lines + 1200;
+        let mut text = format!("--- a.h\n+++ a.h\n@@ -1,{total} +1,{total} @@\n");
+        for index in 0..total {
+            if index == 10 || index == total - 10 {
+                text.push_str(&format!("-line {index}\n+LINE {index}\n"));
+            } else {
+                text.push_str(&format!(" line {index}\n"));
+            }
+        }
+        let whole = DiffOptions {
+            whitespace: DiffWhitespace::All,
+            full_context: true,
+        };
+        let diff = parse_single_diff_limited(&text, "a.h", whole.limits().lines);
+        assert!(!diff.truncated);
+        let added: Vec<&str> = diff
+            .lines
+            .iter()
+            .filter(|line| line.kind == "add")
+            .map(|line| line.content.as_str())
+            .collect();
+        assert_eq!(
+            added,
+            ["LINE 10".to_string(), format!("LINE {}", total - 10)]
+        );
+        assert!(parse_single_diff(&text, "a.h").truncated);
+    }
+
+    #[test]
+    fn a_full_context_diff_has_no_gaps_between_changes() {
+        // Two edits 400 lines apart, with every unchanged line in between printed as context.
+        let mut text = String::from("--- a\n+++ a\n@@ -1,500 +1,500 @@\n-first\n+FIRST\n");
+        for n in 0..400 {
+            text.push_str(&format!(" line {n}\n"));
+        }
+        text.push_str("-last\n+LAST\n");
+        let diff = parse_single_diff(&text, "a");
+        let hunks = diff.lines.iter().filter(|line| line.kind == "hunk").count();
+        assert_eq!(hunks, 1);
+        let numbers: Vec<u32> = diff
+            .lines
+            .iter()
+            .filter_map(|line| line.new_lineno)
+            .collect();
+        assert!(numbers.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        assert_eq!(numbers.len(), 402);
+    }
+
+    /// A CRLF depot file against an LF workspace file with a few real edits, as `p4 diff -du` prints it.
+    fn whole_file_conversion_diff(old_lines: usize) -> (String, usize, usize) {
+        let edited = [10, 70, 120];
+        let mut text =
+            String::from("--- //depot/a.cpp\t2026-12-02\n+++ C:\\ws\\a.cpp\t2026-12-02\n");
+        text.push_str(&format!(
+            "@@ -1,{old_lines} +1,{} @@\r\n",
+            old_lines + edited.len()
+        ));
+        for n in 0..old_lines {
+            text.push_str(&format!("-line {n}\r\n"));
+        }
+        let mut added = 0;
+        for n in 0..old_lines {
+            text.push_str(&format!("+line {n}\n"));
+            added += 1;
+            if edited.contains(&n) {
+                text.push_str(&format!("+inserted after {n}\n"));
+                added += 1;
+            }
+        }
+        (text, old_lines, added)
+    }
+
+    #[test]
+    fn a_whole_file_conversion_keeps_every_line_and_is_detected() {
+        let (text, removed, added) = whole_file_conversion_diff(147);
+        let diff = parse_single_diff(&text, "a.cpp");
+        let count = |kind: &str| diff.lines.iter().filter(|line| line.kind == kind).count();
+        assert_eq!((count("delete"), count("add")), (removed, added));
+        assert!(!diff.truncated);
+        assert_eq!(
+            diff.line_endings,
+            Some(crate::git::LineEndingChange {
+                from: crate::git::LineEnding::Crlf,
+                to: crate::git::LineEnding::Lf
+            })
+        );
+    }
+
+    #[test]
+    fn a_crlf_to_lf_conversion_of_a_single_line_is_detected() {
+        let text = "--- a\n+++ a\n@@ -1,1 +1,1 @@\n-only\r\n+only\n";
+        assert!(parse_single_diff(text, "a").line_endings.is_some());
     }
 }

@@ -8,6 +8,7 @@ import {
   GlobeIcon,
   InfoIcon,
   KeyRoundIcon,
+  KeyboardIcon,
   ListIcon,
   Loader2Icon,
   PlusIcon,
@@ -44,6 +45,7 @@ import { Label } from "@/components/ui/label";
 import { SshKeysSettings } from "@/components/ssh-keys-settings";
 import { AboutSettings } from "@/components/about-settings";
 import { NetworkSettings } from "@/components/network-settings";
+import { ShortcutsSettings } from "@/components/shortcuts-settings";
 import { DiagnosticsSettings } from "@/components/diagnostics-settings";
 import { AvatarSettings } from "@/components/avatar-settings";
 import { GitLogo, PerforceMark } from "@/components/vcs-icon";
@@ -60,7 +62,7 @@ import { setAnalyticsSessionAllowed } from "@/lib/analytics";
 import type { AppPrefs, TerminalOption, ToolConfig } from "@/types/git";
 import { t, type LanguagePreference , useTranslation} from "@/i18n";
 
-type SettingsSection = "git" | "perforce" | "ssh" | "general" | "network" | "diagnostics" | "about";
+type SettingsSection = "git" | "perforce" | "ssh" | "general" | "shortcuts" | "network" | "diagnostics" | "about";
 type GuiTool = { id: string; name: string; installed: boolean };
 type ThemeChoice = "dark" | "light" | "system";
 
@@ -378,6 +380,8 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
         <aside className="flex w-44 shrink-0 flex-col gap-1 border-r p-4">
           <NavButton active={section === "general"} icon={<SlidersHorizontalIcon />} onClick={() => setSection("general")}>
             {t("desktop.settingsDialog.general")}</NavButton>
+          <NavButton active={section === "shortcuts"} icon={<KeyboardIcon />} onClick={() => setSection("shortcuts")}>
+            {t("desktop.shortcutsSettings.title")}</NavButton>
           <NavButton active={section === "network"} icon={<GlobeIcon />} onClick={() => setSection("network")}>
             {t("desktop.settingsDialog.network")}</NavButton>
           <NavButton active={section === "git"} icon={<GitLogo />} onClick={() => setSection("git")}>
@@ -558,6 +562,13 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
             </>
           ) : section === "ssh" ? (
             <SshKeysSettings email={email} />
+          ) : section === "shortcuts" ? (
+            <>
+              <DialogHeader><DialogTitle>{t("desktop.shortcutsSettings.title")}</DialogTitle></DialogHeader>
+              <div className="mt-6">
+                <ShortcutsSettings value={prefs.shortcutOverrides} onSave={(shortcutOverrides) => persistPrefs({ shortcutOverrides })} />
+              </div>
+            </>
           ) : section === "network" ? (
             <>
               <DialogHeader><DialogTitle>{t("desktop.settingsDialog.network")}</DialogTitle></DialogHeader>

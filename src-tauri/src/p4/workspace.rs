@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use crate::git::{strip_verbatim_prefix, FileDiff};
+use crate::git::{strip_verbatim_prefix, DiffOptions, FileDiff};
 use crate::p4::cli::{self, P4Env};
 use crate::p4::parse::{
     blank_change_spec, classic_client_spec, created_change_id, file_type_is_binary, indexed_groups,
@@ -647,7 +647,7 @@ pub fn shelf_diff(
     connection: &P4Connection,
     depot_path: &str,
     change_id: &str,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<FileDiff> {
     let id = require_numbered(change_id)?;
     if !depot_path.starts_with("//") {
@@ -674,8 +674,9 @@ pub fn shelf_diff(
     }
     cli::preview_diff(
         &env,
-        &["diff2", cli::unified_diff(ignore_whitespace), &have, &shelf],
+        &["diff2", &cli::unified_diff(options), &have, &shelf],
         depot_path,
+        options.limits(),
     )
 }
 
@@ -683,7 +684,7 @@ pub fn revision_diff(
     connection: &P4Connection,
     path: &str,
     rev: &str,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<FileDiff> {
     use super::history::{
         compare_files, exact_depot, mapped_local, revision_number, P4CompareRequest, P4Comparison,
@@ -712,7 +713,7 @@ pub fn revision_diff(
             revision: number.to_string(),
         },
     };
-    match compare_files(connection, &request, ignore_whitespace)? {
+    match compare_files(connection, &request, options)? {
         P4Comparison::Diff { diff } => Ok(diff),
         P4Comparison::Text { .. } => {
             Err(AppError::msg("The selected file revision is unavailable."))
@@ -1070,6 +1071,7 @@ fn empty_diff(path: &str) -> FileDiff {
         binary: false,
         truncated: false,
         lines: Vec::new(),
+        line_endings: None,
     }
 }
 
@@ -2295,6 +2297,7 @@ pub(super) fn content_file_diff(
             binary: true,
             truncated,
             lines: Vec::new(),
+            line_endings: None,
         };
     }
     let text = String::from_utf8_lossy(bytes);
@@ -2317,6 +2320,7 @@ pub(super) fn content_file_diff(
                 binary: false,
                 truncated: true,
                 lines,
+                line_endings: None,
             };
         }
         lines.push(crate::git::DiffLine {
@@ -2332,6 +2336,7 @@ pub(super) fn content_file_diff(
         binary: false,
         truncated,
         lines,
+        line_endings: None,
     }
 }
 

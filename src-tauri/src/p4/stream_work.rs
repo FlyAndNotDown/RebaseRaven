@@ -10,7 +10,7 @@ use super::review::{number, pending_change, run};
 use super::stream_specs::{fingerprint, loaded, stream_path, P4StreamSpec};
 use super::workspace::{env_for, P4Connection};
 use crate::error::{AppError, AppResult};
-use crate::git::FileDiff;
+use crate::git::{DiffOptions, FileDiff};
 
 const STALE: &str =
     "The stream, workspace, or changelist changed. Preview the stream operation again.";
@@ -94,7 +94,12 @@ pub fn stream_work(connection: &P4Connection) -> AppResult<P4StreamWork> {
         &["stream", "-o", &format!("{path}@{head_change}")],
     )?;
     let (diff, resolve_output) = if opened.is_some() {
-        let mut diff = cli::preview_diff(&env_for(connection), &["diff", "-As", "-du"], &path)?;
+        let mut diff = cli::preview_diff(
+            &env_for(connection),
+            &["diff", "-As", "-du"],
+            &path,
+            crate::git::DiffLimits::default(),
+        )?;
         diff.path = path.clone();
         (diff, run(connection, &["stream", "resolve", "-n"])?)
     } else {
@@ -482,7 +487,7 @@ pub(super) fn stream_change_text(
 pub fn stream_change_diff(
     connection: &P4Connection,
     request: &P4StreamDiffRequest,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<FileDiff> {
     let (before, after, deleted) = stream_change_range(connection, request)?;
     if deleted {
@@ -491,14 +496,9 @@ pub fn stream_change_diff(
     }
     let preview = cli::preview_diff(
         &env_for(connection),
-        &[
-            "diff2",
-            "-As",
-            cli::unified_diff(ignore_whitespace),
-            &before,
-            &after,
-        ],
+        &["diff2", "-As", &cli::unified_diff(options), &before, &after],
         &request.path,
+        options.limits(),
     );
     let mut diff = match preview {
         Ok(diff) => diff,

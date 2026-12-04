@@ -1,15 +1,17 @@
 import { structuredPatch } from "diff";
-import type { FileDiff } from "@/types/git";
+import { defaultDiffOptions } from "@/lib/prefs";
+import type { DiffOptions, FileDiff } from "@/types/git";
 
 export type P4Comparison = { kind: "diff"; diff: FileDiff } | { kind: "text"; path: string; before: string; after: string };
 
 /** Workspace comparisons also work when the base revision used an older depot name. */
-export function p4ComparisonDiff(result: P4Comparison, ignoreWhitespace = false): FileDiff {
+export function p4ComparisonDiff(result: P4Comparison, options: DiffOptions = defaultDiffOptions): FileDiff {
   if (result.kind === "diff") return result.diff;
-  const options = { context: 3, timeout: 500,
-    comparator: ignoreWhitespace ? (a: string, b: string) => a.replace(/[\t\v\f\r ]/g, "") === b.replace(/[\t\v\f\r ]/g, "") : undefined,
+  const strip = (line: string) => options.whitespace === "eol" ? line.replace(/\r+(\n?)$/, "$1") : line.replace(/[\t\v\f\r ]/g, "");
+  const patchOptions = { context: options.fullContext ? 1e9 : 3, timeout: 500,
+    comparator: options.whitespace === "none" ? undefined : (a: string, b: string) => strip(a) === strip(b),
   };
-  const patch = structuredPatch("before", "after", result.before, result.after, "", "", options);
+  const patch = structuredPatch("before", "after", result.before, result.after, "", "", patchOptions);
   if (!patch) throw new Error("The text comparison is too complex to preview.");
   const lines: FileDiff["lines"] = [];
   let truncated = false;

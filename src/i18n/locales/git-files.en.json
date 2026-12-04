@@ -1,4 +1,6 @@
 {
+  "previousChange": "Previous change",
+  "nextChange": "Next change",
   "submodule": "Submodule",
   "files": "Files",
   "selectFile": "Select a file",
@@ -109,5 +111,12 @@
   "beforeEdits": "Before edits",
   "mergedResult": "Merged result",
   "expandFolder": "Expand {{name}}",
-  "collapseFolder": "Collapse {{name}}"
+  "collapseFolder": "Collapse {{name}}",
+  "hideLineEndings": "Hide line-ending changes",
+  "lineEndingsHint": "Line-ending changes are hidden; line staging is off until they are shown",
+  "lineEndingsChanged": "Line endings changed from {{from}} to {{to}}",
+  "ignoreLineEndings": "Ignore line endings",
+  "lineEndingMixed": "mixed",
+  "showFullFile": "Show the whole file",
+  "fullFileHint": "Showing the whole file; click to show only changed lines"
 }

@@ -27,6 +27,22 @@ pub struct PanelLayouts {
     pub file_history: HashMap<String, f64>,
 }
 
+/// One key binding, as the frontend records it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct KeyCombo {
+    pub key: String,
+    #[serde(default, rename = "mod", skip_serializing_if = "is_false")]
+    pub mod_key: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shift: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alt: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPrefs {
@@ -58,6 +74,13 @@ pub struct AppPrefs {
     pub diff_split: bool,
     #[serde(default)]
     pub diff_ignore_whitespace: bool,
+    #[serde(default)]
+    pub diff_ignore_line_endings: bool,
+    #[serde(default)]
+    pub diff_full_context: bool,
+    /// Key bindings the user changed, by command id. Commands not listed use their defaults.
+    #[serde(default)]
+    pub shortcut_overrides: HashMap<String, Vec<KeyCombo>>,
     /// Minutes between background fetches; 0 turns them off.
     #[serde(default = "default_auto_fetch_minutes")]
     pub auto_fetch_minutes: u32,
@@ -182,6 +205,9 @@ impl Default for AppPrefs {
             changes_tree: false,
             diff_split: false,
             diff_ignore_whitespace: false,
+            diff_ignore_line_endings: false,
+            diff_full_context: false,
+            shortcut_overrides: HashMap::new(),
             auto_fetch_minutes: default_auto_fetch_minutes(),
             fetch_prune: false,
             git_path: String::new(),

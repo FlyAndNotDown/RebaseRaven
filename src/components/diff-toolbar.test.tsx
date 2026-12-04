@@ -11,7 +11,7 @@ import type { DiffToolSource } from "@/lib/diff-tools";
 const actions = vi.hoisted(() => ({invoke:vi.fn(), editor:vi.fn(), diff:vi.fn(), options:vi.fn()}));
 vi.mock("@tauri-apps/api/core", () => ({invoke:actions.invoke}));
 vi.mock("@/lib/git", () => ({gitApi:{openFileInEditor:actions.editor,openDifftool:actions.diff},errorMessage:String}));
-vi.mock("@/state/git-context", () => ({useGitPick:() => ({prefs:{diffSplit:false,diffIgnoreWhitespace:false},setDiffOptions:actions.options})}));
+vi.mock("@/state/git-context", () => ({useGitPick:() => ({prefs:{diffSplit:false,diffIgnoreWhitespace:false,diffIgnoreLineEndings:false,diffFullContext:false},setDiffOptions:actions.options})}));
 let root: Root, container: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();
@@ -30,6 +30,8 @@ it("opens the selected historical revision rather than a worktree path", async (
   await click("Open in editor");expect(actions.editor).toHaveBeenCalledWith("project",source,12);
   await click("Open in diff tool");expect(actions.diff).toHaveBeenCalledWith("project",source);
   await click("Hide whitespace changes");expect(actions.options).toHaveBeenCalledWith({ignoreWhitespace:true});
+  await click("Hide line-ending changes");expect(actions.options).toHaveBeenCalledWith({ignoreLineEndings:true});
+  await click("Show the whole file");expect(actions.options).toHaveBeenCalledWith({fullContext:true});
 });
 
 it("passes Perforce revisions and stream text to the same external actions", async () => {

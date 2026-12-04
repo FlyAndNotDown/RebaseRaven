@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use crate::activity;
 use crate::diagnostics::{Code, CommandOutput, CommandTrace, Status};
 use crate::error::{AppError, AppResult, P4_PROBE_TIMEOUT as PROBE_TIMEOUT};
+use crate::git::{DiffOptions, DiffWhitespace};
 
 struct P4Bin {
     selected: String,
@@ -647,11 +648,16 @@ pub(super) fn run_label_preview(env: &P4Env, args: &[&str]) -> AppResult<String>
     result.and_then(finish)
 }
 
-pub(super) fn unified_diff(ignore_whitespace: bool) -> &'static str {
-    if ignore_whitespace {
-        "-duw"
+pub(super) fn unified_diff(options: DiffOptions) -> String {
+    let context = if options.full_context {
+        crate::git::FULL_CONTEXT_LINES
     } else {
-        "-du"
+        ""
+    };
+    match options.whitespace {
+        DiffWhitespace::None => format!("-du{context}"),
+        DiffWhitespace::Eol => format!("-du{context}l"),
+        DiffWhitespace::All => format!("-du{context}w"),
     }
 }
 
@@ -674,23 +680,25 @@ pub(super) fn preview_diff(
     env: &P4Env,
     args: &[&str],
     path: &str,
+    limits: crate::git::DiffLimits,
 ) -> AppResult<crate::git::FileDiff> {
     if activity::current_cancel().is_some() {
-        return Ok(super::parse::parse_single_diff(
+        return Ok(super::parse::parse_single_diff_limited(
             &run_p4_diff(env, args)?,
             path,
+            limits.lines,
         ));
     }
-    let (mut bytes, truncated) = read_p4_prefix(
-        env,
-        args,
-        2_000_000,
-        Some(super::parse::MAX_DIFF_LINES * 2 + 16),
-    )?;
+    let (mut bytes, truncated) =
+        read_p4_prefix(env, args, limits.bytes, Some(limits.lines * 2 + 16))?;
     if truncated && !bytes.ends_with(b"\n") {
         bytes.truncate(bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1));
     }
-    let mut diff = super::parse::parse_single_diff(&String::from_utf8_lossy(&bytes), path);
+    let mut diff = super::parse::parse_single_diff_limited(
+        &String::from_utf8_lossy(&bytes),
+        path,
+        limits.lines,
+    );
     diff.truncated |= truncated;
     Ok(diff)
 }
