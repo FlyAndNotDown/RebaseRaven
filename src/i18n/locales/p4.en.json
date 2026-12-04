@@ -104,6 +104,8 @@
   "moveToChangelist": "Move to changelist",
   "moveToNewChangelist": "Move to a new changelist…",
   "submitSelectedFiles": "Submit selected files…",
+  "filesToSubmit": "{{count}} files to submit",
+  "couldNotLoadTheDiff": "Could not load the difference.",
   "createAndMove": "Create and move",
   "movesTheseFilesIntoANewChangelist": "Creates a numbered changelist with this description and moves the selected files into it.",
   "submitsTheseFilesInANewChangelist": "Creates a numbered changelist with this description and submits only the selected files. If the submit is rejected, the files stay in that changelist.",

@@ -104,6 +104,8 @@
   "moveToChangelist": "移动到变更列表",
   "moveToNewChangelist": "移动到新变更列表…",
   "submitSelectedFiles": "提交所选文件…",
+  "filesToSubmit": "将提交 {{count}} 个文件",
+  "couldNotLoadTheDiff": "无法加载差异。",
   "createAndMove": "创建并移动",
   "movesTheseFilesIntoANewChangelist": "用此描述创建一个编号变更列表，并把所选文件移入其中。",
   "submitsTheseFilesInANewChangelist": "用此描述创建一个编号变更列表，并只提交所选文件。若提交被拒绝，文件会留在该变更列表中。",

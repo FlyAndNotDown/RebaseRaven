@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type MouseEvent, type PointerEvent as Reac
 import { FolderInputIcon, GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
+import { P4SubmitFilesDialog } from "@/components/p4/p4-submit-files-dialog";
 import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
 import { PendingFiles, openedSelection, rowKey, type PendingFile, type PendingDragFile } from "@/components/p4/p4-pending-files";
 import { P4Diff } from "@/components/p4/p4-diff";
@@ -53,7 +54,7 @@ export function P4Pending() {
   const [streamWorkOpen, setStreamWorkOpen] = useState(false);
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [creating, setCreating] = useState(false);
-  const [filesDialog, setFilesDialog] = useState<{ mode: "move" | "submit"; paths: string[] } | null>(null);
+  const [filesDialog, setFilesDialog] = useState<{ mode: "move" | "submit"; files: { path: string; action: string }[] } | null>(null);
   const [changeDialog, setChangeDialog] = useState<ChangeDialogRequest | null>(null);
   const [deletingChange, setDeletingChange] = useState<string | null>(null);
   const [deleteFailed, setDeleteFailed] = useState(false);
@@ -293,13 +294,13 @@ export function P4Pending() {
               </ContextMenuItem>
             ))}
             <ContextMenuSeparator />
-            <ContextMenuItem disabled={p4.busy} onSelect={() => setFilesDialog({ mode: "move", paths: targets.map((item) => item.path) })}>
+            <ContextMenuItem disabled={p4.busy} onSelect={() => setFilesDialog({ mode: "move", files: targets.map((item) => ({ path: item.path, action: item.action })) })}>
               <PlusIcon />{t("p4.moveToNewChangelist")}</ContextMenuItem>
           </ContextMenuSubContent>
         </ContextMenuSub>
         <ContextMenuItem
           disabled={p4.busy || hasConflict}
-          onSelect={() => setFilesDialog({ mode: "submit", paths: targets.map((item) => item.path) })}
+          onSelect={() => setFilesDialog({ mode: "submit", files: targets.map((item) => ({ path: item.path, action: item.action })) })}
         >
           <SendIcon />{t("p4.submitSelectedFiles")}</ContextMenuItem>
         <ContextMenuSeparator />
@@ -596,22 +597,32 @@ export function P4Pending() {
         onCreate={p4.createChange}
       />
       <NewChangeDialog
-        open={filesDialog !== null}
+        open={filesDialog?.mode === "move"}
         busy={p4.busy}
-        title={filesDialog?.mode === "submit" ? t("p4.submitSelectedFiles") : t("p4.moveToNewChangelist")}
-        hint={filesDialog?.mode === "submit" ? t("p4.submitsTheseFilesInANewChangelist") : t("p4.movesTheseFilesIntoANewChangelist")}
-        action={filesDialog?.mode === "submit" ? t("p4.submitChangelist") : t("p4.createAndMove")}
-        busyAction={filesDialog?.mode === "submit" ? t("p4.submitting") : t("p4.moving")}
+        title={t("p4.moveToNewChangelist")}
+        hint={t("p4.movesTheseFilesIntoANewChangelist")}
+        action={t("p4.createAndMove")}
+        busyAction={t("p4.moving")}
         onOpenChange={(open) => { if (!open) setFilesDialog(null); }}
         onCreate={async (description) => {
           if (!filesDialog) return false;
-          const done = filesDialog.mode === "submit"
-            ? await p4.submitFiles(filesDialog.paths, description)
-            : await p4.placeInNewChange(filesDialog.paths, description);
+          const done = await p4.placeInNewChange(filesDialog.files.map((file) => file.path), description);
           if (done) setPicked(new Set());
           return done;
         }}
       />
+      {filesDialog?.mode === "submit" ? (
+        <P4SubmitFilesDialog
+          files={filesDialog.files}
+          busy={p4.busy}
+          onClose={() => setFilesDialog(null)}
+          onConfirm={async (description) => {
+            const done = await p4.submitFiles(filesDialog.files.map((file) => file.path), description);
+            if (done) setPicked(new Set());
+            return done;
+          }}
+        />
+      ) : null}
       <Dialog open={deletingChange !== null} onOpenChange={(open) => !open && !p4.busy && setDeletingChange(null)}>
         <DialogContent>
           <DialogHeader>
