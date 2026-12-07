@@ -1,6 +1,6 @@
 import { joinRoot } from "@/lib/file-search";
 import { t, useTranslation } from "@/i18n";
-import { useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import {
   AppWindowIcon,
   ArchiveIcon,
@@ -23,11 +23,13 @@ import {
   ListIcon,
   MinusIcon,
   PlusIcon,
+  SearchIcon,
   Trash2Icon,
   Undo2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { FileSearchBar } from "@/components/file-search-bar";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { HoverTip } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -69,6 +71,7 @@ import {
 import { fileKindClass, fileKindLabel } from "@/lib/file-kind";
 import { fileName, parentPath } from "@/lib/format";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
+import { formatCombo, isComposingKey } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { useGitPick } from "@/state/git-context";
 import { resolveCommitEditor } from "@/state/commit-editor";
@@ -108,6 +111,26 @@ function rowKey(row: ListRow) {
   return `${row.section}:${row.kind}`;
 }
 
+/** Filtered file matches in display order, assuming everything is expanded. */
+function computeChangeMatches(
+  files: Record<ChangeSection, FileStatus[]>,
+  tree: boolean,
+  query: string,
+  caseSensitive: boolean,
+) {
+  const needle = query.trim();
+  const list: { section: ChangeSection; path: string }[] = [];
+  if (!needle) return list;
+  const lowered = needle.toLowerCase();
+  const hit = (path: string) => (caseSensitive ? path.includes(needle) : path.toLowerCase().includes(lowered));
+  for (const section of SECTIONS) {
+    const filtered = files[section].filter((file) => hit(file.path));
+    for (const row of changeRows(section, filtered, tree, new Set())) {
+      if (row.kind === "file") list.push({ section, path: row.file.path });
+    }
+  }
+  return list;
+}
 export function ChangesPane() {
   useTranslation();
   const {
@@ -178,6 +201,14 @@ export function ChangesPane() {
     paths: new Set(),
     anchor: null,
   });
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCase, setSearchCase] = useState(false);
+  const [matchIndex, setMatchIndex] = useState(0);
+  const [searchCollapsed, setSearchCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [searchSectionsClosed, setSearchSectionsClosed] = useState<ReadonlySet<ChangeSection>>(() => new Set());
+  const panelRef = useRef<HTMLDivElement>(null);
+  const appliedMatch = useRef("");
   const tree = prefs.changesTree;
   const staged = snapshot?.status.staged;
   const unstaged = snapshot?.status.unstaged;
@@ -185,34 +216,56 @@ export function ChangesPane() {
     () => ({ unstaged: unstaged ?? [], staged: staged ?? [] }),
     [staged, unstaged],
   );
+  const searching = searchQuery.trim().length > 0;
+  const filteredFiles = useMemo(() => {
+    if (!searching) return files;
+    const needle = searchQuery.trim();
+    const lowered = needle.toLowerCase();
+    const hit = (path: string) => (searchCase ? path.includes(needle) : path.toLowerCase().includes(lowered));
+    return {
+      unstaged: files.unstaged.filter((file) => hit(file.path)),
+      staged: files.staged.filter((file) => hit(file.path)),
+    };
+  }, [files, searchCase, searchQuery, searching]);
   const conflicted = files.unstaged.some((file) => file.kind === "conflicted");
 
   const sectionRows = useMemo(
     () => ({
-      unstaged: changeRows("unstaged", files.unstaged, tree, collapsed),
-      staged: changeRows("staged", files.staged, tree, collapsed),
+      unstaged: changeRows("unstaged", filteredFiles.unstaged, tree, searching ? searchCollapsed : collapsed),
+      staged: changeRows("staged", filteredFiles.staged, tree, searching ? searchCollapsed : collapsed),
     }),
-    [collapsed, files, tree],
+    [collapsed, filteredFiles, tree, searching, searchCollapsed],
   );
   const rows = useMemo(() => {
     const list: ListRow[] = [];
     for (const section of SECTIONS) {
-      const open = sectionOpen[section];
-      list.push({ kind: "section", section, count: files[section].length, open });
+      if (searching && filteredFiles[section].length === 0) continue;
+      const open = searching ? !searchSectionsClosed.has(section) : sectionOpen[section];
+      list.push({ kind: "section", section, count: filteredFiles[section].length, open });
       if (!open) continue;
-      if (files[section].length === 0) list.push({ kind: "empty", section });
+      if (filteredFiles[section].length === 0) list.push({ kind: "empty", section });
       for (const row of sectionRows[section]) list.push(row);
     }
     return list;
-  }, [files, sectionOpen, sectionRows]);
+  }, [filteredFiles, sectionOpen, sectionRows, searching, searchSectionsClosed]);
   // Visible files of each section in display order, for range selection and arrow keys.
   const order = useMemo(() => {
-    const visible = (section: ChangeSection) =>
-      sectionOpen[section]
+    const visible = (section: ChangeSection) => {
+      const open = searching ? !searchSectionsClosed.has(section) : sectionOpen[section];
+      return open
         ? sectionRows[section].flatMap((row) => (row.kind === "file" ? [row.file.path] : []))
         : [];
+    };
     return { unstaged: visible("unstaged"), staged: visible("staged") };
-  }, [sectionOpen, sectionRows]);
+  }, [sectionOpen, sectionRows, searching, searchSectionsClosed]);
+  const matches = useMemo(
+    // Count every filtered file, even inside collapsed sections or folders;
+    // navigation reveals them, matching the pending-changelist search.
+    () => (searching ? computeChangeMatches(files, tree, searchQuery, searchCase) : []),
+    [searching, searchQuery, searchCase, files, tree],
+  );
+  const matchCount = matches.length;
+  const activeMatch = matchCount > 0 ? matches[Math.min(matchIndex, matchCount - 1)] : undefined;
   const byPath = useMemo(
     () => ({
       unstaged: new Map(files.unstaged.map((file) => [file.path, file])),
@@ -240,6 +293,102 @@ export function ChangesPane() {
     const selected = selectedIn(section);
     return selected.length > 1 && selected.includes(path) ? selected : [path];
   };
+
+  function computeMatches(query: string, caseSensitive: boolean) {
+    return computeChangeMatches(files, tree, query, caseSensitive);
+  }
+
+  /** Expand the section and folders holding a match being navigated to. */
+  function revealSearchMatch(query: string, caseSensitive: boolean, match: { section: ChangeSection; path: string } | undefined) {
+    if (!match) return;
+    setSearchSectionsClosed((current) => {
+      if (!current.has(match.section)) return current;
+      const next = new Set(current);
+      next.delete(match.section);
+      return next;
+    });
+    const needle = query.trim();
+    const lowered = needle.toLowerCase();
+    const hit = (path: string) => (caseSensitive ? path.includes(needle) : path.toLowerCase().includes(lowered));
+    const expanded = changeRows(match.section, files[match.section].filter((file) => hit(file.path)), tree, new Set());
+    const keys = expanded.flatMap((row) =>
+      row.kind === "dir" && row.paths.includes(match.path) ? [`${match.section}:${row.path}`] : [],
+    );
+    if (keys.length) {
+      setSearchCollapsed((current) => {
+        if (!keys.some((key) => current.has(key))) return current;
+        const next = new Set(current);
+        for (const key of keys) next.delete(key);
+        return next;
+      });
+    }
+    setSelection({ section: match.section, paths: new Set([match.path]), anchor: match.path });
+    void selectChange(match.path, match.section === "staged");
+  }
+
+  useEffect(() => {
+    if (!searching || !activeMatch) return;
+    const key = `${activeMatch.section}:${activeMatch.path}`;
+    if (appliedMatch.current === key) return;
+    const index = rows.findIndex(
+      (row) => row.kind === "file" && row.section === activeMatch.section && row.file.path === activeMatch.path,
+    );
+    if (index < 0) return;
+    appliedMatch.current = key;
+    const viewport = windowed.viewport;
+    if (!viewport) return;
+    const top = index * ROW_HEIGHT;
+    if (top < viewport.scrollTop) viewport.scrollTo({ top });
+    else if (top + ROW_HEIGHT > viewport.scrollTop + viewport.clientHeight) {
+      viewport.scrollTo({ top: top + ROW_HEIGHT - viewport.clientHeight });
+    }
+  }, [activeMatch, rows, searching, windowed.viewport]);
+
+  useEffect(() => {
+    const keydown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || isComposingKey(event) || event.altKey) return;
+      const find = (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f";
+      const step = searchOpen && event.key === "F3" && !event.ctrlKey && !event.metaKey;
+      const dismiss = searchOpen && event.key === "Escape" && !event.ctrlKey && !event.metaKey;
+      if (!find && !step && !dismiss) return;
+      const node = panelRef.current;
+      if (!node || node.getClientRects().length === 0) return;
+      if (!(event.target instanceof Element) || !node.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (dismiss) closeSearch();
+      else if (find) setSearchOpen(true);
+      else stepSearch(event.shiftKey ? -1 : 1);
+    };
+    window.addEventListener("keydown", keydown, true);
+    return () => window.removeEventListener("keydown", keydown, true);
+  });
+
+  function openSearch() {
+    setSearchOpen(true);
+  }
+
+  function closeSearch() {
+    appliedMatch.current = "";
+    setSearchOpen(false);
+    setSearchQuery("");
+    setMatchIndex(0);
+    setSearchCollapsed(new Set());
+    setSearchSectionsClosed(new Set());
+  }
+
+  function stepSearch(delta: number) {
+    if (!matchCount) return;
+    const next = (Math.min(matchIndex, matchCount - 1) + delta + matchCount) % matchCount;
+    setMatchIndex(next);
+    revealSearchMatch(searchQuery, searchCase, matches[next]);
+  }
+
+  function changeSearchQuery(value: string) {
+    setSearchQuery(value);
+    setMatchIndex(0);
+    revealSearchMatch(value, searchCase, computeMatches(value, searchCase)[0]);
+  }
 
   const canAmend = Boolean(snapshot?.headCommit) && !operation;
   const canCommit = (operation
@@ -304,6 +453,15 @@ export function ChangesPane() {
 
   function toggleFolder(section: ChangeSection, path: string) {
     const key = `${section}:${path}`;
+    if (searching) {
+      setSearchCollapsed((current) => {
+        const next = new Set(current);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+      return;
+    }
     setCollapsed((current) => {
       const next = new Set(current);
       if (next.has(key)) next.delete(key);
@@ -535,13 +693,21 @@ export function ChangesPane() {
     if (row.kind === "section") {
       const count = row.count;
       const label = row.section === "staged" ? t("git.ui.unstage_all") : t("git.ui.stage_all");
+      const sectionFiles = searching ? filteredFiles[row.section] : files[row.section];
       return (
         <div className="flex h-7 items-center gap-1 px-2">
           <button
             type="button"
             className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left hover:bg-muted/70"
             onClick={() =>
-              setSectionOpen((current) => ({ ...current, [row.section]: !current[row.section] }))
+              searching
+                ? setSearchSectionsClosed((current) => {
+                    const next = new Set(current);
+                    if (next.has(row.section)) next.delete(row.section);
+                    else next.add(row.section);
+                    return next;
+                  })
+                : setSectionOpen((current) => ({ ...current, [row.section]: !current[row.section] }))
             }
             aria-expanded={row.open}
           >
@@ -555,7 +721,7 @@ export function ChangesPane() {
             <Button
               variant="ghost"
               size="xs"
-              onClick={() => primaryAction(row.section, files[row.section].map((file) => file.path))}
+              onClick={() => primaryAction(row.section, sectionFiles.map((file) => file.path))}
             >
               {label}
             </Button>
@@ -667,7 +833,7 @@ export function ChangesPane() {
   );
 
   return (
-    <div className="absolute inset-0 flex min-h-0 flex-col">
+    <div ref={panelRef} data-pane-search="" className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b px-3">
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {totalSelected > 1
@@ -688,6 +854,33 @@ export function ChangesPane() {
           ]}
         />
       </div>
+      <div className="flex h-9 shrink-0 items-center justify-end gap-1 border-b px-2">
+        <HoverTip label={`${t("git-files.fileSearch.find")} (${formatCombo({ key: "f", mod: true })})`}>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant={searchOpen ? "secondary" : "ghost"}
+            aria-label={t("git-files.fileSearch.find")}
+            aria-pressed={searchOpen}
+            onClick={() => (searchOpen ? closeSearch() : openSearch())}
+          >
+            <SearchIcon />
+          </Button>
+        </HoverTip>
+      </div>
+      {searchOpen ? (
+        <FileSearchBar
+          ns="git-files.fileSearch"
+          query={searchQuery}
+          onQueryChange={changeSearchQuery}
+          matchCase={searchCase}
+          onToggleCase={() => { setSearchCase((value) => !value); setMatchIndex(0); }}
+          position={matchCount > 0 ? Math.min(matchIndex, matchCount - 1) : -1}
+          total={matchCount}
+          onStep={stepSearch}
+          onClose={closeSearch}
+        />
+      ) : null}
       <ScrollArea className="min-h-0 flex-1" viewportRef={windowed.viewportRef}>
         <div
           role="listbox"
@@ -697,6 +890,9 @@ export function ChangesPane() {
           className="py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
           onKeyDown={onListKeyDown}
         >
+          {searching && matchCount === 0 ? (
+            <div className="px-3 py-8 text-center text-xs text-muted-foreground" role="status">{t("git-files.fileSearch.noMatches")}</div>
+          ) : null}
           <div style={{ height: windowed.before }} />
           {rows.slice(windowed.start, windowed.end).map((row) => (
             <div key={rowKey(row)}>{renderRow(row)}</div>

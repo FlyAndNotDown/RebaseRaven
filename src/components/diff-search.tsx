@@ -80,6 +80,8 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
       if (!find && !next && !dismiss) return;
       const node = root.current;
       if (!node || !visibleSearchTarget(node)) return;
+      const pendingScope = event.target instanceof Element ? event.target.closest("[data-pane-search]") : null;
+      if (pendingScope) return;
       const dialog = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(visibleSearchTarget).at(-1);
       if (dialog && !dialog.contains(node)) return;
       const scopes = Array.from((dialog ?? document).querySelectorAll<HTMLElement>("[data-diff-search]")).filter(visibleSearchTarget);

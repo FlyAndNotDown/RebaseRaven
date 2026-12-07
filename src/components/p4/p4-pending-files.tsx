@@ -83,6 +83,9 @@ export function PendingFiles({
     const row = (
       <button
         type="button"
+        data-pending-path={file.depotPath}
+        data-pending-change={changeId}
+        data-pending-shelved={file.shelved ? "" : undefined}
         className={cn(
           "flex h-6 w-full cursor-grab items-center gap-2 rounded-md pr-2 text-left text-xs hover:bg-muted/70",
           className,

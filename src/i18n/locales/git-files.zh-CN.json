@@ -104,6 +104,15 @@
     "close": "关闭搜索（Esc）",
     "noMatches": "无匹配"
   },
+  "fileSearch": {
+    "find": "在文件中查找",
+    "placeholder": "按文件名查找…",
+    "matchCase": "区分大小写",
+    "previous": "上一个匹配（Shift+Enter）",
+    "next": "下一个匹配（Enter）",
+    "close": "关闭搜索（Esc）",
+    "noMatches": "无匹配"
+  },
   "message": {
     "showMore": "展开完整消息",
     "showLess": "收起消息"

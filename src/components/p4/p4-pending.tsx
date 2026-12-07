@@ -3,16 +3,19 @@ import { P4StreamName } from "./p4-path-labels";
 import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import { PendingShelfGroup, ShelfReadError } from "@/components/p4/p4-pending-shelf";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { FolderInputIcon, GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, FilePenIcon, FolderOpenIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { FolderInputIcon, GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, FilePenIcon, FolderOpenIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SearchIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
 import { P4SubmitFilesDialog } from "@/components/p4/p4-submit-files-dialog";
 import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
 import { PendingFiles, openedSelection, rowKey, type PendingFile, type PendingDragFile } from "@/components/p4/p4-pending-files";
+import { estimatePendingMatchOffset, searchPendingChanges, type PendingMatch } from "@/components/p4/p4-pending-filter";
+import { FileSearchBar } from "@/components/file-search-bar";
 import { P4Diff } from "@/components/p4/p4-diff";
 import { P4Resolve } from "@/components/p4/p4-resolve";
 import { Button } from "@/components/ui/button";
+import { HoverTip } from "@/components/ui/tooltip";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -36,6 +39,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { changeSummary, p4ActionStatus, p4Api } from "@/lib/p4";
 import { errorMessage, gitApi } from "@/lib/git";
 import { notifyP4Error } from "@/lib/p4-output-notice";
+import { formatCombo, isComposingKey } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
 import { useP4PendingExpansion } from "@/state/use-p4-pending-expansion";
@@ -81,6 +85,21 @@ export function P4Pending() {
   const canDeleteChange = changeToDelete != null && !changeToDelete.shelved && !changeToDelete.stream && !changeToDelete.shelvedStream && changeToDelete.files.length === 0;
   const dialogChange = changeDialog ? p4.pending.find((change) => change.id === changeDialog.id) : null;
 
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCase, setSearchCase] = useState(false);
+  const [matchIndex, setMatchIndex] = useState(0);
+  const [searchCollapsed, setSearchCollapsed] = useState<Set<string>>(() => new Set());
+  const [searchShelfCollapsed, setSearchShelfCollapsed] = useState<Set<string>>(() => new Set());
+  const panelRef = useRef<HTMLDivElement>(null);
+  const appliedMatch = useRef("");
+  const searchView = useMemo(
+    () => searchPendingChanges(p4.pending, p4.pendingShelves, searchQuery, searchCase),
+    [p4.pending, p4.pendingShelves, searchQuery, searchCase],
+  );
+  const matchCount = searchView.matches.length;
+  const activeMatch = matchCount > 0 ? searchView.matches[Math.min(matchIndex, matchCount - 1)] : undefined;
+
   const selected = p4.pending.find(change => change.id === p4.selectedChange);
   const selectedShelf = p4.pendingShelves[p4.selectedChange];
   const needsShelf = selected?.shelved && (!p4.selectedFile || p4.selectedShelved);
@@ -88,6 +107,125 @@ export function P4Pending() {
   useEffect(() => {
     if (selected && needsShelf && !selectedShelf) void loadPendingShelf(selected.id);
   }, [loadPendingShelf, needsShelf, selected, selectedShelf]);
+
+  useEffect(() => {
+    if (!searchView.active) return;
+    for (const entry of searchView.changes) {
+      if (entry.shelfPending) void loadPendingShelf(entry.change.id);
+    }
+  }, [loadPendingShelf, searchView]);
+
+  const chooseFileRef = useRef(chooseFile);
+  chooseFileRef.current = chooseFile;
+  useEffect(() => {
+    if (!searchView.active || !activeMatch) return;
+    const key = rowKey(activeMatch);
+    if (appliedMatch.current === key) return;
+    appliedMatch.current = key;
+    chooseFileRef.current(activeMatch.change, activeMatch.path, activeMatch.shelved);
+    const viewport = fileViewport;
+    if (!viewport) return;
+    const selector = `[data-pending-change="${CSS.escape(activeMatch.change)}"][data-pending-path="${CSS.escape(activeMatch.path)}"]${activeMatch.shelved ? "[data-pending-shelved]" : ":not([data-pending-shelved])"}`;
+    const reveal = () => viewport.querySelector(selector)?.scrollIntoView({ block: "nearest" });
+    requestAnimationFrame(() => {
+      if (viewport.querySelector(selector)) { reveal(); return; }
+      viewport.scrollTop = estimatePendingMatchOffset(searchView, activeMatch);
+      requestAnimationFrame(reveal);
+    });
+  }, [searchView, activeMatch, fileViewport]);
+
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isComposingKey(event) || event.altKey) return;
+      const find = (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f";
+      const step = searchOpen && event.key === "F3" && !event.ctrlKey && !event.metaKey;
+      const dismiss = searchOpen && event.key === "Escape" && !event.ctrlKey && !event.metaKey;
+      if (!find && !step && !dismiss) return;
+      const node = panelRef.current;
+      if (!node || node.getClientRects().length === 0) return;
+      if (!(event.target instanceof Element) || !node.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (dismiss) closeSearch();
+      else if (find) setSearchOpen(true);
+      else stepSearch(event.shiftKey ? -1 : 1);
+    };
+    window.addEventListener("keydown", keydown, true);
+    return () => window.removeEventListener("keydown", keydown, true);
+  });
+
+  function openSearch() {
+    setSearchOpen(true);
+  }
+
+  function closeSearch() {
+    appliedMatch.current = "";
+    setSearchOpen(false);
+    setSearchQuery("");
+    setMatchIndex(0);
+    setSearchCollapsed(new Set());
+    setSearchShelfCollapsed(new Set());
+  }
+
+  /** Collapse overrides that only apply while a file search is active. */
+  function toggleChangeRow(id: string) {
+    if (searchView.active) {
+      setSearchCollapsed((current) => {
+        const next = new Set(current);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      return;
+    }
+    toggleChange(id);
+  }
+
+  function toggleShelfRow(id: string) {
+    if (searchView.active) {
+      setSearchShelfCollapsed((current) => {
+        const next = new Set(current);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      return;
+    }
+    toggleShelved(id);
+  }
+
+  function stepSearch(delta: number) {
+    if (!matchCount) return;
+    const next = (Math.min(matchIndex, matchCount - 1) + delta + matchCount) % matchCount;
+    setMatchIndex(next);
+    revealSearchMatch(searchView.matches[next]);
+  }
+
+  /** Expand the changelist (and shelf section) holding a match being navigated to. */
+  function revealSearchMatch(match: PendingMatch | undefined) {
+    if (!match) return;
+    setSearchCollapsed((current) => {
+      if (!current.has(match.change)) return current;
+      const next = new Set(current);
+      next.delete(match.change);
+      return next;
+    });
+    if (match.shelved) {
+      setSearchShelfCollapsed((current) => {
+        if (!current.has(match.change)) return current;
+        const next = new Set(current);
+        next.delete(match.change);
+        return next;
+      });
+    }
+  }
+
+  function changeSearchQuery(value: string) {
+    setSearchQuery(value);
+    setMatchIndex(0);
+    if (!searching && value.trim()) setPicked(new Set());
+    revealSearchMatch(searchPendingChanges(p4.pending, p4.pendingShelves, value, searchCase).matches[0]);
+  }
 
   function openRestore(id: string, files?: string[]) {
     const shelf = p4.pendingShelves[id];
@@ -162,7 +300,7 @@ export function P4Pending() {
   function pickFile(event: MouseEvent, file: PendingDragFile) {
     if (didDrag.current) return;
     const key = rowKey(file);
-    if (event.shiftKey && anchor.current) {
+    if (event.shiftKey && anchor.current && !searchView.active) {
       const ordered = rowsInOrder().map(rowKey);
       const start = ordered.indexOf(anchor.current);
       const end = ordered.indexOf(key);
@@ -196,7 +334,7 @@ export function P4Pending() {
   }, []);
 
   function beginPointer(event: ReactPointerEvent, file: PendingDragFile) {
-    if (event.button !== 0 || p4.busy) return;
+    if (event.button !== 0 || p4.busy || searchView.active) return;
     pointerDrag.current?.();
     const pointerId = event.pointerId;
     const startX = event.clientX;
@@ -404,26 +542,72 @@ export function P4Pending() {
     setPicked(new Set());
   }
 
+  const searching = searchView.active;
+  const rows = searching
+    ? searchView.changes.map((entry) => ({
+        change: entry.change,
+        open: !searchCollapsed.has(entry.change.id),
+        opened: entry.opened,
+        showShelf: entry.showShelf,
+        shelfOpen: !searchShelfCollapsed.has(entry.change.id),
+        shelvedFiles: entry.shelved,
+      }))
+    : p4.pending.map((change) => ({
+        change,
+        open: openChanges.has(change.id),
+        opened: change.files,
+        showShelf: openChanges.has(change.id) && change.id !== "default",
+        shelfOpen: shelvedOpen.has(change.id),
+        shelvedFiles: [] as PendingFile[],
+      }));
+
   return (
     <>
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
         <ResizablePanel id="p4-pending-tree" defaultSize="42%" minSize="26%" maxSize="68%">
-          <div className="absolute inset-0 flex min-h-0 flex-col">
+          <div ref={panelRef} data-pane-search="" className="absolute inset-0 flex min-h-0 flex-col">
             <div className="flex h-10 shrink-0 items-center justify-between border-b px-3">
               <span className="text-sm font-medium">{t("p4.pending")}</span>
               <Button type="button" size="xs" variant="ghost" disabled={p4.busy} onClick={() => setCreating(true)}>
                 <PlusIcon />{t("p4.new")}</Button>
             </div>
+            <div className="flex h-9 shrink-0 items-center justify-end gap-1 border-b px-2">
+              <HoverTip label={`${t("p4.fileSearch.find")} (${formatCombo({ key: "f", mod: true })})`}>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant={searchOpen ? "secondary" : "ghost"}
+                  aria-label={t("p4.fileSearch.find")}
+                  aria-pressed={searchOpen}
+                  onClick={() => (searchOpen ? closeSearch() : openSearch())}
+                >
+                  <SearchIcon />
+                </Button>
+              </HoverTip>
+            </div>
+            {searchOpen ? (
+              <FileSearchBar
+                ns="p4.fileSearch"
+                query={searchQuery}
+                onQueryChange={changeSearchQuery}
+                matchCase={searchCase}
+                onToggleCase={() => { setSearchCase((value) => !value); setMatchIndex(0); }}
+                position={matchCount > 0 ? Math.min(matchIndex, matchCount - 1) : -1}
+                total={matchCount}
+                onStep={stepSearch}
+                onClose={closeSearch}
+              />
+            ) : null}
             <div ref={setFileViewport} className={cn("min-h-0 flex-1 overflow-auto px-1 py-1", dragKind && "[&_*]:cursor-grabbing")}>
               <div>
-              {p4.pending.map((change) => {
-                const changeOpened = change.files;
+              {searching && rows.length === 0 ? (
+                <div className="px-3 py-8 text-center text-xs text-muted-foreground" role="status">{t("p4.fileSearch.noMatches")}</div>
+              ) : rows.map((row) => {
+                const { change, open, opened: changeOpened, showShelf, shelfOpen, shelvedFiles } = row;
                 const shelf = p4.pendingShelves[change.id];
                 const summary = changeSummary(change.description);
-                const open = openChanges.has(change.id);
                 const active = change.id === p4.selectedChange;
                 const selectedPath = active ? p4.selectedFile : null;
-                const showShelf = open && change.id !== "default";
                 return (
                   <div key={change.id}>
                     <ContextMenu>
@@ -444,7 +628,7 @@ export function P4Pending() {
                             aria-label={open ? t("p4.collapseChangelist") : t("p4.expandChangelist")}
                             onClick={() => {
                               if (didDrag.current) return;
-                              toggleChange(change.id);
+                              toggleChangeRow(change.id);
                             }}
                           >
                             <ChevronDownIcon
@@ -571,14 +755,14 @@ export function P4Pending() {
                           >
                             <PendingShelfGroup
                               id={change.id} exists={change.shelved} shelf={shelf} busy={p4.busy}
-                              open={shelvedOpen.has(change.id)} load={loadPendingShelf}
-                              onToggle={() => { if (!didDrag.current) toggleShelved(change.id); }}
+                              open={shelfOpen} load={loadPendingShelf}
+                              onToggle={() => { if (!didDrag.current) toggleShelfRow(change.id); }}
                               onUnshelve={() => openRestore(change.id)}
                               onDelete={() => { p4.selectChange(change.id); setDeletingShelf(true); }}
                               onStream={path => setStreamDiff({kind: "shelf", path, change: change.id})}
                             >
                               <PendingFiles
-                                changeId={change.id} files={shelf?.status === "ready" ? shelf.detail.files : []}
+                                changeId={change.id} files={searching ? shelvedFiles : shelf?.status === "ready" ? shelf.detail.files : []}
                                 viewport={fileViewport}
                                 picked={picked} selectedPath={selectedPath} selectedShelved={p4.selectedShelved}
                                 className="pl-12" onPointerDown={beginPointer}

@@ -37,6 +37,15 @@
   "searchingFiles": "Searching files",
   "showingTheFirst200Matches": "Showing the first 200 matches.",
   "noMatchingFiles": "No matching files.",
+  "fileSearch": {
+    "find": "Find in files",
+    "placeholder": "Find a file by name…",
+    "matchCase": "Match case",
+    "previous": "Previous match (Shift+Enter)",
+    "next": "Next match (Enter)",
+    "close": "Close search (Esc)",
+    "noMatches": "No matching files"
+  },
   "selectAFile": "Select a file",
   "loadingHistory": "Loading history",
   "noRevisions": "No revisions.",
