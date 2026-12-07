@@ -51,6 +51,7 @@ export function PendingFiles({
   className,
   onSelect,
   onPointerDown,
+  onOpenFile,
   onContextMenu,
   menu,
 }: {
@@ -63,6 +64,7 @@ export function PendingFiles({
   className: string;
   onSelect: (event: MouseEvent, path: string) => void;
   onPointerDown: (event: ReactPointerEvent, file: PendingDragFile) => void;
+  onOpenFile?: (file: PendingDragFile) => void;
   onContextMenu?: (file: PendingDragFile) => void;
   menu?: (entry: PendingFile, file: PendingDragFile) => ReactNode;
 }) {
@@ -87,6 +89,10 @@ export function PendingFiles({
           active && "bg-muted",
         )}
         onClick={(event) => onSelect(event, file.depotPath)}
+        onDoubleClick={(event) => {
+          event.preventDefault();
+          onOpenFile?.(drag);
+        }}
         onPointerDown={(event) => onPointerDown(event, drag)}
         onContextMenu={() => onContextMenu?.(drag)}
       >

@@ -1,4 +1,3 @@
-import { errorCode } from "./native-error";
 import { defaultDiffOptions } from "@/lib/prefs";
 import { reportGitError } from "./executable-availability";
 import { Channel, Resource, invoke as tauriInvoke } from "@tauri-apps/api/core";

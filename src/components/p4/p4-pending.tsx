@@ -4,7 +4,7 @@ import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-strea
 import { PendingShelfGroup, ShelfReadError } from "@/components/p4/p4-pending-shelf";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { FolderInputIcon, GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
+import { FolderInputIcon, GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, FilePenIcon, FolderOpenIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
 import { P4SubmitFilesDialog } from "@/components/p4/p4-submit-files-dialog";
@@ -33,7 +33,9 @@ import {
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { changeSummary, p4ActionStatus } from "@/lib/p4";
+import { changeSummary, p4ActionStatus, p4Api } from "@/lib/p4";
+import { errorMessage, gitApi } from "@/lib/git";
+import { notifyP4Error } from "@/lib/p4-output-notice";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
 import { useP4PendingExpansion } from "@/state/use-p4-pending-expansion";
@@ -257,6 +259,46 @@ export function P4Pending() {
     window.addEventListener("pointercancel", finish, true);
   }
 
+  async function localPathFor(path: string) {
+    if (!p4.connection) return null;
+    if (!path.startsWith("//")) return path;
+    try {
+      return (await p4Api.locate(p4.connection, path)).local;
+    } catch (caught) {
+      const message = errorMessage(caught);
+      if (message && message !== "Login cancelled") notifyP4Error(message);
+      return null;
+    }
+  }
+
+  async function openDepotFileInEditor(path: string) {
+    const local = await localPathFor(path);
+    if (!local) {
+      toast.error(t("p4.thatPathIsNotInThisWorkspace"));
+      return;
+    }
+    try {
+      await gitApi.openInEditor(local);
+    } catch (caught) {
+      const message = errorMessage(caught);
+      if (message && message !== "Login cancelled") notifyP4Error(message);
+    }
+  }
+
+  async function revealDepotFile(path: string) {
+    const local = await localPathFor(path);
+    if (!local) {
+      toast.error(t("p4.thatPathIsNotInThisWorkspace"));
+      return;
+    }
+    try {
+      await gitApi.revealInFileManager(local);
+    } catch (caught) {
+      const message = errorMessage(caught);
+      if (message && message !== "Login cancelled") notifyP4Error(message);
+    }
+  }
+
   function openedMenu(entry: PendingFile, file: PendingDragFile) {
     const targets = openedSelection(p4.pending, picked, file, entry.action);
     const canShelve = targets.some((item) => item.change !== "default");
@@ -265,6 +307,11 @@ export function P4Pending() {
     const hasConflict = p4.pending.some((change) => change.files.some((item) => !item.shelved && chosen.has(item.depotPath) && item.status === "conflict"));
     return (
       <ContextMenuContent className="min-w-44">
+        <ContextMenuItem onClick={() => void openDepotFileInEditor(file.path)}>
+          <FilePenIcon />{t("git.ui.open_in_editor")}</ContextMenuItem>
+        <ContextMenuItem onClick={() => void revealDepotFile(file.path)}>
+          <FolderOpenIcon />{t("git.ui.reveal_in_file_manager")}</ContextMenuItem>
+        <ContextMenuSeparator />
         {entry.status === "conflict" ? (
           <>
             <ContextMenuItem
@@ -503,6 +550,7 @@ export function P4Pending() {
                             className="pl-7"
                             onSelect={(event, path) => pickFile(event, { change: change.id, path, shelved: false })}
                             onPointerDown={beginPointer}
+                            onOpenFile={(file) => void openDepotFileInEditor(file.path)}
                             onContextMenu={(file) => {
                               const key = rowKey(file);
                               if (picked.has(key)) return;

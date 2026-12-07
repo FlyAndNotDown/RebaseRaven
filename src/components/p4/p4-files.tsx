@@ -143,6 +143,21 @@ export function P4Files() {
     }
   }
 
+  async function openEntryInEditor(path: string) {
+    if (!connection) return;
+    try {
+      const local = path.startsWith("//") ? (await p4Api.locate(connection, path)).local : path;
+      if (!local) {
+        toast.error(t("p4.thatPathIsNotInThisWorkspace"));
+        return;
+      }
+      await gitApi.openInEditor(local);
+    } catch (caught) {
+      const message = errorMessage(caught);
+      if (message && message !== "Login cancelled") notifyP4Error(message);
+    }
+  }
+
   function fileMenu(entry: FileTreeEntry) {
     if (entry.path === "//") return <ContextMenuContent>
       <ContextMenuItem onSelect={() => chooseDirectory(entry.path)}><HistoryIcon />{t("git-files.history")}</ContextMenuItem>
@@ -150,6 +165,13 @@ export function P4Files() {
     const path = p4TreeTarget(entry.path, entry.dir);
     return (
       <ContextMenuContent className="min-w-60">
+        {!entry.dir ? (
+          <>
+            <ContextMenuItem onClick={() => void openEntryInEditor(entry.path)}>
+              <FilePenIcon />{t("git.ui.open_in_editor")}</ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        ) : null}
         <ContextMenuItem disabled={p4.busy} onClick={() => void p4.sync([path])}>
           <DownloadIcon />{t("p4.getLatest")}</ContextMenuItem>
         <ContextMenuItem disabled={p4.busy} onSelect={() => setRevisionTarget({ path: entry.path, recursive: entry.dir })}>
@@ -234,6 +256,7 @@ export function P4Files() {
                       onSelectDirectory={chooseDirectory}
                       onResolved={setSelected}
                       reveal={reveal?.mode === "workspace" ? reveal : null}
+                      onOpenFileExternal={(path) => void openEntryInEditor(path)}
                       menu={fileMenu}
                     />
                     </FileTreeRoot>
@@ -250,6 +273,7 @@ export function P4Files() {
                       onSelectDirectory={chooseDirectory}
                       onResolved={setSelected}
                       reveal={reveal?.mode === "depot" ? reveal : null}
+                      onOpenFileExternal={(path) => void openEntryInEditor(path)}
                       menu={fileMenu}
                     />
                     </FileTreeRoot>
@@ -281,6 +305,7 @@ export function P4Files() {
                         selected={selected}
                         onOpenFile={choose}
                         onOpenDirectory={chooseDirectory}
+                        onOpenFileExternal={(path) => void openEntryInEditor(path)}
                         decorate={decorateSearchEntry}
                         onLoadDir={async (path) => {
                           if (!connection) return null;
@@ -447,6 +472,7 @@ function P4DirectoryTree({
   onSelectDirectory,
   onResolved,
   reveal,
+  onOpenFileExternal,
   menu,
 }: {
   mode: "workspace" | "depot";
@@ -455,6 +481,7 @@ function P4DirectoryTree({
   onSelectDirectory: (path: string) => void;
   onResolved: (path: string) => void;
   reveal: TreeReveal | null;
+  onOpenFileExternal?: (path: string) => void;
   menu: (entry: FileTreeEntry) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -494,6 +521,7 @@ function P4DirectoryTree({
       selected={selected}
       onToggle={(path) => void toggle(path)}
       onOpenFile={onSelect}
+      onOpenFileExternal={onOpenFileExternal}
       onOpenDirectory={onSelectDirectory}
       loading={loadingNames}
       menu={menu}

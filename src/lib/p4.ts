@@ -46,7 +46,6 @@ import type {
 } from "@/types/p4";
 import type { DiffOptions, FileDiff, ImagePair } from "@/types/diff";
 import { defaultDiffOptions } from "@/lib/prefs";
-import { errorCode } from "./native-error";
 import { reportP4Availability, reportP4Error } from "./executable-availability";
 import { pathsIgnoreCase } from "@/lib/format";
 import type { P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";
