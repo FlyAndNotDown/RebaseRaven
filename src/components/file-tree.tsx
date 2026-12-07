@@ -29,6 +29,7 @@ interface FileTreeProps {
   selected: string | null;
   onToggle: (dir: string) => void;
   onOpenFile: (path: string) => void;
+  onOpenFileExternal?: (path: string) => void;
   onOpenDirectory?: (path: string) => void;
   trailing?: (entry: FileTreeEntry) => ReactNode;
   menu?: (entry: FileTreeEntry) => ReactNode;
@@ -102,8 +103,8 @@ export function VirtualFileTree(props: FileTreeProps) {
 }
 
 function TreeRow({
-  item, depth, expanded, selected, onToggle, onOpenFile, onOpenDirectory, trailing, menu, loading,
-}: Pick<FileTreeProps, "depth" | "selected" | "onToggle" | "onOpenFile" | "onOpenDirectory" | "trailing" | "menu" | "loading"> & {
+  item, depth, expanded, selected, onToggle, onOpenFile, onOpenFileExternal, onOpenDirectory, trailing, menu, loading,
+}: Pick<FileTreeProps, "depth" | "selected" | "onToggle" | "onOpenFile" | "onOpenFileExternal" | "onOpenDirectory" | "trailing" | "menu" | "loading"> & {
   item: FileTreeEntry;
   expanded: boolean;
 }) {
@@ -126,7 +127,13 @@ function TreeRow({
       )}
       style={{ paddingLeft: 8 + depth * 12 }}
       onClick={() => (item.dir ? (onOpenDirectory ?? onToggle)(item.path) : onOpenFile(item.path))}
-      onDoubleClick={selectableDirectory ? () => onToggle(item.path) : undefined}
+      onDoubleClick={
+        !item.dir && onOpenFileExternal
+          ? () => onOpenFileExternal(item.path)
+          : selectableDirectory
+            ? () => onToggle(item.path)
+            : undefined
+      }
       onContextMenu={() => {
         if (!item.dir) onOpenFile(item.path);
         else onOpenDirectory?.(item.path);
@@ -247,6 +254,7 @@ export function FilteredFileTree({
   toPath,
   selected,
   onOpenFile,
+  onOpenFileExternal,
   onOpenDirectory,
   onLoadDir,
   menu,
@@ -257,6 +265,7 @@ export function FilteredFileTree({
   toPath: (relative: string) => string;
   selected: string | null;
   onOpenFile: (path: string) => void;
+  onOpenFileExternal?: (path: string) => void;
   onOpenDirectory?: (path: string) => void;
   onLoadDir?: (path: string) => Promise<FileTreeEntry[] | null>;
   menu?: (entry: FileTreeEntry) => ReactNode;
@@ -318,6 +327,7 @@ export function FilteredFileTree({
       selected={selected}
       onToggle={(path) => void toggle(path)}
       onOpenFile={onOpenFile}
+      onOpenFileExternal={onOpenFileExternal}
       onOpenDirectory={onOpenDirectory}
       menu={menu}
       loading={loading}

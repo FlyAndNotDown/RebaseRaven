@@ -619,6 +619,10 @@ export function ChangesPane() {
               selected && "bg-muted",
             )}
             style={{ paddingLeft: 6 + row.depth * 14 + (tree ? 18 : 0) }}
+            onDoubleClick={(event) => {
+              event.preventDefault();
+              if (file.kind !== "deleted") void openInEditor(file.path);
+            }}
             onContextMenu={() => {
               if (!selected) selectOnly(section, file.path);
             }}

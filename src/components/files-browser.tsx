@@ -145,6 +145,11 @@ export function FilesBrowser() {
 
   const fileMenu = (entry: FileTreeEntry) => (
     <ContextMenuContent>
+      {!entry.dir ? (
+        <ContextMenuItem onClick={() => void openInEditor(entry.path)}>
+          <SquarePenIcon />{t("git.ui.open_in_editor")}
+        </ContextMenuItem>
+      ) : null}
       <ContextMenuItem onClick={() => void revealRepoFile(entry.path)}>
         <FolderOpenIcon />{t("git.ui.reveal_in_file_manager")}
       </ContextMenuItem>
@@ -196,6 +201,7 @@ export function FilesBrowser() {
                   setOpen((current) => new Set(current).add(dir));
                   if (!entries[dir]) void loadDir(dir);
                 }}
+                onOpenFileExternal={(next) => void openInEditor(next)}
                 onOpenFile={(next) => {
                   setPath(next);
                   setPin(null);
@@ -213,6 +219,7 @@ export function FilesBrowser() {
                     toPath={relativePath}
                     selected={path}
                     menu={fileMenu}
+                    onOpenFileExternal={(next) => void openInEditor(next)}
                     onOpenFile={(next) => {
                       setPath(next);
                       setPin(null);
