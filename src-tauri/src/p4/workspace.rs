@@ -1638,7 +1638,7 @@ fn load_pending_summary(connection: &P4Connection) -> AppResult<Vec<P4Changelist
     for change in &mut changes {
         change
             .files
-            .sort_by_cached_key(|file| file.depot_path.to_lowercase());
+            .sort_by_cached_key(|file| file_name_sort_key(&file.depot_path));
         change.stream = open_stream
             .as_ref()
             .filter(|(id, _)| id == &change.id)
@@ -1747,6 +1747,14 @@ fn file_from_opened(connection: &P4Connection, record: &ZtagRecord) -> P4File {
         status: String::new(),
         detail: String::new(),
     }
+}
+
+/// Sort key ordering changelist files by file name, then by full path so
+/// files that share a name stay in a stable depot order.
+pub(super) fn file_name_sort_key(depot_path: &str) -> (String, String) {
+    let path = depot_path.to_lowercase();
+    let name = path.rsplit('/').next().unwrap_or(path.as_str()).to_string();
+    (name, path)
 }
 
 pub(super) fn files_from_groups(
