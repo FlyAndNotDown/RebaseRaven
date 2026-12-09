@@ -1703,25 +1703,16 @@ fn load_pending_summary(connection: &P4Connection) -> AppResult<Vec<P4Changelist
     Ok(changes)
 }
 
+/// `p4 changes` for this workspace's pending or shelved changelists, with full descriptions.
+fn pending_changes_args<'a>(status: &'a str, client: &'a str) -> [&'a str; 7] {
+    ["-ztag", "changes", "-s", status, "-c", client, "-l"]
+}
+
 fn pending_cli_rows(
     env: &P4Env,
     connection: &P4Connection,
 ) -> AppResult<cli::read_session::PendingRows> {
-    let changes = |status| {
-        run_ok(
-            env,
-            &[
-                "-ztag",
-                "changes",
-                "-s",
-                status,
-                "-c",
-                &connection.client,
-                "-L",
-            ],
-            None,
-        )
-    };
+    let changes = |status| run_ok(env, &pending_changes_args(status, &connection.client), None);
     let (pending_text, shelved_text, opened, default_description) = std::thread::scope(|scope| {
         let pending = scope.spawn(|| changes("pending"));
         let shelves = scope.spawn(|| super::review::allow_empty(changes("shelved")));
@@ -2427,6 +2418,13 @@ fn first_text(preferred: Option<&String>, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pending_changes_read_full_descriptions() {
+        // `-L` cuts descriptions at 250 characters; submit and save write the text back.
+        let args = super::pending_changes_args("pending", "dev");
+        assert!(args.contains(&"-l") && !args.contains(&"-L"));
+    }
+
     #[test]
     fn pending_lists_every_shelf_without_reading_its_files() {
         let connection = P4Connection {
