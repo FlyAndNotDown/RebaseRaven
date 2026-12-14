@@ -32,9 +32,9 @@ vi.mock("@/state/p4-context", () => {
   });
   return { useP4: model, useP4Pick: model };
 });
-vi.mock("@/state/git-context", () => ({
-  useGitPick: () => ({ p4PendingExpanded: { "/workspace": ["change:default", "change:121"] } }),
-  useGitSelect: (select: (state: unknown) => unknown) => select({ prefs: { diffSplit: false, diffIgnoreWhitespace: false, diffIgnoreLineEndings: false, diffFullContext: false } }),
+vi.mock("@/state/workspace-context", () => ({
+  useWorkspacePick: () => ({ p4PendingExpanded: { "/workspace": ["change:default", "change:121"] }, setP4PendingExpanded: vi.fn() }),
+  useWorkspaceSelect: (select: (state: unknown) => unknown) => select({ prefs: { diffSplit: false, diffIgnoreWhitespace: false, diffIgnoreLineEndings: false, diffFullContext: false } }),
 }));
 vi.mock("@/components/p4/p4-diff", () => ({ P4Diff: () => <div>Diff</div> }));
 vi.mock("@/components/p4/p4-stream-work", () => ({ P4StreamDiffDialog: () => null, P4StreamWorkDialog: () => null }));

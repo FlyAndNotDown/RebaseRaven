@@ -15,6 +15,10 @@ vi.mock("@/state/git-context", () => ({
   useGitPick: () => ({ prefs: defaultPrefs }),
 }));
 
+vi.mock("@/state/workspace-context", () => ({
+  useWorkspaceSelect: (select: (state: unknown) => unknown) => select({ prefs: defaultPrefs }),
+}));
+
 const ROW = 20;
 const starts = [40, 400, 900, 1500, 2100, 2200, 2900, 3500, 4100, 4600, 5000, 5150];
 function bigDiff(): FileDiff {
