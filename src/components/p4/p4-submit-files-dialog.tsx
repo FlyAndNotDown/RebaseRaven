@@ -10,7 +10,7 @@ import { depotBase, p4ActionStatus, p4Api } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { diffOptions } from "@/lib/prefs";
 import { cn } from "@/lib/utils";
-import { useGitSelect } from "@/state/git-context";
+import { useWorkspaceSelect } from "@/state/workspace-context";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4OpenedDiff } from "@/types/p4";
 
@@ -30,7 +30,7 @@ export function P4SubmitFilesDialog({
 }) {
   const { t } = useTranslation();
   const { connection } = useP4Pick(["connection"]);
-  const prefs = useGitSelect((state) => state.prefs);
+  const prefs = useWorkspaceSelect((state) => state.prefs);
   const options = diffOptions(prefs);
   const [description, setDescription] = useState("");
   const [working, setWorking] = useState(false);
