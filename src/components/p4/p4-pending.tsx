@@ -564,7 +564,7 @@ export function P4Pending() {
   return (
     <>
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
-        <ResizablePanel id="p4-pending-tree" defaultSize="42%" minSize="26%" maxSize="68%">
+        <ResizablePanel id="p4-pending-tree" defaultSize="26%" minSize="26%" maxSize="68%">
           <div ref={panelRef} data-pane-search="" className="absolute inset-0 flex min-h-0 flex-col">
             <div className="flex h-10 shrink-0 items-center justify-between border-b px-3">
               <span className="text-sm font-medium">{t("p4.pending")}</span>
@@ -785,7 +785,7 @@ export function P4Pending() {
           </div>
         </ResizablePanel>
         <ResizableHandle />
-        <ResizablePanel id="p4-diff" defaultSize="58%" minSize="30%">
+        <ResizablePanel id="p4-diff" defaultSize="74%" minSize="30%">
           {needsShelf && selectedShelf?.status === "error" ? (
             <ShelfReadError message={selectedShelf.message} retry={() => void loadPendingShelf(p4.selectedChange, true)} />
           ) : (
