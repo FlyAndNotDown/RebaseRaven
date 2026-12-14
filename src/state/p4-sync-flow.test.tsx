@@ -20,7 +20,7 @@ const model = {
   prefs: { ...defaultPrefs, p4RefreshMinutes: 0 },
 };
 vi.mock("@/state/activity-context", () => ({useActivityActions: () => model}));
-vi.mock("@/state/git-context", () => ({ useGitPick: () => model }));
+vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => model }));
 let state: ReturnType<typeof useP4>, root: Root, host: HTMLDivElement;
 const historyRender = vi.fn();
 function HistorySubscriber() {
@@ -51,6 +51,17 @@ beforeEach(async () => {
   await act(async () => root.render(<P4Provider><Capture /><HistorySubscriber /></P4Provider>));
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+
+it("keeps a confirmed changelist when its refresh fails and retries only the read", async () => {
+  const create = vi.spyOn(p4Api, "newChange").mockResolvedValue("123");
+  vi.mocked(p4Api.refreshPending).mockRejectedValueOnce(new Error("Connection lost"));
+  await act(async () => { expect(await state.createChange("Review changes")).toBe(true); });
+  expect(toast.warning).toHaveBeenCalledWith("Could not refresh pending changes: Connection lost");
+  expect(state.busy).toBe(false);
+  await act(async () => { await state.refresh(); });
+  expect(create).toHaveBeenCalledOnce();
+  expect(p4Api.refreshPending).toHaveBeenCalledTimes(2);
+});
 
 it("shows Pending files before status enrichment and updates their conflict status", async () => {
   const file = {

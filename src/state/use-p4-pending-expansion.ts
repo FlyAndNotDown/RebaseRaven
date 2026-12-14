@@ -1,4 +1,4 @@
-import { useGitPick } from "@/state/git-context";
+import { useWorkspacePick } from "@/state/workspace-context";
 
 export function pendingGroups(saved: readonly string[] | undefined, selected: string, section: "change" | "shelf") {
   if (!saved) return new Set(section === "change" && selected ? [selected] : []);
@@ -12,7 +12,7 @@ export function updatePendingGroups(saved: readonly string[] | undefined, select
 }
 
 export function useP4PendingExpansion(path: string, selected: string) {
-  const {p4PendingExpanded, setP4PendingExpanded} = useGitPick(["p4PendingExpanded", "setP4PendingExpanded"]);
+  const {p4PendingExpanded, setP4PendingExpanded} = useWorkspacePick(["p4PendingExpanded", "setP4PendingExpanded"]);
   const saved = p4PendingExpanded[path];
   return {
     openChanges: pendingGroups(saved, selected, "change"),

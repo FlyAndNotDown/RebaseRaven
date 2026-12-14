@@ -1,4 +1,5 @@
-import type { FileDiff } from "@/types/git";
+import { defaultDiffOptions } from "@/lib/prefs";
+import type { DiffOptions, FileDiff } from "@/types/diff";
 import type { P4Changelist, P4Connection, P4File, P4OpenedDiff } from "@/types/p4";
 import { sameRepoPath } from "@/lib/format";
 
@@ -119,7 +120,11 @@ export function mergeOpenedFiles(pending: P4Changelist[], paths: Set<string>, ro
     if (!removed.length && !added) { result.push(change); continue; }
     const files = change.files.filter(file => file.shelved || !paths.has(file.depotPath)).concat(added ?? []);
     files.sort((a, b) => {
-      const left = a.depotPath.toLowerCase(), right = b.depotPath.toLowerCase();
+      const left = a.depotPath.toLowerCase();
+      const right = b.depotPath.toLowerCase();
+      const leftName = left.split("/").pop() ?? left;
+      const rightName = right.split("/").pop() ?? right;
+      if (leftName !== rightName) return leftName < rightName ? -1 : 1;
       return left < right ? -1 : left > right ? 1 : 0;
     });
     result.push({ ...change, files });
@@ -191,8 +196,9 @@ export function finishPendingShelf(
   return { ...next, selectedFile: shown.path, selectedShelved: shown.shelved, diff: null, diffFor: "" };
 }
 
-export function fileKey(change: string, file: string | null, shelved: boolean, ignoreWhitespace = false) {
-  return `${change}\n${file ?? ""}\n${shelved ? "shelf" : "open"}${ignoreWhitespace ? "\nignoreWhitespace" : ""}`;
+export function fileKey(change: string, file: string | null, shelved: boolean, options: DiffOptions = defaultDiffOptions) {
+  const mode = [options.whitespace === "none" ? "" : options.whitespace, options.fullContext ? "full" : ""].filter(Boolean).join("+");
+  return `${change}\n${file ?? ""}\n${shelved ? "shelf" : "open"}${mode ? `\n${mode}` : ""}`;
 }
 
 export function shownFile(files: P4File[], preferred?: { path: string | null; shelved: boolean }) {

@@ -2,15 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PANEL_LAYOUTS,
   defaultPrefs,
+  diffOptions,
   normalizeHistoryShell,
   normalizeLayout,
   normalizePanelLayouts,
   normalizePrefs,
   normalizeP4SidebarOrder,
   normalizeSidebarOrder,
-  sameGitPath,
+  sameExecutablePath,
   sameLayout,
-  sameP4Path,
 } from "./prefs";
 import { pathsIgnoreCase } from "./format";
 
@@ -113,6 +113,8 @@ describe("normalizePrefs", () => {
       changesTree: true,
       diffSplit: false,
       diffIgnoreWhitespace: false,
+      diffIgnoreLineEndings: false,
+      diffFullContext: false,
       autoFetchMinutes: 15,
       fetchPrune: true,
     });
@@ -137,9 +139,9 @@ describe("normalizePrefs", () => {
     });
     expect(normalizePrefs({ gitPath: "gitk.exe" }).gitPath).toBe("");
     expect(normalizePrefs(null).extraGitPaths).toEqual([]);
-    expect(sameGitPath("C:/Git/cmd/git.exe", "C:\\Git\\cmd\\git.exe", true)).toBe(true);
-    expect(sameGitPath("/work/Git/git", "/work/git/git", false)).toBe(false);
-    expect(sameGitPath("/work/a\\git", "/work/a/git", false)).toBe(false);
+    expect(sameExecutablePath("C:/Git/cmd/git.exe", "C:\\Git\\cmd\\git.exe", true)).toBe(true);
+    expect(sameExecutablePath("/work/Git/git", "/work/git/git", false)).toBe(false);
+    expect(sameExecutablePath("/work/a\\git", "/work/a/git", false)).toBe(false);
   });
 
   it("keeps added p4 executables and a known charset", () => {
@@ -159,8 +161,8 @@ describe("normalizePrefs", () => {
       p4Charset: "utf8",
     });
     expect(normalizePrefs({ p4Charset: "latin1" }).p4Charset).toBe("");
-    expect(sameP4Path("C:/Perforce/p4.exe", "C:\\Perforce\\p4.exe", true)).toBe(true);
-    expect(sameP4Path("/work/P4/p4", "/work/p4/p4", false)).toBe(false);
+    expect(sameExecutablePath("C:/Perforce/p4.exe", "C:\\Perforce\\p4.exe", true)).toBe(true);
+    expect(sameExecutablePath("/work/P4/p4", "/work/p4/p4", false)).toBe(false);
   });
 
   it("keeps a chosen editor and rejects a negative fetch interval", () => {
@@ -181,5 +183,29 @@ describe("automatic Perforce resolve preference", () => {
     expect(normalizePrefs({}).p4AutoResolveAfterSync).toBe(false);
     expect(normalizePrefs({ p4AutoResolveAfterSync: true }).p4AutoResolveAfterSync).toBe(true);
     expect(normalizePrefs({ p4AutoResolveAfterSync: false }).p4AutoResolveAfterSync).toBe(false);
+  });
+});
+
+describe("diff options", () => {
+  const prefs = (diffIgnoreWhitespace: boolean, diffIgnoreLineEndings: boolean, diffFullContext = false) =>
+    ({ diffIgnoreWhitespace, diffIgnoreLineEndings, diffFullContext });
+
+  it("combines the diff preferences into one options object", () => {
+    expect(diffOptions(prefs(false, false))).toEqual({ whitespace: "none", fullContext: false });
+    expect(diffOptions(prefs(false, true))).toEqual({ whitespace: "eol", fullContext: false });
+    expect(diffOptions(prefs(true, false))).toEqual({ whitespace: "all", fullContext: false });
+    expect(diffOptions(prefs(true, true))).toEqual({ whitespace: "all", fullContext: false });
+    expect(diffOptions(prefs(false, false, true))).toEqual({ whitespace: "none", fullContext: true });
+  });
+
+  it("returns the same object for the same settings, so selectors stay stable", () => {
+    expect(diffOptions(prefs(false, true, true))).toBe(diffOptions(prefs(false, true, true)));
+  });
+
+  it("defaults the newer options off for older preferences", () => {
+    expect(normalizePrefs({ diffIgnoreWhitespace: true }).diffIgnoreLineEndings).toBe(false);
+    expect(normalizePrefs({ diffIgnoreLineEndings: true }).diffIgnoreLineEndings).toBe(true);
+    expect(normalizePrefs({}).diffFullContext).toBe(false);
+    expect(normalizePrefs({ diffFullContext: true }).diffFullContext).toBe(true);
   });
 });

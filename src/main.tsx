@@ -1,3 +1,5 @@
+import { WorkspaceNavigationProvider } from "@/state/workspace-navigation";
+import { WorkspaceProvider } from "@/state/workspace-context";
 import React from "react";
 import { P4TreeCacheProvider } from "@/components/p4/p4-tree-cache";
 import ReactDOM from "react-dom/client";
@@ -8,12 +10,12 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { GitProvider } from "@/state/git-context";
 import { P4DialogHost } from "@/components/p4/p4-dialog-host";
 import { P4Provider } from "@/state/p4-context";
-import { isPlatformModifier } from "@/lib/shortcuts";
+import { isWebViewShortcut } from "@/lib/shortcuts";
 import "./index.css";
 import "@/i18n";
 
-// WebView find, print, reload, zoom, and history. Shifted forms belong to the
-// app (fetch, pull, reflog), so only the plain browser chord is swallowed.
+// Keys the WebView would act on itself. F5 and F7 are handled by the command
+// center, which needs to see them first.
 document.addEventListener(
   "keydown",
   (event) => {
@@ -21,34 +23,6 @@ document.addEventListener(
   },
   true,
 );
-
-function isWebViewShortcut(event: KeyboardEvent) {
-  if (event.key === "F3" || event.key === "F5" || event.key === "F7") return true;
-  if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return true;
-  if (!isPlatformModifier(event) || event.altKey || event.shiftKey) return false;
-  switch (event.key.toLowerCase()) {
-    case "f":
-    case "p":
-    case "g":
-    case "r":
-    case "s":
-    case "u":
-    case "n":
-    case "t":
-    case "h":
-    case "j":
-    case "d":
-    case "l":
-    case "+":
-    case "-":
-    case "=":
-    case "_":
-    case "0":
-      return true;
-    default:
-      return false;
-  }
-}
 
 // Runs on the way back up, after the app's own menus have opened. Preventing
 // the default earlier makes those menus treat the event as already handled.
@@ -64,13 +38,17 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ThemeProvider>
       <TooltipProvider>
-        <GitProvider>
-          <P4Provider>
-            <P4TreeCacheProvider><App /></P4TreeCacheProvider>
-            <Toaster position="bottom-right" />
-            <P4DialogHost />
-          </P4Provider>
-        </GitProvider>
+        <WorkspaceProvider>
+          <GitProvider>
+            <WorkspaceNavigationProvider>
+              <P4Provider>
+                <P4TreeCacheProvider><App /></P4TreeCacheProvider>
+                <Toaster position="bottom-right" />
+                <P4DialogHost />
+              </P4Provider>
+            </WorkspaceNavigationProvider>
+          </GitProvider>
+        </WorkspaceProvider>
       </TooltipProvider>
     </ThemeProvider>
   </React.StrictMode>,

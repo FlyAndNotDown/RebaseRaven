@@ -1,6 +1,7 @@
 import { SyntaxLine } from "@/components/syntax-text";
 import { useFileSyntax } from "@/lib/use-file-syntax";
 import { DiffToolbar } from "@/components/diff-toolbar";
+import { diffOptions } from "@/lib/prefs";
 import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
 import { t, useTranslation } from "@/i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -28,7 +29,8 @@ import { cn } from "@/lib/utils";
 import { useGitPick, useGitSelect } from "@/state/git-context";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { useRepoChanged } from "@/state/use-repo-changed";
-import type { BlameHunk, CommitSummary, DirEntry, FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
+import type { BlameHunk, CommitSummary, DirEntry } from "@/types/git";
 
 const PAGE = 80;
 const relativePath = (relative: string) => relative;
@@ -143,6 +145,11 @@ export function FilesBrowser() {
 
   const fileMenu = (entry: FileTreeEntry) => (
     <ContextMenuContent>
+      {!entry.dir ? (
+        <ContextMenuItem onClick={() => void openInEditor(entry.path)}>
+          <SquarePenIcon />{t("git.ui.open_in_editor")}
+        </ContextMenuItem>
+      ) : null}
       <ContextMenuItem onClick={() => void revealRepoFile(entry.path)}>
         <FolderOpenIcon />{t("git.ui.reveal_in_file_manager")}
       </ContextMenuItem>
@@ -194,6 +201,7 @@ export function FilesBrowser() {
                   setOpen((current) => new Set(current).add(dir));
                   if (!entries[dir]) void loadDir(dir);
                 }}
+                onOpenFileExternal={(next) => void openInEditor(next)}
                 onOpenFile={(next) => {
                   setPath(next);
                   setPin(null);
@@ -211,6 +219,7 @@ export function FilesBrowser() {
                     toPath={relativePath}
                     selected={path}
                     menu={fileMenu}
+                    onOpenFileExternal={(next) => void openInEditor(next)}
                     onOpenFile={(next) => {
                       setPath(next);
                       setPin(null);
@@ -457,15 +466,15 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
 
   // Before a rename the file had another name, and its diff lives under that one.
   const diffPath = commits.find((commit) => commit.id === selectedId)?.path ?? path;
-  const ignoreWhitespace = useGitSelect((state) => state.prefs.diffIgnoreWhitespace);
-  const diffKey = selectedId ? `${selectedId}\0${diffPath}\0${ignoreWhitespace}` : null;
+  const options = useGitSelect((state) => diffOptions(state.prefs));
+  const diffKey = selectedId ? `${selectedId}\0${diffPath}\0${options.whitespace}\0${options.fullContext}` : null;
   const diff = loadedDiff && loadedDiff.key === diffKey ? loadedDiff.diff : null;
 
   useEffect(() => {
     if (!selectedId || !diffKey) return;
     let cancelled = false;
     void gitApi
-      .getCommitDiff(repoPath, selectedId, diffPath, ignoreWhitespace)
+      .getCommitDiff(repoPath, selectedId, diffPath, options)
       .then((next) => {
         if (!cancelled) setLoadedDiff({ key: diffKey, diff: next });
       })
@@ -475,7 +484,7 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
     return () => {
       cancelled = true;
     };
-  }, [diffKey, diffPath, ignoreWhitespace, repoPath, selectedId]);
+  }, [diffKey, diffPath, options, repoPath, selectedId]);
 
   return (
     <ResizablePanelGroup

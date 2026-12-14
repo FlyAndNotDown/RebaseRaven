@@ -17,6 +17,7 @@ import {
 import { errorMessage, gitApi } from "@/lib/git";
 import { hasConflictMarkers } from "@/lib/three-way-text";
 import { cn } from "@/lib/utils";
+import { useWorkspacePick } from "@/state/workspace-context";
 import { useGitPick } from "@/state/git-context";
 
 export function ConflictEditor({ repoPath, path, rebasing }: { repoPath: string; path: string; rebasing: boolean }) {
@@ -60,7 +61,7 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   useTranslation();
   const [text, setText] = useState(() => initialText.replace(/\r\n/g, "\n"));
   const [whole, setWhole] = useState(false);
-  const { prefs, setDiffOptions } = useGitPick(["prefs", "setDiffOptions"]);
+  const { prefs, setDiffOptions } = useWorkspacePick(["prefs", "setDiffOptions"]);
   const split = prefs.diffSplit;
   const editor = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);

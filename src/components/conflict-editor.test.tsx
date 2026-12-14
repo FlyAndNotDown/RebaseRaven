@@ -8,7 +8,7 @@ import { setLanguagePreference } from "@/i18n";
 
 const prefs = { diffSplit: false };
 const setDiffOptions = vi.fn(async ({ split }: { split: boolean }) => { prefs.diffSplit = split; });
-vi.mock("@/state/git-context", () => ({ useGitPick: () => ({ prefs, setDiffOptions }) }));
+vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => ({ prefs, setDiffOptions }) }));
 let root: Root, container: HTMLDivElement;
 const save = vi.fn(); const external = vi.fn();
 const initial = "header\n<<<<<<< current\nlocal\n=======\nincoming\n>>>>>>> incoming\ntail\n";

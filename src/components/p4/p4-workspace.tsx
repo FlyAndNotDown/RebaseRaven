@@ -2,7 +2,7 @@ import { t, useTranslation } from "@/i18n";
 import { lazy, Suspense } from "react";
 import { WorkspaceSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
-import { useGitPick } from "@/state/git-context";
+import { useWorkspacePick } from "@/state/workspace-context";
 import { useP4Pick } from "@/state/p4-context";
 
 const P4Shelves = lazy(() => import("@/components/p4/p4-shelves").then(module => ({default: module.P4Shelves})));
@@ -13,7 +13,7 @@ const P4Submitted = lazy(() => import("@/components/p4/p4-submitted").then((modu
 export function P4Workspace() {
   useTranslation();
   const { view, error, connection, reconnect } = useP4Pick(["view", "error", "connection", "reconnect"]);
-  const { setOpenPanel } = useGitPick(["setOpenPanel"]);
+  const { setOpenPanel } = useWorkspacePick(["setOpenPanel"]);
 
   if (!connection && !error) return <WorkspaceSkeleton />;
 

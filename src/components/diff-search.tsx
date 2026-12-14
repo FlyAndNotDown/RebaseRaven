@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CaseSensitiveIcon, ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { DiffNavScope } from "@/components/diff-nav";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -79,6 +80,8 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
       if (!find && !next && !dismiss) return;
       const node = root.current;
       if (!node || !visibleSearchTarget(node)) return;
+      const pendingScope = event.target instanceof Element ? event.target.closest("[data-pane-search]") : null;
+      if (pendingScope) return;
       const dialog = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(visibleSearchTarget).at(-1);
       if (dialog && !dialog.contains(node)) return;
       const scopes = Array.from((dialog ?? document).querySelectorAll<HTMLElement>("[data-diff-search]")).filter(visibleSearchTarget);
@@ -96,7 +99,7 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
 
   return <SearchContext.Provider value={{ open: enabled && open, query, matchCase, matches, byLine, active, navigationId, show, close,
     change: value => {setQuery(value); setPosition(0); requestNavigation();}, toggleCase: () => {setMatchCase(value => !value); setPosition(0); requestNavigation();}, step }}>
-    <div ref={root} tabIndex={-1} data-diff-search={enabled ? "" : undefined} className={cn("flex min-h-0 min-w-0 flex-col outline-none", className)}>{children}</div>
+    <div ref={root} tabIndex={-1} data-diff-search={enabled ? "" : undefined} className={cn("flex min-h-0 min-w-0 flex-col outline-none", className)}><DiffNavScope>{children}</DiffNavScope></div>
   </SearchContext.Provider>;
 }
 

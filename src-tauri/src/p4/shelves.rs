@@ -4,8 +4,8 @@ mod restore;
 use super::parse::{indexed_groups, parse_ztag};
 use super::review::{allow_empty, number, run};
 use super::workspace::{
-    annotate_pending, change_from_record, files_from_groups, P4ChangePage, P4Changelist,
-    P4Connection,
+    annotate_pending, change_from_record, file_name_sort_key, files_from_groups, P4ChangePage,
+    P4Changelist, P4Connection,
 };
 use crate::error::{AppError, AppResult};
 pub use restore::{preview_unshelve, restore_shelf, P4UnshelveRequest};
@@ -101,7 +101,7 @@ pub fn pending_shelf_detail(connection: &P4Connection, change: &str) -> AppResul
     let mut detail = shelf_detail(connection, change)?;
     detail
         .files
-        .sort_by_cached_key(|file| file.depot_path.to_lowercase());
+        .sort_by_cached_key(|file| file_name_sort_key(&file.depot_path));
     annotate_pending(connection, std::slice::from_mut(&mut detail));
     Ok(detail)
 }

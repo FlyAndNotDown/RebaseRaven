@@ -51,6 +51,7 @@ export function PendingFiles({
   className,
   onSelect,
   onPointerDown,
+  onOpenFile,
   onContextMenu,
   menu,
 }: {
@@ -63,6 +64,7 @@ export function PendingFiles({
   className: string;
   onSelect: (event: MouseEvent, path: string) => void;
   onPointerDown: (event: ReactPointerEvent, file: PendingDragFile) => void;
+  onOpenFile?: (file: PendingDragFile) => void;
   onContextMenu?: (file: PendingDragFile) => void;
   menu?: (entry: PendingFile, file: PendingDragFile) => ReactNode;
 }) {
@@ -81,12 +83,19 @@ export function PendingFiles({
     const row = (
       <button
         type="button"
+        data-pending-path={file.depotPath}
+        data-pending-change={changeId}
+        data-pending-shelved={file.shelved ? "" : undefined}
         className={cn(
           "flex h-6 w-full cursor-grab items-center gap-2 rounded-md pr-2 text-left text-xs hover:bg-muted/70",
           className,
           active && "bg-muted",
         )}
         onClick={(event) => onSelect(event, file.depotPath)}
+        onDoubleClick={(event) => {
+          event.preventDefault();
+          onOpenFile?.(drag);
+        }}
         onPointerDown={(event) => onPointerDown(event, drag)}
         onContextMenu={() => onContextMenu?.(drag)}
       >

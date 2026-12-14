@@ -15,7 +15,7 @@ vi.mock("@/state/p4-context", () => {
     pending:[{...shelf,id:"default",shelved:false,files:[]},{...shelf,files:[]}],pendingShelves:{[shelf.id]:{status:"ready",detail:shelf}}});
   return {useP4:model, useP4Pick:model};
 });
-vi.mock("@/state/git-context", () => ({useGitPick:() => ({p4PendingExpanded:{"/workspace":["change:120","shelf:120"]}})}));
+vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({p4PendingExpanded:{"/workspace":["change:120","shelf:120"]}})}));
 vi.mock("@/components/p4/p4-diff", () => ({P4Diff:() => <div>Diff</div>}));
 vi.mock("@/components/p4/p4-stream-work", () => ({P4StreamDiffDialog:() => null}));
 vi.mock("@/components/revision-meta", () => ({AuthorName:({name}:{name:string}) => <span>{name}</span>}));

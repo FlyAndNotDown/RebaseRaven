@@ -32,14 +32,16 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::diff::FileDiff;
 use crate::error::{AppError, AppResult};
-use crate::git::{strip_verbatim_prefix, FileDiff};
+use crate::fsutil::existing_dir;
+use crate::git::{strip_verbatim_prefix, DiffOptions};
 use crate::p4::cli::{self, P4Env};
 use crate::p4::parse::{
     blank_change_spec, classic_client_spec, created_change_id, file_type_is_binary, indexed_groups,
-    known_p4_value, normalize_charset, parse_p4_set, parse_p4config, parse_ztag, path_depth,
-    path_is_within, read_description, set_description, set_spec_field, spec_field,
-    valid_client_name, valid_depot_path, ZtagRecord,
+    known_p4_value, normalize_charset, parse_p4_set, parse_p4config, parse_ztag, path_is_within,
+    read_description, set_description, set_spec_field, spec_field, valid_client_name,
+    valid_depot_path, ZtagRecord,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -144,25 +146,6 @@ pub enum P4Open {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum RepoDetection {
-    Git {
-        path: String,
-    },
-    Perforce {
-        connection: P4Connection,
-    },
-    Ambiguous {
-        path: String,
-        git_path: String,
-        connection: P4Connection,
-    },
-    None {
-        path: String,
-    },
-}
-
-#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct P4ChangePage {
     pub changes: Vec<P4Changelist>,
@@ -250,53 +233,14 @@ struct ConfigFile {
     values: BTreeMap<String, String>,
 }
 
-pub fn detect_repository(path: &str) -> AppResult<RepoDetection> {
-    let start = existing_dir(path)?;
-    let git = git_root(&start)?;
+pub(crate) fn probe_workspace(start: &Path) -> AppResult<Option<P4Connection>> {
     let deadline = Instant::now() + Duration::from_millis(1_500);
-    let p4 = match p4_connection_with(
-        &start,
-        find_config(&start),
+    p4_connection_with(
+        start,
+        find_config(start),
         cli::active_p4().is_some(),
         |env, args| cli::run_p4_probe(env, args, deadline),
-    ) {
-        Ok(value) => value,
-        Err(AppError::P4Missing) if git.is_some() => None,
-        Err(err) => return Err(err),
-    };
-    let selected = start.to_string_lossy().into_owned();
-    match (git, p4) {
-        (Some(git_path), Some(connection)) => pick_closer(&start, selected, git_path, connection),
-        (Some(git_path), None) => Ok(RepoDetection::Git { path: git_path }),
-        (None, Some(connection)) => Ok(RepoDetection::Perforce { connection }),
-        (None, None) => Ok(RepoDetection::None { path: selected }),
-    }
-}
-
-fn pick_closer(
-    start: &Path,
-    selected: String,
-    git_path: String,
-    connection: P4Connection,
-) -> AppResult<RepoDetection> {
-    let git_depth = path_depth(Path::new(&git_path), start);
-    let p4_depth = path_depth(Path::new(&connection.root), start);
-    Ok(match (git_depth, p4_depth) {
-        (Some(git_depth), Some(p4_depth)) if git_depth < p4_depth => {
-            RepoDetection::Git { path: git_path }
-        }
-        (Some(git_depth), Some(p4_depth)) if p4_depth < git_depth => {
-            RepoDetection::Perforce { connection }
-        }
-        (Some(_), Some(_)) => RepoDetection::Ambiguous {
-            path: selected,
-            git_path,
-            connection,
-        },
-        (Some(_), None) => RepoDetection::Git { path: git_path },
-        (None, Some(_)) => RepoDetection::Perforce { connection },
-        (None, None) => RepoDetection::None { path: selected },
-    })
+    )
 }
 
 pub fn open_workspace(
@@ -647,7 +591,7 @@ pub fn shelf_diff(
     connection: &P4Connection,
     depot_path: &str,
     change_id: &str,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<FileDiff> {
     let id = require_numbered(change_id)?;
     if !depot_path.starts_with("//") {
@@ -674,8 +618,9 @@ pub fn shelf_diff(
     }
     cli::preview_diff(
         &env,
-        &["diff2", cli::unified_diff(ignore_whitespace), &have, &shelf],
+        &["diff2", &cli::unified_diff(options), &have, &shelf],
         depot_path,
+        options.limits(),
     )
 }
 
@@ -683,7 +628,7 @@ pub fn revision_diff(
     connection: &P4Connection,
     path: &str,
     rev: &str,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<FileDiff> {
     use super::history::{
         compare_files, exact_depot, mapped_local, revision_number, P4CompareRequest, P4Comparison,
@@ -712,7 +657,7 @@ pub fn revision_diff(
             revision: number.to_string(),
         },
     };
-    match compare_files(connection, &request, ignore_whitespace)? {
+    match compare_files(connection, &request, options)? {
         P4Comparison::Diff { diff } => Ok(diff),
         P4Comparison::Text { .. } => {
             Err(AppError::msg("The selected file revision is unavailable."))
@@ -1070,6 +1015,7 @@ fn empty_diff(path: &str) -> FileDiff {
         binary: false,
         truncated: false,
         lines: Vec::new(),
+        line_endings: None,
     }
 }
 
@@ -1692,7 +1638,7 @@ fn load_pending_summary(connection: &P4Connection) -> AppResult<Vec<P4Changelist
     for change in &mut changes {
         change
             .files
-            .sort_by_cached_key(|file| file.depot_path.to_lowercase());
+            .sort_by_cached_key(|file| file_name_sort_key(&file.depot_path));
         change.stream = open_stream
             .as_ref()
             .filter(|(id, _)| id == &change.id)
@@ -1701,25 +1647,16 @@ fn load_pending_summary(connection: &P4Connection) -> AppResult<Vec<P4Changelist
     Ok(changes)
 }
 
+/// `p4 changes` for this workspace's pending or shelved changelists, with full descriptions.
+fn pending_changes_args<'a>(status: &'a str, client: &'a str) -> [&'a str; 7] {
+    ["-ztag", "changes", "-s", status, "-c", client, "-l"]
+}
+
 fn pending_cli_rows(
     env: &P4Env,
     connection: &P4Connection,
 ) -> AppResult<cli::read_session::PendingRows> {
-    let changes = |status| {
-        run_ok(
-            env,
-            &[
-                "-ztag",
-                "changes",
-                "-s",
-                status,
-                "-c",
-                &connection.client,
-                "-L",
-            ],
-            None,
-        )
-    };
+    let changes = |status| run_ok(env, &pending_changes_args(status, &connection.client), None);
     let (pending_text, shelved_text, opened, default_description) = std::thread::scope(|scope| {
         let pending = scope.spawn(|| changes("pending"));
         let shelves = scope.spawn(|| super::review::allow_empty(changes("shelved")));
@@ -1810,6 +1747,14 @@ fn file_from_opened(connection: &P4Connection, record: &ZtagRecord) -> P4File {
         status: String::new(),
         detail: String::new(),
     }
+}
+
+/// Sort key ordering changelist files by file name, then by full path so
+/// files that share a name stay in a stable depot order.
+pub(super) fn file_name_sort_key(depot_path: &str) -> (String, String) {
+    let path = depot_path.to_lowercase();
+    let name = path.rsplit('/').next().unwrap_or(path.as_str()).to_string();
+    (name, path)
 }
 
 pub(super) fn files_from_groups(
@@ -2157,55 +2102,6 @@ fn read_config(path: &Path) -> Option<BTreeMap<String, String>> {
     Some(parse_p4config(text))
 }
 
-fn git_root(start: &Path) -> AppResult<Option<String>> {
-    let found = crate::git::open_for_detection(start)
-        .map(|repo| strip_verbatim_prefix(&repo.workdir().to_string_lossy()));
-    git_root_result(start, found)
-}
-
-fn git_root_result(start: &Path, found: AppResult<String>) -> AppResult<Option<String>> {
-    match found {
-        Ok(root) => Ok(Some(root)),
-        Err(AppError::GitMissing) => Ok(find_git_dir(start)),
-        Err(err)
-            if err
-                .to_string()
-                .starts_with("fatal: not a git repository (or any of the parent directories):")
-                || err.to_string().starts_with(
-                    "fatal: not a git repository (or any parent up to mount point ",
-                ) =>
-        {
-            Ok(None)
-        }
-        Err(err) => Err(err),
-    }
-}
-
-fn find_git_dir(start: &Path) -> Option<String> {
-    let mut current = Some(start);
-    while let Some(dir) = current {
-        let marker = dir.join(".git");
-        if marker.is_dir() || marker.is_file() {
-            return Some(dir.to_string_lossy().into_owned());
-        }
-        current = dir.parent();
-    }
-    None
-}
-
-fn existing_dir(path: &str) -> AppResult<PathBuf> {
-    let path = strip_verbatim_prefix(path);
-    let start = PathBuf::from(&path);
-    if !start.exists() {
-        return Err(AppError::msg(format!("Folder not found: {path}")));
-    }
-    if start.is_file() {
-        Ok(start.parent().unwrap_or(&start).to_path_buf())
-    } else {
-        Ok(start)
-    }
-}
-
 fn client_exists(env: &P4Env, name: &str) -> AppResult<bool> {
     let stdout = run_ok(env, &["clients", "-e", name], None)?;
     Ok(stdout
@@ -2295,11 +2191,12 @@ pub(super) fn content_file_diff(
             binary: true,
             truncated,
             lines: Vec::new(),
+            line_endings: None,
         };
     }
     let text = String::from_utf8_lossy(bytes);
     let count = text.lines().count();
-    let mut lines = vec![crate::git::DiffLine {
+    let mut lines = vec![crate::diff::DiffLine {
         kind: "hunk".to_string(),
         content: if deleted {
             format!("@@ -1,{count} +0,0 @@")
@@ -2317,9 +2214,10 @@ pub(super) fn content_file_diff(
                 binary: false,
                 truncated: true,
                 lines,
+                line_endings: None,
             };
         }
-        lines.push(crate::git::DiffLine {
+        lines.push(crate::diff::DiffLine {
             kind: if deleted { "delete" } else { "add" }.to_string(),
             content: line.to_string(),
             old_lineno: deleted.then_some((index as u32) + 1),
@@ -2332,6 +2230,7 @@ pub(super) fn content_file_diff(
         binary: false,
         truncated,
         lines,
+        line_endings: None,
     }
 }
 
@@ -2422,6 +2321,14 @@ fn first_text(preferred: Option<&String>, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::repository_detection::{pick_closer, RepoDetection};
+    #[test]
+    fn pending_changes_read_full_descriptions() {
+        // `-L` cuts descriptions at 250 characters; submit and save write the text back.
+        let args = super::pending_changes_args("pending", "dev");
+        assert!(args.contains(&"-l") && !args.contains(&"-L"));
+    }
+
     #[test]
     fn pending_lists_every_shelf_without_reading_its_files() {
         let connection = P4Connection {
@@ -2671,6 +2578,19 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_repository_matches_the_workspace_picker_contract() {
+        let payload = RepoDetection::Ambiguous {
+            path: "/work/second/src".into(),
+            git_path: "/work/second".into(),
+            connection: mutation_connection(Path::new("/work/second")),
+        };
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../../src/test/ambiguous-repository.json"))
+                .unwrap();
+        assert_eq!(serde_json::to_value(payload).unwrap(), expected);
+    }
+
+    #[test]
     fn reachable_ambient_discovery_preserves_same_and_nested_root_selection() {
         let temporary = TestDirectory::new("discovery-roots");
         let inner = temporary.0.join("inner");
@@ -2692,17 +2612,14 @@ mod tests {
                     Ok(format!("... clientName dev-pc\n... clientRoot {p4_root}\n... userName alice\n... serverAddress identity.example.com:1666\n"))
                 }
             }).unwrap().unwrap();
-            let found =
-                pick_closer(&selected, selected_text.clone(), git_root.into(), found).unwrap();
-            assert!(
-                matches!(
-                    (&found, expected),
-                    (RepoDetection::Ambiguous { .. }, "ambiguous")
-                        | (RepoDetection::Git { .. }, "git")
-                        | (RepoDetection::Perforce { .. }, "perforce")
-                ),
-                "{found:?}"
-            );
+            let found = pick_closer(&selected, selected_text.clone(), git_root.into(), found);
+            let payload = serde_json::to_value(found).unwrap();
+            assert_eq!(payload["kind"], expected);
+            if expected == "ambiguous" {
+                assert_eq!(payload["gitPath"], git_root);
+                assert_eq!(payload["path"], selected_text);
+                assert_eq!(payload["connection"]["root"], p4_root);
+            }
         }
         assert!(
             p4_connection_with(&temporary.0, None, true, |_, args| {
@@ -2718,44 +2635,6 @@ mod tests {
             .unwrap()
             .is_none(),
             "an unrelated workspace must not claim a Git folder"
-        );
-    }
-
-    #[test]
-    fn git_discovery_only_treats_absent_repositories_as_an_optional_match() {
-        let temporary = TestDirectory::new("discovery-git-errors");
-        assert!(git_root_result(
-            &temporary.0,
-            Err(AppError::msg(
-                "fatal: not a git repository (or any of the parent directories): .git"
-            ))
-        )
-        .unwrap()
-        .is_none());
-        assert!(git_root_result(
-            &temporary.0,
-            Err(AppError::msg("fatal: not a git repository (or any parent up to mount point /)\nStopping at filesystem boundary.")),
-        ).unwrap().is_none());
-        for message in [
-            "Bare repositories are not supported yet",
-            "fatal: bad config line 1",
-            "fatal: not a git repository: /work/missing.git",
-            "fatal: detected dubious ownership in repository",
-            "Could not start Git",
-        ] {
-            let error = git_root_result(&temporary.0, Err(AppError::msg(message))).unwrap_err();
-            assert_eq!(error.to_string(), message);
-        }
-        fs::write(
-            temporary.0.join(".git"),
-            "gitdir: /work/shared.git/worktrees/example\n",
-        )
-        .unwrap();
-        assert_eq!(
-            git_root_result(&temporary.0, Err(AppError::GitMissing))
-                .unwrap()
-                .unwrap(),
-            temporary.0.to_string_lossy()
         );
     }
 

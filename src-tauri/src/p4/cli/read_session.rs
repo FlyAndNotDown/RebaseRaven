@@ -359,6 +359,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pending_and_shelved_lists_read_full_descriptions() {
+        // `changes -L` cuts descriptions at 250 characters; submit and save write the text back.
+        let script = include_str!("read_session.lua");
+        let reads: Vec<&str> = script
+            .lines()
+            .filter(|line| line.contains("\"changes\""))
+            .collect();
+        assert_eq!(reads.len(), 2);
+        assert!(reads
+            .iter()
+            .all(|line| line.contains("\"-l\"") && !line.contains("\"-L\"")));
+    }
+
+    #[test]
     fn a_single_slow_read_does_not_pin_the_parallel_path() {
         let now = Instant::now();
         let fast = Duration::from_millis(3);

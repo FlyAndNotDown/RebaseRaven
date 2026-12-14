@@ -1,4 +1,4 @@
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 
 export type P4OpenedDiff = FileDiff | { unavailable: "missing" | "permissionDenied" | "unreadable" };
 
@@ -187,12 +187,6 @@ export interface P4CreateRequest {
 export type P4OpenResult =
   | { status: "ready"; connection: P4Connection; pending: P4Changelist[] }
   | { status: "login"; connection: P4Connection };
-
-export type RepoDetection =
-  | { kind: "git"; path: string }
-  | { kind: "perforce"; connection: P4Connection }
-  | { kind: "ambiguous"; path: string; gitPath: string; connection: P4Connection }
-  | { kind: "none"; path: string };
 
 export interface P4Executables {
   pathP4: string | null;

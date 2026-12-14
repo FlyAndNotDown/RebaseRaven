@@ -12,6 +12,7 @@ use serde::Serialize;
 
 #[cfg(test)]
 use crate::activity::{cancel_activity, with_cancel};
+pub use crate::diff::{DiffLine, FileDiff};
 use crate::error::{AppError, AppResult};
 
 // Submodules share this module's imports and helpers through `use super::*`.
@@ -190,25 +191,6 @@ pub struct CommitRefLabel {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DiffLine {
-    pub kind: String,
-    pub content: String,
-    pub old_lineno: Option<u32>,
-    pub new_lineno: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileDiff {
-    pub path: String,
-    pub old_path: Option<String>,
-    pub binary: bool,
-    pub truncated: bool,
-    pub lines: Vec<DiffLine>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct CommitFile {
     pub path: String,
     pub old_path: Option<String>,
@@ -287,18 +269,7 @@ pub struct StashInfo {
     pub id: String,
 }
 
-pub fn strip_verbatim_prefix(path: &str) -> String {
-    if !cfg!(windows) {
-        return path.to_string();
-    }
-    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        path.to_string()
-    }
-}
+pub use crate::fsutil::strip_verbatim_prefix;
 
 fn strip_verbatim_path(path: PathBuf) -> PathBuf {
     PathBuf::from(strip_verbatim_prefix(&path.to_string_lossy()))

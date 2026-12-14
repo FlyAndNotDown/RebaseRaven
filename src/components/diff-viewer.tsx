@@ -9,8 +9,12 @@ import { DiffSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { DiffToolbar } from "@/components/diff-toolbar";
-import { useGitPick, useGitSelect } from "@/state/git-context";
-import type { FileDiff, FileSource } from "@/types/git";
+import { LineEndingNotice } from "@/components/line-ending-notice";
+import { diffOptions } from "@/lib/prefs";
+import { useGitPick } from "@/state/git-context";
+import { useWorkspaceSelect } from "@/state/workspace-context";
+import type { FileDiff } from "@/types/diff";
+import type { FileSource } from "@/types/git";
 
 export type { DiffLineActions } from "@/components/diff-code";
 export type DiffSource = "changes" | "history" | "stash";
@@ -49,7 +53,7 @@ export function DiffViewer({ source }: { source: DiffSource }) {
     "applyLines",
     "closeFile",
   ]);
-  const ignoreWhitespace = prefs.diffIgnoreWhitespace;
+  const whitespace = diffOptions(prefs).whitespace;
   const comparing = source === "history" && comparison != null;
   const selection = comparing
     ? comparison.path
@@ -80,13 +84,13 @@ export function DiffViewer({ source }: { source: DiffSource }) {
   const fingerprint = changeDiff?.fingerprint;
   const lineActions = useMemo<DiffLineActions | undefined>(() => {
     // A whitespace-blind diff cannot be turned back into a patch that applies.
-    if (!fingerprint || ignoreWhitespace || !changePath || !changeKind || !LINE_KINDS.has(changeKind)) return undefined;
+    if (!fingerprint || whitespace !== "none" || !changePath || !changeKind || !LINE_KINDS.has(changeKind)) return undefined;
     return {
       staged: changeStaged,
       allowDiscard: !changeStaged && changeKind !== "untracked",
       onApply: (action, lines) => applyLines(changePath, changeStaged, action, lines, fingerprint),
     };
-  }, [applyLines, changeKind, changePath, changeStaged, fingerprint, ignoreWhitespace]);
+  }, [applyLines, changeKind, changePath, changeStaged, fingerprint, whitespace]);
   const textual = Boolean(diff && !diff.binary && !conflicted);
   let fileSource: FileSource | null = null;
   if (diff && selection) {
@@ -198,11 +202,14 @@ export function DiffViewer({ source }: { source: DiffSource }) {
       ) : diff.lines.length === 0 ? (
         <p className="p-4 text-sm text-muted-foreground">{t("git-files.noTextDiff")}</p>
       ) : (
-        <DiffLines
-          key={`${source}:${title}`}
-          diff={diff}
-          lineActions={source === "changes" ? lineActions : undefined}
-        />
+        <>
+          <LineEndingNotice change={diff.lineEndings} />
+          <DiffLines
+            key={`${source}:${title}`}
+            diff={diff}
+            lineActions={source === "changes" ? lineActions : undefined}
+          />
+        </>
       )}
     </DiffSearchScope>
   );
@@ -213,6 +220,6 @@ export const DiffLines = memo(function DiffLines({ diff, lineActions, split }: {
   lineActions?: DiffLineActions;
   split?: boolean;
 }) {
-  const preferredSplit = useGitSelect((state) => state.prefs.diffSplit);
+  const preferredSplit = useWorkspaceSelect((state) => state.prefs.diffSplit);
   return <DiffCode diff={diff} lineActions={lineActions} split={split ?? preferredSplit} />;
 });

@@ -1,10 +1,10 @@
-import { errorCode } from "./native-error";
+import { defaultDiffOptions } from "@/lib/prefs";
+import { reportGitError } from "./executable-availability";
 import { Channel, Resource, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { LfsState, LfsAction, LfsOutcome } from "@/types/lfs";
 import type { SparseCheckoutState, SparseCheckoutRequest, SparseCheckoutPreview, SparseCheckoutOutcome } from "@/types/sparse-checkout";
+import type { FileDiff, ImagePair } from "@/types/diff";
 import type {
-  AppPrefs,
-  AppSession,
   BranchInfo,
   BranchList,
   CommitDetails,
@@ -19,16 +19,15 @@ import type {
   ConflictView,
   RebaseCommit,
   RebaseStep,
-  FileDiff,
+
   StashDetails,
   StatusSnapshot,
   GitExecutables,
   GitIdentity,
-  ImagePair,
+
   FileSource,
   LineAction,
   LineRef,
-  RecentRepo,
   PushOptions,
   ReflogEntry,
   RemoteProbe,
@@ -51,6 +50,7 @@ import type {
   SshKeyList,
   SshKeyPreview,
   WorkspaceSnapshot,
+  DiffOptions,
 } from "@/types/git";
 
 export function isRemoteTrackingBranch(name: string, remotes: string[] = []) {
@@ -79,21 +79,10 @@ export function emptyBinaryDiff(path: string, oldPath: string | null = null): Fi
 
 export { errorMessage, isCancelled, GIT_MISSING } from "./native-error";
 
-const GIT_MISSING_EVENT = "rebaseraven-git-missing";
+export { subscribeGitMissing } from "./executable-availability";
 
 function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  return tauriInvoke<T>(command, args).catch((error: unknown) => {
-    if (typeof window !== "undefined" && errorCode(error) === "gitMissing") {
-      window.dispatchEvent(new Event(GIT_MISSING_EVENT));
-    }
-    throw error;
-  });
-}
-
-export function subscribeGitMissing(listener: () => void) {
-  const onMissing = () => listener();
-  window.addEventListener(GIT_MISSING_EVENT, onMissing);
-  return () => window.removeEventListener(GIT_MISSING_EVENT, onMissing);
+  return tauriInvoke<T>(command, args).catch(reportGitError);
 }
 
 export const gitApi = {
@@ -104,10 +93,6 @@ export const gitApi = {
   sparseCheckoutState: (repoPath: string) => call<SparseCheckoutState>("sparse_checkout_state", {repoPath}),
   previewSparseCheckout: (repoPath: string, request: SparseCheckoutRequest, fingerprint: string) => call<SparseCheckoutPreview>("preview_sparse_checkout", {repoPath, request, fingerprint}),
   applySparseCheckout: (repoPath: string, request: SparseCheckoutRequest, fingerprint: string, allowIgnoredRemoval: boolean, activityId?: string) => call<SparseCheckoutOutcome>("apply_sparse_checkout", {repoPath, request, fingerprint, allowIgnoredRemoval, activityId:activityId || null}),
-  listRecents: () => call<RecentRepo[]>("list_recents"),
-  forgetRecent: (path: string) => call<RecentRepo[]>("forget_recent", { path }),
-  loadSession: () => call<AppSession>("load_session"),
-  saveSession: (session: AppSession) => call<AppSession>("save_session", { session }),
   openRepository: (path: string) =>
     call<WorkspaceSnapshot>("open_repository", { path }),
   initializeRepository: (path: string, branch = "main") =>
@@ -141,8 +126,8 @@ export const gitApi = {
     }
   },
   getBranches: (repoPath: string) => call<BranchList>("get_branches", { repoPath }),
-  getWorkdirDiff: (repoPath: string, path: string, staged: boolean, ignoreWhitespace = false) =>
-    call<FileDiff>("get_workdir_diff", { repoPath, path, staged, ignoreWhitespace }),
+  getWorkdirDiff: (repoPath: string, path: string, staged: boolean, options: DiffOptions = defaultDiffOptions) =>
+    call<FileDiff>("get_workdir_diff", { repoPath, path, staged, options }),
   listDirectory: (repoPath: string, path: string) =>
     call<DirEntry[]>("list_directory", { repoPath, path }),
   openFileSearch: async (repoPath: string) => {
@@ -161,14 +146,14 @@ export const gitApi = {
     call<CommitDetails>("get_commit_details", { repoPath, oid }),
   getCommitMessage: (repoPath: string, oid: string) =>
     call<string>("get_commit_message", {repoPath, oid}),
-  getCommitDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("get_commit_diff", { repoPath, oid, path, ignoreWhitespace }),
+  getCommitDiff: (repoPath: string, oid: string, path: string, options: DiffOptions = defaultDiffOptions) =>
+    call<FileDiff>("get_commit_diff", { repoPath, oid, path, options }),
   getImagePair: (repoPath: string, source: FileSource) =>
     call<ImagePair>("get_image_pair", { repoPath, source }),
   compareRevisions: (repoPath: string, base: string, head: string) =>
     call<CommitFile[]>("compare_revisions", { repoPath, base, head }),
-  compareFileDiff: (repoPath: string, base: string, head: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("compare_file_diff", { repoPath, base, head, path, ignoreWhitespace }),
+  compareFileDiff: (repoPath: string, base: string, head: string, path: string, options: DiffOptions = defaultDiffOptions) =>
+    call<FileDiff>("compare_file_diff", { repoPath, base, head, path, options }),
   stagePaths: (repoPath: string, paths: string[]) =>
     call<StatusSnapshot>("stage_paths", { repoPath, paths }),
   unstagePaths: (repoPath: string, paths: string[]) =>
@@ -351,8 +336,8 @@ export const gitApi = {
     call<WorkspaceSnapshot>("stash_drop", { repoPath, id }),
   getStashDetails: (repoPath: string, oid: string) =>
     call<StashDetails>("get_stash_details", { repoPath, oid }),
-  getStashDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("get_stash_diff", { repoPath, oid, path, ignoreWhitespace }),
+  getStashDiff: (repoPath: string, oid: string, path: string, options: DiffOptions = defaultDiffOptions) =>
+    call<FileDiff>("get_stash_diff", { repoPath, oid, path, options }),
   getGitIdentity: () => call<GitIdentity>("get_git_identity"),
   setGitIdentity: (identity: GitIdentity) =>
     call<GitIdentity>("set_git_identity", { identity }),
@@ -380,8 +365,6 @@ export const gitApi = {
   openDifftool: (repoPath: string, source: FileSource) => call<void>("open_difftool", { repoPath, source }),
   runMergetool: (repoPath: string, path: string) =>
     call<WorkspaceSnapshot>("run_mergetool", { repoPath, path }),
-  getPrefs: () => call<AppPrefs>("get_prefs"),
-  setPrefs: (prefs: AppPrefs) => call<AppPrefs>("set_prefs", { prefs }),
   gitExecutables: () => call<GitExecutables>("git_executables"),
   checkGitExecutable: (path: string) => call<void>("check_git_executable", { path }),
   listSshKeys: () => call<SshKeyList>("list_ssh_keys"),

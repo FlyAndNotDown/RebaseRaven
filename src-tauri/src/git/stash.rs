@@ -132,15 +132,15 @@ pub fn stash_file_diff(
     repo: &Repository,
     oid: &str,
     path: &str,
-    ignore_whitespace: bool,
+    options: DiffOptions,
 ) -> AppResult<FileDiff> {
     let info = commit_info(repo, oid)?;
-    let tracked = commit_file_diff(repo.workdir(), &info.id, path, ignore_whitespace)?;
+    let tracked = commit_file_diff(repo.workdir(), &info.id, path, options)?;
     if tracked.binary || !tracked.lines.is_empty() {
         return Ok(tracked);
     }
     if let Some(untracked) = info.parents.get(2) {
-        let file_diff = diff_between(repo, EMPTY_TREE, untracked, path, ignore_whitespace)?;
+        let file_diff = diff_between(repo, EMPTY_TREE, untracked, path, options)?;
         if file_diff.binary || !file_diff.lines.is_empty() {
             return Ok(file_diff);
         }

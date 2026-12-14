@@ -1,3 +1,4 @@
+import type { ShortcutOverrides } from "@/lib/shortcut-config";
 
 export type FileKind =
   | "added"
@@ -93,13 +94,6 @@ export interface CommitSummary {
   path?: string;
 }
 
-export interface DiffLine {
-  kind: "add" | "delete" | "context" | "hunk" | "meta" | string;
-  content: string;
-  oldLineno: number | null;
-  newLineno: number | null;
-}
-
 /** A changed line picked for staging: an addition by its new number, a removal by its old one. */
 export interface LineRef {
   old: number | null;
@@ -108,15 +102,7 @@ export interface LineRef {
 
 export type LineAction = "stage" | "unstage" | "discard";
 
-export interface FileDiff {
-  /** Present only for an actionable Git worktree or index diff. */
-  fingerprint?: string | null;
-  path: string;
-  oldPath: string | null;
-  binary: boolean;
-  truncated: boolean;
-  lines: DiffLine[];
-}
+export type { DiffLine, DiffWhitespace, DiffOptions, LineEnding, LineEndingChange, FileDiff } from "@/types/diff";
 
 /** Where the two sides of a file diff come from; mirrors `FileSource` in Rust. */
 export type FileSource =
@@ -124,19 +110,6 @@ export type FileSource =
   | { kind: "commit"; oid: string; path: string; oldPath: string | null }
   | { kind: "compare"; base: string; head: string; path: string; oldPath: string | null }
   | { kind: "stash"; oid: string; path: string };
-
-export interface ImageSide {
-  dataUrl: string | null;
-  size: number;
-  /** The stored content is a Git LFS pointer, not the image. */
-  lfs: boolean;
-  tooLarge: boolean;
-}
-
-export interface ImagePair {
-  before: ImageSide | null;
-  after: ImageSide | null;
-}
 
 export interface CommitFile {
   path: string;
@@ -348,6 +321,10 @@ export interface AppPrefs {
   diffSplit: boolean;
   /** Hide whitespace-only changes in diffs; line staging is off while set. */
   diffIgnoreWhitespace: boolean;
+  diffIgnoreLineEndings: boolean;
+  diffFullContext: boolean;
+  /** Key bindings the user changed; the rest use the defaults. */
+  shortcutOverrides: ShortcutOverrides;
   /** Minutes between background fetches of the open repository; 0 turns them off. */
   autoFetchMinutes: number;
   /** Remove remote-tracking branches that are gone from the remote when fetching. */

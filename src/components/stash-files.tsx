@@ -1,7 +1,8 @@
 import { formatNumber, t, useTranslation } from "@/i18n";
 import { memo, useCallback } from "react";
-import { LayersArrowDownIcon, LayersArrowUpIcon, XIcon } from "lucide-react";
+import { FilePenIcon, FolderOpenIcon, LayersArrowDownIcon, LayersArrowUpIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { HoverTip } from "@/components/ui/tooltip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -134,22 +135,39 @@ const StashFileRow = memo(function StashFileRow({
   onSelect: (path: string) => void;
 }) {
   useTranslation();
+  const { openInEditor, revealRepoFile } = useGitPick(["openInEditor", "revealRepoFile"]);
   return (
     <li>
-      <button
-        type="button"
-        className={cn(
-          "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-muted/70",
-          selected && "bg-muted",
-        )}
-        onClick={() => onSelect(file.path)}
-      >
-        <span className={cn("w-3 shrink-0 font-mono text-[11px] font-medium", fileKindClass(file.kind))}>
-          {fileKindLabel(file.kind)}
-        </span>
-        <span className="min-w-0 flex-1 truncate font-mono">{file.path}</span>
-        {file.binary ? <span className="shrink-0 text-muted-foreground">{t("git-files.binary")}</span> : null}
-      </button>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <button
+            type="button"
+            className={cn(
+              "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-muted/70",
+              selected && "bg-muted",
+            )}
+            onClick={() => onSelect(file.path)}
+            onDoubleClick={(event) => {
+              event.preventDefault();
+              void openInEditor(file.path);
+            }}
+          >
+            <span className={cn("w-3 shrink-0 font-mono text-[11px] font-medium", fileKindClass(file.kind))}>
+              {fileKindLabel(file.kind)}
+            </span>
+            <span className="min-w-0 flex-1 truncate font-mono">{file.path}</span>
+            {file.binary ? <span className="shrink-0 text-muted-foreground">{t("git-files.binary")}</span> : null}
+          </button>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="min-w-48">
+          <ContextMenuItem onClick={() => void openInEditor(file.path)}>
+            <FilePenIcon />{t("git.ui.open_in_editor")}
+          </ContextMenuItem>
+          <ContextMenuItem onClick={() => void revealRepoFile(file.path)}>
+            <FolderOpenIcon />{t("git.ui.reveal_in_file_manager")}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
     </li>
   );
 });

@@ -137,11 +137,11 @@ const EDITORS: &[Editor] = &[
         id: "rider",
         name: "JetBrains Rider",
         commands: &["rider", "rider64"],
-        windows_paths: &[],
+        windows_paths: &[r"%LOCALAPPDATA%\JetBrains\Toolbox\scripts\rider64.exe"],
         mac_paths: &["/Applications/Rider.app/Contents/MacOS/rider"],
         linux_paths: &[],
         lines: LineStyle::JetBrains,
-        listed: false,
+        listed: true,
         windows_only: false,
     },
 ];

@@ -1,4 +1,6 @@
 {
+  "previousChange": "Previous change",
+  "nextChange": "Next change",
   "submodule": "Submodule",
   "files": "Files",
   "selectFile": "Select a file",
@@ -102,6 +104,15 @@
     "close": "Close search (Esc)",
     "noMatches": "No matches"
   },
+  "fileSearch": {
+    "find": "Find in files",
+    "placeholder": "Find a file by name…",
+    "matchCase": "Match case",
+    "previous": "Previous match (Shift+Enter)",
+    "next": "Next match (Enter)",
+    "close": "Close search (Esc)",
+    "noMatches": "No matches"
+  },
   "message": {
     "showMore": "Show full message",
     "showLess": "Collapse message"
@@ -109,5 +120,12 @@
   "beforeEdits": "Before edits",
   "mergedResult": "Merged result",
   "expandFolder": "Expand {{name}}",
-  "collapseFolder": "Collapse {{name}}"
+  "collapseFolder": "Collapse {{name}}",
+  "hideLineEndings": "Hide line-ending changes",
+  "lineEndingsHint": "Line-ending changes are hidden; line staging is off until they are shown",
+  "lineEndingsChanged": "Line endings changed from {{from}} to {{to}}",
+  "ignoreLineEndings": "Ignore line endings",
+  "lineEndingMixed": "mixed",
+  "showFullFile": "Show the whole file",
+  "fullFileHint": "Showing the whole file; click to show only changed lines"
 }

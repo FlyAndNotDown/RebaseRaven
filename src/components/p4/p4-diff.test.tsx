@@ -6,9 +6,9 @@ import { P4Diff } from "./p4-diff";
 import { setLanguagePreference, t } from "@/i18n";
 
 vi.mock("@/state/p4-context", () => ({ useP4Pick: () => ({ connection: null }) }));
-vi.mock("@/state/git-context", () => ({
-  useGitSelect: (select: (state: object) => unknown) =>
-    select({ prefs: { diffSplit: false, diffIgnoreWhitespace: true } }),
+vi.mock("@/state/workspace-context", () => ({
+  useWorkspaceSelect: (select: (state: object) => unknown) =>
+    select({ prefs: { diffSplit: false, diffIgnoreWhitespace: true, diffIgnoreLineEndings: false, diffFullContext: false } }),
 }));
 
 it("shows the workspace preview status in the current app language", async () => {

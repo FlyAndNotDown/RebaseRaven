@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { P4FileHistory } from "./p4-file-history";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 import type { P4Changelist, P4HistoryCursor, P4Revision } from "@/types/p4";
 
 const calls = vi.hoisted(() => ({ filelog: vi.fn(), revisionDiff: vi.fn(), describeSubmitted: vi.fn(), selectSubmitted: vi.fn(), setView: vi.fn() }));

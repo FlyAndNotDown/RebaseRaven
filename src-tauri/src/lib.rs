@@ -2,6 +2,7 @@ mod activity;
 mod askpass;
 mod avatars;
 mod diagnostics;
+mod diff;
 mod editor;
 mod error;
 mod file_tools;
@@ -10,9 +11,11 @@ mod git;
 mod locate;
 mod network;
 mod p4;
+mod persistence;
 mod platform;
 mod prefs;
 mod recents;
+mod repository_detection;
 mod session;
 mod sshkeys;
 mod terminal;
@@ -32,11 +35,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(not(windows))]
 const APP_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 
+use diff::FileDiff;
 use error::{AppError, AppResult};
 use git::{
-    BlameHunk, BranchList, CommitDetails, CommitFile, CommitSummary, DirEntry, FileDiff, FileText,
-    GitIdentity, RebaseCommit, RebaseStep, RemoteProbe, StashDetails, WorkspaceSnapshot,
+    BlameHunk, BranchList, CommitDetails, CommitFile, CommitSummary, DiffOptions, DirEntry,
+    FileText, GitIdentity, RebaseCommit, RebaseStep, RemoteProbe, StashDetails, WorkspaceSnapshot,
 };
+use persistence::{SaveKind, SaveQueue};
 use prefs::AppPrefs;
 use recents::RecentRepo;
 use session::AppSession;
@@ -176,10 +181,21 @@ async fn get_author_avatar(
     Ok(avatars::lookup(prefs, selected, email).await)
 }
 
-// Kept synchronous so rapid saves land in the order they were sent.
 #[tauri::command]
-fn save_session(session: AppSession, app: AppHandle) -> AppResult<AppSession> {
-    session::save_session(&app, session)
+fn save_session(
+    session: AppSession,
+    app: AppHandle,
+    writes: State<'_, SaveQueue>,
+) -> AppResult<()> {
+    writes.enqueue(SaveKind::Session, move || {
+        if session::save_session(&app, session).is_err() {
+            diagnostics::record(
+                diagnostics::Code::SaveSession,
+                diagnostics::Status::Failure,
+                None,
+            );
+        }
+    })
 }
 
 #[tauri::command]
@@ -334,11 +350,11 @@ async fn get_workdir_diff(
     repo_path: String,
     path: String,
     staged: bool,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<git::WorkdirDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    let options = options.unwrap_or_default();
     with_repo_async(repo_path, move |repo| {
-        git::workdir_diff(repo, &path, staged, ignore_whitespace)
+        git::workdir_diff(repo, &path, staged, options)
     })
     .await
 }
@@ -428,17 +444,17 @@ async fn get_commit_diff(
     repo_path: String,
     oid: String,
     path: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<FileDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    let options = options.unwrap_or_default();
     with_workdir(repo_path, move |root| {
-        git::commit_file_diff(root, &oid, &path, ignore_whitespace)
+        git::commit_file_diff(root, &oid, &path, options)
     })
     .await
 }
 
 #[tauri::command]
-async fn get_image_pair(repo_path: String, source: git::FileSource) -> AppResult<git::ImagePair> {
+async fn get_image_pair(repo_path: String, source: git::FileSource) -> AppResult<diff::ImagePair> {
     with_repo_async(repo_path, move |repo| git::image_pair(repo, &source)).await
 }
 
@@ -460,11 +476,11 @@ async fn compare_file_diff(
     base: String,
     head: String,
     path: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<FileDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    let options = options.unwrap_or_default();
     with_repo_async(repo_path, move |repo| {
-        git::compare_file_diff(repo, &base, &head, &path, ignore_whitespace)
+        git::compare_file_diff(repo, &base, &head, &path, options)
     })
     .await
 }
@@ -1314,11 +1330,11 @@ async fn get_stash_diff(
     repo_path: String,
     oid: String,
     path: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<FileDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    let options = options.unwrap_or_default();
     with_repo_async(repo_path, move |repo| {
-        git::stash_file_diff(repo, &oid, &path, ignore_whitespace)
+        git::stash_file_diff(repo, &oid, &path, options)
     })
     .await
 }
@@ -1532,8 +1548,8 @@ struct P4Executables {
 }
 
 #[tauri::command]
-async fn detect_repository(path: String) -> AppResult<p4::RepoDetection> {
-    blocking(move || p4::detect_repository(&path)).await
+async fn detect_repository(path: String) -> AppResult<repository_detection::RepoDetection> {
+    blocking(move || repository_detection::detect_repository(&path)).await
 }
 
 #[tauri::command]
@@ -1630,27 +1646,9 @@ async fn p4_describe(connection: p4::P4Connection, change_id: String) -> AppResu
 async fn p4_opened_diff(
     connection: p4::P4Connection,
     path: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<p4::P4OpenedDiff> {
-    blocking(move || p4::opened_diff(&connection, &path, ignore_whitespace.unwrap_or(false))).await
-}
-
-#[tauri::command]
-async fn p4_shelf_diff(
-    connection: p4::P4Connection,
-    depot_path: String,
-    change_id: String,
-    ignore_whitespace: Option<bool>,
-) -> AppResult<git::FileDiff> {
-    blocking(move || {
-        p4::shelf_diff(
-            &connection,
-            &depot_path,
-            &change_id,
-            ignore_whitespace.unwrap_or(false),
-        )
-    })
-    .await
+    blocking(move || p4::opened_diff(&connection, &path, options.unwrap_or_default())).await
 }
 
 #[tauri::command]
@@ -1658,24 +1656,17 @@ async fn p4_revision_diff(
     connection: p4::P4Connection,
     depot_path: String,
     rev: String,
-    ignore_whitespace: Option<bool>,
-) -> AppResult<git::FileDiff> {
-    blocking(move || {
-        p4::revision_diff(
-            &connection,
-            &depot_path,
-            &rev,
-            ignore_whitespace.unwrap_or(false),
-        )
-    })
-    .await
+    options: Option<DiffOptions>,
+) -> AppResult<FileDiff> {
+    blocking(move || p4::revision_diff(&connection, &depot_path, &rev, options.unwrap_or_default()))
+        .await
 }
 
 #[tauri::command]
 async fn p4_image_pair(
     connection: p4::P4Connection,
     source: p4::P4FileSource,
-) -> AppResult<git::ImagePair> {
+) -> AppResult<diff::ImagePair> {
     blocking(move || p4::image_pair(&connection, &source)).await
 }
 
@@ -1692,10 +1683,9 @@ async fn p4_annotate(
 async fn p4_compare_files(
     connection: p4::P4Connection,
     request: p4::P4CompareRequest,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<p4::P4Comparison> {
-    blocking(move || p4::compare_files(&connection, &request, ignore_whitespace.unwrap_or(false)))
-        .await
+    blocking(move || p4::compare_files(&connection, &request, options.unwrap_or_default())).await
 }
 
 #[tauri::command]
@@ -1903,12 +1893,10 @@ async fn p4_apply_stream_work(
 async fn p4_stream_change_diff(
     connection: p4::P4Connection,
     request: p4::P4StreamDiffRequest,
-    ignore_whitespace: Option<bool>,
-) -> AppResult<git::FileDiff> {
-    blocking(move || {
-        p4::stream_change_diff(&connection, &request, ignore_whitespace.unwrap_or(false))
-    })
-    .await
+    options: Option<DiffOptions>,
+) -> AppResult<FileDiff> {
+    blocking(move || p4::stream_change_diff(&connection, &request, options.unwrap_or_default()))
+        .await
 }
 
 #[tauri::command]
@@ -2058,36 +2046,12 @@ async fn p4_revert_unchanged(
 }
 
 #[tauri::command]
-async fn p4_submit_shelf(
-    connection: p4::P4Connection,
-    change_id: String,
-    description: String,
-) -> AppResult<()> {
-    blocking(move || p4::submit_shelf(&connection, &change_id, &description)).await
-}
-
-#[tauri::command]
-async fn p4_shelve(
-    connection: p4::P4Connection,
-    change_id: String,
-    files: Option<Vec<String>>,
-) -> AppResult<()> {
-    let files = files.unwrap_or_default();
-    blocking(move || p4::shelve(&connection, &change_id, &files)).await
-}
-
-#[tauri::command]
-async fn p4_delete_shelf(connection: p4::P4Connection, change_id: String) -> AppResult<()> {
-    blocking(move || p4::delete_shelf(&connection, &change_id)).await
-}
-
-#[tauri::command]
 async fn p4_resolve_view(
     connection: p4::P4Connection,
     path: String,
-    ignore_whitespace: Option<bool>,
+    options: Option<DiffOptions>,
 ) -> AppResult<p4::P4ResolveView> {
-    blocking(move || p4::resolve_view(&connection, &path, ignore_whitespace.unwrap_or(false))).await
+    blocking(move || p4::resolve_view(&connection, &path, options.unwrap_or_default())).await
 }
 
 #[tauri::command]
@@ -2259,49 +2223,6 @@ async fn p4_apply_reconcile(
 }
 
 #[tauri::command]
-async fn p4_list_shelves(
-    connection: p4::P4Connection,
-    user: String,
-    client: String,
-    before: Option<u64>,
-) -> AppResult<p4::P4ChangePage> {
-    blocking(move || p4::list_shelves(&connection, &user, &client, before)).await
-}
-
-#[tauri::command]
-async fn p4_shelf_detail(
-    connection: p4::P4Connection,
-    change_id: String,
-    pending: Option<bool>,
-) -> AppResult<p4::P4Changelist> {
-    blocking(move || {
-        if pending.unwrap_or(false) {
-            p4::pending_shelf_detail(&connection, &change_id)
-        } else {
-            p4::shelf_detail(&connection, &change_id)
-        }
-    })
-    .await
-}
-
-#[tauri::command]
-async fn p4_preview_unshelve(
-    connection: p4::P4Connection,
-    request: p4::P4UnshelveRequest,
-) -> AppResult<p4::P4OperationPreview> {
-    blocking(move || p4::preview_unshelve(&connection, &request)).await
-}
-
-#[tauri::command]
-async fn p4_restore_shelf(
-    connection: p4::P4Connection,
-    request: p4::P4UnshelveRequest,
-    fingerprint: Option<String>,
-) -> AppResult<Vec<String>> {
-    blocking(move || p4::restore_shelf(&connection, &request, fingerprint.as_deref())).await
-}
-
-#[tauri::command]
 async fn p4_preview_stream(
     connection: p4::P4Connection,
     request: p4::P4StreamRequest,
@@ -2450,9 +2371,40 @@ async fn get_prefs(app: AppHandle) -> AppResult<AppPrefs> {
     blocking(move || prefs::load_prefs(&app)).await
 }
 
-// Kept synchronous so rapid saves land in the order they were sent.
 #[tauri::command]
-fn set_prefs(mut prefs: AppPrefs, app: AppHandle) -> AppResult<AppPrefs> {
+fn set_prefs(
+    prefs: AppPrefs,
+    app: AppHandle,
+    writes: State<'_, SaveQueue>,
+    completed: tauri::ipc::Channel<AppResult<AppPrefs>>,
+) -> AppResult<()> {
+    writes.enqueue(SaveKind::Preferences, move || {
+        let _ = completed.send(apply_prefs(prefs, &app));
+    })
+}
+
+#[tauri::command]
+fn save_panel_layouts(
+    layouts: prefs::PanelLayouts,
+    app: AppHandle,
+    writes: State<'_, SaveQueue>,
+) -> AppResult<()> {
+    writes.enqueue(SaveKind::Layout, move || {
+        let result = prefs::load_prefs(&app).and_then(|mut prefs| {
+            prefs.panel_layouts = layouts;
+            prefs::save_prefs(&app, prefs)
+        });
+        if result.is_err() {
+            diagnostics::record(
+                diagnostics::Code::SaveLayout,
+                diagnostics::Status::Failure,
+                None,
+            );
+        }
+    })
+}
+
+fn apply_prefs(mut prefs: AppPrefs, app: &AppHandle) -> AppResult<AppPrefs> {
     let extras = std::mem::take(&mut prefs.extra_git_paths);
     let (git_path, extra_git_paths) = git::prepare_git_prefs(&prefs.git_path, extras)?;
     prefs.git_path = git_path;
@@ -2464,7 +2416,7 @@ fn set_prefs(mut prefs: AppPrefs, app: AppHandle) -> AppResult<AppPrefs> {
     prefs.p4_port = clean_setting(&prefs.p4_port);
     prefs.p4_user = clean_setting(&prefs.p4_user);
     prefs.p4_charset = p4::normalize_charset(&prefs.p4_charset);
-    let saved = prefs::save_prefs(&app, prefs)?;
+    let saved = prefs::save_prefs(app, prefs)?;
     avatars::preferences_changed(&saved);
     git::set_git_executable(&saved.git_path);
     p4::set_p4_executable(&saved.p4_path);
@@ -2655,6 +2607,7 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            app.manage(SaveQueue::start()?);
             let _ = diagnostics::initialize(app.handle());
             if let Ok(prefs) = prefs::load_prefs(app.handle()) {
                 git::set_git_executable(&prefs.git_path);
@@ -2831,7 +2784,7 @@ pub fn run() {
             p4_list_clients,
             p4_describe,
             p4_opened_diff,
-            p4_shelf_diff,
+            p4::shelves_commands::p4_shelf_diff,
             p4_revision_diff,
             p4_filelog,
             p4_path_history,
@@ -2875,9 +2828,9 @@ pub fn run() {
             p4_reopen,
             p4_revert,
             p4_revert_unchanged,
-            p4_submit_shelf,
-            p4_shelve,
-            p4_delete_shelf,
+            p4::shelves_commands::p4_submit_shelf,
+            p4::shelves_commands::p4_shelve,
+            p4::shelves_commands::p4_delete_shelf,
             p4_resolve_view,
             p4_manual_resolve_view,
             p4_manual_resolve_apply,
@@ -2892,10 +2845,10 @@ pub fn run() {
             p4_apply_reconcile,
             p4_file_action,
             p4_preview_integrate,
-            p4_list_shelves,
-            p4_shelf_detail,
-            p4_preview_unshelve,
-            p4_restore_shelf,
+            p4::shelves_commands::p4_list_shelves,
+            p4::shelves_commands::p4_shelf_detail,
+            p4::shelves_commands::p4_preview_unshelve,
+            p4::shelves_commands::p4_restore_shelf,
             p4_preview_stream,
             p4_apply_stream,
             p4_apply_integrate,
@@ -2916,6 +2869,7 @@ pub fn run() {
             delete_ssh_key,
             get_prefs,
             set_prefs,
+            save_panel_layouts,
             open_in_terminal,
             sync_watches,
             sync_window_chrome
@@ -2924,6 +2878,7 @@ pub fn run() {
         .expect("error while building RebaseRaven")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<SaveQueue>().finish();
                 app.state::<file_tools::ExternalFiles>().clear();
             }
         });

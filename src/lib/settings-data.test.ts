@@ -1,3 +1,4 @@
+import { workspaceApi } from "@/lib/workspace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GIT_MISSING, gitApi } from "@/lib/git";
 import { p4Api } from "@/lib/p4";
@@ -6,7 +7,7 @@ import { loadSettingsData } from "./settings-data";
 
 beforeEach(() => {
   vi.spyOn(gitApi, "getGitIdentity").mockResolvedValue({ name: "alice", email: "alice@example.com" });
-  vi.spyOn(gitApi, "getPrefs").mockResolvedValue(defaultPrefs);
+  vi.spyOn(workspaceApi, "getPrefs").mockResolvedValue(defaultPrefs);
   vi.spyOn(gitApi, "listTerminals").mockResolvedValue([]);
   vi.spyOn(gitApi, "listEditors").mockResolvedValue([{ id: "system", name: "System default app", available: true }]);
   vi.spyOn(gitApi, "getToolConfig").mockResolvedValue({ diffTool: "", mergeTool: "" });

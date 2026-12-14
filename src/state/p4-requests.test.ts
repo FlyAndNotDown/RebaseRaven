@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { defaultDiffOptions } from "@/lib/prefs";
 import { emptyBinaryDiff } from "@/lib/git";
 import { P4_LOGIN, p4Api } from "@/lib/p4";
 import type { P4Connection } from "@/types/p4";
@@ -49,15 +50,15 @@ describe("Perforce credential retries", () => {
     expect(await withP4Login(request, login)).toBe(diff);
     expect(login).toHaveBeenCalledOnce();
     expect(opened).toHaveBeenCalledTimes(2);
-    expect(opened).toHaveBeenLastCalledWith(connection, "//depot/main/a.bin", false);
+    expect(opened).toHaveBeenLastCalledWith(connection, "//depot/main/a.bin", defaultDiffOptions);
   });
 
   it("retries a shelved-file diff with its original changelist", async () => {
     const diff = emptyBinaryDiff("a.bin");
     const shelved = vi.spyOn(p4Api, "shelfDiff").mockRejectedValueOnce(P4_LOGIN).mockResolvedValueOnce(diff);
-    expect(await withP4Login(pendingDiffRequest(connection, "42", "//depot/main/a.bin", true, true), async () => {})).toBe(diff);
+    expect(await withP4Login(pendingDiffRequest(connection, "42", "//depot/main/a.bin", true, { whitespace: "all", fullContext: false }), async () => {})).toBe(diff);
     expect(shelved).toHaveBeenCalledTimes(2);
-    expect(shelved).toHaveBeenLastCalledWith(connection, "//depot/main/a.bin", "42", true);
+    expect(shelved).toHaveBeenLastCalledWith(connection, "//depot/main/a.bin", "42", { whitespace: "all", fullContext: false });
   });
 
   it("does not retry unrelated failures or a cancelled login", async () => {

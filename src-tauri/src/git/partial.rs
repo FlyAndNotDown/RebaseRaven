@@ -197,9 +197,9 @@ pub fn apply_lines(
     let root = workdir_owned(repo)?;
     let new_file = action == "stage" && is_untracked(repo, &rel);
     let bytes = if new_file {
-        untracked_diff_bytes(repo, &rel, false)?.0
+        untracked_diff_bytes(repo, &rel, DiffOptions::default())?.0
     } else {
-        git_diff_bytes(repo, &[], staged, false, &rel)?
+        git_diff_bytes(repo, &[], staged, DiffOptions::default(), &rel)?
     };
     let patch = reviewed_patch(&bytes, &rel, staged, lines, reverse, fingerprint, new_file)?;
     let mut args = vec!["apply", "--recount", "--whitespace=nowarn"];
