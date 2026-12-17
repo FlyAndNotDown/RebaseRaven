@@ -16,6 +16,7 @@ use crate::diff::{DiffLine, FileDiff};
 use crate::error::{AppError, AppResult};
 
 // Submodules share this module's imports and helpers through `use super::*`.
+pub(crate) mod browse_commands;
 mod changes;
 mod cli;
 mod conflicts;

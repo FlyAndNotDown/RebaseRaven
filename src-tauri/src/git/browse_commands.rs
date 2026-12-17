@@ -1,0 +1,231 @@
+//! Tauri adapters for repository history, file browsing and diff previews.
+use std::path::Path;
+use tauri::Manager;
+
+use super::{BlameHunk, BranchList, CommitDetails, CommitFile, CommitSummary, DirEntry, FileText};
+use crate::{
+    blocking, diagnostics, diff,
+    diff::FileDiff,
+    error::{AppError, AppResult},
+    git, with_repo_async, with_repo_diagnostic, with_workdir,
+};
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum HistoryFilter {
+    Text(String),
+    Search {
+        query: String,
+        rid: tauri::ResourceId,
+    },
+}
+
+#[tauri::command]
+pub(crate) fn open_git_history_search(webview: tauri::Webview) -> tauri::ResourceId {
+    webview
+        .resources_table()
+        .add_arc(git::HistoryReader::search())
+}
+
+#[tauri::command]
+pub(crate) async fn get_commits(
+    repo_path: String,
+    limit: Option<usize>,
+    skip: Option<usize>,
+    query: Option<HistoryFilter>,
+    rev: Option<Vec<String>>,
+    preview: Option<tauri::ipc::JavaScriptChannelId>,
+    webview: tauri::Webview,
+) -> AppResult<Vec<CommitSummary>> {
+    let (query, reader) = match query {
+        Some(HistoryFilter::Search { query, rid }) => {
+            let reader = webview
+                .resources_table()
+                .get::<git::HistoryReader>(rid)
+                .map_err(|_| AppError::cancelled())?;
+            (Some(query), Some(reader))
+        }
+        Some(HistoryFilter::Text(query)) => (Some(query), None),
+        None => (None, None),
+    };
+    let preview = preview.map(|id| id.channel_on(webview));
+    with_repo_diagnostic(repo_path, diagnostics::Code::GitHistory, move |repo| {
+        let reader = reader.unwrap_or_else(|| git::HistoryReader::for_root(repo.workdir()));
+        git::read_commits(
+            &reader,
+            repo,
+            limit.unwrap_or(80),
+            skip.unwrap_or(0),
+            query.as_deref(),
+            rev.as_deref().unwrap_or(&[]),
+            |event| {
+                if let Some(channel) = &preview {
+                    let _ = channel.send(event);
+                }
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn get_branches(repo_path: String) -> AppResult<BranchList> {
+    with_repo_diagnostic(repo_path, diagnostics::Code::GitMetadata, move |repo| {
+        git::branches(repo, true)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn get_workdir_diff(
+    repo_path: String,
+    path: String,
+    staged: bool,
+    ignore_whitespace: Option<bool>,
+) -> AppResult<git::WorkdirDiff> {
+    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    with_repo_async(repo_path, move |repo| {
+        git::workdir_diff(repo, &path, staged, ignore_whitespace)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn list_directory(repo_path: String, path: String) -> AppResult<Vec<DirEntry>> {
+    with_repo_async(repo_path, move |repo| git::list_directory(repo, &path)).await
+}
+
+#[tauri::command]
+pub(crate) async fn open_git_file_search(
+    webview: tauri::Webview,
+    repo_path: String,
+) -> AppResult<tauri::ResourceId> {
+    let repo = blocking(move || git::open_at(Path::new(&repo_path))).await?;
+    Ok(webview
+        .resources_table()
+        .add(git::FileSearchIndex::new(repo)))
+}
+
+#[tauri::command]
+pub(crate) async fn search_files(
+    webview: tauri::Webview,
+    rid: tauri::ResourceId,
+    query: String,
+    generation: u32,
+) -> AppResult<git::FileSearch> {
+    let index = webview
+        .resources_table()
+        .get::<git::FileSearchIndex>(rid)
+        .map_err(|_| AppError::cancelled())?;
+    blocking(move || index.page(&query, generation)).await
+}
+
+#[tauri::command]
+pub(crate) async fn read_file(
+    webview: tauri::Webview,
+    repo_path: String,
+    path: String,
+) -> AppResult<(FileText, Option<tauri::ResourceId>)> {
+    let (file, blame) =
+        with_repo_async(repo_path, move |repo| git::FileBlame::preview(repo, &path)).await?;
+    Ok((
+        file,
+        blame.map(|reader| webview.resources_table().add(reader)),
+    ))
+}
+
+#[tauri::command]
+pub(crate) async fn file_blame(
+    webview: tauri::Webview,
+    rid: tauri::ResourceId,
+) -> AppResult<Vec<BlameHunk>> {
+    let reader = webview
+        .resources_table()
+        .get::<git::FileBlame>(rid)
+        .map_err(|_| AppError::cancelled())?;
+    blocking(move || reader.read()).await
+}
+
+#[tauri::command]
+pub(crate) async fn open_git_file_history(
+    webview: tauri::Webview,
+    repo_path: String,
+    path: String,
+) -> AppResult<tauri::ResourceId> {
+    let history =
+        with_repo_async(repo_path, move |repo| git::FileHistory::open(repo, &path)).await?;
+    Ok(webview.resources_table().add_arc(history))
+}
+
+#[tauri::command]
+pub(crate) async fn file_commits(
+    webview: tauri::Webview,
+    rid: tauri::ResourceId,
+    limit: usize,
+    skip: usize,
+) -> AppResult<Vec<CommitSummary>> {
+    let history = webview
+        .resources_table()
+        .get::<git::FileHistory>(rid)
+        .map_err(|_| AppError::cancelled())?;
+    blocking(move || history.page(limit, skip)).await
+}
+
+#[tauri::command]
+pub(crate) async fn get_commit_details(repo_path: String, oid: String) -> AppResult<CommitDetails> {
+    with_workdir(repo_path, move |root| git::commit_details(root, &oid)).await
+}
+
+#[tauri::command]
+pub(crate) async fn get_commit_message(repo_path: String, oid: String) -> AppResult<String> {
+    with_repo_async(repo_path, move |repo| git::commit_message(repo, &oid)).await
+}
+
+#[tauri::command]
+pub(crate) async fn get_commit_diff(
+    repo_path: String,
+    oid: String,
+    path: String,
+    ignore_whitespace: Option<bool>,
+) -> AppResult<FileDiff> {
+    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    with_workdir(repo_path, move |root| {
+        git::commit_file_diff(root, &oid, &path, ignore_whitespace)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn get_image_pair(
+    repo_path: String,
+    source: git::FileSource,
+) -> AppResult<diff::ImagePair> {
+    with_repo_async(repo_path, move |repo| git::image_pair(repo, &source)).await
+}
+
+#[tauri::command]
+pub(crate) async fn compare_revisions(
+    repo_path: String,
+    base: String,
+    head: String,
+) -> AppResult<Vec<CommitFile>> {
+    with_repo_async(repo_path, move |repo| {
+        git::compare_files(repo, &base, &head)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn compare_file_diff(
+    repo_path: String,
+    base: String,
+    head: String,
+    path: String,
+    ignore_whitespace: Option<bool>,
+) -> AppResult<FileDiff> {
+    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    with_repo_async(repo_path, move |repo| {
+        git::compare_file_diff(repo, &base, &head, &path, ignore_whitespace)
+    })
+    .await
+}
