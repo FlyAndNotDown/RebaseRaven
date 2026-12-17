@@ -1,10 +1,9 @@
-import { errorCode } from "./native-error";
+import { reportGitError } from "./executable-availability";
 import { Channel, Resource, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { LfsState, LfsAction, LfsOutcome } from "@/types/lfs";
 import type { SparseCheckoutState, SparseCheckoutRequest, SparseCheckoutPreview, SparseCheckoutOutcome } from "@/types/sparse-checkout";
+import type { FileDiff, ImagePair } from "@/types/diff";
 import type {
-  AppPrefs,
-  AppSession,
   BranchInfo,
   BranchList,
   CommitDetails,
@@ -19,16 +18,15 @@ import type {
   ConflictView,
   RebaseCommit,
   RebaseStep,
-  FileDiff,
+
   StashDetails,
   StatusSnapshot,
   GitExecutables,
   GitIdentity,
-  ImagePair,
+
   FileSource,
   LineAction,
   LineRef,
-  RecentRepo,
   PushOptions,
   ReflogEntry,
   RemoteProbe,
@@ -79,21 +77,10 @@ export function emptyBinaryDiff(path: string, oldPath: string | null = null): Fi
 
 export { errorMessage, isCancelled, GIT_MISSING } from "./native-error";
 
-const GIT_MISSING_EVENT = "rebaseraven-git-missing";
+export { subscribeGitMissing } from "./executable-availability";
 
 function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  return tauriInvoke<T>(command, args).catch((error: unknown) => {
-    if (typeof window !== "undefined" && errorCode(error) === "gitMissing") {
-      window.dispatchEvent(new Event(GIT_MISSING_EVENT));
-    }
-    throw error;
-  });
-}
-
-export function subscribeGitMissing(listener: () => void) {
-  const onMissing = () => listener();
-  window.addEventListener(GIT_MISSING_EVENT, onMissing);
-  return () => window.removeEventListener(GIT_MISSING_EVENT, onMissing);
+  return tauriInvoke<T>(command, args).catch(reportGitError);
 }
 
 export const gitApi = {
@@ -104,10 +91,6 @@ export const gitApi = {
   sparseCheckoutState: (repoPath: string) => call<SparseCheckoutState>("sparse_checkout_state", {repoPath}),
   previewSparseCheckout: (repoPath: string, request: SparseCheckoutRequest, fingerprint: string) => call<SparseCheckoutPreview>("preview_sparse_checkout", {repoPath, request, fingerprint}),
   applySparseCheckout: (repoPath: string, request: SparseCheckoutRequest, fingerprint: string, allowIgnoredRemoval: boolean, activityId?: string) => call<SparseCheckoutOutcome>("apply_sparse_checkout", {repoPath, request, fingerprint, allowIgnoredRemoval, activityId:activityId || null}),
-  listRecents: () => call<RecentRepo[]>("list_recents"),
-  forgetRecent: (path: string) => call<RecentRepo[]>("forget_recent", { path }),
-  loadSession: () => call<AppSession>("load_session"),
-  saveSession: (session: AppSession) => call<AppSession>("save_session", { session }),
   openRepository: (path: string) =>
     call<WorkspaceSnapshot>("open_repository", { path }),
   initializeRepository: (path: string, branch = "main") =>
@@ -153,10 +136,23 @@ export const gitApi = {
       close: () => resource.close(),
     };
   },
-  readFile: (repoPath: string, path: string) => call<FileText>("read_file", { repoPath, path }),
-  fileBlame: (repoPath: string, path: string) => call<BlameHunk[]>("file_blame", { repoPath, path }),
-  fileCommits: (repoPath: string, path: string, limit: number, skip: number) =>
-    call<CommitSummary[]>("file_commits", { repoPath, path, limit, skip }),
+  openFilePreview: async (repoPath: string, path: string) => {
+    const [file, rid] = await call<[FileText, number | null]>("read_file", { repoPath, path });
+    const reader = rid === null ? null : new Resource(rid);
+    return {
+      file,
+      blame: reader ? () => call<BlameHunk[]>("file_blame", { rid }) : null,
+      close: () => reader?.close(),
+    };
+  },
+  openFileHistory: async (repoPath: string, path: string) => {
+    const rid = await call<number>("open_git_file_history", { repoPath, path });
+    const resource = new Resource(rid);
+    return {
+      page: (limit: number, skip: number) => call<CommitSummary[]>("file_commits", { rid, limit, skip }),
+      close: () => resource.close(),
+    };
+  },
   getCommitDetails: (repoPath: string, oid: string) =>
     call<CommitDetails>("get_commit_details", { repoPath, oid }),
   getCommitMessage: (repoPath: string, oid: string) =>
@@ -380,8 +376,6 @@ export const gitApi = {
   openDifftool: (repoPath: string, source: FileSource) => call<void>("open_difftool", { repoPath, source }),
   runMergetool: (repoPath: string, path: string) =>
     call<WorkspaceSnapshot>("run_mergetool", { repoPath, path }),
-  getPrefs: () => call<AppPrefs>("get_prefs"),
-  setPrefs: (prefs: AppPrefs) => call<AppPrefs>("set_prefs", { prefs }),
   gitExecutables: () => call<GitExecutables>("git_executables"),
   checkGitExecutable: (path: string) => call<void>("check_git_executable", { path }),
   listSshKeys: () => call<SshKeyList>("list_ssh_keys"),

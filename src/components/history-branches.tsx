@@ -1,3 +1,4 @@
+import { buildBranchTree, folderIdsForPath, indexBranchTree, markTagNodes, remoteFolderName, type BranchTreeNode } from "@/lib/branch-tree";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLineIcon,
@@ -53,15 +54,6 @@ import { cn } from "@/lib/utils";
 import { DEFAULT_HISTORY_EXPANDED } from "@/lib/remote-refs";
 import { useGitPick } from "@/state/git-context";
 import type { BranchInfo } from "@/types/git";
-
-type BranchTreeNode = {
-  id: string;
-  label: string;
-  branch?: BranchInfo;
-  tag?: string;
-  children: BranchTreeNode[];
-};
-
 
 export function HistoryBranches() {
   const { t } = useTranslation();
@@ -209,7 +201,7 @@ export function HistoryBranches() {
       return;
     }
     if (mode === "range" && branchAnchor.current) {
-      const names = visibleBranches.map((branch) => branch.name);
+      const names = visibleNames;
       const start = names.indexOf(branchAnchor.current);
       const end = names.indexOf(name);
       if (start >= 0 && end >= 0) {
@@ -278,26 +270,28 @@ export function HistoryBranches() {
   }
 
   const forceOpen = Boolean(needle);
-  const remotesTree = remotes
-    .filter((group) => !needle || group.tree.length > 0)
-    .map(({ remote, tree }) => ({
-      id: `remote:${remote}`,
-      label: remote,
-      children: tree,
-    }));
-  const root: BranchTreeNode[] = [
-    ...(localTree.length > 0
-      ? [{ id: "section:local", label: t("git.sidebar.local"), children: localTree }]
-      : []),
-    ...(!needle || remotesTree.length > 0
-      ? [{ id: "section:remotes", label: t("git.sidebar.remotes"), children: remotesTree }]
-      : []),
-    ...(!needle || tagTree.length > 0
-      ? [{ id: "section:tags", label: t("git.sidebar.tags"), children: tagTree }]
-      : []),
-  ];
-  const visibleBranches = collectBranches(root, expanded, forceOpen);
-  const allBranches = collectAllBranches(root);
+  const root = useMemo<BranchTreeNode[]>(() => {
+    const remotesTree = remotes
+      .filter((group) => !needle || group.tree.length > 0)
+      .map(({ remote, tree }) => ({
+        id: `remote:${remote}`,
+        label: remote,
+        children: tree,
+      }));
+    return [
+      ...(localTree.length > 0
+        ? [{ id: "section:local", label: t("git.sidebar.local"), children: localTree }]
+        : []),
+      ...(!needle || remotesTree.length > 0
+        ? [{ id: "section:remotes", label: t("git.sidebar.remotes"), children: remotesTree }]
+        : []),
+      ...(!needle || tagTree.length > 0
+        ? [{ id: "section:tags", label: t("git.sidebar.tags"), children: tagTree }]
+        : []),
+    ];
+  }, [localTree, needle, remotes, t, tagTree]);
+  const { visibleNames, byName } = useMemo(() => indexBranchTree(root, expanded, forceOpen), [root, expanded, forceOpen]);
+  const selectedSet = useMemo(() => new Set(selectedNames), [selectedNames]);
 
   return (
     <div
@@ -357,9 +351,9 @@ export function HistoryBranches() {
             onDeleteTag={setDeletingTag}
             onPushTag={(remote, name) => void pushTag(remote, name)}
             remotes={snapshot?.remotes.map((remote) => remote.name) ?? []}
-            selectedNames={selectedNames}
+            selectedNames={selectedSet}
             selectedBranches={selectedNames
-              .map((name) => visibleBranches.find((branch) => branch.name === name) ?? allBranches.find((branch) => branch.name === name))
+              .map((name) => byName.get(name))
               .filter((branch): branch is BranchInfo => Boolean(branch))}
             onSelectBranch={selectBranches}
             onCompareBranches={(branches) => {
@@ -715,7 +709,7 @@ function TreeRows({
   onDeleteTag?: (name: string) => void;
   onPushTag?: (remote: string, name: string) => void;
   remotes?: string[];
-  selectedNames?: string[];
+  selectedNames?: ReadonlySet<string>;
   selectedBranches?: BranchInfo[];
   onSelectBranch?: (name: string, mode: "single" | "toggle" | "range") => void;
   onCompareBranches?: (branches: BranchInfo[]) => void;
@@ -778,7 +772,7 @@ function TreeRows({
           const branch = node.branch;
           const active = watched.has(branch.name);
           const picked =
-            selectedNames?.includes(branch.name) && (selectedBranches?.length ?? 0) > 1
+            selectedNames?.has(branch.name) && (selectedBranches?.length ?? 0) > 1
               ? selectedBranches ?? null
               : null;
           return (
@@ -787,11 +781,11 @@ function TreeRows({
                 <div
                   role="button"
                   tabIndex={0}
-                  aria-pressed={Boolean(selectedNames?.includes(branch.name))}
+                  aria-pressed={Boolean(selectedNames?.has(branch.name))}
                   aria-label={t("git.sidebar.branchLabel", { name: branch.name })}
                   className={cn(
                     "flex h-7 items-center gap-1 pr-1 text-muted-foreground outline-none hover:bg-muted/70 focus-visible:ring-1 focus-visible:ring-ring",
-                    selectedNames?.includes(branch.name) && "bg-muted text-foreground",
+                    selectedNames?.has(branch.name) && "bg-muted text-foreground",
                   )}
                   style={{ paddingLeft: 8 + depth * 12 }}
                   onClick={(event) =>
@@ -810,7 +804,7 @@ function TreeRows({
                     );
                   }}
                   onContextMenu={() => {
-                    if (!selectedNames?.includes(branch.name)) onSelectBranch?.(branch.name, "single");
+                    if (!selectedNames?.has(branch.name)) onSelectBranch?.(branch.name, "single");
                   }}
                 >
                   <GitBranchIcon
@@ -1057,27 +1051,6 @@ function MultiBranchMenu({
   );
 }
 
-function collectBranches(nodes: BranchTreeNode[], expanded: Set<string>, forceOpen: boolean): BranchInfo[] {
-  const branches: BranchInfo[] = [];
-  for (const node of nodes) {
-    if (node.branch) branches.push(node.branch);
-    const folder = !node.branch && !node.tag;
-    if (!folder || forceOpen || expanded.has(node.id)) {
-      branches.push(...collectBranches(node.children, expanded, forceOpen));
-    }
-  }
-  return branches;
-}
-
-function collectAllBranches(nodes: BranchTreeNode[]): BranchInfo[] {
-  const branches: BranchInfo[] = [];
-  for (const node of nodes) {
-    if (node.branch) branches.push(node.branch);
-    branches.push(...collectAllBranches(node.children));
-  }
-  return branches;
-}
-
 function WatchButton({
   active,
   title,
@@ -1106,85 +1079,3 @@ function WatchButton({
     </HoverTip>
   );
 }
-
-function markTagNodes(nodes: BranchTreeNode[]): BranchTreeNode[] {
-  return nodes.map((node) => ({
-    ...node,
-    tag: node.branch?.name,
-    branch: undefined,
-    children: markTagNodes(node.children),
-  }));
-}
-
-function buildBranchTree(
-  branches: BranchInfo[],
-  segmentsOf: (branch: BranchInfo) => string[],
-  prefix: string,
-): BranchTreeNode[] {
-  const root: Folder = { folders: new Map(), branches: [] };
-  for (const branch of branches) {
-    const segments = segmentsOf(branch).filter(Boolean);
-    if (segments.length === 0) continue;
-    insertFolder(root, segments, branch);
-  }
-  return folderToNodes(root, prefix);
-}
-
-type Folder = {
-  folders: Map<string, Folder>;
-  branches: BranchInfo[];
-};
-
-function insertFolder(node: Folder, segments: string[], branch: BranchInfo) {
-  if (segments.length === 1) {
-    node.branches.push(branch);
-    return;
-  }
-  const [head, ...rest] = segments;
-  let child = node.folders.get(head);
-  if (!child) {
-    child = { folders: new Map(), branches: [] };
-    node.folders.set(head, child);
-  }
-  insertFolder(child, rest, branch);
-}
-
-function folderToNodes(folder: Folder, prefix: string): BranchTreeNode[] {
-  const nodes: BranchTreeNode[] = [];
-  const folderNames = [...folder.folders.keys()].sort((left, right) => left.localeCompare(right));
-  for (const name of folderNames) {
-    const id = `${prefix}/${name}`;
-    nodes.push({
-      id,
-      label: name,
-      children: folderToNodes(folder.folders.get(name)!, id),
-    });
-  }
-  const leaves = [...folder.branches].sort((left, right) => left.name.localeCompare(right.name));
-  for (const branch of leaves) {
-    const label = branch.name.split("/").pop() ?? branch.name;
-    nodes.push({
-      id: `${prefix}:${branch.name}`,
-      label,
-      branch,
-      children: [],
-    });
-  }
-  return nodes;
-}
-
-function folderIdsForPath(prefix: string, segments: string[]) {
-  const ids: string[] = [];
-  let current = prefix;
-  for (const segment of segments.slice(0, -1)) {
-    current = `${current}/${segment}`;
-    ids.push(current);
-  }
-  return ids;
-}
-
-function remoteFolderName(id: string) {
-  if (!id.startsWith("remote:") || id.includes("/")) return null;
-  return id.slice("remote:".length);
-}
-

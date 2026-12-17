@@ -6,7 +6,7 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { t, useTranslation } from "@/i18n";
 import { openDiffEditor, openExternalDiff, type DiffToolSource } from "@/lib/diff-tools";
 import { errorMessage } from "@/lib/git";
-import { useGitPick } from "@/state/git-context";
+import { useWorkspacePick } from "@/state/workspace-context";
 
 export function DiffToolbar({ textual, source, line = null, split, allowExternalDiff = true }: {
   textual: boolean;
@@ -16,7 +16,7 @@ export function DiffToolbar({ textual, source, line = null, split, allowExternal
   allowExternalDiff?: boolean;
 }) {
   useTranslation();
-  const { prefs, setDiffOptions } = useGitPick(["prefs", "setDiffOptions"]);
+  const { prefs, setDiffOptions } = useWorkspacePick(["prefs", "setDiffOptions"]);
   const sideBySide = split ?? prefs.diffSplit;
   const ignoreWhitespace = prefs.diffIgnoreWhitespace;
   const report = (operation: Promise<unknown>) => { void operation.catch(error => toast.error(errorMessage(error))); };

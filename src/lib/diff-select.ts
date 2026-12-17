@@ -1,4 +1,5 @@
-import type { DiffLine, LineRef } from "@/types/git";
+import type { DiffLine } from "@/types/diff";
+import type { LineRef } from "@/types/git";
 
 export function isChange(line: DiffLine | undefined) {
   return line?.kind === "add" || line?.kind === "delete";

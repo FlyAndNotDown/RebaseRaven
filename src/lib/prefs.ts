@@ -125,41 +125,29 @@ export function normalizePanelLayouts(value?: Partial<PanelLayouts> | null): Pan
   };
 }
 
-export function isGitFileName(path: string): boolean {
+export function isExecutableFileName(path: string, tool: "git" | "p4"): boolean {
   const base = path.trim().split(/[/\\]/).pop() ?? "";
   if (!base || base === "." || base === "..") return false;
   const dot = base.lastIndexOf(".");
   const stem = dot > 0 ? base.slice(0, dot) : base;
-  return stem.toLowerCase() === "git";
+  return stem.toLowerCase() === tool;
 }
 
-export function sameGitPath(left: string, right: string, windows = pathsIgnoreCase()): boolean {
-  return foldGitPath(left, windows) === foldGitPath(right, windows);
+export function sameExecutablePath(left: string, right: string, windows = pathsIgnoreCase()): boolean {
+  return foldExecutablePath(left, windows) === foldExecutablePath(right, windows);
 }
 
-function foldGitPath(path: string, windows: boolean): string {
+function foldExecutablePath(path: string, windows: boolean): string {
   const clean = path.trim();
   return windows
     ? clean.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
     : clean.replace(/\/+$/, "");
 }
 
-export function isP4FileName(path: string): boolean {
-  const base = path.trim().split(/[/\\]/).pop() ?? "";
-  if (!base || base === "." || base === "..") return false;
-  const dot = base.lastIndexOf(".");
-  const stem = dot > 0 ? base.slice(0, dot) : base;
-  return stem.toLowerCase() === "p4";
-}
-
-export function sameP4Path(left: string, right: string, windows = pathsIgnoreCase()): boolean {
-  return foldGitPath(left, windows) === foldGitPath(right, windows);
-}
-
 function normalizeP4Path(path: unknown): string {
   if (typeof path !== "string") return "";
   const trimmed = path.trim();
-  return isP4FileName(trimmed) ? trimmed : "";
+  return isExecutableFileName(trimmed, "p4") ? trimmed : "";
 }
 
 function normalizeP4Paths(paths: unknown): string[] {
@@ -168,7 +156,7 @@ function normalizeP4Paths(paths: unknown): string[] {
   for (const raw of paths) {
     if (typeof raw !== "string") continue;
     const path = raw.trim();
-    if (!isP4FileName(path) || next.some((item) => sameP4Path(item, path))) continue;
+    if (!isExecutableFileName(path, "p4") || next.some((item) => sameExecutablePath(item, path))) continue;
     next.push(path);
   }
   return next;
@@ -182,7 +170,7 @@ function normalizeSetting(value: unknown): string {
 function normalizeGitPath(path: unknown): string {
   if (typeof path !== "string") return "";
   const trimmed = path.trim();
-  return isGitFileName(trimmed) ? trimmed : "";
+  return isExecutableFileName(trimmed, "git") ? trimmed : "";
 }
 
 function normalizeGitPaths(paths: unknown): string[] {
@@ -191,7 +179,7 @@ function normalizeGitPaths(paths: unknown): string[] {
   for (const raw of paths) {
     if (typeof raw !== "string") continue;
     const path = raw.trim();
-    if (!isGitFileName(path) || next.some((item) => sameGitPath(item, path))) continue;
+    if (!isExecutableFileName(path, "git") || next.some((item) => sameExecutablePath(item, path))) continue;
     next.push(path);
   }
   return next;

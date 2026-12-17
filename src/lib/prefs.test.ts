@@ -8,9 +8,8 @@ import {
   normalizePrefs,
   normalizeP4SidebarOrder,
   normalizeSidebarOrder,
-  sameGitPath,
+  sameExecutablePath,
   sameLayout,
-  sameP4Path,
 } from "./prefs";
 import { pathsIgnoreCase } from "./format";
 
@@ -137,9 +136,9 @@ describe("normalizePrefs", () => {
     });
     expect(normalizePrefs({ gitPath: "gitk.exe" }).gitPath).toBe("");
     expect(normalizePrefs(null).extraGitPaths).toEqual([]);
-    expect(sameGitPath("C:/Git/cmd/git.exe", "C:\\Git\\cmd\\git.exe", true)).toBe(true);
-    expect(sameGitPath("/work/Git/git", "/work/git/git", false)).toBe(false);
-    expect(sameGitPath("/work/a\\git", "/work/a/git", false)).toBe(false);
+    expect(sameExecutablePath("C:/Git/cmd/git.exe", "C:\\Git\\cmd\\git.exe", true)).toBe(true);
+    expect(sameExecutablePath("/work/Git/git", "/work/git/git", false)).toBe(false);
+    expect(sameExecutablePath("/work/a\\git", "/work/a/git", false)).toBe(false);
   });
 
   it("keeps added p4 executables and a known charset", () => {
@@ -159,8 +158,8 @@ describe("normalizePrefs", () => {
       p4Charset: "utf8",
     });
     expect(normalizePrefs({ p4Charset: "latin1" }).p4Charset).toBe("");
-    expect(sameP4Path("C:/Perforce/p4.exe", "C:\\Perforce\\p4.exe", true)).toBe(true);
-    expect(sameP4Path("/work/P4/p4", "/work/p4/p4", false)).toBe(false);
+    expect(sameExecutablePath("C:/Perforce/p4.exe", "C:\\Perforce\\p4.exe", true)).toBe(true);
+    expect(sameExecutablePath("/work/P4/p4", "/work/p4/p4", false)).toBe(false);
   });
 
   it("keeps a chosen editor and rejects a negative fetch interval", () => {

@@ -1,4 +1,5 @@
 use super::*;
+mod benchmarks;
 
 pub(super) fn temp_repo() -> (PathBuf, Repository) {
     // Tests run in parallel and the clock is too coarse to tell them apart.
@@ -1004,7 +1005,8 @@ fn file_history_follows_a_rename() {
     run_git_stdout(&root, &["mv", "old.txt", "new name.txt"]).unwrap();
     run_git_stdout(&root, &["commit", "-q", "-m", "rename"]).unwrap();
 
-    let commits = file_commits(&repo, "new name.txt", 10, 0).unwrap();
+    let history = FileHistory::open(&repo, "new name.txt").unwrap();
+    let commits = history.page(10, 0).unwrap();
     let seen: Vec<_> = commits
         .iter()
         .map(|commit| {
@@ -1022,9 +1024,36 @@ fn file_history_follows_a_rename() {
             ("add old", "old.txt")
         ]
     );
-    let paged = file_commits(&repo, "new name.txt", 1, 1).unwrap();
+    assert_eq!(history.page(1, 0).unwrap()[0].id, commits[0].id);
+    let paged = history.page(1, 1).unwrap();
     assert_eq!(paged[0].path.as_deref(), Some("old.txt"));
+    history.expire(Duration::ZERO);
+    commit_file(&repo, &root, "new name.txt", "later", "another commit");
+    assert_eq!(history.page(1, 2).unwrap()[0].id, commits[2].id);
+    assert!(history.page(1, 3).unwrap().is_empty());
+    tauri::Resource::close(history.clone());
+    assert!(history.page(1, 0).unwrap_err().is_cancelled());
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn blame_skips_binary_and_oversized_files_and_honors_closed_previews() {
+    let (root, repo) = temp_repo();
+    fs::write(root.join("image.bin"), [1, 0, 2]).unwrap();
+    fs::write(
+        root.join("large.txt"),
+        vec![b'x'; MAX_TEXT_BYTES as usize + 1],
+    )
+    .unwrap();
+    for name in ["image.bin", "large.txt"] {
+        let (file, reader) = FileBlame::preview(&repo, name).unwrap();
+        assert!(file.binary && reader.is_none());
+    }
+    fs::write(root.join("file.txt"), "text").unwrap();
+    let reader = Arc::new(FileBlame::preview(&repo, "file.txt").unwrap().1.unwrap());
+    tauri::Resource::close(reader.clone());
+    assert!(reader.read().unwrap_err().is_cancelled());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1032,11 +1061,53 @@ fn blame_of_a_file_not_in_head_is_empty_but_other_failures_surface() {
     let (root, repo) = temp_repo();
     commit_file(&repo, &root, "tracked.txt", "a\n", "base");
     fs::write(root.join("loose.txt"), "b\n").unwrap();
-    assert!(file_blame(&repo, "loose.txt").unwrap().is_empty());
-    assert_eq!(file_blame(&repo, "tracked.txt").unwrap().len(), 1);
+    assert!(FileBlame::preview(&repo, "loose.txt")
+        .unwrap()
+        .1
+        .unwrap()
+        .read()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        FileBlame::preview(&repo, "tracked.txt")
+            .unwrap()
+            .1
+            .unwrap()
+            .read()
+            .unwrap()
+            .len(),
+        1
+    );
     fs::create_dir_all(root.join("dir")).unwrap();
-    assert!(file_blame(&repo, "../outside.txt").is_err());
+    assert!(FileBlame::preview(&repo, "../outside.txt").is_err());
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn worktree_rename_and_copy_consume_the_source_before_the_next_status() {
+    let status =
+        parse_porcelain(b" R moved.txt\0first.txt\0 C copy.txt\0original.txt\0 M second.txt\0")
+            .unwrap();
+    assert!(status.staged.is_empty());
+    let files: Vec<_> = status
+        .unstaged
+        .iter()
+        .map(|file| {
+            (
+                file.kind.as_str(),
+                file.path.as_str(),
+                file.old_path.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        files,
+        vec![
+            ("renamed", "moved.txt", Some("first.txt")),
+            ("copied", "copy.txt", Some("original.txt")),
+            ("modified", "second.txt", None),
+        ]
+    );
 }
 
 #[test]
@@ -1164,7 +1235,7 @@ fn blame_parser_merges_runs_and_skips_uncommitted_lines() {
          {zero} 3 3 1\nauthor Not Committed Yet\nauthor-time 0\nfilename a.txt\n\tline three\n\
          {second} 4 4 1\nauthor Bob\nauthor-time 200\nfilename a.txt\n\tline four\n"
     );
-    let hunks = parse_blame_porcelain(raw.as_bytes());
+    let hunks = parse_blame_porcelain(raw.as_bytes()).unwrap();
     let seen: Vec<_> = hunks
         .iter()
         .map(|hunk| (hunk.start, hunk.count, hunk.author.as_str(), hunk.time))
@@ -1180,7 +1251,7 @@ fn blame_parser_keeps_author_names_that_start_with_metadata_words() {
             "{id} 1 1 1\nauthor {author}\nauthor-mail <alice@example.com>\nauthor-time 100\nauthor-tz +0000\nfilename a.txt\n\tline one\n\
              {id} 2 2\n\tline two\n"
         );
-        let hunks = parse_blame_porcelain(raw.as_bytes());
+        let hunks = parse_blame_porcelain(raw.as_bytes()).unwrap();
         assert_eq!(hunks.len(), 1);
         assert_eq!(hunks[0].author, author);
         assert_eq!(hunks[0].time, 100);
@@ -1516,7 +1587,12 @@ fn follow_log_parser_tracks_names_across_records() {
     let raw = "\u{1e}aaaaaaa\0aaaaaaa\0rename\0A\0a@x\x001\0bbbbbbb\0\nR100\0old.txt\0new.txt\0\
                \u{1e}bbbbbbb\0bbbbbbb\0merge\0A\0a@x\x000\0ccccccc ddddddd\0\
                \u{1e}ccccccc\0ccccccc\0edit\0A\0a@x\x000\0\0\nM\0old.txt\0";
-    let commits = parse_follow_log(raw.as_bytes(), "new.txt");
+    let mut log =
+        file_history::FollowLog::new(BufReader::with_capacity(2, raw.as_bytes()), "new.txt");
+    let mut commits = Vec::new();
+    while let Some(commit) = log.next_commit().unwrap() {
+        commits.push(commit);
+    }
     let paths: Vec<_> = commits
         .iter()
         .map(|commit| commit.path.clone().unwrap())
@@ -2364,7 +2440,7 @@ fn image_pairs_read_each_side_and_flag_lfs_pointers() {
     assert_eq!(pair.before.unwrap().size, png_v1.len() as u64);
     assert_eq!(pair.after.unwrap().size, png_v2.len() as u64);
 
-    let pointer = image_side(
+    let pointer = crate::diff::image_side(
         "big.png",
         b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 9\n",
     );

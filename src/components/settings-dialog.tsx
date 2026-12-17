@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { open as openFile } from "@tauri-apps/plugin-dialog";
+import { ExecutablePicker, useExecutableSetting } from "./executable-picker";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -10,9 +10,7 @@ import {
   KeyRoundIcon,
   ListIcon,
   Loader2Icon,
-  PlusIcon,
   SlidersHorizontalIcon,
-  Trash2Icon,
   XIcon,
 } from "lucide-react";
 import { useTheme } from "next-themes";
@@ -25,9 +23,6 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -51,8 +46,7 @@ import { errorMessage, gitApi } from "@/lib/git";
 import { p4Api } from "@/lib/p4";
 import { loadSettingsData } from "@/lib/settings-data";
 import { createSettingsWriter } from "@/lib/settings-writes";
-import { displayPath } from "@/lib/format";
-import { AUTO_FETCH_CHOICES, isGitFileName, isP4FileName, normalizePrefs, sameGitPath, sameP4Path } from "@/lib/prefs";
+import { AUTO_FETCH_CHOICES, normalizePrefs } from "@/lib/prefs";
 import { cn } from "@/lib/utils";
 import { useGitPick } from "@/state/git-context";
 import { useAnalyticsSessionAllowed } from "@/state/use-analytics";
@@ -121,16 +115,12 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
   const [identityReady, setIdentityReady] = useState(false);
   const [autoFetch, setAutoFetch] = useState(String(prefs.autoFetchMinutes));
   const [prune, setPrune] = useState(prefs.fetchPrune);
-  const [gitPath, setGitPath] = useState(prefs.gitPath);
-  const [extraGitPaths, setExtraGitPaths] = useState(prefs.extraGitPaths);
-  const [pathGit, setPathGit] = useState<string | null>(null);
-  const [executablesReady, setExecutablesReady] = useState(false);
-  const [addingGit, setAddingGit] = useState(false);
-  const [p4Path, setP4Path] = useState(prefs.p4Path);
-  const [extraP4Paths, setExtraP4Paths] = useState(prefs.extraP4Paths);
-  const [pathP4, setPathP4] = useState<string | null>(null);
-  const [p4Ready, setP4Ready] = useState(false);
-  const [addingP4, setAddingP4] = useState(false);
+  const gitExecutable = useExecutableSetting("git", prefs.gitPath, prefs.extraGitPaths, gitApi.checkGitExecutable,
+    (gitPath, extraGitPaths) => persistPrefs(extraGitPaths ? { gitPath, extraGitPaths } : { gitPath }));
+  const p4Executable = useExecutableSetting("p4", prefs.p4Path, prefs.extraP4Paths, p4Api.checkExecutable,
+    (p4Path, extraP4Paths) => persistPrefs(extraP4Paths ? { p4Path, extraP4Paths } : { p4Path }));
+  const { load: loadGitExecutable } = gitExecutable;
+  const { load: loadP4Executable } = p4Executable;
   const [p4Refresh, setP4Refresh] = useState(String(prefs.p4RefreshMinutes));
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() =>
     theme === "light" || theme === "dark" || theme === "system" ? theme : "dark",
@@ -180,32 +170,14 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
         if (applyPrefs) setAutoFetch(String(prefs.autoFetchMinutes));
         if (applyPrefs) setP4Refresh(String(prefs.p4RefreshMinutes));
         if (applyPrefs) setPrune(prefs.fetchPrune);
-        const onPath = executables?.pathGit ?? null;
-        const selected = prefs.gitPath && onPath && sameGitPath(prefs.gitPath, onPath) ? "" : prefs.gitPath;
-        const extras = prefs.extraGitPaths.filter((path) => !onPath || !sameGitPath(path, onPath));
-        setPathGit(onPath);
-        if (applyPrefs) setGitPath(selected);
-        if (applyPrefs) setExtraGitPaths(
-          selected && !extras.some((path) => sameGitPath(path, selected)) ? [selected, ...extras] : extras,
-        );
-        setExecutablesReady(true);
-        const p4OnPath = p4Executables?.pathP4 ?? null;
-        const selectedP4 = prefs.p4Path && p4OnPath && sameP4Path(prefs.p4Path, p4OnPath) ? "" : prefs.p4Path;
-        const p4Extras = prefs.extraP4Paths.filter((path) => !p4OnPath || !sameP4Path(path, p4OnPath));
-        setPathP4(p4OnPath);
-        if (applyPrefs) setP4Path(selectedP4);
-        if (applyPrefs) setExtraP4Paths(
-          selectedP4 && !p4Extras.some((path) => sameP4Path(path, selectedP4))
-            ? [selectedP4, ...p4Extras]
-            : p4Extras,
-        );
-        setP4Ready(true);
+        loadGitExecutable(executables?.pathGit ?? null, applyPrefs, prefs.gitPath, prefs.extraGitPaths);
+        loadP4Executable(p4Executables?.pathP4 ?? null, applyPrefs, prefs.p4Path, prefs.extraP4Paths);
         setIncomplete(data.incomplete);
         setLoaded(true);
       })
       .catch((error) => toast.error(errorMessage(error)));
     return () => { live = false; };
-  }, [reload]);
+  }, [reload, loadGitExecutable, loadP4Executable]);
 
   useEffect(() => {
     prefsWriter.current.sync(prefs);
@@ -282,96 +254,6 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
     queueTools(next, known);
   }
 
-  async function addGitExecutable() {
-    const picked = await openFile({ multiple: false, title: t("desktop.settingsDialog.git_executable") });
-    if (typeof picked !== "string") return;
-    if (!isGitFileName(picked)) {
-      toast.error(
-        typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent)
-          ? t("desktop.settingsDialog.choose_a_file_named_git_on_windows_choose")
-          : t("desktop.settingsDialog.choose_a_file_named_git"),
-      );
-      return;
-    }
-    if (pathGit && sameGitPath(picked, pathGit)) {
-      setGitPath("");
-      void persistPrefs({ gitPath: "" });
-      return;
-    }
-    setAddingGit(true);
-    try {
-      await gitApi.checkGitExecutable(picked);
-      const extras = extraGitPaths.some((path) => sameGitPath(path, picked))
-        ? extraGitPaths
-        : [...extraGitPaths, picked];
-      setExtraGitPaths(extras);
-      setGitPath(picked);
-      void persistPrefs({ gitPath: picked, extraGitPaths: extras });
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setAddingGit(false);
-    }
-  }
-
-  function removeGitExecutable(path: string) {
-    const extras = extraGitPaths.filter((item) => !sameGitPath(item, path));
-    const nextPath = sameGitPath(gitPath, path) ? "" : gitPath;
-    setExtraGitPaths(extras);
-    setGitPath(nextPath);
-    void persistPrefs({ gitPath: nextPath, extraGitPaths: extras });
-  }
-
-  function selectGitExecutable(path: string) {
-    setGitPath(path);
-    void persistPrefs({ gitPath: path, extraGitPaths });
-  }
-
-  async function addP4Executable() {
-    const picked = await openFile({ multiple: false, title: t("desktop.settingsDialog.p4_executable") });
-    if (typeof picked !== "string") return;
-    if (!isP4FileName(picked)) {
-      toast.error(
-        typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent)
-          ? t("desktop.settingsDialog.choose_a_file_named_p4_on_windows_choose")
-          : t("desktop.settingsDialog.choose_a_file_named_p4"),
-      );
-      return;
-    }
-    if (pathP4 && sameP4Path(picked, pathP4)) {
-      setP4Path("");
-      void persistPrefs({ p4Path: "" });
-      return;
-    }
-    setAddingP4(true);
-    try {
-      await p4Api.checkExecutable(picked);
-      const extras = extraP4Paths.some((path) => sameP4Path(path, picked))
-        ? extraP4Paths
-        : [...extraP4Paths, picked];
-      setExtraP4Paths(extras);
-      setP4Path(picked);
-      void persistPrefs({ p4Path: picked, extraP4Paths: extras });
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setAddingP4(false);
-    }
-  }
-
-  function removeP4Executable(path: string) {
-    const extras = extraP4Paths.filter((item) => !sameP4Path(item, path));
-    const nextPath = sameP4Path(p4Path, path) ? "" : p4Path;
-    setExtraP4Paths(extras);
-    setP4Path(nextPath);
-    void persistPrefs({ p4Path: nextPath, extraP4Paths: extras });
-  }
-
-  function selectP4Executable(path: string) {
-    setP4Path(path);
-    void persistPrefs({ p4Path: path, extraP4Paths });
-  }
-
   return (
     <>
       <div className="flex min-h-0 flex-1">
@@ -408,16 +290,9 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                 <DialogTitle>Git</DialogTitle>
               </DialogHeader>
               <div className="mt-6 grid gap-8">
-                <GitExecutableSection
-                  ready={executablesReady}
-                  pathGit={pathGit}
-                  gitPath={gitPath}
-                  extras={extraGitPaths}
-                  busy={addingGit}
-                  onSelect={selectGitExecutable}
-                  onRemove={removeGitExecutable}
-                  onAdd={() => void addGitExecutable()}
-                />
+                <FieldGroup title={t("desktop.settingsDialog.executable")}>
+                  <ExecutablePicker setting={gitExecutable} />
+                </FieldGroup>
                 <AvatarSettings ready={loaded} vcs="git" provider={prefs.gitAvatarProvider} onSave={async gitAvatarProvider => {
                   if (!await persistPrefs({gitAvatarProvider})) throw new Error("Could not save the avatar provider.");
                 }} />
@@ -521,16 +396,9 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                 <DialogTitle>Perforce</DialogTitle>
               </DialogHeader>
               <div className="mt-6 grid gap-8">
-                <P4ExecutableSection
-                  ready={p4Ready}
-                  pathP4={pathP4}
-                  p4Path={p4Path}
-                  extras={extraP4Paths}
-                  busy={addingP4}
-                  onSelect={selectP4Executable}
-                  onRemove={removeP4Executable}
-                  onAdd={() => void addP4Executable()}
-                />
+                <FieldGroup title={t("desktop.settingsDialog.executable")}>
+                  <ExecutablePicker setting={p4Executable} />
+                </FieldGroup>
                 <AvatarSettings ready={loaded} vcs="perforce" provider={prefs.p4AvatarProvider} onSave={async p4AvatarProvider => {
                   if (!await persistPrefs({p4AvatarProvider})) throw new Error("Could not save the avatar provider.");
                 }} />
@@ -761,218 +629,6 @@ function SupportGroup({
         ))
       )}
     </>
-  );
-}
-
-function GitExecutableSection({
-  ready,
-  pathGit,
-  gitPath,
-  extras,
-  busy,
-  onSelect,
-  onRemove,
-  onAdd,
-}: {
-  ready: boolean;
-  pathGit: string | null;
-  gitPath: string;
-  extras: string[];
-  busy: boolean;
-  onSelect: (path: string) => void;
-  onRemove: (path: string) => void;
-  onAdd: () => void;
-}) {
-  useTranslation();
-  const unusable = ready && !pathGit && gitPath === "";
-  const selectedCustom = extras.find((path) => sameGitPath(path, gitPath));
-  const selectedPath = selectedCustom ?? (pathGit && gitPath === "" ? pathGit : null);
-  if (!ready) {
-    return (
-      <FieldGroup title={t("desktop.settingsDialog.executable")}>
-        <Skeleton className="h-8 w-full" role="status" aria-label={t("desktop.settingsDialog.loading_git_executable")} />
-      </FieldGroup>
-    );
-  }
-  return (
-    <FieldGroup title={t("desktop.settingsDialog.executable")}>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="outline"
-            className="w-full justify-between font-normal"
-            disabled={busy}
-          >
-            {selectedPath ? (
-              <GitExecutableLabel path={selectedPath} pathTag={!selectedCustom} />
-            ) : (
-              <span className="truncate text-muted-foreground">{t("desktop.settingsDialog.not_found")}</span>
-            )}
-            <ChevronDownIcon />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-(--radix-dropdown-menu-trigger-width)">
-          {pathGit ? (
-            <DropdownMenuItem className="min-w-0" onClick={() => onSelect("")}>
-              <span className="min-w-4">{gitPath === "" ? <CheckIcon className="size-3.5" /> : null}</span>
-              <GitExecutableLabel path={pathGit} pathTag />
-            </DropdownMenuItem>
-          ) : null}
-          {extras.map((path) => (
-            <DropdownMenuItem
-              key={path}
-              className="min-w-0"
-              onClick={() => onSelect(path)}
-            >
-              <span className="min-w-4">
-                {sameGitPath(gitPath, path) ? <CheckIcon className="size-3.5" /> : null}
-              </span>
-              <GitExecutableLabel path={path} />
-            </DropdownMenuItem>
-          ))}
-          {pathGit || extras.length > 0 ? <DropdownMenuSeparator /> : null}
-          <DropdownMenuItem onClick={() => window.setTimeout(onAdd, 0)}>
-            <span className="min-w-4">
-              <PlusIcon className="size-3.5" />
-            </span>
-            {t("desktop.settingsDialog.add_git_executable")}</DropdownMenuItem>
-          <ExecutableRemovalMenu paths={extras} onRemove={onRemove} />
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {unusable ? (
-        <p className="flex items-start gap-1.5 text-xs text-destructive" role="alert">
-          <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-          <span>
-            {extras.length === 0
-              ? t("desktop.settingsDialog.git_executable_was_not_found_add_one_to")
-              : t("desktop.settingsDialog.git_executable_was_not_found_select_one_of")}
-          </span>
-        </p>
-      ) : null}
-    </FieldGroup>
-  );
-}
-
-function GitExecutableLabel({ path, pathTag = false }: { path: string; pathTag?: boolean }) {
-
-  const label = displayPath(path);
-  return (
-    <span className="flex min-w-0 flex-1 items-center gap-2">
-      <HoverTip label={label}>
-        <span className="min-w-0 truncate font-mono text-xs">{label}</span>
-      </HoverTip>
-      {pathTag ? (
-        <span className="inline-flex h-4 shrink-0 items-center rounded border bg-background px-1.5 font-sans text-[10px] leading-none text-muted-foreground">
-          PATH
-        </span>
-      ) : null}
-    </span>
-  );
-}
-
-function P4ExecutableSection({
-  ready,
-  pathP4,
-  p4Path,
-  extras,
-  busy,
-  onSelect,
-  onRemove,
-  onAdd,
-}: {
-  ready: boolean;
-  pathP4: string | null;
-  p4Path: string;
-  extras: string[];
-  busy: boolean;
-  onSelect: (path: string) => void;
-  onRemove: (path: string) => void;
-  onAdd: () => void;
-}) {
-  useTranslation();
-  const unusable = ready && !pathP4 && p4Path === "";
-  const selectedCustom = extras.find((path) => sameP4Path(path, p4Path));
-  const selectedPath = selectedCustom ?? (pathP4 && p4Path === "" ? pathP4 : null);
-  if (!ready) {
-    return (
-      <FieldGroup title={t("desktop.settingsDialog.executable")}>
-        <Skeleton className="h-8 w-full" role="status" aria-label={t("desktop.settingsDialog.loading_p4_executable")} />
-      </FieldGroup>
-    );
-  }
-  return (
-    <FieldGroup title={t("desktop.settingsDialog.executable")}>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button type="button" variant="outline" className="w-full justify-between font-normal" disabled={busy}>
-            {selectedPath ? (
-              <GitExecutableLabel path={selectedPath} pathTag={!selectedCustom} />
-            ) : (
-              <span className="truncate text-muted-foreground">{t("desktop.settingsDialog.not_found")}</span>
-            )}
-            <ChevronDownIcon />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-(--radix-dropdown-menu-trigger-width)">
-          {pathP4 ? (
-            <DropdownMenuItem className="min-w-0" onClick={() => onSelect("")}>
-              <span className="min-w-4">{p4Path === "" ? <CheckIcon className="size-3.5" /> : null}</span>
-              <GitExecutableLabel path={pathP4} pathTag />
-            </DropdownMenuItem>
-          ) : null}
-          {extras.map((path) => (
-            <DropdownMenuItem
-              key={path}
-              className="min-w-0"
-              onClick={() => onSelect(path)}
-            >
-              <span className="min-w-4">
-                {sameP4Path(p4Path, path) ? <CheckIcon className="size-3.5" /> : null}
-              </span>
-              <GitExecutableLabel path={path} />
-            </DropdownMenuItem>
-          ))}
-          {pathP4 || extras.length > 0 ? <DropdownMenuSeparator /> : null}
-          <DropdownMenuItem onClick={() => window.setTimeout(onAdd, 0)}>
-            <span className="min-w-4">
-              <PlusIcon className="size-3.5" />
-            </span>
-            {t("desktop.settingsDialog.add_p4_executable")}</DropdownMenuItem>
-          <ExecutableRemovalMenu paths={extras} onRemove={onRemove} />
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {unusable ? (
-        <p className="flex items-start gap-1.5 text-xs text-destructive" role="alert">
-          <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-          <span>
-            {extras.length === 0
-              ? t("desktop.settingsDialog.p4_executable_was_not_found_add_one_to")
-              : t("desktop.settingsDialog.p4_executable_was_not_found_select_one_of")}
-          </span>
-        </p>
-      ) : null}
-    </FieldGroup>
-  );
-}
-
-function ExecutableRemovalMenu({ paths, onRemove }: { paths: string[]; onRemove: (path: string) => void }) {
-  useTranslation();
-  if (paths.length === 0) return null;
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <Trash2Icon />
-        {t("desktop.settingsDialog.remove_executable")}</DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="max-h-72 max-w-96 overflow-y-auto [scrollbar-width:thin]">
-        {paths.map((path) => (
-          <DropdownMenuItem key={path} onSelect={() => onRemove(path)}>
-            <Trash2Icon />
-            <GitExecutableLabel path={path} />
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
   );
 }
 

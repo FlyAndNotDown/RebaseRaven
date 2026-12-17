@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ImagePair } from "@/types/git";
+import type { ImagePair } from "@/types/diff";
 import { createImageLoader, imageLoadKey } from "./image-load";
 
 function deferred<T>() {

@@ -44,6 +44,22 @@ need content, link, and asset checks. State any check or platform you could not
 verify. Native CI checks run on pull requests targeting `master`; a successful
 check on one operating system does not establish support on the others.
 
+## Local performance checks
+
+Run the opt-in workloads one at a time on an idle machine with the same Git
+executable and Rust profile when comparing revisions.
+
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml --locked --lib bench_ -- --ignored --nocapture --test-threads=1
+```
+
+The synthetic workloads use temporary data. They time the first 80, 800 and
+4,000 revisions of one file across a rename in a 100,000-commit history,
+cold and warm searches of a 100,000-entry index, and parsing 10,000 Git status
+rows or Perforce opened files. Timings exclude fixture setup, rendering and
+server latency. The optional existing-repository benchmark runs only when
+`REBASERAVEN_BENCH_REPO` points to a local Git repository.
+
 ## Repository layout
 
 | Path | Responsibility |

@@ -1,3 +1,5 @@
+import { DiffReadError } from "@/components/diff-read-error";
+import { useDiffRequest } from "@/state/use-diff-request";
 import { SyntaxLine } from "@/components/syntax-text";
 import { useFileSyntax } from "@/lib/use-file-syntax";
 import { DiffToolbar } from "@/components/diff-toolbar";
@@ -21,16 +23,18 @@ import { textColumns, type TokenRange } from "@/lib/diff-text";
 import { formatAbsoluteTime, formatBlameWhen } from "@/lib/format";
 import { errorMessage, gitApi } from "@/lib/git";
 import { type SearchNode } from "@/lib/file-search";
-import { dirsToReload, touchesFile } from "@/lib/repo-paths";
+import { useGitFileHistory } from "@/state/use-git-file-history";
+import { useGitFilePreview } from "@/state/use-git-file-preview";
+import { dirsToReload } from "@/lib/repo-paths";
 import { useGitFileSearch } from "@/state/use-git-file-search";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { useGitPick, useGitSelect } from "@/state/git-context";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { useRepoChanged } from "@/state/use-repo-changed";
-import type { BlameHunk, CommitSummary, DirEntry, FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
+import type { BlameHunk, CommitSummary, DirEntry } from "@/types/git";
 
-const PAGE = 80;
 const relativePath = (relative: string) => relative;
 
 function ancestorDirs(path: string): string[] {
@@ -323,71 +327,19 @@ function FileBrowsePane({
   path: string;
   onOpenCommit: (commitId: string) => void;
 }) {
-  useTranslation();
-  const { beginActivity, endActivity } = useGitPick(["beginActivity", "endActivity"]);
-  const [fileText, setFileText] = useState<string | null>(null);
-  const [binary, setBinary] = useState(false);
-  const [textLoading, setTextLoading] = useState(true);
-  const [hunks, setHunks] = useState<BlameHunk[] | null>(null);
-  const [blameLoading, setBlameLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    const textActivity = beginActivity(t("git-files.readingFile"), path);
-    const blameActivity = beginActivity(t("git-files.blamingFile"), path);
-    void gitApi
-      .readFile(repoPath, path)
-      .then((result) => {
-        if (cancelled) return;
-        setBinary(result.binary);
-        setFileText(result.text);
-      })
-      .catch((error) => {
-        if (!cancelled) toast.error(errorMessage(error));
-      })
-      .finally(() => {
-        endActivity(textActivity);
-        if (!cancelled) setTextLoading(false);
-      });
-    void gitApi
-      .fileBlame(repoPath, path)
-      .then((result) => {
-        if (!cancelled) setHunks(result);
-      })
-      .catch((error) => {
-        if (!cancelled) toast.error(errorMessage(error));
-      })
-      .finally(() => {
-        endActivity(blameActivity);
-        if (!cancelled) setBlameLoading(false);
-      });
-    return () => {
-      cancelled = true;
-      endActivity(textActivity);
-      endActivity(blameActivity);
-    };
-  }, [beginActivity, endActivity, path, repoPath]);
-
-  // Edits and commits refresh the view in place, without the loading skeleton.
-  useRepoChanged(repoPath, (changed) => {
-    if (!touchesFile(repoPath, changed, path)) return;
-    void Promise.all([gitApi.readFile(repoPath, path), gitApi.fileBlame(repoPath, path)])
-      .then(([file, blame]) => {
-        setBinary(file.binary);
-        setFileText(file.text);
-        setHunks(blame);
-      })
-      .catch(() => undefined);
-  });
-
+  const { preview, retry } = useGitFilePreview(repoPath, path);
+  if (preview.status === "error") {
+    return <div className="relative flex-1"><DiffReadError message={preview.message} retry={retry} /></div>;
+  }
+  const ready = preview.status === "ready" ? preview : null;
   return (
     <FileBrowse
       path={path}
-      textLoading={textLoading}
-      blameLoading={blameLoading}
-      binary={binary}
-      text={fileText}
-      hunks={hunks}
+      textLoading={!ready}
+      blameLoading={ready?.blaming ?? false}
+      binary={ready?.file.binary ?? false}
+      text={ready?.file.text ?? null}
+      hunks={ready?.hunks ?? null}
       onOpenCommit={onOpenCommit}
     />
   );
@@ -397,85 +349,15 @@ function FileBrowsePane({
 function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: string; pin: string | null }) {
   useTranslation();
   const layout = usePanelGroupLayout("fileHistory");
-  const { beginActivity, endActivity } = useGitPick(["beginActivity", "endActivity"]);
-  const [commits, setCommits] = useState<CommitSummary[]>([]);
-  // Commits read from the log so far; the pinned commit may be extra.
-  const [fetched, setFetched] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState<string | null>(pin);
-  const [loadedDiff, setLoadedDiff] = useState<{ key: string; diff: FileDiff } | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const activity = beginActivity(t("git-files.loadingFileHistory"), path);
-    void (async () => {
-      try {
-        const page = await gitApi.fileCommits(repoPath, path, PAGE, 0);
-        let items = page;
-        if (pin && !page.some((commit) => commit.id === pin)) {
-          const details = await gitApi.getCommitDetails(repoPath, pin);
-          items = [details.commit, ...page];
-        }
-        if (cancelled) return;
-        setCommits(items);
-        setFetched(page.length);
-        setHasMore(page.length === PAGE);
-        setSelectedId((current) => current ?? page[0]?.id ?? null);
-      } catch (error) {
-        if (!cancelled) toast.error(errorMessage(error));
-      } finally {
-        endActivity(activity);
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-      endActivity(activity);
-    };
-  }, [beginActivity, endActivity, path, pin, repoPath]);
-
-  async function loadMore() {
-    if (loading) return;
-    setLoading(true);
-    const activity = beginActivity(t("git-files.loadingFileHistory"), path);
-    try {
-      const page = await gitApi.fileCommits(repoPath, path, PAGE, fetched);
-      setCommits((current) => [
-        ...current,
-        ...page.filter((item) => !current.some((have) => have.id === item.id)),
-      ]);
-      setFetched((count) => count + page.length);
-      setHasMore(page.length === PAGE);
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      endActivity(activity);
-      setLoading(false);
-    }
-  }
+  const { commits, loading, error, next, selectedId, setSelectedId } = useGitFileHistory(repoPath, path, pin);
 
   // Before a rename the file had another name, and its diff lives under that one.
   const diffPath = commits.find((commit) => commit.id === selectedId)?.path ?? path;
   const ignoreWhitespace = useGitSelect((state) => state.prefs.diffIgnoreWhitespace);
-  const diffKey = selectedId ? `${selectedId}\0${diffPath}\0${ignoreWhitespace}` : null;
-  const diff = loadedDiff && loadedDiff.key === diffKey ? loadedDiff.diff : null;
-
-  useEffect(() => {
-    if (!selectedId || !diffKey) return;
-    let cancelled = false;
-    void gitApi
-      .getCommitDiff(repoPath, selectedId, diffPath, ignoreWhitespace)
-      .then((next) => {
-        if (!cancelled) setLoadedDiff({ key: diffKey, diff: next });
-      })
-      .catch((error) => {
-        if (!cancelled) toast.error(errorMessage(error));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [diffKey, diffPath, ignoreWhitespace, repoPath, selectedId]);
+  const loadDiff = useMemo(() => selectedId
+    ? () => gitApi.getCommitDiff(repoPath, selectedId, diffPath, ignoreWhitespace)
+    : null, [repoPath, selectedId, diffPath, ignoreWhitespace]);
+  const { result, loading: diffLoading, retry } = useDiffRequest(loadDiff);
 
   return (
     <ResizablePanelGroup
@@ -490,15 +372,19 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
         <FileHistory
           commits={commits}
           loading={loading}
-          hasMore={hasMore}
+          error={error}
           selectedId={selectedId}
           onSelect={setSelectedId}
-          onLoadMore={() => void loadMore()}
+          onLoadMore={next}
         />
       </ResizablePanel>
       <ResizableHandle withHandle />
       <ResizablePanel id="file-diff" defaultSize="58%" minSize="20%">
-        <FileCommitDiff repoPath={repoPath} diff={diff} commitId={selectedId} loading={Boolean(selectedId) && !diff} />
+        {result?.status === "error" ? (
+          <DiffReadError message={errorMessage(result.error)} retry={retry} />
+        ) : (
+          <FileCommitDiff repoPath={repoPath} diff={result?.diff ?? null} commitId={selectedId} loading={diffLoading} />
+        )}
       </ResizablePanel>
     </ResizablePanelGroup>
   );
@@ -804,34 +690,57 @@ function HighlightedLine({ text, ranges }: { text: string; ranges: TokenRange[] 
 function FileHistory({
   commits,
   loading,
-  hasMore,
+  error,
   selectedId,
   onSelect,
   onLoadMore,
 }: {
   commits: CommitSummary[];
   loading: boolean;
-  hasMore: boolean;
+  error?: string;
   selectedId: string | null;
   onSelect: (id: string) => void;
-  onLoadMore: () => void;
+  onLoadMore?: () => void;
 }) {
   useTranslation();
-  const selectedRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    selectedRef.current?.scrollIntoView({ block: "nearest" });
-  }, [selectedId]);
+  const rowHeight = 32;
+  const { viewportRef, viewport, start, end, before, after } = useWindowedRows(commits.length, rowHeight);
+  const selected = commits.findIndex(commit => commit.id === selectedId);
+  const focusSelection = useRef(false);
+  useLayoutEffect(() => {
+    if (!viewport || selected < 0) return;
+    const top = selected * rowHeight;
+    if (top < viewport.scrollTop) viewport.scrollTo({ top });
+    else if (top + rowHeight > viewport.scrollTop + viewport.clientHeight) {
+      viewport.scrollTo({ top: top + rowHeight - viewport.clientHeight });
+    }
+  }, [selected, viewport]);
+  useLayoutEffect(() => {
+    if (!focusSelection.current || selected < start || selected >= end) return;
+    viewport?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus({ preventScroll: true });
+    focusSelection.current = false;
+  }, [selected, start, end, viewport]);
 
   return (
-    <ScrollArea className="absolute inset-0">
+    <ScrollArea className="size-full" viewportRef={viewportRef} scrollbars="vertical">
       {commits.length === 0 && loading ? <DiffSkeleton fill label={t("git-files.loadingHistory")} /> : null}
-      {commits.length === 0 && !loading ? (
+      {commits.length === 0 && !loading && !error ? (
         <div className="p-4 text-sm text-muted-foreground">{t("git-files.noFileCommits")}</div>
       ) : null}
-      {commits.map((commit) => (
+      <div aria-hidden style={{ height: before }} />
+      {commits.slice(start, end).map((commit, offset) => (
         <button
           key={commit.id}
-          ref={commit.id === selectedId ? selectedRef : undefined}
+          aria-pressed={commit.id === selectedId}
+          onKeyDown={event => {
+            const index = start + offset;
+            const target = event.key === "ArrowDown" ? index + 1 : event.key === "ArrowUp" ? index - 1
+              : event.key === "Home" ? 0 : event.key === "End" ? commits.length - 1 : null;
+            if (target === null || !commits[target] || target === index) return;
+            event.preventDefault();
+            focusSelection.current = true;
+            onSelect(commits[target].id);
+          }}
           type="button"
           className={cn(
             "flex h-8 w-full items-center gap-3 px-3 text-left hover:bg-muted/70",
@@ -845,10 +754,13 @@ function FileHistory({
           <ExactTime time={commit.timestamp} />
         </button>
       ))}
-      {hasMore ? (
+      <div aria-hidden style={{ height: after }} />
+      {error ? <p role="alert" className="break-words p-2 text-xs text-destructive">{error}</p> : null}
+      {loading && commits.length > 0 ? <p role="status" className="p-2 text-center text-xs text-muted-foreground">{t("git-files.loading")}</p> : null}
+      {onLoadMore ? (
         <div className="px-3 py-2 text-center">
           <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={onLoadMore}>
-            {loading ? t("git-files.loading") : t("git-files.loadEarlier")}
+            {t(error ? "common.retry" : "git-files.loadEarlier")}
           </Button>
         </div>
       ) : null}

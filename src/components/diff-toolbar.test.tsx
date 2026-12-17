@@ -11,7 +11,7 @@ import type { DiffToolSource } from "@/lib/diff-tools";
 const actions = vi.hoisted(() => ({invoke:vi.fn(), editor:vi.fn(), diff:vi.fn(), options:vi.fn()}));
 vi.mock("@tauri-apps/api/core", () => ({invoke:actions.invoke}));
 vi.mock("@/lib/git", () => ({gitApi:{openFileInEditor:actions.editor,openDifftool:actions.diff},errorMessage:String}));
-vi.mock("@/state/git-context", () => ({useGitPick:() => ({prefs:{diffSplit:false,diffIgnoreWhitespace:false},setDiffOptions:actions.options})}));
+vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({prefs:{diffSplit:false,diffIgnoreWhitespace:false},setDiffOptions:actions.options})}));
 let root: Root, container: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();

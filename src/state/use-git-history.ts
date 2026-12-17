@@ -1,0 +1,139 @@
+import { useCallback, type RefObject } from "react";
+import { t } from "@/i18n";
+import { expandHistoryRevs, gitApi } from "@/lib/git";
+import { useActivityActions } from "./activity-context";
+import { reportError } from "./repository-error";
+import type { RepositoryOperations } from "./repository-operations";
+import { COMMIT_PAGE, type RepoSession } from "./session";
+import { sameRevs } from "./snapshot-compare";
+import { useWorkspacePick } from "./workspace-context";
+
+interface HistoryOptions {
+  operations: RepositoryOperations;
+  sessionsRef: RefObject<Record<string, RepoSession>>;
+  patchSession: (id: string, patch: Partial<RepoSession>) => void;
+}
+
+export function useGitHistory({ operations, sessionsRef, patchSession }: HistoryOptions) {
+  const { activeTabIdRef, tabsRef, saveHistory } = useWorkspacePick(["activeTabIdRef", "tabsRef", "saveHistory"]);
+  const { runActivity } = useActivityActions();
+  const loadHistoryPage = useCallback(
+    async (tabId: string, reset: boolean) => {
+      const tab = tabsRef.current.find((item) => item.id === tabId);
+      const repoPath = tab?.kind === "repo" ? tab.path : null;
+      const current = sessionsRef.current[tabId];
+      if (!repoPath || !current) return;
+      if (!reset && (!current.commitsLoaded || current.commitsLoading || !current.commitsHasMore)) {
+        return;
+      }
+
+      const isCurrent = operations.latestRead(tabId, "commits");
+      const skip = reset ? 0 : current.commits.length;
+      const revs = expandHistoryRevs(current.historyRevs, current.snapshot?.branches.local);
+      patchSession(tabId, { commitsLoading: true });
+      try {
+        const page = await runActivity(
+          reset ? t("operations.loading_history") : t("operations.loading_earlier_history"),
+          current.snapshot?.repo.name,
+          () => gitApi.getCommits(repoPath, COMMIT_PAGE, skip, undefined, revs, reset ? (commits) => {
+            if (isCurrent()) patchSession(tabId, { commits });
+          } : undefined, reset ? (branches) => {
+            if (!isCurrent()) return;
+            const snapshot = sessionsRef.current[tabId]?.snapshot;
+            if (snapshot && snapshot.branches === current.snapshot?.branches) {
+              patchSession(tabId, { snapshot: { ...snapshot, branches } });
+            }
+          } : undefined),
+          false,
+          tabId,
+        );
+        if (!isCurrent()) return;
+        const latest = sessionsRef.current[tabId];
+        patchSession(tabId, {
+          commits: reset ? page : [...(latest?.commits ?? []), ...page],
+          commitsLoaded: true,
+          commitsHasMore: page.length === COMMIT_PAGE,
+          commitsLoading: false,
+        });
+      } catch (error) {
+        if (!isCurrent()) return;
+        patchSession(tabId, { commitsLoading: false });
+        reportError(error);
+      }
+    },
+    [operations, patchSession, runActivity, sessionsRef, tabsRef],
+  );
+
+  const ensureHistory = useCallback(async () => {
+    const tabId = activeTabIdRef.current;
+    const current = sessionsRef.current[tabId];
+    if (!current || current.commitsLoaded || current.commitsLoading) return;
+    await loadHistoryPage(tabId, true);
+  }, [activeTabIdRef, loadHistoryPage, sessionsRef]);
+
+  // For callers that already marked history stale in their own patch. Bumping
+  // the read token keeps a page that was in flight from marking it loaded again.
+  const refetchStaleHistory = useCallback(
+    (tabId: string) => {
+      if (sessionsRef.current[tabId]?.view === "history") void loadHistoryPage(tabId, true);
+      else {
+        operations.invalidateRead(tabId, "commits");
+        patchSession(tabId, { commitsLoading: false });
+      }
+    },
+    [operations, loadHistoryPage, patchSession, sessionsRef],
+  );
+
+  const invalidateHistory = useCallback(
+    (tabId: string, reload: boolean) => {
+      if (reload) {
+        void loadHistoryPage(tabId, true);
+        return;
+      }
+      operations.invalidateRead(tabId, "commits");
+      patchSession(tabId, {
+        commitsLoaded: false,
+        commitsHasMore: true,
+        commitsLoading: false,
+      });
+    },
+    [operations, loadHistoryPage, patchSession],
+  );
+
+  const loadMoreCommits = useCallback(async () => {
+    await loadHistoryPage(activeTabIdRef.current, false);
+  }, [activeTabIdRef, loadHistoryPage]);
+
+  const setHistoryRevs = useCallback(
+    (revs: string[], tabId = activeTabIdRef.current) => {
+      const current = sessionsRef.current[tabId];
+      const next = [...new Set(revs.map((rev) => rev.trim()).filter(Boolean))];
+      if (!current || sameRevs(current.historyRevs, next)) return;
+
+      patchSession(tabId, {
+        historyRevs: next,
+        commitsLoaded: false,
+        commitsHasMore: true,
+      });
+      saveHistory(current.path, "revs", next);
+      refetchStaleHistory(tabId);
+    },
+    [activeTabIdRef, patchSession, saveHistory, refetchStaleHistory, sessionsRef],
+  );
+
+  const setHistoryExpanded = useCallback(
+    (ids: string[], tabId = activeTabIdRef.current) => {
+      const current = sessionsRef.current[tabId];
+      const next = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+      if (!current || (current.historyExpanded !== null && sameRevs(current.historyExpanded, next))) {
+        return;
+      }
+
+      patchSession(tabId, { historyExpanded: next });
+      saveHistory(current.path, "expanded", next);
+    },
+    [activeTabIdRef, patchSession, saveHistory, sessionsRef],
+  );
+
+  return { loadHistoryPage, ensureHistory, refetchStaleHistory, invalidateHistory, loadMoreCommits, setHistoryRevs, setHistoryExpanded };
+}

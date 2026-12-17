@@ -20,7 +20,7 @@ const model = {
   prefs: { ...defaultPrefs, p4RefreshMinutes: 0 },
 };
 vi.mock("@/state/activity-context", () => ({useActivityActions: () => model}));
-vi.mock("@/state/git-context", () => ({ useGitPick: () => model }));
+vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => model }));
 let state: ReturnType<typeof useP4>, root: Root, host: HTMLDivElement;
 const historyRender = vi.fn();
 function HistorySubscriber() {
@@ -51,6 +51,17 @@ beforeEach(async () => {
   await act(async () => root.render(<P4Provider><Capture /><HistorySubscriber /></P4Provider>));
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+
+it("keeps a confirmed changelist when its refresh fails and retries only the read", async () => {
+  const create = vi.spyOn(p4Api, "newChange").mockResolvedValue("123");
+  vi.mocked(p4Api.refreshPending).mockRejectedValueOnce(new Error("Connection lost"));
+  await act(async () => { expect(await state.createChange("Review changes")).toBe(true); });
+  expect(toast.warning).toHaveBeenCalledWith("Could not refresh pending changes: Connection lost");
+  expect(state.busy).toBe(false);
+  await act(async () => { await state.refresh(); });
+  expect(create).toHaveBeenCalledOnce();
+  expect(p4Api.refreshPending).toHaveBeenCalledTimes(2);
+});
 
 it("shows Pending files before status enrichment and updates their conflict status", async () => {
   const file = {
@@ -166,4 +177,47 @@ it("keeps history subscribers idle when the pending description changes", async 
   await act(async () => state.setDescription("A different description"));
   expect(state.description).toBe("A different description");
   expect(historyRender).not.toHaveBeenCalled();
+});
+
+it("removes an obsolete pending diff after a quiet failure and retries just the preview", async () => {
+  const path = "//depot/app.ts";
+  vi.mocked(p4Api.refreshPending).mockResolvedValue([{
+    id: "42", user: "alice", client: "example", status: "pending", description: "Review", time: 0, shelved: false,
+    files: [{ depotPath: path, localPath: "", action: "edit", rev: "1", shelved: false, binary: false, status: "", detail: "" }],
+  }]);
+  const diff = { path, oldPath: null, binary: false, truncated: false, lines: [] };
+  const read = vi.spyOn(p4Api, "openedDiff").mockResolvedValue(diff);
+  await act(async () => state.refresh());
+  expect(state.diff).toEqual(diff);
+  read.mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => state.refresh(true));
+  expect(state.diff).toBeNull();
+  expect(state.diffLoading).toBe(false);
+  expect(state.diffError).toContain("Offline");
+  expect(toast.error).not.toHaveBeenCalled();
+  await act(async () => state.retryDiff());
+  expect(state.diffError).toBeNull();
+  expect(state.diff).toEqual(diff);
+  expect(p4Api.refreshPending).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the newest submitted selection when delayed reads settle out of order", async () => {
+  const reads: Array<() => void> = [];
+  vi.spyOn(p4Api, "describe").mockImplementation((_connection, id) => new Promise(resolve => {
+    reads.push(() => resolve({
+      change: { id, user: "alice", client: "example", status: "submitted", description: id, time: 0, shelved: false, files: [] },
+      diffs: [],
+    }));
+  }));
+  await act(async () => {
+    for (let id = 1; id <= 20; id++) void state.selectSubmitted(String(id));
+  });
+  expect(state.submittedLoading).toBe(true);
+  await act(async () => reads[0]());
+  expect(state.submittedLoading).toBe(true);
+  await act(async () => reads[19]());
+  expect(state.submittedLoading).toBe(false);
+  await act(async () => { for (const finish of reads.slice(1, 19)) finish(); });
+  expect(state.submittedDetail?.id).toBe("20");
+  expect(toast.error).not.toHaveBeenCalled();
 });

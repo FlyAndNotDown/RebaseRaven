@@ -1,3 +1,4 @@
+import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { t, useTranslation } from "@/i18n";
 import { useState } from "react";
 import { ArrowRightIcon, ClockIcon, DownloadIcon, FolderOpenIcon, GitCommitHorizontalIcon, HistoryIcon, PlusIcon, SearchIcon, SettingsIcon, XIcon } from "lucide-react";
@@ -10,14 +11,13 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { VcsIcon } from "@/components/vcs-icon";
 import { disambiguateRepoLabels, displayPath, formatRelativeTime } from "@/lib/format";
 import { formatCombo, SHORTCUTS } from "@/lib/shortcuts";
-import { useGitPick } from "@/state/git-context";
+import { useWorkspacePick } from "@/state/workspace-context";
 import { asVcs } from "@/state/session";
 
 export function WelcomeScreen() {
   useTranslation();
-  const { recents, openFolder, openPath, forgetRecent, setOpenPanel } = useGitPick([
-    "recents", "openFolder", "openPath", "forgetRecent", "setOpenPanel",
-  ]);
+  const { openFolder, openPath } = useWorkspaceNavigation();
+  const { recents, forgetRecent, setOpenPanel } = useWorkspacePick(["recents", "forgetRecent", "setOpenPanel"]);
   const [cloneOpen, setCloneOpen] = useState(false);
   const [initializeOpen, setInitializeOpen] = useState(false);
   const labels = disambiguateRepoLabels(recents);

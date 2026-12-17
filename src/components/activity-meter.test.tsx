@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { workspaceApi } from "@/lib/workspace";
+import { WorkspaceProvider } from "@/state/workspace-context";
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -34,14 +36,14 @@ it("cancels only the chosen activity, offers a retry, and keeps pending state on
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   setLanguagePreference("en");
   vi.spyOn(activityApi, "reserve").mockResolvedValue({close: vi.fn(async () => {})});
-  vi.spyOn(gitApi, "getPrefs").mockResolvedValue(defaultPrefs);
-  vi.spyOn(gitApi, "listRecents").mockResolvedValue([]);
-  vi.spyOn(gitApi, "loadSession").mockResolvedValue({
+  vi.spyOn(workspaceApi, "getPrefs").mockResolvedValue(defaultPrefs);
+  vi.spyOn(workspaceApi, "listRecents").mockResolvedValue([]);
+  vi.spyOn(workspaceApi, "loadSession").mockResolvedValue({
     openPaths: [],
     openRepos: [{ path: "/workspace", vcs: "perforce" }, { path: "/other", vcs: "perforce" }],
     active: tabId,
   });
-  vi.spyOn(gitApi, "saveSession").mockImplementation(async session => session);
+  vi.spyOn(workspaceApi, "saveSession").mockResolvedValue();
   vi.spyOn(gitApi, "gitExecutables").mockResolvedValue({ pathGit: "/bin/git", active: "/bin/git" });
   const cancel = vi.spyOn(activityApi, "cancel").mockResolvedValueOnce(false).mockResolvedValue(true);
   let model!: ReturnType<typeof useModel>;
@@ -55,7 +57,7 @@ it("cancels only the chosen activity, offers a retry, and keeps pending state on
   document.body.append(host);
   const root = createRoot(host);
   try {
-    await act(async () => root.render(<GitProvider><Harness /></GitProvider>));
+    await act(async () => root.render(<WorkspaceProvider><GitProvider><Harness /></GitProvider></WorkspaceProvider>));
     expect(model.activeTabId).toBe(tabId);
 
     const ids = new Map<string, string>();

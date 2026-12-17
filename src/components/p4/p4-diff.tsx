@@ -12,7 +12,7 @@ import type { P4FileSource, P4OpenedDiff } from "@/types/p4";
 import { toast } from "sonner";
 import { DiffSkeleton } from "@/components/skeletons";
 import { cn } from "@/lib/utils";
-import { useGitSelect } from "@/state/git-context";
+import { useWorkspaceSelect } from "@/state/workspace-context";
 import { p4ComparisonDiff } from "@/lib/p4-comparison";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 
@@ -48,7 +48,7 @@ export function P4Diff({
 }) {
   const { t } = useTranslation();
   const originalDiff = preview && "unavailable" in preview ? null : preview;
-  const prefs = useGitSelect(state => state.prefs);
+  const prefs = useWorkspaceSelect(state => state.prefs);
   const { connection } = useP4Pick(["connection"]);
   const source: Exclude<DiffToolSource, {kind:"git"}> | null = textSource ? {kind:"text", ...textSource} : fileSource && connection ? {kind:"perforce", connection, source:fileSource} : null;
   const before = textSource?.before;

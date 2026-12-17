@@ -200,6 +200,25 @@ it("shows the workspace root above its children and opens its full history witho
   expect(container.querySelector('[data-directory-history="/workspace"]')).not.toBeNull();
 });
 
+it("opens a depot folder after its listing succeeds and reuses that listing", async () => {
+  let finish!: (files: P4DirEntry[]) => void;
+  actions.listDepot.mockImplementation((path: string) => path
+    ? new Promise<P4DirEntry[]>(resolve => { finish = resolve; })
+    : Promise.resolve([{ ...entry("depot", true), path: "//depot" }]));
+  await render();
+  await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Depot")!.click());
+  const arrow = () => container.querySelector<HTMLButtonElement>('button[aria-label="Expand depot"],button[aria-label="Collapse depot"]')!;
+  await act(async () => arrow().click());
+  expect(rows("//depot")[0].getAttribute("aria-expanded")).toBe("false");
+  await act(async () => arrow().click());
+  await act(async () => finish([{ ...entry("child.txt"), path: "//depot/child.txt" }]));
+  expect(rows("//depot/child.txt")).toHaveLength(1);
+  await act(async () => arrow().click());
+  await act(async () => arrow().click());
+  expect(rows("//depot/child.txt")).toHaveLength(1);
+  expect(actions.listDepot.mock.calls.filter(([path]) => path === "//depot")).toHaveLength(1);
+});
+
 it("shows a selectable depot root above every depot and limits its menu to history", async () => {
   actions.listDepot.mockResolvedValue([{ name: "depot", path: "//depot", dir: true, ignored: false, status: "", detail: "" }]);
   await render();

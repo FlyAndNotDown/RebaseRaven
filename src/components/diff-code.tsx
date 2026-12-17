@@ -9,7 +9,8 @@ import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, type St
 import { searchSpans, type TextMatch } from "@/lib/text-search";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
-import type { DiffLine, FileDiff, LineAction, LineRef } from "@/types/git";
+import type { DiffLine, FileDiff } from "@/types/diff";
+import type { LineAction, LineRef } from "@/types/git";
 
 const DIFF_ROW_HEIGHT = 20;
 const DIFF_GUTTER = "5.25rem";

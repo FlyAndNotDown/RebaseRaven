@@ -1,3 +1,4 @@
+import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { errorCode } from "@/lib/native-error";
 import { t, useTranslation } from "@/i18n";
 import { useRef, useState } from "react";
@@ -16,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { HoverTip } from "@/components/ui/tooltip";
 import { errorMessage, gitApi } from "@/lib/git";
-import { useGitPick } from "@/state/git-context";
+import { useWorkspacePick } from "@/state/workspace-context";
 
 export function InitializeRepositoryDialog({ open, onOpenChange }: {
   open: boolean;
@@ -43,7 +44,8 @@ function InitializeForm({ onOpenChange, onBusyChange }: {
   onBusyChange: (busy: boolean) => void;
 }) {
   useTranslation();
-  const { openPath, setOpenPanel } = useGitPick(["openPath", "setOpenPanel"]);
+  const { openPath } = useWorkspaceNavigation();
+  const { setOpenPanel } = useWorkspacePick(["setOpenPanel"]);
   const [path, setPath] = useState("");
   const [branch, setBranch] = useState("main");
   const [activity, setActivity] = useState<"browse" | "initialize" | null>(null);

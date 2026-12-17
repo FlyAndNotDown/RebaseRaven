@@ -1,5 +1,8 @@
-import { errorCode } from "@/lib/native-error";
-import { ActivityProvider, useActivityActions } from "./activity-context";
+import { useGitHistory } from "./use-git-history";
+import { useGitAutoFetch } from "./use-git-auto-fetch";
+import { useWorkspaceSelect, type Panel } from "./workspace-context";
+import { reportError } from "./repository-error";
+import { useActivityActions } from "./activity-context";
 import { createStore, shallowEqual, type Store } from "./store";
 import { RepositoryOperations } from "./repository-operations";
 import {
@@ -20,8 +23,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { joinRoot } from "@/lib/file-search";
 import { toast } from "sonner";
 import { t } from "@/i18n";
-import { emptyBinaryDiff, errorMessage, expandHistoryRevs, GIT_MISSING, gitApi, isCancelled, subscribeGitMissing } from "@/lib/git";
-import { p4Api } from "@/lib/p4";
+import { emptyBinaryDiff, errorMessage, gitApi, isCancelled } from "@/lib/git";
 import type { SparseCheckoutRequest, SparseCheckoutOutcome, SparseCheckoutUpdate } from "@/types/sparse-checkout";
 import type { LfsAction, LfsOutcome, LfsUpdate } from "@/types/lfs";
 import { normalizeRepoPath, sameRepoPath } from "@/lib/format";
@@ -29,22 +31,16 @@ import { DEFAULT_HISTORY_EXPANDED, renamedRemoteViews } from "@/lib/remote-refs"
 import { repositoryUndoAction } from "@/state/repository-actions";
 import { canClearCommitEditor, commitEditorSubmission, editCommitEditor, type CommitEditorState } from "@/state/commit-editor";
 import type { BranchDeletionOwner } from "@/lib/branch-deletion";
-import { defaultPrefs, normalizePrefs, sameLayout } from "@/lib/prefs";
 import {
   COMMIT_PAGE,
   WELCOME_TAB_ID,
-  asVcs,
   defaultFetchRemote,
   emptySession,
   findRepoTab,
-  lookupHistoryRevs,
-  lookupPathList,
-  placeOpenedRepoTab,
   primaryRemote,
   reorderAppTabs,
   relocatedSession,
   repoNameFromPath,
-  tabFromPath,
   tabFromSnapshot,
   type AppTab,
   type ChangeSelection,
@@ -56,7 +52,6 @@ import {
   type RepoTab,
   type ResetMode,
   type StashSelection,
-  type VcsKind,
   type View,
 } from "@/state/session";
 import { reconcileChangeSelection } from "@/state/change-selection";
@@ -66,22 +61,21 @@ import {
   keepRemoteBranches,
   mergeRefreshHint,
   sameDiff,
-  sameRevs,
   sameSnapshot,
   shouldReloadWorkdirDiff,
   shouldRefreshBinaryDiff,
   type RefreshHint,
 } from "@/state/snapshot-compare";
+import type { FileDiff } from "@/types/diff";
 import type {
   AppPrefs,
-  AppSession,
   PanelLayout,
   PanelLayoutId,
   CommitDetails,
   CommitSummary,
   CompareRevision,
   RevisionComparison,
-  FileDiff,
+
   FileSource,
   LineAction,
   LineRef,
@@ -100,14 +94,7 @@ import type {
 } from "@/types/git";
 
 export { COMMIT_PAGE, WELCOME_TAB_ID, defaultFetchRemote, primaryRemote };
-export type Panel = "lfs" | "sparse-checkout" | "reflog" | "add-submodule" | "palette" | "settings" | "settings-about" | "new-branch";
-export type RepoKindPrompt = {
-  path: string;
-  gitPath: string;
-  client: string;
-  port: string;
-  root: string;
-};
+export type { Panel } from "./workspace-context";
 export type { AppTab, PublishPrompt, RepoTab, ResetMode, StashSelection, View };
 
 function afterPaint() {
@@ -116,18 +103,6 @@ function afterPaint() {
       requestAnimationFrame(() => resolve());
     });
   });
-}
-
-type GenMap = Record<string, number>;
-
-function readGen(map: GenMap, tabId: string) {
-  return map[tabId] ?? 0;
-}
-
-function bumpGen(map: GenMap, tabId: string) {
-  const next = (map[tabId] ?? 0) + 1;
-  map[tabId] = next;
-  return next;
 }
 
 interface GitContextValue {
@@ -141,8 +116,6 @@ interface GitContextValue {
   commitsLoading: boolean;
   historyRevs: string[];
   historyExpanded: string[] | null;
-  p4PendingExpanded: Record<string, string[]>;
-  setP4PendingExpanded: (path: string, update: (current: string[] | undefined) => string[]) => void;
   view: View;
   changeSelection: ChangeSelection | null;
   historySelection: HistorySelection | null;
@@ -164,8 +137,6 @@ interface GitContextValue {
   prefsReady: boolean;
   /** No usable Git executable is selected. */
   gitMissing: boolean;
-  /** A folder that is both a Git repository and a Perforce workspace. */
-  kindPrompt: RepoKindPrompt | null;
   loading: boolean;
   setOpenPanel: (panel: Panel | null) => void;
   setView: (view: View) => void;
@@ -181,18 +152,14 @@ interface GitContextValue {
   cancelActivity: (id: string) => Promise<void>;
   beginActivity: (label: string, detail?: string, progress?: number, tabId?: string) => string;
   endActivity: (id: string) => void;
+  loadGitTab: (path: string) => Promise<RepoTab>;
   setActiveTab: (id: string) => void;
   openWelcomeTab: () => void;
   closeTab: (id: string) => void;
   reorderTabs: (fromId: string, toId: string, place: "before" | "after") => void;
-  openFolder: () => Promise<void>;
-  openPath: (path: string, vcs?: VcsKind) => Promise<void>;
-  chooseRepoKind: (vcs: VcsKind) => void;
-  dismissRepoKind: () => void;
   setTabMeta: (id: string, name: string) => void;
   retargetRepoTab: (id: string, path: string, name: string, preserveSession?: boolean) => void;
   changeWorktree: (request: WorktreeRequest, preview: WorktreePreview) => Promise<boolean>;
-  cloneRepository: (url: string, destination: string, onActivity?: (id: string) => void) => Promise<boolean>;
   revealRepo: () => Promise<void>;
   openTerminal: () => Promise<void>;
   /** Reloads status, branches, and the open working-tree diff for the active repository. */
@@ -290,72 +257,28 @@ const OPERATION_FINISHED: Record<string, string> = {
   get revert() { return t("operations.revert_finished"); },
 };
 
-const OPEN_SETTINGS_EVENT = "rebaseraven-open-settings";
-
-function reportError(error: unknown) {
-  const message = errorMessage(error);
-  const code = errorCode(error);
-  if (code === "gitMissing" || code === "p4Missing") {
-    toast.error(t(code === "p4Missing" ? "desktop.dependencies.p4Missing" : "desktop.dependencies.gitMissing"), {
-      id: code === "p4Missing" ? "p4-missing" : "git-missing",
-      action: {
-        label: t("operations.settings"),
-        onClick: () => window.dispatchEvent(new Event(OPEN_SETTINGS_EVENT)),
-      },
-    });
-    return;
-  }
-  toast.error(message);
-}
-
 const NO_COMMITS: CommitSummary[] = [];
 const NO_REVS: string[] = [];
 const NO_STASHES: StashInfo[] = [];
-const WELCOME_TAB: AppTab = { id: WELCOME_TAB_ID, kind: "welcome" };
-
 // The value never changes after mount; components subscribe to the store for
 // the fields they read, so an unrelated update does not re-render them.
 const GitContext = createContext<{ store: Store<GitState>; actions: GitActions } | null>(null);
 export { useActivities } from "./activity-context";
 
 export function GitProvider({children}: {children: ReactNode}) {
-  return <ActivityProvider initialOwner={WELCOME_TAB_ID}><RepositoryProvider>{children}</RepositoryProvider></ActivityProvider>;
-}
-
-function RepositoryProvider({children}: {children: ReactNode}) {
-  const activeTabIdRef = useRef(WELCOME_TAB_ID);
-  const {runActivity, beginActivity, patchActivity, cancelActivity, endActivity, setActivityOwner} = useActivityActions();
-  const [recents, setRecents] = useState<RecentRepo[]>([]);
-  const [tabs, setTabs] = useState<AppTab[]>([]);
-  const [activeTabId, setActiveTabId] = useState(WELCOME_TAB_ID);
+  const {
+    activeTab, activeTabId, activeTabIdRef, tabs, tabsRef, commitTabs, commitActiveTabId,
+    prefs, prefsRef, prefsReady, updatePrefs, updatePanelLayout, setDiffOptions, openPanel, setOpenPanel, gitMissing,
+    loading, recents, refreshRecents, forgetRecent, setTabMeta, retargetRepoTab: retargetTab,
+    savedHistory,
+  } = useWorkspaceSelect(state => state);
+  const {runActivity, beginActivity, patchActivity, cancelActivity, endActivity} = useActivityActions();
   const [sessions, setSessions] = useState<Record<string, RepoSession>>({});
-  const [loading, setLoading] = useState(true);
-  const [publishPrompt, setPublishPrompt] = useState<PublishPrompt | null>(null);
-  const [openPanel, setOpenPanel] = useState<Panel | null>(null);
-  const [prefs, setPrefs] = useState<AppPrefs>(defaultPrefs);
-  const [prefsReady, setPrefsReady] = useState(false);
-  const [gitMissing, setGitMissing] = useState(false);
-  const [kindPrompt, setKindPromptState] = useState<RepoKindPrompt | null>(null);
-  const kindPromptRef = useRef<RepoKindPrompt | null>(null);
-  const restoredRef = useRef(false);
-  const refreshAfterReplayRef = useRef<(tabId?: string) => Promise<void>>(async () => {});
-  const prefsRef = useRef(prefs);
-  const prefsRevisionRef = useRef(0);
-  const persistPrefsTimer = useRef<number | null>(null);
-
-  const tabsRef = useRef(tabs);
   const sessionsRef = useRef(sessions);
   const [operations] = useState(() => new RepositoryOperations());
   const openingPathsRef = useRef(new Set<string>());
-  const historyRevsMapRef = useRef<Record<string, string[]>>({});
-  const historyExpandedMapRef = useRef<Record<string, string[]>>({});
-  const p4PendingExpandedRef = useRef<Record<string, string[]>>({});
-  const [p4PendingExpanded, setP4PendingExpandedState] = useState<Record<string, string[]>>({});
-  // Per tab, so a load in one repository cannot cancel a load in another.
-  const historyLoadGen = useRef<GenMap>({});
-  const compareLoadGen = useRef<GenMap>({});
-  const stashLoadGen = useRef<GenMap>({});
-  const changeLoadGen = useRef<GenMap>({});
+  const [publishPrompt, setPublishPrompt] = useState<PublishPrompt | null>(null);
+  const refreshAfterReplayRef = useRef<(tabId?: string) => Promise<void>>(async () => {});
 
   // The refs are the source of truth for callbacks. Every update is computed
   // from them and handed to React as a plain value, so a render that skips a
@@ -364,17 +287,6 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     sessionsRef.current = next;
     setSessions(next);
   }, []);
-  const commitTabs = useCallback((next: AppTab[]) => {
-    tabsRef.current = next;
-    setTabs(next);
-  }, []);
-  const commitActiveTabId = useCallback((next: string) => {
-    activeTabIdRef.current = next;
-    setActivityOwner(next);
-    setActiveTabId(next);
-  }, [setActivityOwner]);
-
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? WELCOME_TAB;
   const session = activeTab.kind === "repo" ? sessions[activeTab.id] : undefined;
 
   const syncTabMeta = useCallback(
@@ -396,69 +308,43 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       next[index] = { ...tab, path, name, branch, isDetached };
       commitTabs(next);
     },
-    [commitTabs],
+    [commitTabs, tabsRef],
   );
 
-  const setKindPrompt = useCallback((next: RepoKindPrompt | null) => {
-    kindPromptRef.current = next;
-    setKindPromptState(next);
-  }, []);
+  const retargetRepoTab = useCallback((id: string, path: string, name: string, preserveSession = false) => {
+    const moved = retargetTab(id, path, name, preserveSession);
+    if (!moved || id === moved.replacement.id) return;
+    operations.close(id);
+    setPublishPrompt(prompt => prompt?.tabId === id ? null : prompt);
+    const { [id]: previous, ...rest } = sessionsRef.current;
+    if (!previous) return;
+    if (preserveSession && !moved.duplicate) rest[moved.replacement.id] = relocatedSession(previous, path, name);
+    commitSessions(rest);
+  }, [commitSessions, operations, retargetTab]);
 
-  const setTabMeta = useCallback(
-    (id: string, name: string) => {
-      const current = tabsRef.current;
-      const index = current.findIndex((tab) => tab.id === id);
-      const tab = current[index];
-      if (!tab || tab.kind !== "repo" || tab.name === name) return;
-      const next = [...current];
-      next[index] = { ...tab, name };
-      commitTabs(next);
-    },
-    [commitTabs],
-  );
+  const newSession = useCallback((path: string) => {
+    const { revs, expanded } = savedHistory(path);
+    return emptySession(path, revs, expanded);
+  }, [savedHistory]);
 
-  const retargetRepoTab = useCallback(
-    (id: string, path: string, name: string, preserveSession = false) => {
-      const current = tabsRef.current;
-      const index = current.findIndex((tab) => tab.id === id);
-      const tab = current[index];
-      if (!tab || tab.kind !== "repo") return;
-      if (sameRepoPath(tab.path, path)) {
-        setTabMeta(id, name);
-        return;
-      }
-      const replacement = { ...tabFromPath(path, name, tab.vcs), ...(preserveSession ? { branch: tab.branch, isDetached: tab.isDetached } : {}) };
-      const duplicate = current.find((item) => item.id === replacement.id && item.id !== id);
-      if (id !== replacement.id) {
-        operations.close(id);
-        setPublishPrompt((prompt) => prompt?.tabId === id ? null : prompt);
-      }
-      const next = duplicate
-        ? current.filter((item) => item.id !== id)
-        : current.map((item) => (item.id === id ? replacement : item));
-      if (id !== replacement.id && sessionsRef.current[id]) {
-        const { [id]: _dropped, ...rest } = sessionsRef.current;
-        commitSessions(preserveSession && !duplicate ? { ...rest, [replacement.id]: relocatedSession(sessionsRef.current[id], path, name) } : rest);
-      }
-      commitTabs(next);
-      if (activeTabIdRef.current === id && id !== replacement.id) {
-        commitActiveTabId(duplicate?.id ?? replacement.id);
-      }
-    },
-    [commitActiveTabId, commitSessions, commitTabs, operations, setTabMeta],
-  );
+  // Restored Git tabs can receive watcher events before they are first activated.
+  useLayoutEffect(() => {
+    const missing = tabs.filter((tab): tab is RepoTab => tab.kind === "repo" && tab.vcs === "git" && !sessionsRef.current[tab.id]);
+    if (!missing.length) return;
+    const next = { ...sessionsRef.current };
+    for (const tab of missing) {
+      next[tab.id] = newSession(tab.path);
+    }
+    commitSessions(next);
+  }, [tabs, commitSessions, newSession]);
 
   const patchSession = useCallback(
     (
       tabId: string,
       patch: Partial<RepoSession>,
-      generation?: number,
-      scope: "history" | "stash" = "history",
+      isCurrent?: () => boolean,
     ) => {
-      if (generation !== undefined) {
-        const counters = scope === "stash" ? stashLoadGen.current : historyLoadGen.current;
-        if (readGen(counters, tabId) !== generation) return;
-      }
+      if (isCurrent && !isCurrent()) return;
       const current = sessionsRef.current;
       const existing = current[tabId];
       if (!existing) return;
@@ -482,153 +368,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
   const activeRepoPath = useCallback(() => {
     const tab = tabsRef.current.find((item) => item.id === activeTabIdRef.current);
     return tab?.kind === "repo" ? tab.path : null;
-  }, []);
-
-  const persistSession = useCallback((nextTabs: AppTab[], nextActiveId: string) => {
-    const repos = nextTabs.filter((tab): tab is RepoTab => tab.kind === "repo");
-    const openRepos = repos.map((tab) => ({ path: tab.path, vcs: tab.vcs }));
-    const openPaths = repos.map((tab) => tab.path);
-    const activeTab = nextTabs.find((tab) => tab.id === nextActiveId);
-    const active = activeTab?.kind === "repo" ? activeTab.id : "welcome";
-    const historyRevs = { ...historyRevsMapRef.current };
-    const historyExpanded = { ...historyExpandedMapRef.current };
-    for (const item of Object.values(sessionsRef.current)) {
-      if (!item.path) continue;
-      historyRevs[item.path] = item.historyRevs;
-      if (item.historyExpanded !== null) historyExpanded[item.path] = item.historyExpanded;
-    }
-    historyRevsMapRef.current = historyRevs;
-    historyExpandedMapRef.current = historyExpanded;
-    void gitApi.saveSession({ openPaths, openRepos, active, historyRevs, historyExpanded, p4PendingExpanded:p4PendingExpandedRef.current }).catch(() => undefined);
-  }, []);
-
-  const restoreSession = useCallback((session: AppSession, recentsList: RecentRepo[]) => {
-    const nextTabs: AppTab[] = [];
-    const nextSessions: Record<string, RepoSession> = {};
-    let activeId: string | null = null;
-    const historyRevsMap = session.historyRevs ?? {};
-    const historyExpandedMap = session.historyExpanded ?? {};
-    historyRevsMapRef.current = historyRevsMap;
-    historyExpandedMapRef.current = historyExpandedMap;
-    p4PendingExpandedRef.current = session.p4PendingExpanded ?? {};
-    setP4PendingExpandedState(p4PendingExpandedRef.current);
-
-    const entries =
-      session.openRepos && session.openRepos.length > 0
-        ? session.openRepos.map((item) => ({ path: item.path, vcs: asVcs(item.vcs) }))
-        : session.openPaths.map((path) => ({ path, vcs: "git" as const }));
-    const legacyActive =
-      session.active !== "welcome" &&
-      !session.active.startsWith("repo:") &&
-      !session.active.startsWith("p4:");
-
-    for (const entry of entries) {
-      const recent = recentsList.find((item) => sameRepoPath(item.path, entry.path));
-      const tab = tabFromPath(entry.path, recent?.name, entry.vcs);
-      if (nextTabs.some((item) => item.id === tab.id)) continue;
-      nextTabs.push(tab);
-      if (entry.vcs === "git") {
-        nextSessions[tab.id] = emptySession(
-          entry.path,
-          lookupHistoryRevs(historyRevsMap, entry.path),
-          lookupPathList(historyExpandedMap, entry.path),
-        );
-      }
-      if (
-        session.active === tab.id ||
-        (legacyActive && entry.vcs === "git" && sameRepoPath(session.active, entry.path))
-      ) {
-        activeId = tab.id;
-      }
-    }
-
-    // Welcome is the page behind the tabs, not a tab. Show it when it was focused, or when nothing is open.
-    if (session.active === "welcome" || nextTabs.length === 0) {
-      activeId = WELCOME_TAB_ID;
-    } else if (!activeId) {
-      activeId = nextTabs.find((tab) => tab.kind === "repo")?.id ?? WELCOME_TAB_ID;
-    }
-
-    commitSessions(nextSessions);
-    commitTabs(nextTabs);
-    commitActiveTabId(activeId);
-  }, [commitActiveTabId, commitSessions, commitTabs]);
-
-  useEffect(() => {
-    const unsubscribe = subscribeGitMissing(() => setGitMissing(true));
-    const openSettings = () => setOpenPanel("settings");
-    window.addEventListener(OPEN_SETTINGS_EVENT, openSettings);
-    return () => {
-      unsubscribe();
-      window.removeEventListener(OPEN_SETTINGS_EVENT, openSettings);
-    };
-  }, [setOpenPanel]);
-
-  useEffect(() => {
-    const prefsRevision = prefsRevisionRef.current;
-    const preferences = gitApi.getPrefs().then((loadedPrefs) => {
-      if (prefsRevision !== prefsRevisionRef.current) return;
-      const nextPrefs = normalizePrefs(loadedPrefs);
-      prefsRef.current = nextPrefs;
-      setPrefs(nextPrefs);
-      setPrefsReady(true);
-    }).catch(() => {
-      // Keep analytics stopped if saved preferences could not be read.
-    });
-    void (async () => {
-      try {
-        const [recentsList, session, , executables] = await Promise.all([
-          gitApi.listRecents(),
-          gitApi.loadSession(),
-          preferences,
-          gitApi.gitExecutables().catch(() => null),
-        ]);
-        setRecents(recentsList);
-        restoreSession(session, recentsList);
-        if (executables) {
-          const missing = executables.active === null;
-          setGitMissing(missing);
-          if (missing) reportError(GIT_MISSING);
-        }
-      } catch (error) {
-        reportError(error);
-      } finally {
-        restoredRef.current = true;
-        setLoading(false);
-      }
-    })();
-  }, [restoreSession]);
-
-  useEffect(() => {
-    const flushPendingPrefs = () => {
-      if (persistPrefsTimer.current === null) return;
-      window.clearTimeout(persistPrefsTimer.current);
-      persistPrefsTimer.current = null;
-      void gitApi.setPrefs(prefsRef.current).catch(() => undefined);
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") flushPendingPrefs();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("beforeunload", flushPendingPrefs);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("beforeunload", flushPendingPrefs);
-      flushPendingPrefs();
-    };
-  }, []);
-
-  const persistKey = useMemo(() => {
-    const open = tabs
-      .filter((tab): tab is RepoTab => tab.kind === "repo")
-      .map((tab) => `${tab.vcs}\n${tab.path}`);
-    return JSON.stringify([open, activeTabId]);
-  }, [activeTabId, tabs]);
-
-  useEffect(() => {
-    if (!restoredRef.current) return;
-    persistSession(tabsRef.current, activeTabIdRef.current);
-  }, [persistKey, persistSession]);
+  }, [activeTabIdRef, tabsRef]);
 
   const hydrateRepo = useCallback(
     async (tabId: string) => {
@@ -654,23 +394,19 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           ...current,
           [tabId]: {
             ...(current[tabId] ??
-              emptySession(
-                snapshot.repo.path,
-                lookupHistoryRevs(historyRevsMapRef.current, snapshot.repo.path),
-                lookupPathList(historyExpandedMapRef.current, snapshot.repo.path),
-              )),
+              newSession(snapshot.repo.path)),
             snapshot,
           },
         });
         syncTabMeta(tabId, snapshot);
-        setRecents(await gitApi.listRecents());
+        await refreshRecents();
       } catch (error) {
         reportError(error);
       } finally {
         openingPathsRef.current.delete(pendingKey);
       }
     },
-    [commitSessions, operations, runActivity, syncTabMeta],
+    [commitSessions, newSession, operations, refreshRecents, runActivity, syncTabMeta, tabsRef],
   );
 
   const setActiveTab = useCallback(
@@ -686,176 +422,36 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     void hydrateRepo(activeTabId);
   }, [activeTabId, hydrateRepo, loading]);
 
-  const openGitPath = useCallback(async (path: string) => {
-    const existing = findRepoTab(tabsRef.current, path, "git");
-    if (existing) {
-      const next = placeOpenedRepoTab(tabsRef.current, existing);
-      if (next !== tabsRef.current) commitTabs(next);
-      setActiveTab(existing.id);
-      return;
-    }
-
-    const pendingKey = `git\n${normalizeRepoPath(path)}`;
-    if (openingPathsRef.current.has(pendingKey)) return;
-    openingPathsRef.current.add(pendingKey);
-    try {
-      const snapshot = await runActivity(t("operations.opening_repository"), path, () =>
-        gitApi.openRepository(path),
-      );
-      const tab = findRepoTab(tabsRef.current, snapshot.repo.path, "git") ?? tabFromSnapshot(snapshot);
-      const current = sessionsRef.current;
-      commitSessions({
-        ...current,
-        [tab.id]: {
-          ...(current[tab.id] ??
-            emptySession(
-              snapshot.repo.path,
-              lookupHistoryRevs(historyRevsMapRef.current, snapshot.repo.path),
-              lookupPathList(historyExpandedMapRef.current, snapshot.repo.path),
-            )),
-          snapshot,
-        },
-      });
-      const nextTabs = placeOpenedRepoTab(tabsRef.current, tab);
-      if (nextTabs !== tabsRef.current) commitTabs(nextTabs);
-      commitActiveTabId(tab.id);
-      setRecents(await gitApi.listRecents());
-    } catch (error) {
-      reportError(error);
-    } finally {
-      openingPathsRef.current.delete(pendingKey);
-    }
-  }, [commitActiveTabId, commitSessions, commitTabs, runActivity, setActiveTab]);
-
-  const openPerforcePath = useCallback((path: string) => {
-    const existing = findRepoTab(tabsRef.current, path, "perforce");
-    if (existing) {
-      const next = placeOpenedRepoTab(tabsRef.current, existing);
-      if (next !== tabsRef.current) commitTabs(next);
-      setActiveTab(existing.id);
-      return;
-    }
-    const tab = tabFromPath(path, undefined, "perforce");
-    const nextTabs = placeOpenedRepoTab(tabsRef.current, tab);
-    if (nextTabs !== tabsRef.current) commitTabs(nextTabs);
-    commitActiveTabId(tab.id);
-  }, [commitActiveTabId, commitTabs, setActiveTab]);
-
-  const openPath = useCallback(async (path: string, vcs?: VcsKind) => {
-    if (vcs === "git") {
-      await openGitPath(path);
-      return;
-    }
-    if (vcs === "perforce") {
-      openPerforcePath(path);
-      return;
-    }
-    const pendingKey = `detect\n${normalizeRepoPath(path)}`;
-    if (openingPathsRef.current.has(pendingKey)) return;
-    openingPathsRef.current.add(pendingKey);
-    try {
-      const detected = await runActivity(t("operations.opening_repository"), path, () =>
-        p4Api.detectRepository(path),
-      );
-      if (detected.kind === "git") {
-        await openGitPath(detected.path);
-        return;
-      }
-      if (detected.kind === "perforce") {
-        openPerforcePath(detected.connection.root || path);
-        return;
-      }
-      if (detected.kind === "ambiguous") {
-        setKindPrompt({
-          path: detected.path,
-          gitPath: detected.gitPath,
-          client: detected.connection.client,
-          port: detected.connection.port,
-          root: detected.connection.root || path,
-        });
-        return;
-      }
-      toast.error(t("operations.no_git_repository_or_perforce_workspace_found_at", { value: path }));
-    } catch (error) {
-      reportError(error);
-    } finally {
-      openingPathsRef.current.delete(pendingKey);
-    }
-  }, [openGitPath, openPerforcePath, runActivity, setKindPrompt]);
-
-  const chooseRepoKind = useCallback((vcs: VcsKind) => {
-    const prompt = kindPromptRef.current;
-    setKindPrompt(null);
-    if (!prompt) return;
-    if (vcs === "git") void openGitPath(prompt.gitPath);
-    else openPerforcePath(prompt.root);
-  }, [openGitPath, openPerforcePath, setKindPrompt]);
-
-  const dismissRepoKind = useCallback(() => setKindPrompt(null), [setKindPrompt]);
-
-  const openFolder = useCallback(async () => {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: t("operations.open_local_repository"),
+  const loadGitTab = useCallback(async (path: string) => {
+    const snapshot = await runActivity(t("operations.opening_repository"), path, () =>
+      gitApi.openRepository(path),
+    );
+    const tab = findRepoTab(tabsRef.current, snapshot.repo.path, "git") ?? tabFromSnapshot(snapshot);
+    const current = sessionsRef.current;
+    commitSessions({
+      ...current,
+      [tab.id]: {
+        ...(current[tab.id] ??
+          newSession(snapshot.repo.path)),
+        snapshot,
+      },
     });
-    if (typeof selected === "string") {
-      await openPath(selected);
-    }
-  }, [openPath]);
-
-  const cloneRepository = useCallback(
-    async (url: string, destination: string, onActivity?: (id: string) => void) => {
-      try {
-        const path = await runActivity(
-          t("operations.cloning_repository"),
-          url.trim(),
-          (activityId) => {
-            onActivity?.(activityId);
-            return gitApi.cloneRepository(url, destination, activityId);
-          },
-          true,
-        );
-        await openPath(path, "git");
-        return true;
-      } catch (error) {
-        if (isCancelled(error)) toast.info(t("operations.cancelled_cloning_repository"));
-        else reportError(error);
-        return false;
-      }
-    },
-    [openPath, runActivity],
-  );
-
-  const forgetRecent = useCallback(async (path: string) => {
-    try {
-      setRecents(await gitApi.forgetRecent(path));
-    } catch (error) {
-      reportError(error);
-    }
-  }, []);
-
-  const refreshRecents = useCallback(async () => {
-    try {
-      setRecents(await gitApi.listRecents());
-    } catch (error) {
-      reportError(error);
-    }
-  }, []);
+    return tab;
+  }, [commitSessions, newSession, runActivity, tabsRef]);
 
   const reorderTabs = useCallback(
     (fromId: string, toId: string, place: "before" | "after") => {
       const next = reorderAppTabs(tabsRef.current, fromId, toId, place);
       if (next !== tabsRef.current) commitTabs(next);
     },
-    [commitTabs],
+    [commitTabs, tabsRef],
   );
 
   const openWelcomeTab = useCallback(() => {
     const next = tabsRef.current.filter((tab) => tab.kind !== "welcome");
     if (next.length !== tabsRef.current.length) commitTabs(next);
     setActiveTab(WELCOME_TAB_ID);
-  }, [commitTabs, setActiveTab]);
+  }, [commitTabs, setActiveTab, tabsRef]);
 
   const closeTab = useCallback(
     (id: string) => {
@@ -875,13 +471,13 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         commitSessions(rest);
       }
     },
-    [commitActiveTabId, commitSessions, commitTabs, operations],
+    [activeTabIdRef, commitActiveTabId, commitSessions, commitTabs, operations, tabsRef],
   );
 
   const closeRepo = useCallback(() => {
     const tab = tabsRef.current.find((item) => item.id === activeTabIdRef.current);
     if (tab?.kind === "repo") closeTab(tab.id);
-  }, [closeTab]);
+  }, [activeTabIdRef, closeTab, tabsRef]);
 
   const revealRepo = useCallback(async () => {
     const path = activeRepoPath();
@@ -917,165 +513,28 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     } catch (error) {
       reportError(error);
     }
-  }, [patchSession]);
+  }, [activeTabIdRef, patchSession, tabsRef]);
 
-  const historyEpochRef = useRef<Record<string, number>>({});
-  const historyInflightRef = useRef<Record<string, number>>({});
-
-  const bumpHistoryEpoch = useCallback((tabId: string) => {
-    const next = (historyEpochRef.current[tabId] ?? 0) + 1;
-    historyEpochRef.current[tabId] = next;
-    return next;
-  }, []);
-
-  const loadHistoryPage = useCallback(
-    async (tabId: string, reset: boolean) => {
-      const tab = tabsRef.current.find((item) => item.id === tabId);
-      const repoPath = tab?.kind === "repo" ? tab.path : null;
-      const current = sessionsRef.current[tabId];
-      if (!repoPath || !current) return;
-      if (!reset && (!current.commitsLoaded || current.commitsLoading || !current.commitsHasMore)) {
-        return;
-      }
-
-      const epoch = reset ? bumpHistoryEpoch(tabId) : (historyEpochRef.current[tabId] ?? 0);
-      const skip = reset ? 0 : current.commits.length;
-      const revs = expandHistoryRevs(current.historyRevs, current.snapshot?.branches.local);
-      historyInflightRef.current[tabId] = (historyInflightRef.current[tabId] ?? 0) + 1;
-      patchSession(tabId, { commitsLoading: true });
-      let stale = false;
-      try {
-        const page = await runActivity(
-          reset ? t("operations.loading_history") : t("operations.loading_earlier_history"),
-          current.snapshot?.repo.name,
-          () => gitApi.getCommits(repoPath, COMMIT_PAGE, skip, undefined, revs, reset ? (commits) => {
-            if (historyEpochRef.current[tabId] === epoch) patchSession(tabId, { commits });
-          } : undefined, reset ? (branches) => {
-            if (historyEpochRef.current[tabId] !== epoch) return;
-            const snapshot = sessionsRef.current[tabId]?.snapshot;
-            if (snapshot && snapshot.branches === current.snapshot?.branches) {
-              patchSession(tabId, { snapshot: { ...snapshot, branches } });
-            }
-          } : undefined),
-          false,
-          tabId,
-        );
-        stale = historyEpochRef.current[tabId] !== epoch;
-        if (stale) return;
-        const latest = sessionsRef.current[tabId];
-        patchSession(tabId, {
-          commits: reset ? page : [...(latest?.commits ?? []), ...page],
-          commitsLoaded: true,
-          commitsHasMore: page.length === COMMIT_PAGE,
-          commitsLoading: false,
-        });
-      } catch (error) {
-        stale = historyEpochRef.current[tabId] !== epoch;
-        if (stale) return;
-        patchSession(tabId, { commitsLoading: false });
-        reportError(error);
-      } finally {
-        historyInflightRef.current[tabId] = Math.max(0, (historyInflightRef.current[tabId] ?? 1) - 1);
-        if (stale && historyInflightRef.current[tabId] === 0) {
-          patchSession(tabId, { commitsLoading: false });
-        }
-      }
-    },
-    [bumpHistoryEpoch, patchSession, runActivity],
-  );
-
-  const ensureHistory = useCallback(async () => {
-    const tabId = activeTabIdRef.current;
-    const current = sessionsRef.current[tabId];
-    if (!current || current.commitsLoaded || current.commitsLoading) return;
-    await loadHistoryPage(tabId, true);
-  }, [loadHistoryPage]);
-
-  // For callers that already marked history stale in their own patch. Bumping
-  // the epoch keeps a page that was in flight from marking it loaded again.
-  const refetchStaleHistory = useCallback(
-    (tabId: string) => {
-      if (sessionsRef.current[tabId]?.view === "history") void loadHistoryPage(tabId, true);
-      else bumpHistoryEpoch(tabId);
-    },
-    [bumpHistoryEpoch, loadHistoryPage],
-  );
-
-  const invalidateHistory = useCallback(
-    (tabId: string, reload: boolean) => {
-      if (reload) {
-        void loadHistoryPage(tabId, true);
-        return;
-      }
-      bumpHistoryEpoch(tabId);
-      patchSession(tabId, {
-        commitsLoaded: false,
-        commitsHasMore: true,
-        commitsLoading: false,
-      });
-    },
-    [bumpHistoryEpoch, loadHistoryPage, patchSession],
-  );
-
-  const loadMoreCommits = useCallback(async () => {
-    await loadHistoryPage(activeTabIdRef.current, false);
-  }, [loadHistoryPage]);
-
-  const setHistoryRevs = useCallback(
-    (revs: string[], tabId = activeTabIdRef.current) => {
-      const current = sessionsRef.current[tabId];
-      const next = [...new Set(revs.map((rev) => rev.trim()).filter(Boolean))];
-      if (!current || sameRevs(current.historyRevs, next)) return;
-      bumpHistoryEpoch(tabId);
-      historyRevsMapRef.current = { ...historyRevsMapRef.current, [current.path]: next };
-      patchSession(tabId, {
-        historyRevs: next,
-        commitsLoaded: false,
-        commitsHasMore: true,
-      });
-      persistSession(tabsRef.current, activeTabIdRef.current);
-      refetchStaleHistory(tabId);
-    },
-    [bumpHistoryEpoch, patchSession, persistSession, refetchStaleHistory],
-  );
-
-  const setHistoryExpanded = useCallback(
-    (ids: string[], tabId = activeTabIdRef.current) => {
-      const current = sessionsRef.current[tabId];
-      const next = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
-      if (!current || (current.historyExpanded !== null && sameRevs(current.historyExpanded, next))) {
-        return;
-      }
-      historyExpandedMapRef.current = { ...historyExpandedMapRef.current, [current.path]: next };
-      patchSession(tabId, { historyExpanded: next });
-      persistSession(tabsRef.current, activeTabIdRef.current);
-    },
-    [patchSession, persistSession],
-  );
-
-  const setP4PendingExpanded = useCallback((path: string, update: (current: string[] | undefined) => string[]) => {
-    const next = [...new Set(update(p4PendingExpandedRef.current[path]))];
-    p4PendingExpandedRef.current = {...p4PendingExpandedRef.current, [path]:next};
-    setP4PendingExpandedState(p4PendingExpandedRef.current);
-    persistSession(tabsRef.current, activeTabIdRef.current);
-  }, [persistSession]);
+  const {
+    loadHistoryPage, ensureHistory, refetchStaleHistory, invalidateHistory, loadMoreCommits, setHistoryRevs, setHistoryExpanded,
+  } = useGitHistory({ operations, sessionsRef, patchSession });
 
   const stashPatchFor = useCallback((tabId: string, stashes: StashInfo[]): Partial<RepoSession> => {
     const selection = sessionsRef.current[tabId]?.stashSelection;
     if (!selection) return {};
     const match = stashes.find((stash) => stash.id === selection.id);
     if (!match) {
-      bumpGen(stashLoadGen.current, tabId);
+      operations.invalidateRead(tabId, "stash");
       return { stashSelection: null, stashDetails: null, stashDiff: null };
     }
     if (match.index !== selection.index) {
       return { stashSelection: { ...selection, index: match.index } };
     }
     return {};
-  }, []);
+  }, [operations]);
 
   const requestChangeDiff = useCallback(async (tabId: string, repoPath: string, selection: ChangeSelection, quiet = false, refreshBinary = true) => {
-    const generation = bumpGen(changeLoadGen.current, tabId);
+    const isCurrent = operations.latestRead(tabId, "change");
     try {
       const changeDiff = await gitApi.getWorkdirDiff(
         repoPath,
@@ -1083,16 +542,16 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         selection.staged,
         prefsRef.current.diffIgnoreWhitespace,
       );
-      if (readGen(changeLoadGen.current, tabId) !== generation) return;
+      if (!isCurrent()) return;
       if ((refreshBinary && changeDiff.binary) || !sameDiff(sessionsRef.current[tabId]?.changeDiff ?? null, changeDiff)) {
         patchSession(tabId, { changeDiff });
       }
     } catch (error) {
-      if (readGen(changeLoadGen.current, tabId) !== generation || quiet) return;
+      if (!isCurrent() || quiet) return;
       patchSession(tabId, { changeDiff: null });
       reportError(error);
     }
-  }, [patchSession]);
+  }, [operations, patchSession, prefsRef]);
 
   // One worker per repository. A refresh in one repo does not hold up the others,
   // and hints for the same repo still collapse into a single follow-up pass.
@@ -1147,7 +606,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
               const selection = reconcileChangeSelection(previousSelection, snapshot.status);
               const scopeChanged = selection !== previousSelection;
               const snapshotSame = sameSnapshot(base, snapshot);
-              if (scopeChanged) bumpGen(changeLoadGen.current, tab.id);
+              if (scopeChanged) operations.invalidateRead(tab.id, "change");
               if (!snapshotSame || scopeChanged) {
                 startTransition(() => {
                   patchSession(tab.id, {
@@ -1178,7 +637,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         }
       })();
     },
-    [invalidateHistory, operations, patchSession, requestChangeDiff, stashPatchFor],
+    [invalidateHistory, operations, patchSession, requestChangeDiff, stashPatchFor, tabsRef],
   );
 
   const refreshRepository = useCallback(async () => {
@@ -1200,7 +659,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       const latest = sessionsRef.current[tabId];
       const previousSelection = latest?.changeSelection ?? null;
       const selection = reconcileChangeSelection(previousSelection, snapshot.status);
-      if (selection !== previousSelection) bumpGen(changeLoadGen.current, tabId);
+      if (selection !== previousSelection) operations.invalidateRead(tabId, "change");
       patchSession(tabId, {
         snapshot,
         ...(selection !== previousSelection ? { changeDiff: null, changeSelection: selection } : {}),
@@ -1213,7 +672,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     } catch (error) {
       reportError(error);
     }
-  }, [invalidateHistory, operations, patchSession, requestChangeDiff, runActivity, stashPatchFor]);
+  }, [activeTabIdRef, invalidateHistory, operations, patchSession, requestChangeDiff, runActivity, stashPatchFor, tabsRef]);
 
   const watchedKey = useMemo(
     () =>
@@ -1261,7 +720,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         void loadHistoryPage(tabId, true);
       }
     },
-    [loadHistoryPage, patchSession],
+    [activeTabIdRef, loadHistoryPage, patchSession],
   );
 
   const selectChange = useCallback(
@@ -1279,7 +738,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       });
       await requestChangeDiff(tabId, repoPath, selection);
     },
-    [activeRepoPath, patchSession, requestChangeDiff],
+    [activeRepoPath, activeTabIdRef, patchSession, requestChangeDiff],
   );
 
   const selectCommit = useCallback(
@@ -1304,14 +763,14 @@ function RepositoryProvider({children}: {children: ReactNode}) {
             shown.files.some((file) => file.path === selectedPath)));
       if (alreadyShown) return;
 
-      const generation = bumpGen(historyLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "history");
       const holdPath = current?.historySelection?.path;
       patchSession(tabId, {
         view: "history",
         historySelection: holdPath ? { type: "commit", id, path: holdPath } : { type: "commit", id },
       });
       await afterPaint();
-      if (readGen(historyLoadGen.current, tabId) !== generation) return;
+      if (!isCurrent()) return;
 
       const repoName = sessionsRef.current[tabId]?.snapshot?.repo.name;
       const activityId = beginActivity(t("operations.loading_commit_files"), repoName, undefined, tabId);
@@ -1324,11 +783,11 @@ function RepositoryProvider({children}: {children: ReactNode}) {
               commitDetails: null,
               historyDiff: null,
             },
-            generation,
+            isCurrent,
           );
         });
         const details = await gitApi.getCommitDetails(repoPath, id);
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         const first = details.files[0];
         startTransition(() => {
           patchSession(
@@ -1338,7 +797,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
               historySelection: first ? { type: "commit", id, path: first.path } : { type: "commit", id },
               historyDiff: first?.binary ? emptyBinaryDiff(first.path, first.oldPath) : null,
             },
-            generation,
+            isCurrent,
           );
         });
         if (!first || first.binary) {
@@ -1352,20 +811,20 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           first.path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         startTransition(() => {
-          patchSession(tabId, { historyDiff }, generation);
+          patchSession(tabId, { historyDiff }, isCurrent);
         });
         await afterPaint();
       } catch (error) {
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { commitDetails: null, historyDiff: null }, generation);
+        if (!isCurrent()) return;
+        patchSession(tabId, { commitDetails: null, historyDiff: null }, isCurrent);
         reportError(error);
       } finally {
         endActivity(activityId);
       }
     },
-    [activeRepoPath, beginActivity, endActivity, patchActivity, patchSession],
+    [activeRepoPath, activeTabIdRef, operations, patchSession, beginActivity, patchActivity, prefsRef, endActivity],
   );
 
   const selectCommitFile = useCallback(
@@ -1383,10 +842,10 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         return;
       }
 
-      const generation = bumpGen(historyLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "history");
       patchSession(tabId, { view: "history", historySelection: { type: "commit", id, path } });
       await afterPaint();
-      if (readGen(historyLoadGen.current, tabId) !== generation) return;
+      if (!isCurrent()) return;
 
       const cached =
         sessionsRef.current[tabId]?.commitDetails?.commit.id === id
@@ -1403,10 +862,10 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         const details =
           cached ??
           (await gitApi.getCommitDetails(repoPath, id));
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         if (!cached) {
           startTransition(() => {
-            patchSession(tabId, { commitDetails: details }, generation);
+            patchSession(tabId, { commitDetails: details }, isCurrent);
           });
         }
         const file = details.files.find((item) => item.path === path);
@@ -1415,7 +874,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
             patchSession(
               tabId,
               { commitDetails: details, historyDiff: emptyBinaryDiff(path, file.oldPath) },
-              generation,
+              isCurrent,
             );
           });
           await afterPaint();
@@ -1425,7 +884,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           patchActivity(activityId, { label: t("operations.loading_file_diff"), detail: path });
         }
         startTransition(() => {
-          patchSession(tabId, { historyDiff: null }, generation);
+          patchSession(tabId, { historyDiff: null }, isCurrent);
         });
         const historyDiff = await gitApi.getCommitDiff(
           repoPath,
@@ -1433,20 +892,20 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         startTransition(() => {
-          patchSession(tabId, { commitDetails: details, historyDiff }, generation);
+          patchSession(tabId, { commitDetails: details, historyDiff }, isCurrent);
         });
         await afterPaint();
       } catch (error) {
-        if (readGen(historyLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { historyDiff: null }, generation);
+        if (!isCurrent()) return;
+        patchSession(tabId, { historyDiff: null }, isCurrent);
         reportError(error);
       } finally {
         endActivity(activityId);
       }
     },
-    [activeRepoPath, beginActivity, endActivity, patchActivity, patchSession],
+    [activeRepoPath, activeTabIdRef, operations, patchSession, beginActivity, prefsRef, patchActivity, endActivity],
   );
 
   const loadComparison = useCallback(
@@ -1454,7 +913,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       const tab = tabsRef.current.find(item => item.id === tabId);
       const repoPath = tab?.kind === "repo" && tab.vcs === "git" ? tab.path : null;
       if (!repoPath) return;
-      const generation = bumpGen(compareLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "compare");
       patchSession(tabId, {
         view: "history",
         comparison: { base, head, files: null, path: null },
@@ -1462,7 +921,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       });
       try {
         const files = await gitApi.compareRevisions(repoPath, base.rev, head.rev);
-        if (readGen(compareLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         const first = files[0];
         patchSession(tabId, {
           comparison: { base, head, files, path: first?.path ?? null },
@@ -1476,15 +935,15 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           first.path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(compareLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         patchSession(tabId, { historyDiff });
       } catch (error) {
-        if (readGen(compareLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         patchSession(tabId, { comparison: null, historyDiff: null });
         reportError(error);
       }
     },
-    [patchSession],
+    [activeTabIdRef, operations, patchSession, prefsRef, tabsRef],
   );
 
   const openComparison = useCallback(
@@ -1498,29 +957,29 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     const current = sessionsRef.current[activeTabIdRef.current]?.comparison;
     if (!current) return;
     void loadComparison(current.head, current.base);
-  }, [loadComparison]);
+  }, [activeTabIdRef, loadComparison]);
 
   const closeFile = useCallback(
     (source: "changes" | "history" | "stash") => {
       const tabId = activeTabIdRef.current;
       const current = sessionsRef.current[tabId];
       if (source === "changes") {
-        bumpGen(changeLoadGen.current, tabId);
+        operations.invalidateRead(tabId, "change");
         patchSession(tabId, { changeSelection: null, changeDiff: null });
         return;
       }
       if (source === "stash") {
         const selected = current?.stashSelection;
         if (!selected?.path) return;
-        bumpGen(stashLoadGen.current, tabId);
+        operations.invalidateRead(tabId, "stash");
         patchSession(tabId, {
           stashSelection: { type: "stash", id: selected.id, index: selected.index },
           stashDiff: null,
         });
         return;
       }
-      bumpGen(historyLoadGen.current, tabId);
-      bumpGen(compareLoadGen.current, tabId);
+      operations.invalidateRead(tabId, "history");
+      operations.invalidateRead(tabId, "compare");
       if (current?.comparison) {
         patchSession(tabId, {
           comparison: { ...current.comparison, path: null },
@@ -1535,30 +994,30 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         historyDiff: null,
       });
     },
-    [patchSession],
+    [activeTabIdRef, operations, patchSession],
   );
 
   const closeStash = useCallback(() => {
     const tabId = activeTabIdRef.current;
-    bumpGen(stashLoadGen.current, tabId);
+    operations.invalidateRead(tabId, "stash");
     patchSession(tabId, { stashSelection: null, stashDetails: null, stashDiff: null });
-  }, [patchSession]);
+  }, [activeTabIdRef, operations, patchSession]);
 
   const closeCommit = useCallback(() => {
     const tabId = activeTabIdRef.current;
-    bumpGen(historyLoadGen.current, tabId);
-    bumpGen(compareLoadGen.current, tabId);
+    operations.invalidateRead(tabId, "history");
+    operations.invalidateRead(tabId, "compare");
     patchSession(tabId, {
       historySelection: null,
       historyDiff: null,
       commitDetails: null,
       comparison: null,
     });
-  }, [patchSession]);
+  }, [activeTabIdRef, operations, patchSession]);
 
   const closeComparison = useCallback(() => {
     const tabId = activeTabIdRef.current;
-    bumpGen(compareLoadGen.current, tabId);
+    operations.invalidateRead(tabId, "compare");
     const selected = sessionsRef.current[tabId]?.historySelection;
     patchSession(tabId, {
       comparison: null,
@@ -1566,7 +1025,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       historySelection: selected ? { type: "commit", id: selected.id } : null,
     });
     if (selected) void selectCommit(selected.id);
-  }, [patchSession, selectCommit]);
+  }, [activeTabIdRef, operations, patchSession, selectCommit]);
 
   const selectCompareFile = useCallback(
     async (path: string) => {
@@ -1576,7 +1035,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       if (!repoPath || !current?.files) return;
       const file = current.files.find((item) => item.path === path);
       if (!file) return;
-      const generation = bumpGen(compareLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "compare");
       patchSession(tabId, {
         comparison: { ...current, path },
         historyDiff: file.binary ? emptyBinaryDiff(path, file.oldPath) : null,
@@ -1590,15 +1049,15 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(compareLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         patchSession(tabId, { historyDiff });
       } catch (error) {
-        if (readGen(compareLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         patchSession(tabId, { historyDiff: null });
         reportError(error);
       }
     },
-    [activeRepoPath, patchSession],
+    [activeRepoPath, activeTabIdRef, operations, patchSession, prefsRef],
   );
 
   const selectStash = useCallback(
@@ -1617,7 +1076,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         return;
       }
 
-      const generation = bumpGen(stashLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "stash");
       patchSession(
         tabId,
         {
@@ -1625,14 +1084,13 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           stashDetails: null,
           stashDiff: null,
         },
-        generation,
-        "stash",
+        isCurrent,
       );
       const repoName = current?.snapshot?.repo.name;
       const activityId = beginActivity(t("operations.loading_stash"), repoName, undefined, tabId);
       try {
         const details = await gitApi.getStashDetails(repoPath, stash.id);
-        if (readGen(stashLoadGen.current, tabId) !== generation) return;
+        if (!isCurrent()) return;
         const first = details.files[0];
         patchSession(
           tabId,
@@ -1643,8 +1101,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
               : { type: "stash", id: stash.id, index: stash.index },
             stashDiff: first?.binary ? emptyBinaryDiff(first.path, first.oldPath) : null,
           },
-          generation,
-          "stash",
+          isCurrent,
         );
         if (!first || first.binary) return;
         patchActivity(activityId, { label: t("operations.loading_file_diff"), detail: first.path });
@@ -1654,17 +1111,17 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           first.path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(stashLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { stashDiff }, generation, "stash");
+        if (!isCurrent()) return;
+        patchSession(tabId, { stashDiff }, isCurrent);
       } catch (error) {
-        if (readGen(stashLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { stashDetails: null, stashDiff: null }, generation, "stash");
+        if (!isCurrent()) return;
+        patchSession(tabId, { stashDetails: null, stashDiff: null }, isCurrent);
         reportError(error);
       } finally {
         endActivity(activityId);
       }
     },
-    [activeRepoPath, beginActivity, endActivity, patchActivity, patchSession],
+    [activeRepoPath, activeTabIdRef, operations, patchSession, beginActivity, patchActivity, prefsRef, endActivity],
   );
 
   const selectStashFile = useCallback(
@@ -1681,7 +1138,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         return;
       }
 
-      const generation = bumpGen(stashLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "stash");
       const index =
         current?.stashSelection?.id === id
           ? current.stashSelection.index
@@ -1694,8 +1151,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           stashSelection: { type: "stash", id, index, path },
           stashDiff: file?.binary ? emptyBinaryDiff(path, file.oldPath) : null,
         },
-        generation,
-        "stash",
+        isCurrent,
       );
       if (file?.binary) return;
 
@@ -1707,17 +1163,17 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           path,
           prefsRef.current.diffIgnoreWhitespace,
         );
-        if (readGen(stashLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { stashDiff }, generation, "stash");
+        if (!isCurrent()) return;
+        patchSession(tabId, { stashDiff }, isCurrent);
       } catch (error) {
-        if (readGen(stashLoadGen.current, tabId) !== generation) return;
-        patchSession(tabId, { stashDiff: null }, generation, "stash");
+        if (!isCurrent()) return;
+        patchSession(tabId, { stashDiff: null }, isCurrent);
         reportError(error);
       } finally {
         endActivity(activityId);
       }
     },
-    [activeRepoPath, beginActivity, endActivity, patchSession],
+    [activeRepoPath, activeTabIdRef, operations, patchSession, beginActivity, prefsRef, endActivity],
   );
 
   const runMutation = useCallback(
@@ -1749,7 +1205,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           const selection = reconcileChangeSelection(currentSelection, snapshot.status);
           const selectionChanged = selection !== currentSelection;
           const headChanged = previous?.repo.headId !== snapshot.repo.headId;
-          if (selectionChanged) bumpGen(changeLoadGen.current, tabId);
+          if (selectionChanged) operations.invalidateRead(tabId, "change");
           patchSession(tabId, {
             snapshot,
             ...(selectionChanged ? { changeDiff: null, changeSelection: selection } : {}),
@@ -1769,7 +1225,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         }
       });
     },
-    [operations, patchSession, refetchStaleHistory, requestChangeDiff, runActivity, stashPatchFor],
+    [activeTabIdRef, operations, patchSession, refetchStaleHistory, requestChangeDiff, runActivity, stashPatchFor, tabsRef],
   );
 
   const stage = useCallback(
@@ -1802,7 +1258,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         patchSession(tabId, { changeSelection: null, changeDiff: null });
       }
     },
-    [operations, patchSession, runMutation],
+    [activeTabIdRef, operations, patchSession, runMutation],
   );
 
   const applyLines = useCallback(
@@ -1842,7 +1298,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       });
     }
     return ok;
-  }, [operations, patchSession, runMutation]);
+  }, [activeTabIdRef, operations, patchSession, runMutation]);
 
   const commit = useCallback(
     async (message: string, amend = false) => {
@@ -1862,7 +1318,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       }
       return ok;
     },
-    [clearSubmittedEditor, operations, runMutation, undoLastCommit],
+    [activeTabIdRef, clearSubmittedEditor, operations, runMutation, undoLastCommit],
   );
 
   const updateSubmodules = useCallback(
@@ -1878,7 +1334,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       if (!ok) await refreshAfterReplayRef.current(tabId);
       return ok;
     },
-    [runMutation],
+    [activeTabIdRef, runMutation],
   );
 
   const checkoutDetached = useCallback(
@@ -1895,7 +1351,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       }
       return ok;
     },
-    [operations, patchSession, runMutation],
+    [activeTabIdRef, operations, patchSession, runMutation],
   );
 
   const checkoutBranch = useCallback(
@@ -1916,7 +1372,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       });
       refetchStaleHistory(tabId);
     },
-    [operations, patchSession, refetchStaleHistory, runMutation],
+    [activeTabIdRef, operations, patchSession, refetchStaleHistory, runMutation],
   );
 
   const refreshAfterFetch = useCallback(
@@ -1926,17 +1382,10 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         invalidateHistory(tabId, sessionsRef.current[tabId]?.view === "history");
       }
     },
-    [ensureBranches, invalidateHistory],
+    [activeTabIdRef, ensureBranches, invalidateHistory],
   );
 
-  // When each repository last fetched, keyed by normalized path, so background
-  // fetches wait a full interval after any fetch.
-  const lastFetchRef = useRef<Record<string, number>>({});
-  const fetchingRef = useRef(new Set<string>());
-  const markFetched = useCallback((path?: string | null) => {
-    const target = path ?? activeRepoPath();
-    if (target) lastFetchRef.current[normalizeRepoPath(target)] = Date.now();
-  }, [activeRepoPath]);
+  const markFetched = useGitAutoFetch({ operations, sessionsRef, activeRepoPath, patchSession, invalidateHistory });
 
   const fetchRemote = useCallback(
     async (remote?: string) => {
@@ -1956,7 +1405,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       if (ok) markFetched(repoPath);
       await refreshAfterFetch(ok, tabId);
     },
-    [activeRepoPath, markFetched, refreshAfterFetch, runMutation],
+    [activeRepoPath, activeTabIdRef, markFetched, prefsRef, refreshAfterFetch, runMutation],
   );
 
   const fetchAllRemotes = useCallback(async () => {
@@ -1971,75 +1420,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     );
     if (ok) markFetched(repoPath);
     await refreshAfterFetch(ok, tabId);
-  }, [activeRepoPath, markFetched, refreshAfterFetch, runMutation]);
-
-  /** Fetches every remote without prompts or toasts; failures stay quiet. */
-  const backgroundFetch = useCallback(
-    async (tabId: string, repoPath: string) => {
-      const key = normalizeRepoPath(repoPath);
-      if (fetchingRef.current.has(key)) return;
-      fetchingRef.current.add(key);
-      return operations.backgroundWrite(tabId, async (ownsSession, signal) => {
-        lastFetchRef.current[key] = Date.now();
-        try {
-          const fetched = await runActivity(
-            t("operations.fetching_in_the_background"),
-            sessionsRef.current[tabId]?.snapshot?.repo.name,
-            async (activityId) => {
-              if (signal.aborted) return null;
-              const stop = () => void cancelActivity(activityId);
-              signal.addEventListener("abort", stop, { once: true });
-              try {
-                return await gitApi.fetchInBackground(repoPath, activityId, prefsRef.current.fetchPrune);
-              } finally {
-                signal.removeEventListener("abort", stop);
-              }
-            },
-            true,
-            tabId,
-          );
-          if (!fetched || !ownsSession() || signal.aborted) return;
-          const current = sessionsRef.current[tabId];
-          if (!current?.snapshot) return;
-          const snapshot = { ...current.snapshot, ...fetched };
-          if (!sameSnapshot(current.snapshot, snapshot)) {
-            patchSession(tabId, { snapshot });
-            invalidateHistory(tabId, current.view === "history");
-          }
-        } catch {
-          // Offline, signed out, or cancelled: the next manual fetch will say why.
-        } finally {
-          const interval = prefsRef.current.autoFetchMinutes * 60_000;
-          lastFetchRef.current[key] = Date.now() - (signal.aborted ? Math.max(0, interval - 30_000) : 0);
-        }
-      }).finally(() => {
-        fetchingRef.current.delete(key);
-      });
-    },
-    [cancelActivity, invalidateHistory, operations, patchSession, runActivity],
-  );
-
-  useEffect(() => {
-    const minutes = prefs.autoFetchMinutes;
-    if (!minutes) return;
-    const interval = minutes * 60_000;
-    const timer = window.setInterval(() => {
-      const tab = tabsRef.current.find((item) => item.id === activeTabIdRef.current);
-      if (tab?.kind !== "repo") return;
-      const snapshot = sessionsRef.current[tab.id]?.snapshot;
-      if (!snapshot || snapshot.remotes.length === 0) return;
-      const key = normalizeRepoPath(tab.path);
-      const last = lastFetchRef.current[key];
-      const now = Date.now();
-      // A repository seen for the first time fetches about half a minute later.
-      if (last === undefined) {
-        lastFetchRef.current[key] = now - interval + 30_000;
-        return;
-      }
-      if (now - last >= interval) void backgroundFetch(tab.id, tab.path);
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [backgroundFetch, prefs.autoFetchMinutes]);
+  }, [activeRepoPath, activeTabIdRef, markFetched, prefsRef, refreshAfterFetch, runMutation]);
 
   const pullRemote = useCallback(async (remote?: string, rebase = false) => {
     const tabId = activeTabIdRef.current;
@@ -2060,7 +1441,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     await ensureBranches(true, tabId);
     if (ok) invalidateHistory(tabId, sessionsRef.current[tabId]?.view === "history");
     else await refreshAfterReplayRef.current(tabId);
-  }, [activeRepoPath, ensureBranches, invalidateHistory, markFetched, runMutation]);
+  }, [activeRepoPath, activeTabIdRef, ensureBranches, invalidateHistory, markFetched, runMutation]);
 
   const pushRemote = useCallback(
     async (options?: PushOptions, tabId = activeTabIdRef.current) => {
@@ -2102,7 +1483,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         { cancellable: true, tabId },
       );
     },
-    [runMutation],
+    [activeTabIdRef, runMutation, tabsRef],
   );
 
   const commitAndPush = useCallback(async (message: string, amend = false) => {
@@ -2121,7 +1502,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     }
     if (!await commit(message, amend) || !ownsSession()) return false;
     return pushRemote({ remote, expectedBranch: branch }, tabId);
-  }, [commit, operations, pushRemote]);
+  }, [activeTabIdRef, commit, operations, pushRemote]);
 
   const dismissPublish = useCallback(() => setPublishPrompt(null), []);
 
@@ -2160,7 +1541,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       refetchStaleHistory(tabId);
       return true;
     },
-    [patchSession, refetchStaleHistory, runMutation],
+    [activeTabIdRef, patchSession, refetchStaleHistory, runMutation],
   );
 
   const renameBranch = useCallback(
@@ -2183,7 +1564,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       await ensureBranches(true, tabId);
       return true;
     },
-    [ensureBranches, patchSession, refetchStaleHistory, runMutation, setHistoryRevs],
+    [activeTabIdRef, ensureBranches, patchSession, refetchStaleHistory, runMutation, setHistoryRevs],
   );
 
   const setBranchUpstream = useCallback(
@@ -2201,7 +1582,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       await ensureBranches(true, tabId);
       return true;
     },
-    [ensureBranches, patchSession, refetchStaleHistory, runMutation],
+    [activeTabIdRef, ensureBranches, patchSession, refetchStaleHistory, runMutation],
   );
 
   const createTag = useCallback(
@@ -2229,7 +1610,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       if (revs.includes(name)) setHistoryRevs(revs.filter((rev) => rev !== name), tabId);
       return true;
     },
-    [runMutation, setHistoryRevs],
+    [activeTabIdRef, runMutation, setHistoryRevs],
   );
 
   const deleteRemoteTag = useCallback(
@@ -2296,7 +1677,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         }
       });
     },
-    [ensureBranches, invalidateHistory, operations, patchSession, runActivity, setHistoryRevs],
+    [activeTabIdRef, ensureBranches, invalidateHistory, operations, patchSession, runActivity, setHistoryRevs, tabsRef],
   );
 
   const refreshAfterReplay = useCallback(async (tabId = activeTabIdRef.current) => {
@@ -2326,7 +1707,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     } catch {
       /* the original error is already shown */
     }
-  }, [operations, patchSession, refetchStaleHistory]);
+  }, [activeTabIdRef, operations, patchSession, refetchStaleHistory, tabsRef]);
   useLayoutEffect(() => {
     refreshAfterReplayRef.current = refreshAfterReplay;
   }, [refreshAfterReplay]);
@@ -2350,11 +1731,11 @@ function RepositoryProvider({children}: {children: ReactNode}) {
           retargetRepoTab(tab.id, result.path, repoNameFromPath(result.path), true);
         }
       }
-      try { setRecents(await gitApi.listRecents()); } catch { /* repository relocation already succeeded */ }
+      await refreshRecents();
     }
     if (!ok) await refreshAfterReplay(tabId);
     return ok;
-  }, [refreshAfterReplay, retargetRepoTab, runMutation]);
+  }, [activeTabIdRef, refreshAfterReplay, refreshRecents, retargetRepoTab, runMutation, tabsRef]);
 
   const changeSubmodule = useCallback(async (change: SubmoduleChange) => {
     const tabId = activeTabIdRef.current;
@@ -2368,7 +1749,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     }, undefined, { tabId, cancellable: change.kind === "add" });
     if (!ok) await refreshAfterReplay(tabId);
     return ok;
-  }, [refreshAfterReplay, runMutation]);
+  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
 
   const revertCommit = useCallback(
     async (oid: string, tabId = activeTabIdRef.current) => {
@@ -2381,7 +1762,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       if (!ok) await refreshAfterReplay(tabId);
       return ok;
     },
-    [refreshAfterReplay, runMutation],
+    [activeTabIdRef, refreshAfterReplay, runMutation],
   );
 
   const rebaseOnto = useCallback(
@@ -2396,7 +1777,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       if (!ok) await refreshAfterReplay(tabId);
       return ok;
     },
-    [refreshAfterReplay, runMutation],
+    [activeTabIdRef, refreshAfterReplay, runMutation],
   );
 
   const rebaseInteractive = useCallback(
@@ -2411,7 +1792,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       if (!ok) await refreshAfterReplay(tabId);
       return ok;
     },
-    [refreshAfterReplay, runMutation],
+    [activeTabIdRef, refreshAfterReplay, runMutation],
   );
 
   const rebaseContinue = useCallback(async () => {
@@ -2426,7 +1807,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     if (ok) clearSubmittedEditor(tabId, submission);
     else await refreshAfterReplay(tabId);
     return ok;
-  }, [clearSubmittedEditor, refreshAfterReplay, runMutation]);
+  }, [activeTabIdRef, clearSubmittedEditor, refreshAfterReplay, runMutation]);
 
   const rebaseSkip = useCallback(async () => {
     const tabId = activeTabIdRef.current;
@@ -2438,7 +1819,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     );
     if (!ok) await refreshAfterReplay(tabId);
     return ok;
-  }, [refreshAfterReplay, runMutation]);
+  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
 
   const rebaseAbort = useCallback(async () => {
     return runMutation(
@@ -2460,7 +1841,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       if (!ok) await refreshAfterReplay(tabId);
       return ok;
     },
-    [refreshAfterReplay, runMutation],
+    [activeTabIdRef, refreshAfterReplay, runMutation],
   );
 
   const operationContinue = useCallback(async (message?: string) => {
@@ -2476,7 +1857,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     if (ok) clearSubmittedEditor(tabId, submission);
     else await refreshAfterReplay(tabId);
     return ok;
-  }, [clearSubmittedEditor, refreshAfterReplay, runMutation]);
+  }, [activeTabIdRef, clearSubmittedEditor, refreshAfterReplay, runMutation]);
 
   const operationAbort = useCallback(async () => {
     return runMutation(
@@ -2496,7 +1877,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     }, undefined, { tabId, cancellable: true, onActivity });
     if (!ok) await refreshAfterReplay(tabId);
     return ok && received.value ? {state:received.value.state, report:received.value.report} : null;
-  }, [refreshAfterReplay, runMutation]);
+  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
 
   const changeLfs = useCallback(async (expectedPath: string, action: LfsAction, fingerprint: string, onActivity?: (id: string) => void): Promise<LfsUpdate | null> => {
     const tabId = activeTabIdRef.current;
@@ -2508,7 +1889,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     }, undefined, { tabId, cancellable: action.kind !== "untrack", onActivity });
     if (!ok) await refreshAfterReplay(tabId);
     return ok && received.value ? {state:received.value.state, report:received.value.report, locks:received.value.locks} : null;
-  }, [refreshAfterReplay, runMutation]);
+  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
 
   const resolveConflict = useCallback(
     async (path: string, side: "ours" | "theirs" | "both") => {
@@ -2543,7 +1924,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       if (!ok) await refreshAfterReplay(tabId);
       return ok;
     },
-    [refreshAfterReplay, runMutation],
+    [activeTabIdRef, refreshAfterReplay, runMutation],
   );
 
   const resetCommit = useCallback(
@@ -2582,7 +1963,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         reportError(error);
       }
     },
-    [activeRepoPath, runActivity],
+    [activeRepoPath, activeTabIdRef, runActivity],
   );
 
   const applyPatch = useCallback(async () => {
@@ -2600,7 +1981,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       { tabId },
     );
     if (!ok) await refreshAfterReplay(tabId);
-  }, [refreshAfterReplay, runMutation]);
+  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
 
   const addRemote = useCallback(
     async (name: string, url: string) => {
@@ -2628,7 +2009,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       await ensureBranches(true, tabId);
       return true;
     },
-    [ensureBranches, operations, patchSession, refetchStaleHistory, runMutation],
+    [activeTabIdRef, ensureBranches, operations, patchSession, refetchStaleHistory, runMutation],
   );
 
   const setRemoteUrl = useCallback(
@@ -2665,7 +2046,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     }
     await ensureBranches(true,tabId);
     return true;
-  }, [ensureBranches, loadComparison, patchSession, refetchStaleHistory, runMutation, setHistoryExpanded, setHistoryRevs]);
+  }, [activeTabIdRef, ensureBranches, loadComparison, patchSession, refetchStaleHistory, runMutation, setHistoryExpanded, setHistoryRevs]);
 
   const deleteRemote = useCallback(
     async (name: string) => {
@@ -2707,7 +2088,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       await ensureBranches(true, tabId);
       return true;
     },
-    [ensureBranches, patchSession, runMutation, setHistoryExpanded, setHistoryRevs],
+    [activeTabIdRef, ensureBranches, patchSession, runMutation, setHistoryExpanded, setHistoryRevs],
   );
 
   const stashSave = useCallback(
@@ -2741,7 +2122,7 @@ function RepositoryProvider({children}: {children: ReactNode}) {
         fileFocus: { path, mode, nonce: fileFocusNonce.current },
       });
     },
-    [patchSession],
+    [activeTabIdRef, patchSession],
   );
 
   const repoFilePath = useCallback(
@@ -2850,38 +2231,6 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     [runMutation],
   );
 
-  const flushPrefs = useCallback(async (next: AppPrefs) => {
-    prefsRevisionRef.current += 1;
-    if (persistPrefsTimer.current !== null) {
-      window.clearTimeout(persistPrefsTimer.current);
-      persistPrefsTimer.current = null;
-    }
-    const saved = normalizePrefs(await gitApi.setPrefs(next));
-    prefsRef.current = saved;
-    setPrefs(saved);
-    setPrefsReady(true);
-    try {
-      const executables = await gitApi.gitExecutables();
-      setGitMissing(executables.active === null);
-    } catch {
-      // The choice is already saved. The next launch checks again.
-    }
-    return saved;
-  }, []);
-
-  const updatePrefs = useCallback(
-    async (next: AppPrefs) => {
-      return flushPrefs(
-        normalizePrefs({
-          ...prefsRef.current,
-          ...next,
-          panelLayouts: prefsRef.current.panelLayouts,
-        }),
-      );
-    },
-    [flushPrefs],
-  );
-
   /** Refetches the diffs on screen, e.g. after the whitespace option changes. */
   const reloadDiffs = useCallback(async () => {
     const repoPath = activeRepoPath();
@@ -2889,83 +2238,57 @@ function RepositoryProvider({children}: {children: ReactNode}) {
     const current = sessionsRef.current[tabId];
     if (!repoPath || !current) return;
     const ws = prefsRef.current.diffIgnoreWhitespace;
+    const reportIfCurrent = (isCurrent: () => boolean) => (error: unknown) => {
+      if (isCurrent()) reportError(error);
+    };
     const jobs: Promise<void>[] = [];
     const change = current.changeSelection;
     if (change) {
-      const generation = bumpGen(changeLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "change");
       jobs.push(
         gitApi.getWorkdirDiff(repoPath, change.path, change.staged, ws).then((changeDiff) => {
-          if (readGen(changeLoadGen.current, tabId) === generation) patchSession(tabId, { changeDiff });
-        }),
+          if (isCurrent()) patchSession(tabId, { changeDiff });
+        }).catch(reportIfCurrent(isCurrent)),
       );
     }
     const comparison = current.comparison;
     const history = current.historySelection;
     if (comparison?.path) {
-      const generation = bumpGen(compareLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "compare");
       jobs.push(
         gitApi
           .compareFileDiff(repoPath, comparison.base.rev, comparison.head.rev, comparison.path, ws)
           .then((historyDiff) => {
-            if (readGen(compareLoadGen.current, tabId) === generation) patchSession(tabId, { historyDiff });
-          }),
+            if (isCurrent()) patchSession(tabId, { historyDiff });
+          }).catch(reportIfCurrent(isCurrent)),
       );
     } else if (history?.path && current.historyDiff && !current.historyDiff.binary) {
-      const generation = bumpGen(historyLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "history");
       jobs.push(
         gitApi.getCommitDiff(repoPath, history.id, history.path, ws).then((historyDiff) => {
-          patchSession(tabId, { historyDiff }, generation);
-        }),
+          patchSession(tabId, { historyDiff }, isCurrent);
+        }).catch(reportIfCurrent(isCurrent)),
       );
     }
     const stash = current.stashSelection;
     if (stash?.path && current.stashDiff && !current.stashDiff.binary) {
-      const generation = bumpGen(stashLoadGen.current, tabId);
+      const isCurrent = operations.latestRead(tabId, "stash");
       jobs.push(
         gitApi.getStashDiff(repoPath, stash.id, stash.path, ws).then((stashDiff) => {
-          patchSession(tabId, { stashDiff }, generation, "stash");
-        }),
+          patchSession(tabId, { stashDiff }, isCurrent);
+        }).catch(reportIfCurrent(isCurrent)),
       );
     }
-    try {
-      await Promise.all(jobs);
-    } catch (error) {
-      reportError(error);
-    }
-  }, [activeRepoPath, patchSession]);
+    await Promise.all(jobs);
+  }, [activeRepoPath, activeTabIdRef, prefsRef, operations, patchSession]);
 
-  const setDiffOptions = useCallback(
-    async (options: { split?: boolean; ignoreWhitespace?: boolean }) => {
-      const before = prefsRef.current;
-      await updatePrefs({
-        ...before,
-        diffSplit: options.split ?? before.diffSplit,
-        diffIgnoreWhitespace: options.ignoreWhitespace ?? before.diffIgnoreWhitespace,
-      });
-      if (
-        options.ignoreWhitespace !== undefined &&
-        options.ignoreWhitespace !== before.diffIgnoreWhitespace
-      ) {
-        await reloadDiffs();
-      }
-    },
-    [reloadDiffs, updatePrefs],
-  );
-
-  const updatePanelLayout = useCallback((id: PanelLayoutId, layout: PanelLayout) => {
-    const current = prefsRef.current;
-    if (sameLayout(current.panelLayouts[id], layout)) return;
-    prefsRef.current = normalizePrefs({
-      ...current,
-      panelLayouts: { ...current.panelLayouts, [id]: layout },
-    });
-    if (persistPrefsTimer.current !== null) window.clearTimeout(persistPrefsTimer.current);
-    persistPrefsTimer.current = window.setTimeout(() => {
-      persistPrefsTimer.current = null;
-      const next = prefsRef.current;
-      void gitApi.setPrefs(next).then(() => setPrefs(next)).catch(() => undefined);
-    }, 400);
-  }, []);
+  const previousWhitespace = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    if (!prefsReady) return;
+    const previous = previousWhitespace.current;
+    previousWhitespace.current = prefs.diffIgnoreWhitespace;
+    if (previous !== undefined && previous !== prefs.diffIgnoreWhitespace) void reloadDiffs();
+  }, [prefs.diffIgnoreWhitespace, prefsReady, reloadDiffs]);
 
   const state = useMemo<GitState>(
     () => ({
@@ -2979,7 +2302,6 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       commitsLoading: session?.commitsLoading ?? false,
       historyRevs: session?.historyRevs ?? NO_REVS,
       historyExpanded: session?.historyExpanded ?? null,
-      p4PendingExpanded,
       view: session?.view ?? "changes",
       changeSelection: session?.changeSelection ?? null,
       historySelection: session?.historySelection ?? null,
@@ -2998,11 +2320,10 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       prefs,
       prefsReady,
       gitMissing,
-      kindPrompt,
       loading,
       publishPrompt,
     }),
-    [activeTab, activeTabId, gitMissing, kindPrompt, loading, openPanel, prefs, prefsReady, publishPrompt, recents, session, tabs, p4PendingExpanded],
+    [activeTab, activeTabId, gitMissing, loading, openPanel, prefs, prefsReady, publishPrompt, recents, session, tabs],
   );
 
   // Every action reads refs rather than render state, so this object keeps its
@@ -3024,17 +2345,13 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       beginActivity,
       endActivity,
       setActiveTab,
+      loadGitTab,
       openWelcomeTab,
       closeTab,
       reorderTabs,
-      openFolder,
-      openPath,
-      chooseRepoKind,
-      dismissRepoKind,
       setTabMeta,
       retargetRepoTab,
       changeWorktree,
-      cloneRepository,
       revealRepo,
       openTerminal,
       refreshRepository,
@@ -3043,7 +2360,6 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       loadMoreCommits,
       setHistoryRevs,
       setHistoryExpanded,
-      setP4PendingExpanded,
       forgetRecent,
       refreshRecents,
       closeRepo,
@@ -3130,17 +2446,13 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       beginActivity,
       endActivity,
       setActiveTab,
+      loadGitTab,
       openWelcomeTab,
       closeTab,
       reorderTabs,
-      openFolder,
-      openPath,
-      chooseRepoKind,
-      dismissRepoKind,
       setTabMeta,
       retargetRepoTab,
       changeWorktree,
-      cloneRepository,
       revealRepo,
       openTerminal,
       refreshRepository,
@@ -3149,7 +2461,6 @@ function RepositoryProvider({children}: {children: ReactNode}) {
       loadMoreCommits,
       setHistoryRevs,
       setHistoryExpanded,
-      setP4PendingExpanded,
       forgetRecent,
       refreshRecents,
       closeRepo,

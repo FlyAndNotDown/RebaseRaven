@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DownloadIcon, ExternalLinkIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { AuthorName, ExactTime } from "@/components/revision-meta";
@@ -16,7 +16,8 @@ import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4Changelist, P4File, P4HistoryCursor, P4Revision } from "@/types/p4";
-import type { FileDiff } from "@/types/git";
+import { DiffReadError } from "@/components/diff-read-error";
+import { useDiffRequest } from "@/state/use-diff-request";
 
 export function P4FileHistory({ path }: { path: string }) {
   const { t } = useTranslation();
@@ -30,8 +31,6 @@ export function P4FileHistory({ path }: { path: string }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
-  const [loadedDiff, setLoadedDiff] = useState<{ key: string; diff: FileDiff | null; error?: string } | null>(null);
-  const [attempt, setAttempt] = useState(0);
   const [revisionTarget, setRevisionTarget] = useState<P4RevisionTarget | null>(null);
   const mounted = useRef(false);
   const loadingRef = useRef(false);
@@ -73,19 +72,11 @@ export function P4FileHistory({ path }: { path: string }) {
   const change: P4Changelist | null = selected ? { ...(detail ?? { id: selected.change, user: selected.user, client: "", status: "submitted", description: selected.description, time: selected.time, shelved: false }), files } : null;
   const file = files.find(item => item.depotPath === picked) ?? focus;
   const diffPath = file?.depotPath ?? "", diffRev = file?.rev ?? "";
-  const diffKey = diffPath && diffRev ? `${diffPath}\0${diffRev}` : "";
-  const currentDiff = loadedDiff?.key === diffKey ? loadedDiff : null;
-  const diff = currentDiff?.diff ?? null;
-  const diffLoading = Boolean(diffKey && !currentDiff);
-
-  useEffect(() => {
-    if (!diffPath || !diffRev) return;
-    let live = true;
-    void revisionDiff(diffPath, diffRev)
-      .then(value => { if (live) setLoadedDiff({ key: diffKey, diff: value }); })
-      .catch((caught: unknown) => { if (live) setLoadedDiff({ key: diffKey, diff: null, error: p4DisplayError(caught) }); });
-    return () => { live = false; };
-  }, [diffKey, diffPath, diffRev, revisionDiff, attempt]);
+  const loadDiff = useMemo(() => diffPath && diffRev
+    ? () => revisionDiff(diffPath, diffRev)
+    : null, [diffPath, diffRev, revisionDiff]);
+  const { result, loading: diffLoading, retry } = useDiffRequest(loadDiff);
+  const diff = result?.status === "ready" ? result.diff : null;
 
   function openChange(change: string) { setView("submitted"); void selectSubmitted(change); }
 
@@ -123,7 +114,7 @@ export function P4FileHistory({ path }: { path: string }) {
         <ResizablePanel id="p4-file-diff" defaultSize="66%" minSize="30%">
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <div className="relative flex min-h-0 flex-1 flex-col">
-              {currentDiff?.error ? <div role="alert" className="p-3 text-xs text-destructive"><p>{currentDiff.error}</p><Button size="xs" variant="outline" className="mt-2" onClick={() => {setLoadedDiff(null);setAttempt(value => value + 1);}}>{t("common.retry")}</Button></div> : <P4Diff diff={diff} loading={diffLoading || (loading && !revisions)} empty={t("p4.noRevisionToShow")} fileSource={file ? {kind:"revision",path:file.depotPath,revision:file.rev} : undefined} />}
+              {result?.status === "error" ? <DiffReadError message={p4DisplayError(result.error)} retry={retry} /> : <P4Diff diff={diff} loading={diffLoading || (loading && !revisions)} empty={t("p4.noRevisionToShow")} fileSource={file ? {kind:"revision",path:file.depotPath,revision:file.rev} : undefined} />}
             </div>
           </div>
         </ResizablePanel>

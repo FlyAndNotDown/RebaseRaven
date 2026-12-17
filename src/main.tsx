@@ -1,3 +1,5 @@
+import { WorkspaceNavigationProvider } from "@/state/workspace-navigation";
+import { WorkspaceProvider } from "@/state/workspace-context";
 import React from "react";
 import { P4TreeCacheProvider } from "@/components/p4/p4-tree-cache";
 import ReactDOM from "react-dom/client";
@@ -64,13 +66,17 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ThemeProvider>
       <TooltipProvider>
-        <GitProvider>
-          <P4Provider>
-            <P4TreeCacheProvider><App /></P4TreeCacheProvider>
-            <Toaster position="bottom-right" />
-            <P4DialogHost />
-          </P4Provider>
-        </GitProvider>
+        <WorkspaceProvider>
+          <GitProvider>
+            <WorkspaceNavigationProvider>
+              <P4Provider>
+                <P4TreeCacheProvider><App /></P4TreeCacheProvider>
+                <Toaster position="bottom-right" />
+                <P4DialogHost />
+              </P4Provider>
+            </WorkspaceNavigationProvider>
+          </GitProvider>
+        </WorkspaceProvider>
       </TooltipProvider>
     </ThemeProvider>
   </React.StrictMode>,

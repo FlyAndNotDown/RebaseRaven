@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { WorkspaceNavigationProvider, useWorkspaceNavigation } from "@/state/workspace-navigation";
+import { workspaceApi } from "@/lib/workspace";
+import { WorkspaceProvider } from "@/state/workspace-context";
 import { listen } from "@tauri-apps/api/event";
 import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -17,6 +20,7 @@ import { AppToolbar } from "@/components/app-toolbar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { resolveCommitEditor } from "@/state/commit-editor";
 import { activityApi } from "@/lib/activity";
+import detectionPayload from "@/test/ambiguous-repository.json?raw";
 import { gitApi } from "@/lib/git";
 import { defaultPrefs } from "@/lib/prefs";
 import { setLanguagePreference } from "@/i18n";
@@ -82,7 +86,8 @@ function initial(path: string): WorkspaceSnapshot {
   };
 }
 function useModel() {
-  return useGitPick([
+  const navigation = useWorkspaceNavigation();
+  const git = useGitPick([
     "snapshot",
     "activeTabId",
     "activeTab",
@@ -91,7 +96,11 @@ function useModel() {
     "commitDraft",
     "loading",
     "prefsReady",
-    "openPath",
+    "prefs",
+    "updatePrefs",
+    "updatePanelLayout",
+    "selectChange",
+    "changeDiff",
     "setActiveTab",
     "setView",
     "setCommitEditor",
@@ -100,6 +109,7 @@ function useModel() {
     "deleteBranch",
     "commitAndPush",
     "pushRemote",
+    "fetchRemote",
     "publishPrompt",
     "confirmPublish",
     "undoLastCommit",
@@ -109,6 +119,7 @@ function useModel() {
     "retargetRepoTab",
     "closeTab",
   ]);
+  return { ...git, ...navigation };
 }
 function capture(next: ReturnType<typeof useModel>) {
   model = next;
@@ -229,19 +240,19 @@ beforeEach(async () => {
   snapshots = { [A]: initial(A), [B]: initial(B) };
   pending = [];
   vi.spyOn(activityApi, "reserve").mockResolvedValue({close: vi.fn(async () => {})});
-  vi.spyOn(gitApi, "getPrefs").mockResolvedValue({
+  vi.spyOn(workspaceApi, "getPrefs").mockResolvedValue({
     ...defaultPrefs,
     analyticsEnabled: false,
   });
-  vi.spyOn(gitApi, "listRecents").mockResolvedValue([]);
-  vi.spyOn(gitApi, "loadSession").mockResolvedValue({
+  vi.spyOn(workspaceApi, "listRecents").mockResolvedValue([]);
+  vi.spyOn(workspaceApi, "loadSession").mockResolvedValue({
     openPaths: [],
     openRepos: [],
     active: "welcome",
     historyRevs: {},
     historyExpanded: {},
   });
-  vi.spyOn(gitApi, "saveSession").mockImplementation(async (value) => value);
+  vi.spyOn(workspaceApi, "saveSession").mockResolvedValue();
   vi.spyOn(gitApi, "gitExecutables").mockResolvedValue({
     active: "git",
     pathGit: "git",
@@ -290,9 +301,9 @@ beforeEach(async () => {
   root = createRoot(container);
   await act(async () => {
     root.render(
-      <GitProvider>
-        <Harness />
-      </GitProvider>,
+      <WorkspaceProvider><GitProvider>
+        <WorkspaceNavigationProvider><Harness /></WorkspaceNavigationProvider>
+      </GitProvider></WorkspaceProvider>,
     );
   });
   expect(model.loading).toBe(false);
@@ -304,6 +315,59 @@ afterEach(async () => {
   });
   container.remove();
   vi.restoreAllMocks();
+});
+
+it("waits a full interval after manual fetch before fetching in the background", async () => {
+  await enablePush();
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(workspaceApi, "setPrefs").mockImplementation(async prefs => prefs);
+    vi.spyOn(gitApi, "fetchRemote").mockResolvedValue(snapshots[A]);
+    const background = vi.spyOn(gitApi, "fetchInBackground").mockResolvedValue(snapshots[A]);
+    await act(async () => { await model.updatePrefs({ ...model.prefs, autoFetchMinutes: 1 }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await act(async () => { await model.fetchRemote(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+    expect(background).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(background).toHaveBeenCalledExactlyOnceWith(A, expect.any(String), false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("preserves a resized panel when an earlier preference save completes", async () => {
+  let finish!: () => void;
+  vi.spyOn(workspaceApi, "setPrefs").mockImplementation(prefs => new Promise(resolve => { finish = () => resolve(prefs); }));
+  const saveLayouts = vi.spyOn(workspaceApi, "savePanelLayouts").mockResolvedValue();
+  const layout = { "changes-files": 50, "changes-diff": 50 };
+  let save!: Promise<unknown>;
+  await act(async () => { save = model.updatePrefs({ ...model.prefs, diffSplit: true }); });
+  await act(async () => { model.updatePanelLayout("changes", layout); });
+  expect(saveLayouts).toHaveBeenCalledWith(expect.objectContaining({ changes: layout }));
+  await act(async () => { finish(); await save; });
+  expect(model.prefs.diffSplit).toBe(true);
+  expect(model.prefs.panelLayouts.changes).toEqual(layout);
+});
+
+it("opens the detected Git root when a nested folder matches both systems", async () => {
+  vi.spyOn(workspaceApi, "detectRepository").mockResolvedValue(JSON.parse(detectionPayload));
+  await act(async () => { await model.openPath(B + "/src"); });
+  await act(async () => { model.chooseRepoKind("git"); });
+  expect(model.snapshot?.repo.path).toBe(B);
+});
+
+it("reuses a Perforce tab at the same root without loading a Git snapshot", async () => {
+  const detected = JSON.parse(detectionPayload);
+  vi.spyOn(workspaceApi, "detectRepository").mockResolvedValue(detected);
+  vi.mocked(gitApi.openRepository).mockClear();
+  await act(async () => { await model.openPath(detected.path); });
+  await act(async () => { model.chooseRepoKind("perforce"); });
+  const tab = model.activeTab;
+  expect(tab).toMatchObject({ kind: "repo", vcs: "perforce", path: detected.connection.root });
+  await act(async () => { await model.openPath(detected.connection.root, "perforce"); });
+  expect(model.activeTab).toBe(tab);
+  expect(gitApi.openRepository).not.toHaveBeenCalled();
 });
 
 it("coalesces watcher events until the rebase has finished", async () => {
@@ -488,6 +552,18 @@ it("retains the editor when an open worktree tab is retargeted", async () => {
   });
   expect(input().value).toBe("Retain relocated draft");
   expect(resolveCommitEditor(model).amend).toBe(true);
+});
+
+it("discards a delayed diff after reopening the same repository", async () => {
+  const diff = { path: "file.txt", oldPath: null, binary: false, truncated: false, lines: [] };
+  let finish!: (value: typeof diff) => void;
+  vi.spyOn(gitApi, "getWorkdirDiff").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  let request!: Promise<void>;
+  await act(async () => { request = model.selectChange(diff.path, true); });
+  await act(async () => { model.closeTab(model.activeTabId); });
+  await open(A);
+  await act(async () => { finish(diff); await request; });
+  expect(model.changeDiff).toBeNull();
 });
 
 it("does not clear a reopened repository session when an older commit completes", async () => {

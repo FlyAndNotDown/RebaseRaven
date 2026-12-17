@@ -59,6 +59,13 @@ impl tauri::Resource for HistoryReader {
 struct Readers {
     worktrees: HashMap<PathBuf, Slot>,
     searches: Vec<Weak<HistoryReader>>,
+    files: Vec<Weak<FileHistory>>,
+}
+
+pub(super) fn register_file_history(reader: &Arc<FileHistory>) {
+    let mut readers = registry().lock().unwrap_or_else(|e| e.into_inner());
+    readers.files.retain(|entry| entry.strong_count() != 0);
+    readers.files.push(Arc::downgrade(reader));
 }
 
 fn registry() -> &'static Mutex<Readers> {
@@ -74,7 +81,11 @@ fn registry() -> &'static Mutex<Readers> {
                 .cloned()
                 .chain(readers.searches.iter().filter_map(Weak::upgrade))
                 .collect();
+            let files: Vec<_> = readers.files.iter().filter_map(Weak::upgrade).collect();
             drop(readers);
+            for file in files {
+                file.expire(STREAM_IDLE);
+            }
             for slot in slots {
                 if let Ok(mut stream) = slot.stream.try_lock() {
                     if stream

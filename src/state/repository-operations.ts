@@ -1,14 +1,16 @@
+type ReadScope = "commits" | "history" | "stash" | "compare" | "change";
+
 // A tab can close and reopen at the same path while a native command is running.
 // Keep its write queue until it drains, but revoke the old tab's publication rights.
 export class RepositoryOperations {
-  private sessions = new Map<string, { revision: number; writing: boolean }>();
+  private sessions = new Map<string, { revision: number; writing: boolean; reads: Map<ReadScope, symbol> }>();
   private writes = new Map<string, Promise<void>>();
   private background = new Map<string, AbortController>();
 
   private session(id: string) {
     let session = this.sessions.get(id);
     if (!session) {
-      session = { revision: 0, writing: false };
+      session = { revision: 0, writing: false, reads: new Map() };
       this.sessions.set(id, session);
     }
     return session;
@@ -22,6 +24,17 @@ export class RepositoryOperations {
   owner(id: string) {
     const session = this.session(id);
     return () => this.sessions.get(id) === session;
+  }
+
+  latestRead(id: string, scope: ReadScope) {
+    const { reads } = this.session(id);
+    const request = Symbol(scope);
+    reads.set(scope, request);
+    return () => this.sessions.get(id)?.reads.get(scope) === request;
+  }
+
+  invalidateRead(id: string, scope: ReadScope) {
+    this.sessions.get(id)?.reads.delete(scope);
   }
 
   pendingWrite(id: string) {

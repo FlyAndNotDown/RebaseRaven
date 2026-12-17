@@ -1,5 +1,5 @@
 import { structuredPatch } from "diff";
-import type { FileDiff } from "@/types/git";
+import type { FileDiff } from "@/types/diff";
 
 export type P4Comparison = { kind: "diff"; diff: FileDiff } | { kind: "text"; path: string; before: string; after: string };
 
