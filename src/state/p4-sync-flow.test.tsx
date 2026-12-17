@@ -178,3 +178,25 @@ it("keeps history subscribers idle when the pending description changes", async 
   expect(state.description).toBe("A different description");
   expect(historyRender).not.toHaveBeenCalled();
 });
+
+it("removes an obsolete pending diff after a quiet failure and retries just the preview", async () => {
+  const path = "//depot/app.ts";
+  vi.mocked(p4Api.refreshPending).mockResolvedValue([{
+    id: "42", user: "alice", client: "example", status: "pending", description: "Review", time: 0, shelved: false,
+    files: [{ depotPath: path, localPath: "", action: "edit", rev: "1", shelved: false, binary: false, status: "", detail: "" }],
+  }]);
+  const diff = { path, oldPath: null, binary: false, truncated: false, lines: [] };
+  const read = vi.spyOn(p4Api, "openedDiff").mockResolvedValue(diff);
+  await act(async () => state.refresh());
+  expect(state.diff).toEqual(diff);
+  read.mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => state.refresh(true));
+  expect(state.diff).toBeNull();
+  expect(state.diffLoading).toBe(false);
+  expect(state.diffError).toContain("Offline");
+  expect(toast.error).not.toHaveBeenCalled();
+  await act(async () => state.retryDiff());
+  expect(state.diffError).toBeNull();
+  expect(state.diff).toEqual(diff);
+  expect(p4Api.refreshPending).toHaveBeenCalledTimes(2);
+});

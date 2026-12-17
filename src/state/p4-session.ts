@@ -28,6 +28,7 @@ export interface P4Session {
   description: string;
   diff: P4OpenedDiff | null;
   diffFor: string;
+  diffError?: string;
   submitted: P4Changelist[];
   submittedHasMore: boolean;
   selectedSubmitted: string | null;
@@ -53,7 +54,7 @@ export function showP4OperationResult(current: P4Session, target: string, change
     selectedShelved: shown.shelved,
     description: current.selectedChange === changeId ? current.description : change.description,
     diff: null,
-    diffFor: "",
+    diffFor: "", diffError: undefined,
     resolveRequest: file?.status === "conflict" ? { id: resolveId, change: changeId, path: file.depotPath } : null,
   };
 }
@@ -176,6 +177,7 @@ export function refreshPendingSession(
     description: selected === current.selectedChange && edited ? current.description : change?.description ?? "",
     diff: sameSelection ? current.diff : null,
     diffFor: enriching && sameSelection ? current.diffFor : "",
+    diffError: enriching && sameSelection ? current.diffError : undefined,
   };
 }
 
@@ -188,7 +190,7 @@ export function finishPendingShelf(
   const opened = current.pending.find(change => change.id === changeId)?.files ?? [];
   const shown = shownFile([...opened, ...result.detail.files], { path: current.selectedFile, shelved: current.selectedShelved });
   if (shown.path === current.selectedFile && shown.shelved === current.selectedShelved) return next;
-  return { ...next, selectedFile: shown.path, selectedShelved: shown.shelved, diff: null, diffFor: "" };
+  return { ...next, selectedFile: shown.path, selectedShelved: shown.shelved, diff: null, diffFor: "", diffError: undefined };
 }
 
 export function fileKey(change: string, file: string | null, shelved: boolean, ignoreWhitespace = false) {

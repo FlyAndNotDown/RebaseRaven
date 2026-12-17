@@ -101,6 +101,8 @@ interface P4ContextValue {
   setDescription: (value: string) => void;
   diff: P4OpenedDiff | null;
   diffLoading: boolean;
+  diffError: string | null;
+  retryDiff: () => void;
   submitted: P4Changelist[];
   submittedLoading: boolean;
   submittedHasMore: boolean;
@@ -366,29 +368,29 @@ export function P4Provider({ children }: { children: ReactNode }) {
     if (!file || (current.selectedShelved && current.pendingShelves?.[current.selectedChange]?.status !== "ready")) return;
     const whitespace = whitespaceRef.current;
     const key = fileKey(current.selectedChange, file, current.selectedShelved, whitespace);
-    if (current.diffFor === key) return;
+    if (current.diffFor === key && !current.diffError) return;
+    if (current.diffError) {
+      updateSession(current.tabId, value => ({ ...value, diffFor: "", diffError: undefined }));
+    }
     const token = nextToken(diffTokens.current, current.tabId);
+    function finish(diff: P4OpenedDiff | null, diffError?: string) {
+      if (token !== diffTokens.current.get(current.tabId)) return;
+      const latest = cache.current.get(current.tabId);
+      if (!latest || !sameP4Connection(latest.connection, current.connection) ||
+        fileKey(latest.selectedChange, latest.selectedFile, latest.selectedShelved, whitespaceRef.current) !== key) return;
+      updateSession(current.tabId, value => ({ ...value, diff, diffFor: key, diffError }));
+    }
     void p4ReadRequest(
       pendingDiffRequest(current.connection, current.selectedChange, file, current.selectedShelved, whitespace),
       quiet,
       (request) => guard(current.connection, request),
-    )
-      .then((diff) => {
-        if (token !== diffTokens.current.get(current.tabId)) return;
-        const latest = cache.current.get(current.tabId);
-        if (!latest || !sameP4Connection(latest.connection, current.connection) ||
-          fileKey(latest.selectedChange, latest.selectedFile, latest.selectedShelved, whitespaceRef.current) !== key) return;
-        updateSession(current.tabId, (value) => ({ ...value, diff, diffFor: key }));
-      })
-      .catch((caught) => {
-        if (token !== diffTokens.current.get(current.tabId)) return;
-        const latest = cache.current.get(current.tabId);
-        if (!latest || !sameP4Connection(latest.connection, current.connection) ||
-          fileKey(latest.selectedChange, latest.selectedFile, latest.selectedShelved, whitespaceRef.current) !== key) return;
-        updateSession(current.tabId, (value) => ({ ...value, diff: quiet ? value.diff : null, diffFor: key }));
-        if (!quiet) report(caught);
-      });
-  }, [guard, report, updateSession]);
+    ).then(diff => finish(diff), caught => finish(null, p4DisplayError(caught) || t("common.retry")));
+  }, [guard, updateSession]);
+
+  const retryDiff = useCallback(() => {
+    const current = sessionRef.current;
+    if (current?.diffError) requestDiff(current);
+  }, [requestDiff]);
 
   const connection = visibleSession?.connection ?? null;
   const selectedFile = visibleSession?.selectedFile ?? null;
@@ -551,7 +553,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
           selectedShelved: false,
           description: "",
           diff: null,
-          diffFor: "",
+          diffFor: "", diffError: undefined,
           submitted: [],
           submittedHasMore: true,
           selectedSubmitted: null,
@@ -608,7 +610,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       selectedShelved: selected.shelved,
       description: change?.description ?? "",
       diff: null,
-      diffFor: "",
+      diffFor: "", diffError: undefined,
     });
     const latest = sessionRef.current;
     if (latest) requestDiff(latest);
@@ -627,7 +629,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       selectedFile: depotPath,
       selectedShelved: shelved,
       diff: null,
-      diffFor: "",
+      diffFor: "", diffError: undefined,
     });
     const latest = sessionRef.current;
     if (latest) requestDiff(latest);
@@ -1769,6 +1771,8 @@ export function P4Provider({ children }: { children: ReactNode }) {
       setDescription,
       diff: visibleSession?.diff ?? null,
       diffLoading,
+      diffError: diffKey && visibleSession?.diffFor === diffKey ? visibleSession.diffError ?? null : null,
+      retryDiff,
       submitted: visibleSession?.submitted ?? [],
       submittedLoading,
       submittedHasMore: visibleSession?.submittedHasMore ?? true,
@@ -1888,6 +1892,8 @@ export function P4Provider({ children }: { children: ReactNode }) {
       manualResolveExternal,
       resolveView,
       diffLoading,
+      diffKey,
+      retryDiff,
       error,
       fileAction,
       filesEpoch,

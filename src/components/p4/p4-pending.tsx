@@ -1,3 +1,4 @@
+import { DiffReadError } from "@/components/diff-read-error";
 import { PendingRestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { P4StreamName } from "./p4-path-labels";
 import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
@@ -41,7 +42,7 @@ export function P4Pending() {
   const { t } = useTranslation();
   const p4 = useP4Pick([
     "busy", "connection", "createChange", "deleteChange", "deleteSelectedShelf",
-    "description", "diff", "diffLoading", "dismissResolveRequest", "loadPendingShelf",
+    "description", "diff", "diffLoading", "diffError", "retryDiff", "dismissResolveRequest", "loadPendingShelf",
     "pending", "pendingShelves", "placeFiles", "resolveRequest", "revertPaths",
     "revertUnchanged", "saveChange", "selectChange", "selectFile", "selectedChange",
     "selectedFile", "selectedShelved", "shelveFiles", "shelveSelected", "submitChange",
@@ -516,6 +517,8 @@ export function P4Pending() {
         <ResizablePanel id="p4-diff" defaultSize="58%" minSize="30%">
           {needsShelf && selectedShelf?.status === "error" ? (
             <ShelfReadError message={selectedShelf.message} retry={() => void loadPendingShelf(p4.selectedChange, true)} />
+          ) : p4.diffError ? (
+            <DiffReadError message={p4.diffError} retry={p4.retryDiff} />
           ) : (
             <P4Diff
               fileSource={p4.selectedFile ? p4.selectedShelved ? {kind:"shelf",path:p4.selectedFile,changeId:p4.selectedChange} : {kind:"opened",path:p4.selectedFile} : undefined}
