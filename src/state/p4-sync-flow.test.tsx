@@ -200,3 +200,24 @@ it("removes an obsolete pending diff after a quiet failure and retries just the 
   expect(state.diff).toEqual(diff);
   expect(p4Api.refreshPending).toHaveBeenCalledTimes(2);
 });
+
+it("keeps the newest submitted selection when delayed reads settle out of order", async () => {
+  const reads: Array<() => void> = [];
+  vi.spyOn(p4Api, "describe").mockImplementation((_connection, id) => new Promise(resolve => {
+    reads.push(() => resolve({
+      change: { id, user: "alice", client: "example", status: "submitted", description: id, time: 0, shelved: false, files: [] },
+      diffs: [],
+    }));
+  }));
+  await act(async () => {
+    for (let id = 1; id <= 20; id++) void state.selectSubmitted(String(id));
+  });
+  expect(state.submittedLoading).toBe(true);
+  await act(async () => reads[0]());
+  expect(state.submittedLoading).toBe(true);
+  await act(async () => reads[19]());
+  expect(state.submittedLoading).toBe(false);
+  await act(async () => { for (const finish of reads.slice(1, 19)) finish(); });
+  expect(state.submittedDetail?.id).toBe("20");
+  expect(toast.error).not.toHaveBeenCalled();
+});

@@ -1,3 +1,4 @@
+import { useP4Submitted } from "./use-p4-submitted";
 import { errorCode } from "@/lib/native-error";
 import { useActivityActions } from "./activity-context";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
@@ -217,7 +218,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => { whitespaceRef.current = ignoreWhitespace; }, [ignoreWhitespace]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{message: string; code?: string} | null>(null);
-  const [submittedBusy, setSubmittedBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [mutationLabels, setMutationLabels] = useState<ReadonlyMap<string, { label: string; kind: "submit" | null }>>(() => new Map());
   const mutationOwners = useRef(new Set<string>());
   const resolveRequestId = useRef(0);
@@ -258,7 +258,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const diffTokens = useRef(new Map<string, number>());
   const pendingTokens = useRef(new Map<string, number>());
   const pendingInFlight = useRef(new Map<string, number>());
-  const submittedTokens = useRef(new Map<string, number>());
   const refreshing = useRef(new Set<string>());
   const sessionRef = useRef(session);
   const loginRef = useRef<{ resolve: (value: string | null) => void } | null>(null);
@@ -266,7 +265,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const reconnectTabs = useRef(new Set<string>());
   const activePerforceId = activeTab.kind === "repo" && activeTab.vcs === "perforce" ? activeTab.id : "";
   const visibleSession = usableP4Session(session, activePerforceId, loading, error?.message ?? null);
-  const submittedLoading = submittedBusy.has(`${activePerforceId}:list`) || submittedBusy.has(`${activePerforceId}:detail`);
   const [attempt, setAttempt] = useState(0);
   const [loginTarget, setLoginTarget] = useState({ client: "", port: "" });
   const reconnect = useCallback(() => {
@@ -361,6 +359,9 @@ export function P4Provider({ children }: { children: ReactNode }) {
     if (!current) return;
     remember({ ...current, ...update });
   }, [remember]);
+
+  const { loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, invalidateSubmitted } =
+    useP4Submitted({ activePerforceId, sessionRef, cache, updateSession, patch, guard, report });
 
   const requestDiff = useCallback((current: Session, quiet = false) => {
     if (current.view !== "pending") return;
@@ -484,9 +485,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     } else {
       nextToken(pendingTokens.current, tab.id);
       nextToken(diffTokens.current, tab.id);
-      nextToken(submittedTokens.current, `${tab.id}:list`);
-      nextToken(submittedTokens.current, `${tab.id}:detail`);
-      setSubmittedBusy((busy) => withoutKey(withoutKey(busy, `${tab.id}:list`), `${tab.id}:detail`));
+      invalidateSubmitted(tab.id);
       sessionRef.current = null;
       setSession(cached ?? null);
       setLoading(true);
@@ -579,7 +578,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       generation.current += 1;
       finishLogin(null);
     };
-  }, [activePerforceId, attempt, askPassword, finishLogin, refresh, refreshRecents, remember, report, requestDiff, retargetRepoTab, setTabMeta]);
+  }, [activePerforceId, attempt, askPassword, finishLogin, invalidateSubmitted, refresh, refreshRecents, remember, report, requestDiff, retargetRepoTab, setTabMeta]);
 
   useEffect(() => {
     const minutes = prefs.p4RefreshMinutes;
@@ -1408,65 +1407,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
     [lockMutation, beginActivity, bumpFiles, endActivity, guard, refreshAfterMutation, report],
   );
 
-  const loadSubmitted = useCallback(
-    async (more = false) => {
-      const current = sessionRef.current;
-      if (!current) return;
-      const key = `${current.tabId}:list`;
-      const token = nextToken(submittedTokens.current, key);
-      setSubmittedBusy((busy) => new Set(busy).add(key));
-      try {
-        const oldest = more ? oldestChange(current.submitted) : null;
-        const page = await guard(current.connection, () =>
-          p4Api.submitted(
-            current.connection,
-            current.submittedUser,
-            current.submittedClient,
-            50,
-            oldest,
-          ),
-        );
-        if (submittedTokens.current.get(key) !== token) return;
-        const latest = cache.current.get(current.tabId);
-        if (
-          !latest ||
-          !sameP4Connection(latest.connection, current.connection) ||
-          latest.submittedUser !== current.submittedUser ||
-          latest.submittedClient !== current.submittedClient
-        ) {
-          return;
-        }
-        const submitted = more ? mergeChanges(latest.submitted, page.changes) : page.changes;
-        updateSession(current.tabId, (value) => ({ ...value, submitted, submittedHasMore: page.hasMore }));
-      } catch (caught) {
-        report(caught);
-      } finally {
-        if (submittedTokens.current.get(key) === token) {
-          setSubmittedBusy((busy) => withoutKey(busy, key));
-        }
-      }
-    },
-    [guard, report, updateSession],
-  );
-
-  const setSubmittedFilter = useCallback(
-    (user: string, client: string) => {
-      const current = sessionRef.current;
-      if (!current || (current.submittedUser === user && current.submittedClient === client)) return;
-      patch({
-        submittedUser: user,
-        submittedClient: client,
-        submitted: [],
-        submittedHasMore: true,
-        selectedSubmitted: null,
-        submittedDetail: null,
-        submittedDiffs: [],
-      });
-      void loadSubmitted(false);
-    },
-    [loadSubmitted, patch],
-  );
-
   const listUsers = useCallback(async () => {
     const current = sessionRef.current;
     if (!current) return [];
@@ -1504,39 +1444,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
     const described = await guard(current.connection, () => p4Api.describe(current.connection, id));
     return described.change;
   }, [guard]);
-
-  const selectSubmitted = useCallback(
-    async (id: string) => {
-      const current = sessionRef.current;
-      if (!current) return;
-      if (current.selectedSubmitted === id && current.submittedDetail?.id === id) return;
-      patch({ selectedSubmitted: id, submittedDetail: null, submittedDiffs: [] });
-      const key = `${current.tabId}:detail`;
-      const token = nextToken(submittedTokens.current, key);
-      setSubmittedBusy((busy) => new Set(busy).add(key));
-      try {
-        const described = await guard(current.connection, () => p4Api.describe(current.connection, id));
-        if (submittedTokens.current.get(key) !== token) return;
-        const latest = cache.current.get(current.tabId);
-        if (!latest || !sameP4Connection(latest.connection, current.connection) || latest.selectedSubmitted !== id) return;
-        updateSession(current.tabId, (value) => ({ ...value,
-          selectedSubmitted: id,
-          submittedDetail: described.change,
-          submittedDiffs: [],
-        }));
-      } catch (caught) {
-        if (submittedTokens.current.get(key) !== token) return;
-        const latest = cache.current.get(current.tabId);
-        if (!latest || !sameP4Connection(latest.connection, current.connection) || latest.selectedSubmitted !== id) return;
-        report(caught);
-      } finally {
-        if (submittedTokens.current.get(key) === token) {
-          setSubmittedBusy((busy) => withoutKey(busy, key));
-        }
-      }
-    },
-    [guard, patch, report, updateSession],
-  );
 
   const listDir = useCallback(
     async (relative: string, onNames?: (entries: P4DirEntry[]) => void) => {
@@ -2023,25 +1930,8 @@ function groupPaths(files: { change: string; path: string }[]) {
   return groups;
 }
 
-function oldestChange(changes: P4Changelist[]) {
-  const numbers = changes.map((change) => Number(change.id)).filter((value) => Number.isFinite(value) && value > 0);
-  if (numbers.length === 0) return null;
-  return Math.min(...numbers);
-}
-
-function mergeChanges(current: P4Changelist[], next: P4Changelist[]) {
-  const seen = new Set(current.map((change) => change.id));
-  return [...current, ...next.filter((change) => !seen.has(change.id))];
-}
-
 function nextToken(tokens: Map<string, number>, key: string) {
   const next = (tokens.get(key) ?? 0) + 1;
   tokens.set(key, next);
-  return next;
-}
-
-function withoutKey(values: ReadonlySet<string>, key: string) {
-  const next = new Set(values);
-  next.delete(key);
   return next;
 }
