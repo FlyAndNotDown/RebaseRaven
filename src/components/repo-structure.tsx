@@ -1,4 +1,5 @@
 import { useWorkspaceNavigation } from "@/state/workspace-navigation";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { t, useTranslation } from "@/i18n";
 import { useEffect, useState } from "react";
@@ -449,7 +450,10 @@ function AddWorktreeForm({ mutation, onClose, onCreated }: { mutation: ReturnTyp
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const hasHead = Boolean(snapshot?.repo.headId);
-  const canSave = Boolean(folder.trim()) && (mode === "existing" ? Boolean(branch) : hasHead && Boolean(newBranch.trim())) && !saving;
+  const validBranch = mode === "existing"
+    ? branches.some(item => item.name === branch)
+    : hasHead && Boolean(newBranch.trim());
+  const canSave = Boolean(folder.trim()) && validBranch && !saving;
 
   async function browse() {
     const picked = await open({ defaultPath: repoPath, directory: true, multiple: false, title: t("git.ui.folder_for_the_new_worktree") });
@@ -504,26 +508,19 @@ function AddWorktreeForm({ mutation, onClose, onCreated }: { mutation: ReturnTyp
           </div>
         </div>
         <div className="grid gap-2">
-          <div className="flex gap-1 rounded-md bg-muted p-0.5">
-            {(["existing", "new"] as const).map((item) => (
-              <HoverTip key={item} label={item === "new" && !hasHead ? t("git.ui.create_a_commit_first") : undefined}>
-                <span className="flex flex-1" tabIndex={item === "new" && !hasHead ? 0 : undefined}>
-                  <Button
-                    type="button"
-                    size="xs"
-                    className="flex-1"
-                    variant={mode === item ? "secondary" : "ghost"}
-                    disabled={saving || (item === "existing" ? branches.length === 0 : !hasHead)}
-                    onClick={() => setMode(item)}
-                  >
-                    {item === "existing" ? t("git.ui.existing_branch") : t("git.ui.new_branch")}
-                  </Button>
-                </span>
-              </HoverTip>
-            ))}
-          </div>
+          <SegmentedControl
+            className="grid grid-cols-2 gap-1"
+            label={t("git.ui.branch")}
+            value={mode}
+            onChange={setMode}
+            disabled={saving}
+            options={[
+              { value: "existing", label: t("git.ui.existing_branch"), disabled: !branches.length },
+              { value: "new", label: t("git.ui.new_branch"), disabled: !hasHead, tip: !hasHead ? t("git.ui.create_a_commit_first") : undefined },
+            ]}
+          />
           {mode === "existing" ? (
-            <ChoiceSelect aria-label={t("git.ui.branch")} value={branch} disabled={saving} onValueChange={setBranch} className="font-mono" options={branches.map(item => ({value:item.name,label:item.name}))} />
+            <ChoiceSelect aria-label={t("git.ui.branch")} value={branch} placeholder={t("git.ui.branch")} disabled={saving} onValueChange={setBranch} className="font-mono" options={branches.map(item => ({value:item.name,label:item.name}))} />
           ) : (
             <Input
               aria-label={t("git.ui.new_branch_name")}
