@@ -686,3 +686,21 @@ fn workspace_search_keeps_hierarchy_and_skips_generated_trees() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+#[ignore = "parses 10,000 synthetic opened files without a server"]
+fn bench_opened_files() {
+    let root = tempfile::tempdir().unwrap();
+    let connection = mutation_connection(root.path());
+    let output: String = (0..10_000)
+        .map(|index| format!("... depotFile //project/src/item-{index}.txt\n... rev 1\n... action edit\n... change default\n\n"))
+        .collect();
+    let start = Instant::now();
+    let files: Vec<_> = parse_ztag(&output)
+        .iter()
+        .map(|record| file_from_opened(&connection, record))
+        .collect();
+    println!("10k opened files: {:?}", start.elapsed());
+    assert_eq!(files.len(), 10_000);
+    assert_eq!(files[9999].depot_path, "//project/src/item-9999.txt");
+}

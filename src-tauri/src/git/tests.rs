@@ -1,4 +1,5 @@
 use super::*;
+mod benchmarks;
 
 pub(super) fn temp_repo() -> (PathBuf, Repository) {
     // Tests run in parallel and the clock is too coarse to tell them apart.
