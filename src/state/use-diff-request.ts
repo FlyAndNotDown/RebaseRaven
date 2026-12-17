@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import type { FileDiff } from "@/types/diff";
 
-type Load = () => Promise<FileDiff>;
+type Load = () => Promise<FileDiff | null>;
 type Result =
-  | { status: "ready"; diff: FileDiff }
+  | { status: "ready"; diff: FileDiff | null }
   | { status: "error"; error: unknown };
 
 /** Memoize load with all inputs that identify a revision and its display options. */

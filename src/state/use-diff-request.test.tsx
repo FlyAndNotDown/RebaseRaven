@@ -15,7 +15,7 @@ it("leaves loading on failure, retries the current revision and ignores late res
   const load = vi.fn<() => Promise<FileDiff>>().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(diff);
   function Preview({ read }: { read: () => Promise<FileDiff> }) {
     const { result, loading, retry } = useDiffRequest(read);
-    return <button onClick={retry}>{loading ? "loading" : result?.status === "ready" ? result.diff.path : "retry"}</button>;
+    return <button onClick={retry}>{loading ? "loading" : result?.status === "ready" ? result.diff?.path : "retry"}</button>;
   }
   try {
     await act(async () => root.render(<Preview read={() => pending} />));
