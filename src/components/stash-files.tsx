@@ -3,7 +3,7 @@ import { memo, useCallback } from "react";
 import { LayersArrowDownIcon, LayersArrowUpIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
-import { Skeleton } from "@/components/ui/skeleton";
+import { FileRowsSkeleton } from "@/components/skeletons";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { fileKindClass, fileKindLabel } from "@/lib/file-kind";
 import { cn } from "@/lib/utils";
@@ -85,7 +85,7 @@ export function StashFiles() {
         </HoverTip>
       </div>
       {!ready ? (
-        <StashFilesSkeleton />
+        <FileRowsSkeleton label={t("git-files.loadingStash")} />
       ) : ready.files.length === 0 ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-4 text-center text-sm text-muted-foreground">
           {t("git-files.emptyStash")}
@@ -104,22 +104,6 @@ export function StashFiles() {
           </ul>
         </ScrollArea>
       )}
-    </div>
-  );
-}
-
-function StashFilesSkeleton() {
-  useTranslation();
-  return (
-    <div role="status" aria-label={t("git-files.loadingStash")} className="relative min-h-0 flex-1">
-      <div className="absolute inset-0 overflow-hidden px-3 py-2">
-        {Array.from({ length: 80 }, (_, index) => (
-          <div key={index} className="flex h-7 items-center gap-2">
-            <Skeleton className="h-3 w-3 shrink-0" />
-            <Skeleton className="h-3 min-w-0 flex-1" />
-          </div>
-        ))}
-      </div>
     </div>
   );
 }

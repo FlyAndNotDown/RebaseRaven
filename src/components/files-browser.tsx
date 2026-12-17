@@ -13,7 +13,8 @@ import { BuiltinAvatar } from "@/components/builtin-avatar";
 import { DiffLines } from "@/components/diff-viewer";
 import { FileTreeFilter, FilteredFileTree, VirtualFileTree, type FileTreeEntry } from "@/components/file-tree";
 import { ImageDiff, isImagePath } from "@/components/image-diff";
-import { DiffSkeleton, FileTreeSkeleton } from "@/components/skeletons";
+import { Skeleton } from "@/components/ui/skeleton";
+import { DiffSkeleton, FileTreeSkeleton, HistorySkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { ContextMenuContent, ContextMenuItem } from "@/components/ui/context-menu";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -173,7 +174,7 @@ export function FilesBrowser() {
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div className={cn("flex min-h-0 flex-1 flex-col", fileQuery.active && "hidden")}>
               {!entries[""] ? (
-                loadingDirs.has("") ? <FileTreeSkeleton fill label={t("desktop.skeletons.loading_files")} /> : (
+                loadingDirs.has("") ? <FileTreeSkeleton label={t("desktop.skeletons.loading_files")} /> : (
                   <Button type="button" variant="ghost" size="sm" className="m-2" onClick={() => void loadDir("")}>
                     {t("git.ui.retry")}
                   </Button>
@@ -206,7 +207,7 @@ export function FilesBrowser() {
             </div>
             {fileQuery.active ? (
               fileQuery.searching ? (
-                <FileTreeSkeleton fill />
+                <FileTreeSkeleton />
               ) : (
                 <>
                   <FilteredFileTree
@@ -579,12 +580,12 @@ const FileLine = memo(function FileLine({
       style={{ gridTemplateColumns: FILE_COLUMNS, background: hot ? BLAME_HOT : undefined }}
     >
       {blameLoading ? (
-        <span
+        <div
           className="sticky left-0 z-20 flex h-5 items-center border-r border-border pr-2 pl-2.5"
           style={{ background: BLAME_FILL }}
         >
-          <span className={cn("h-3 flex-1 rounded-sm bg-foreground/10", index < 12 && "animate-pulse")} />
-        </span>
+          <Skeleton className="h-2.5 flex-1" />
+        </div>
       ) : (
         <BlameMargin row={row} divided={index > 0 && row.label} hot={hot} onOpenCommit={onOpenCommit} />
       )}
@@ -723,7 +724,7 @@ function FileHistory({
 
   return (
     <ScrollArea className="size-full" viewportRef={viewportRef} scrollbars="vertical">
-      {commits.length === 0 && loading ? <DiffSkeleton fill label={t("git-files.loadingHistory")} /> : null}
+      {commits.length === 0 && loading ? <HistorySkeleton fill label={t("git-files.loadingHistory")} /> : null}
       {commits.length === 0 && !loading && !error ? (
         <div className="p-4 text-sm text-muted-foreground">{t("git-files.noFileCommits")}</div>
       ) : null}

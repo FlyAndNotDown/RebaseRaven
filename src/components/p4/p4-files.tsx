@@ -259,7 +259,7 @@ export function P4Files() {
                   <FileTreeRoot key={`${mode}:${root}`} entry={mode === "depot" ? depotRoot : workspaceRoot} selected={selected} onOpenDirectory={chooseDirectory} menu={fileMenu} revealKey={query}>
                   {
                     fileQuery.searching ? (
-                    <FileTreeSkeleton fill label={t("p4.searchingFiles")} />
+                    <FileTreeSkeleton depth={1} label={t("p4.searchingFiles")} />
                   ) : (
                     <>
                       {fileQuery.result?.scope ? (
@@ -482,7 +482,7 @@ function P4DirectoryTree({
     if (tree.failed) {
       return <p className="px-3 py-2 text-xs text-muted-foreground">{t(workspace ? "p4.couldNotReadTheWorkspaceFolder" : "p4.couldNotReadTheDepot")}</p>;
     }
-    return <FileTreeSkeleton fill label={t(workspace ? "p4.loadingWorkspace" : "p4.loadingDepot")} />;
+    return <FileTreeSkeleton depth={1} label={t(workspace ? "p4.loadingWorkspace" : "p4.loadingDepot")} />;
   }
   return (
     <VirtualFileTree

@@ -4,7 +4,7 @@ import { memo, useCallback } from "react";
 import { ArrowLeftRightIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { AuthorAvatar } from "@/components/author-avatar";
-import { CommitFilesSkeleton } from "@/components/skeletons";
+import { CommitFilesSkeleton, FileRowsSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -84,7 +84,7 @@ export function CommitFiles() {
           </HoverTip>
         </div>
         {comparison.files === null ? (
-          <CommitFilesSkeleton />
+          <FileRowsSkeleton className="border-t" />
         ) : comparison.files.length === 0 ? (
           <div className="flex min-h-0 flex-1 items-center justify-center border-t p-4 text-sm text-muted-foreground">
             {t("git-files.noDifferences")}
@@ -109,9 +109,7 @@ export function CommitFiles() {
   if (!commitDetails) {
     return (
       historySelection ? (
-        <div className="absolute inset-0 flex flex-col">
-          <CommitFilesSkeleton />
-        </div>
+        <CommitFilesSkeleton />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center p-4 text-sm text-muted-foreground">
           {t("git-files.selectCommitFiles")}

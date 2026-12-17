@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
 import { CommitMessage } from "@/components/commit-message";
 import { AuthorAvatar } from "@/components/author-avatar";
-import { FileRowsSkeleton } from "@/components/skeletons";
+import { CommitFilesSkeleton, FileRowsSkeleton } from "@/components/skeletons";
 import { FileStatusIcon } from "@/components/p4/file-status-icon";
 import { P4StreamName } from "./p4-path-labels";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -37,6 +37,7 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
 }) {
   useTranslation();
   const meta = detail ?? summary;
+  if (loading && !meta) return <CommitFilesSkeleton />;
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
       <CommitMessage key={meta?.id ?? "empty"} className="border-b" message={meta?.description || (meta ? t("p4.changeNumber", { id: meta.id }) : "")} metadata={<>
@@ -75,8 +76,8 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
           </div>
         ) : null}
       </>} />
-      <div className="relative min-h-0 flex-1">
-        {loading ? <FileRowsSkeleton fill /> : null}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {loading ? <FileRowsSkeleton /> : null}
         <div className={cn("absolute inset-0 overflow-auto px-1 py-1", loading && "hidden")}>
         {detail?.stream && onStream ? <button type="button" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted/70" onClick={onStream}>
           <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />

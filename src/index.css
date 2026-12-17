@@ -292,9 +292,14 @@
   to { opacity: 1; }
 }
 
-.loading-placeholder,
+[data-slot="skeleton"],
 [data-loading-placeholder] {
   animation: loading-placeholder-in 120ms ease-out 160ms both;
+}
+
+/* Fade a group once, including any nested rows or panes. */
+[data-loading-placeholder] :is([data-slot="skeleton"], [data-loading-placeholder]) {
+  animation: none;
 }
 
 .activity-indeterminate {
