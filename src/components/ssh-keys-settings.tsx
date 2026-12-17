@@ -347,9 +347,16 @@ export function SshKeysSettings({ email }: { email: string }) {
         ) : null}
 
         {!list && !loadError ? (
-          <div className="grid gap-2" role="status" aria-label={t("desktop.sshKeysSettings.loading_ssh_keys")}>
-            <Skeleton className="h-16 w-full" />
-            <Skeleton className="h-16 w-full" />
+          <div data-loading-placeholder="" className="divide-y rounded-lg border" role="status" aria-label={t("desktop.sshKeysSettings.loading_ssh_keys")}>
+            {Array.from({ length: 2 }, (_, index) => (
+              <div key={index} className="grid gap-2 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <Skeleton className="h-3 w-1/3" />
+                  <Skeleton className="h-4 w-14 rounded-full" />
+                </div>
+                <Skeleton className="h-3 w-4/5" />
+              </div>
+            ))}
           </div>
         ) : null}
 
