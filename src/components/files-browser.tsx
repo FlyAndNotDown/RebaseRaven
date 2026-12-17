@@ -1,3 +1,5 @@
+import { DiffReadError } from "@/components/diff-read-error";
+import { useDiffRequest } from "@/state/use-diff-request";
 import { SyntaxLine } from "@/components/syntax-text";
 import { useFileSyntax } from "@/lib/use-file-syntax";
 import { DiffToolbar } from "@/components/diff-toolbar";
@@ -405,7 +407,6 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(pin);
-  const [loadedDiff, setLoadedDiff] = useState<{ key: string; diff: FileDiff } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -459,24 +460,10 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
   // Before a rename the file had another name, and its diff lives under that one.
   const diffPath = commits.find((commit) => commit.id === selectedId)?.path ?? path;
   const ignoreWhitespace = useGitSelect((state) => state.prefs.diffIgnoreWhitespace);
-  const diffKey = selectedId ? `${selectedId}\0${diffPath}\0${ignoreWhitespace}` : null;
-  const diff = loadedDiff && loadedDiff.key === diffKey ? loadedDiff.diff : null;
-
-  useEffect(() => {
-    if (!selectedId || !diffKey) return;
-    let cancelled = false;
-    void gitApi
-      .getCommitDiff(repoPath, selectedId, diffPath, ignoreWhitespace)
-      .then((next) => {
-        if (!cancelled) setLoadedDiff({ key: diffKey, diff: next });
-      })
-      .catch((error) => {
-        if (!cancelled) toast.error(errorMessage(error));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [diffKey, diffPath, ignoreWhitespace, repoPath, selectedId]);
+  const loadDiff = useMemo(() => selectedId
+    ? () => gitApi.getCommitDiff(repoPath, selectedId, diffPath, ignoreWhitespace)
+    : null, [repoPath, selectedId, diffPath, ignoreWhitespace]);
+  const { result, loading: diffLoading, retry } = useDiffRequest(loadDiff);
 
   return (
     <ResizablePanelGroup
@@ -499,7 +486,11 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
       </ResizablePanel>
       <ResizableHandle withHandle />
       <ResizablePanel id="file-diff" defaultSize="58%" minSize="20%">
-        <FileCommitDiff repoPath={repoPath} diff={diff} commitId={selectedId} loading={Boolean(selectedId) && !diff} />
+        {result?.status === "error" ? (
+          <DiffReadError message={errorMessage(result.error)} retry={retry} />
+        ) : (
+          <FileCommitDiff repoPath={repoPath} diff={result?.diff ?? null} commitId={selectedId} loading={diffLoading} />
+        )}
       </ResizablePanel>
     </ResizablePanelGroup>
   );
