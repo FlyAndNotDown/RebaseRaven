@@ -170,10 +170,10 @@ export function FilesBrowser() {
       <ResizablePanel id="files-tree" defaultSize="22%" minSize="14%" maxSize="40%">
         <div className="absolute inset-0 flex min-h-0 flex-col">
           <FileTreeFilter title={t("git-files.files")} query={query} onQuery={setQuery} />
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 flex-1 flex-col">
             <div className={cn("flex min-h-0 flex-1 flex-col", fileQuery.active && "hidden")}>
               {!entries[""] ? (
-                loadingDirs.has("") ? <FileTreeSkeleton fill /> : (
+                loadingDirs.has("") ? <FileTreeSkeleton fill label={t("desktop.skeletons.loading_files")} /> : (
                   <Button type="button" variant="ghost" size="sm" className="m-2" onClick={() => void loadDir("")}>
                     {t("git.ui.retry")}
                   </Button>
