@@ -70,6 +70,7 @@ import { fileKindClass, fileKindLabel } from "@/lib/file-kind";
 import { fileName, parentPath } from "@/lib/format";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
+import { stagingPaths } from "@/state/change-selection";
 import { useGitPick } from "@/state/git-context";
 import { resolveCommitEditor } from "@/state/commit-editor";
 import type { FileStatus, WorkspaceSnapshot } from "@/types/git";
@@ -298,8 +299,9 @@ export function ChangesPane() {
 
   function primaryAction(section: ChangeSection, paths: string[]) {
     if (paths.length === 0) return;
-    if (section === "staged") void unstage(paths);
-    else void stage(paths);
+    const targets = stagingPaths(paths, byPath[section]);
+    if (section === "staged") void unstage(targets);
+    else void stage(targets);
   }
 
   function toggleFolder(section: ChangeSection, path: string) {

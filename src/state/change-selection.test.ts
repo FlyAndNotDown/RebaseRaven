@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reconcileChangeSelection } from "./change-selection";
+import { reconcileChangeSelection, stagingPaths } from "./change-selection";
 import type { FileStatus } from "@/types/git";
 
 const selected = { type: "change" as const, path: "pixel.png", staged: false };
@@ -21,4 +21,14 @@ describe("change selection after a repository operation", () => {
     expect(reconcileChangeSelection(selected, { staged: [], unstaged: [file("other.png", false)] })).toBeNull();
     expect(reconcileChangeSelection(null, { staged: [file("pixel.png", true)], unstaged: [] })).toBeNull();
   });
+});
+
+it("includes the other side of selected renames once, without touching copy sources or unrelated edits", () => {
+  const files = new Map([
+    ["new/a", { ...file("new/a", true), kind: "renamed", oldPath: "old/a" }],
+    ["copy", { ...file("copy", true), kind: "copied", oldPath: "original" }],
+    ["edit", { ...file("edit", false), oldPath: "previous" }],
+  ]);
+  expect(stagingPaths(["new/a"], files)).toEqual(["new/a", "old/a"]);
+  expect(stagingPaths(["new/a", "copy", "old/a", "edit"], files)).toEqual(["new/a", "copy", "old/a", "edit"]);
 });
