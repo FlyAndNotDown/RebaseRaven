@@ -25,6 +25,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { textColumns, type TokenRange } from "@/lib/diff-text";
 import { formatAbsoluteTime, formatBlameWhen } from "@/lib/format";
 import { errorMessage, gitApi } from "@/lib/git";
+import { directoryListing } from "@/lib/file-tree-rows";
 import { type SearchNode } from "@/lib/file-search";
 import { useGitFileHistory } from "@/state/use-git-file-history";
 import { useGitFilePreview } from "@/state/use-git-file-preview";
@@ -130,7 +131,7 @@ export function FilesBrowser() {
   // Folders opened on another view's behalf are listed here.
   useEffect(() => {
     for (const dir of open) {
-      if (dir && !entriesRef.current[dir]) void loadDir(dir, true);
+      if (dir && !directoryListing(entriesRef.current, dir)) void loadDir(dir, true);
     }
   }, [loadDir, open]);
 
@@ -199,7 +200,7 @@ export function FilesBrowser() {
                     return;
                   }
                   setOpen((current) => new Set(current).add(dir));
-                  if (!entries[dir]) void loadDir(dir);
+                  if (!directoryListing(entries, dir)) void loadDir(dir);
                 }}
                 onOpenFile={(next) => {
                   setPath(next);

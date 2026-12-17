@@ -70,7 +70,7 @@ export function nestSearchNodes(nodes: SearchNode[]): {
     });
   }
 
-  const entries: Record<string, SearchNode[]> = {};
+  const entries: Record<string, SearchNode[]> = Object.create(null);
   for (const [parent, map] of buckets) {
     entries[parent] = [...map.values()].sort((left, right) => {
       if (left.dir !== right.dir) return left.dir ? -1 : 1;
