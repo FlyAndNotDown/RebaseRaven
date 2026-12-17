@@ -23,7 +23,8 @@ import { textColumns, type TokenRange } from "@/lib/diff-text";
 import { formatAbsoluteTime, formatBlameWhen } from "@/lib/format";
 import { errorMessage, gitApi } from "@/lib/git";
 import { type SearchNode } from "@/lib/file-search";
-import { dirsToReload, touchesFile } from "@/lib/repo-paths";
+import { useGitFilePreview } from "@/state/use-git-file-preview";
+import { dirsToReload } from "@/lib/repo-paths";
 import { useGitFileSearch } from "@/state/use-git-file-search";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
@@ -326,71 +327,19 @@ function FileBrowsePane({
   path: string;
   onOpenCommit: (commitId: string) => void;
 }) {
-  useTranslation();
-  const { beginActivity, endActivity } = useGitPick(["beginActivity", "endActivity"]);
-  const [fileText, setFileText] = useState<string | null>(null);
-  const [binary, setBinary] = useState(false);
-  const [textLoading, setTextLoading] = useState(true);
-  const [hunks, setHunks] = useState<BlameHunk[] | null>(null);
-  const [blameLoading, setBlameLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    const textActivity = beginActivity(t("git-files.readingFile"), path);
-    const blameActivity = beginActivity(t("git-files.blamingFile"), path);
-    void gitApi
-      .readFile(repoPath, path)
-      .then((result) => {
-        if (cancelled) return;
-        setBinary(result.binary);
-        setFileText(result.text);
-      })
-      .catch((error) => {
-        if (!cancelled) toast.error(errorMessage(error));
-      })
-      .finally(() => {
-        endActivity(textActivity);
-        if (!cancelled) setTextLoading(false);
-      });
-    void gitApi
-      .fileBlame(repoPath, path)
-      .then((result) => {
-        if (!cancelled) setHunks(result);
-      })
-      .catch((error) => {
-        if (!cancelled) toast.error(errorMessage(error));
-      })
-      .finally(() => {
-        endActivity(blameActivity);
-        if (!cancelled) setBlameLoading(false);
-      });
-    return () => {
-      cancelled = true;
-      endActivity(textActivity);
-      endActivity(blameActivity);
-    };
-  }, [beginActivity, endActivity, path, repoPath]);
-
-  // Edits and commits refresh the view in place, without the loading skeleton.
-  useRepoChanged(repoPath, (changed) => {
-    if (!touchesFile(repoPath, changed, path)) return;
-    void Promise.all([gitApi.readFile(repoPath, path), gitApi.fileBlame(repoPath, path)])
-      .then(([file, blame]) => {
-        setBinary(file.binary);
-        setFileText(file.text);
-        setHunks(blame);
-      })
-      .catch(() => undefined);
-  });
-
+  const { preview, retry } = useGitFilePreview(repoPath, path);
+  if (preview.status === "error") {
+    return <div className="relative flex-1"><DiffReadError message={preview.message} retry={retry} /></div>;
+  }
+  const ready = preview.status === "ready" ? preview : null;
   return (
     <FileBrowse
       path={path}
-      textLoading={textLoading}
-      blameLoading={blameLoading}
-      binary={binary}
-      text={fileText}
-      hunks={hunks}
+      textLoading={!ready}
+      blameLoading={ready?.blaming ?? false}
+      binary={ready?.file.binary ?? false}
+      text={ready?.file.text ?? null}
+      hunks={ready?.hunks ?? null}
       onOpenCommit={onOpenCommit}
     />
   );
