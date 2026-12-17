@@ -123,7 +123,7 @@ pub(super) fn parse_porcelain(bytes: &[u8]) -> AppResult<StatusSnapshot> {
         let (first, next) = split_z(rest);
         let first = String::from_utf8_lossy(first).into_owned();
         // With -z a rename is written as `XY new\0old\0`.
-        let (path, old_path, next) = if matches!(x, 'R' | 'C') {
+        let (path, old_path, next) = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
             let (second, next) = split_z(next);
             (
                 first,

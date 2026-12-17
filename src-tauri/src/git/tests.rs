@@ -1040,6 +1040,33 @@ fn blame_of_a_file_not_in_head_is_empty_but_other_failures_surface() {
 }
 
 #[test]
+fn worktree_rename_and_copy_consume_the_source_before_the_next_status() {
+    let status =
+        parse_porcelain(b" R moved.txt\0first.txt\0 C copy.txt\0original.txt\0 M second.txt\0")
+            .unwrap();
+    assert!(status.staged.is_empty());
+    let files: Vec<_> = status
+        .unstaged
+        .iter()
+        .map(|file| {
+            (
+                file.kind.as_str(),
+                file.path.as_str(),
+                file.old_path.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        files,
+        vec![
+            ("renamed", "moved.txt", Some("first.txt")),
+            ("copied", "copy.txt", Some("original.txt")),
+            ("modified", "second.txt", None),
+        ]
+    );
+}
+
+#[test]
 fn porcelain_status_splits_staged_unstaged_renames_and_conflicts() {
     let raw = b" M a.txt\0M  b.txt\0MM c.txt\0R  new.txt\0old.txt\0?? dir/u.txt\0UU both.txt\0AA added.txt\0 D gone.txt\0";
     let status = parse_porcelain(raw).unwrap();
