@@ -217,19 +217,53 @@ pub fn read_file(repo: &Repository, path: &str) -> AppResult<FileText> {
     })
 }
 
-pub fn file_blame(repo: &Repository, path: &str) -> AppResult<Vec<BlameHunk>> {
-    let rel = safe_repo_path(path)?;
-    if rel.is_empty() {
-        return Err(AppError::msg("A file is required"));
+/// Only text previews own a blame resource. Reuse their repository and
+/// interrupt the subprocess independently of its blocking stdout reader.
+pub struct FileBlame {
+    repo: Repository,
+    path: String,
+    processes: ReadProcesses,
+}
+
+impl FileBlame {
+    pub fn preview(repo: &Repository, path: &str) -> AppResult<(FileText, Option<Self>)> {
+        let path = safe_repo_path(path)?;
+        let file = read_file(repo, &path)?;
+        let blame = (!file.binary).then(|| Self {
+            repo: repo.clone(),
+            path,
+            processes: ReadProcesses::default(),
+        });
+        Ok((file, blame))
     }
-    let root = workdir(repo)?;
-    let stdout = match run_git_stdout(root, &["blame", "-w", "--porcelain", "--", &rel]) {
-        Ok(stdout) => stdout,
-        // A file that is not in HEAD has no history yet; every line shows as not committed.
-        Err(_) if !in_head(repo, &rel) => return Ok(Vec::new()),
-        Err(err) => return Err(err),
-    };
-    Ok(parse_blame_porcelain(&stdout))
+
+    pub fn read(&self) -> AppResult<Vec<BlameHunk>> {
+        self.processes.active()?;
+        let mut child = spawn_git_stdout(
+            self.repo.workdir(),
+            &["blame", "-w", "--porcelain", "--", &self.path],
+        )?;
+        let stdout = child.stdout.take().expect("piped Git output");
+        let child = self.processes.track(child)?;
+        let hunks = parse_blame_porcelain(BufReader::new(stdout))?;
+        self.processes.active()?;
+        let result = child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .wait_checked("Could not read Git blame");
+        self.processes.active()?;
+        match result {
+            Ok(()) => Ok(hunks),
+            Err(_) if !in_head(&self.repo, &self.path) => Ok(Vec::new()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+impl tauri::Resource for FileBlame {
+    fn close(self: Arc<Self>) {
+        self.processes.close();
+    }
 }
 
 fn in_head(repo: &Repository, rel: &str) -> bool {
@@ -255,8 +289,8 @@ pub(super) fn read_text_prefix(path: &Path) -> AppResult<(Vec<u8>, bool)> {
     Ok((bytes, truncated))
 }
 
-pub(super) fn parse_blame_porcelain(bytes: &[u8]) -> Vec<BlameHunk> {
-    let text = String::from_utf8_lossy(bytes);
+pub(super) fn parse_blame_porcelain(mut reader: impl BufRead) -> AppResult<Vec<BlameHunk>> {
+    let mut bytes = Vec::new();
     let mut known: std::collections::HashMap<String, (String, i64)> =
         std::collections::HashMap::new();
     let mut hunks: Vec<BlameHunk> = Vec::new();
@@ -265,8 +299,9 @@ pub(super) fn parse_blame_porcelain(bytes: &[u8]) -> Vec<BlameHunk> {
     let mut time = 0_i64;
     let mut described = false;
     let mut line_no = 0_u32;
-    for line in text.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
+    while read_git_line(&mut reader, &mut bytes)? {
+        let text = String::from_utf8_lossy(&bytes);
+        let line = text.as_ref();
         if let Some(header) = blame_header(line) {
             oid = header;
             described = false;
@@ -315,7 +350,7 @@ pub(super) fn parse_blame_porcelain(bytes: &[u8]) -> Vec<BlameHunk> {
         });
         line_no += 1;
     }
-    hunks
+    Ok(hunks)
 }
 
 pub(super) fn blame_header(line: &str) -> Option<String> {

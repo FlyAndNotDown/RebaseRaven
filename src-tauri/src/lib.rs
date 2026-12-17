@@ -390,13 +390,26 @@ async fn search_files(
 }
 
 #[tauri::command]
-async fn read_file(repo_path: String, path: String) -> AppResult<FileText> {
-    with_repo_async(repo_path, move |repo| git::read_file(repo, &path)).await
+async fn read_file(
+    webview: tauri::Webview,
+    repo_path: String,
+    path: String,
+) -> AppResult<(FileText, Option<tauri::ResourceId>)> {
+    let (file, blame) =
+        with_repo_async(repo_path, move |repo| git::FileBlame::preview(repo, &path)).await?;
+    Ok((
+        file,
+        blame.map(|reader| webview.resources_table().add(reader)),
+    ))
 }
 
 #[tauri::command]
-async fn file_blame(repo_path: String, path: String) -> AppResult<Vec<BlameHunk>> {
-    with_repo_async(repo_path, move |repo| git::file_blame(repo, &path)).await
+async fn file_blame(webview: tauri::Webview, rid: tauri::ResourceId) -> AppResult<Vec<BlameHunk>> {
+    let reader = webview
+        .resources_table()
+        .get::<git::FileBlame>(rid)
+        .map_err(|_| AppError::cancelled())?;
+    blocking(move || reader.read()).await
 }
 
 #[tauri::command]

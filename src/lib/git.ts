@@ -136,8 +136,15 @@ export const gitApi = {
       close: () => resource.close(),
     };
   },
-  readFile: (repoPath: string, path: string) => call<FileText>("read_file", { repoPath, path }),
-  fileBlame: (repoPath: string, path: string) => call<BlameHunk[]>("file_blame", { repoPath, path }),
+  openFilePreview: async (repoPath: string, path: string) => {
+    const [file, rid] = await call<[FileText, number | null]>("read_file", { repoPath, path });
+    const reader = rid === null ? null : new Resource(rid);
+    return {
+      file,
+      blame: reader ? () => call<BlameHunk[]>("file_blame", { rid }) : null,
+      close: () => reader?.close(),
+    };
+  },
   fileCommits: (repoPath: string, path: string, limit: number, skip: number) =>
     call<CommitSummary[]>("file_commits", { repoPath, path, limit, skip }),
   getCommitDetails: (repoPath: string, oid: string) =>

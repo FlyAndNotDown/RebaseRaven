@@ -32,15 +32,22 @@ export function useGitFilePreview(repoPath: string, path: string) {
       activity = null;
     };
     signal.addEventListener("abort", finish, { once: true });
+    let reader: Awaited<ReturnType<typeof gitApi.openFilePreview>> | undefined;
+    const release = () => {
+      void reader?.close()?.catch(() => {});
+      reader = undefined;
+    };
+    signal.addEventListener("abort", release, { once: true });
     let file: FileText | undefined;
     try {
-      file = await gitApi.readFile(repoPath, path);
+      reader = await gitApi.openFilePreview(repoPath, path);
+      file = reader.file;
       if (signal.aborted) return;
       finish();
-      setPreview({ status: "ready", file, hunks: null, blaming: !file.binary });
-      if (file.binary) return;
+      setPreview({ status: "ready", file, hunks: null, blaming: Boolean(reader.blame) });
+      if (!reader.blame) return;
       if (!quiet) activity = beginActivity(t("git-files.blamingFile"), path);
-      const hunks = await gitApi.fileBlame(repoPath, path);
+      const hunks = await reader.blame();
       if (!signal.aborted) setPreview({ status: "ready", file, hunks, blaming: false });
     } catch (error) {
       if (signal.aborted) return;
@@ -51,6 +58,7 @@ export function useGitFilePreview(repoPath: string, path: string) {
         setPreview({ status: "error", message: errorMessage(error) });
       }
     } finally {
+      release();
       finish();
       if (owner.current === controller) owner.current = null;
     }

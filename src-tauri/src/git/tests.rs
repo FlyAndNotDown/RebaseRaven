@@ -1028,14 +1028,49 @@ fn file_history_follows_a_rename() {
 }
 
 #[test]
+fn blame_skips_binary_and_oversized_files_and_honors_closed_previews() {
+    let (root, repo) = temp_repo();
+    fs::write(root.join("image.bin"), [1, 0, 2]).unwrap();
+    fs::write(
+        root.join("large.txt"),
+        vec![b'x'; MAX_TEXT_BYTES as usize + 1],
+    )
+    .unwrap();
+    for name in ["image.bin", "large.txt"] {
+        let (file, reader) = FileBlame::preview(&repo, name).unwrap();
+        assert!(file.binary && reader.is_none());
+    }
+    fs::write(root.join("file.txt"), "text").unwrap();
+    let reader = Arc::new(FileBlame::preview(&repo, "file.txt").unwrap().1.unwrap());
+    tauri::Resource::close(reader.clone());
+    assert!(reader.read().unwrap_err().is_cancelled());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn blame_of_a_file_not_in_head_is_empty_but_other_failures_surface() {
     let (root, repo) = temp_repo();
     commit_file(&repo, &root, "tracked.txt", "a\n", "base");
     fs::write(root.join("loose.txt"), "b\n").unwrap();
-    assert!(file_blame(&repo, "loose.txt").unwrap().is_empty());
-    assert_eq!(file_blame(&repo, "tracked.txt").unwrap().len(), 1);
+    assert!(FileBlame::preview(&repo, "loose.txt")
+        .unwrap()
+        .1
+        .unwrap()
+        .read()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        FileBlame::preview(&repo, "tracked.txt")
+            .unwrap()
+            .1
+            .unwrap()
+            .read()
+            .unwrap()
+            .len(),
+        1
+    );
     fs::create_dir_all(root.join("dir")).unwrap();
-    assert!(file_blame(&repo, "../outside.txt").is_err());
+    assert!(FileBlame::preview(&repo, "../outside.txt").is_err());
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1191,7 +1226,7 @@ fn blame_parser_merges_runs_and_skips_uncommitted_lines() {
          {zero} 3 3 1\nauthor Not Committed Yet\nauthor-time 0\nfilename a.txt\n\tline three\n\
          {second} 4 4 1\nauthor Bob\nauthor-time 200\nfilename a.txt\n\tline four\n"
     );
-    let hunks = parse_blame_porcelain(raw.as_bytes());
+    let hunks = parse_blame_porcelain(raw.as_bytes()).unwrap();
     let seen: Vec<_> = hunks
         .iter()
         .map(|hunk| (hunk.start, hunk.count, hunk.author.as_str(), hunk.time))
@@ -1207,7 +1242,7 @@ fn blame_parser_keeps_author_names_that_start_with_metadata_words() {
             "{id} 1 1 1\nauthor {author}\nauthor-mail <alice@example.com>\nauthor-time 100\nauthor-tz +0000\nfilename a.txt\n\tline one\n\
              {id} 2 2\n\tline two\n"
         );
-        let hunks = parse_blame_porcelain(raw.as_bytes());
+        let hunks = parse_blame_porcelain(raw.as_bytes()).unwrap();
         assert_eq!(hunks.len(), 1);
         assert_eq!(hunks[0].author, author);
         assert_eq!(hunks[0].time, 100);

@@ -21,21 +21,26 @@ it("coalesces saves, rejects late blame and skips binary previews", async () => 
   vi.useFakeTimers();
   const host = document.createElement("div");
   const root = createRoot(host);
-  const read = vi.spyOn(gitApi, "readFile").mockResolvedValueOnce({ binary: false, text: "old" })
-    .mockResolvedValueOnce({ binary: false, text: "new" }).mockResolvedValue({ binary: true, text: "" });
   let finish!: (value: BlameHunk[]) => void;
-  const blame = vi.spyOn(gitApi, "fileBlame").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
-    .mockResolvedValue([]);
+  const close = vi.fn(async () => {});
+  const blame = vi.fn<() => Promise<BlameHunk[]>>()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue([]);
+  const read = vi.spyOn(gitApi, "openFilePreview")
+    .mockResolvedValueOnce({ file: { binary: false, text: "old" }, blame, close })
+    .mockResolvedValueOnce({ file: { binary: false, text: "new" }, blame, close })
+    .mockResolvedValue({ file: { binary: true, text: "" }, blame: null, close });
   try {
     await act(async () => root.render(<Preview />));
     expect(host.textContent).toBe("old");
     await act(async () => {
       changed(["/repo/file"]); changed(null); changed(["/repo/file"]);
+      expect(close).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(150);
     });
     expect(read).toHaveBeenCalledTimes(2);
     await act(async () => finish([{ author: "Stale", start: 0, count: 1, commitId: "abc", time: 1 }]));
     expect(host.textContent).toBe("new");
+    expect(close).toHaveBeenCalledTimes(2);
     await act(async () => { changed(null); await vi.advanceTimersByTimeAsync(150); });
     expect(read).toHaveBeenCalledTimes(3);
     expect(blame).toHaveBeenCalledTimes(2);
