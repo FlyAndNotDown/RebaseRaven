@@ -39,7 +39,7 @@ export function SegmentedControl<T extends string>({
                 ? "bg-background text-foreground ring-1 ring-foreground/20"
                 : "text-muted-foreground hover:text-foreground",
             )}
-            onClick={() => onChange(option.value)}
+            onClick={() => { if (!selected) onChange(option.value); }}
           >
             {option.label}
           </Button>
