@@ -8,7 +8,7 @@ import { t, useTranslation } from "@/i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FolderOpenIcon, SquarePenIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
-import { AuthorName, ExactTime } from "@/components/revision-meta";
+import { HistoryMetadata } from "@/components/revision-meta";
 import { BuiltinAvatar } from "@/components/builtin-avatar";
 import { DiffLines } from "@/components/diff-viewer";
 import { FileTreeFilter, FilteredFileTree, VirtualFileTree, type FileTreeEntry } from "@/components/file-tree";
@@ -723,7 +723,7 @@ function FileHistory({
   }, [selected, start, end, viewport]);
 
   return (
-    <ScrollArea className="size-full" viewportRef={viewportRef} scrollbars="vertical">
+    <ScrollArea className="@container size-full" viewportRef={viewportRef} scrollbars="vertical">
       {commits.length === 0 && loading ? <HistorySkeleton fill label={t("git-files.loadingHistory")} /> : null}
       {commits.length === 0 && !loading && !error ? (
         <div className="p-4 text-sm text-muted-foreground">{t("git-files.noFileCommits")}</div>
@@ -750,9 +750,8 @@ function FileHistory({
           onClick={() => onSelect(commit.id)}
         >
           <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-muted-foreground">{commit.shortId}</span>
-          <span className="min-w-0 flex-1 truncate text-sm">{commit.summary || t("git-files.noMessage")}</span>
-          <AuthorName name={commit.authorName} email={commit.authorEmail} />
-          <ExactTime time={commit.timestamp} />
+          <span title={commit.summary} className="min-w-0 flex-1 truncate text-sm">{commit.summary || t("git-files.noMessage")}</span>
+          <HistoryMetadata name={commit.authorName} email={commit.authorEmail} time={commit.timestamp} />
         </button>
       ))}
       <div aria-hidden style={{ height: after }} />

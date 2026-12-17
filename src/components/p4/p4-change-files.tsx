@@ -57,7 +57,7 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
               <HoverTip label={formatExactTime(meta.time)}>
               <button
                 type="button"
-                className="shrink-0 rounded-md px-1 py-0.5 tabular-nums hover:bg-muted hover:text-foreground"
+                className="truncate rounded-md px-1 py-0.5 tabular-nums hover:bg-muted hover:text-foreground"
                 onClick={() => void copyText(formatExactTime(meta.time), t("p4.copiedTime"))}
               >
                 {formatAbsoluteTime(meta.time)}
