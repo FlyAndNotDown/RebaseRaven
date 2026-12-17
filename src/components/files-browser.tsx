@@ -1,3 +1,5 @@
+import { FileViewSwitch, type FileView } from "@/components/file-view-switch";
+import { PathLabel } from "@/components/path-label";
 import { DiffReadError } from "@/components/diff-read-error";
 import { useDiffRequest } from "@/state/use-diff-request";
 import { SyntaxLine } from "@/components/syntax-text";
@@ -60,7 +62,7 @@ export function FilesBrowser() {
     () => (fileQuery.result?.hits ?? []).map((hit) => ({ relative: hit.path, dir: hit.dir, kind: hit.kind })),
     [fileQuery.result],
   );
-  const [mode, setMode] = useState<"browse" | "history">(fileFocus?.mode ?? "browse");
+  const [mode, setMode] = useState<FileView>(fileFocus?.mode ?? "browse");
   // A commit picked from blame, to select when the history opens.
   const [pin, setPin] = useState<string | null>(null);
   const [shownFocus, setShownFocus] = useState(fileFocus?.nonce ?? 0);
@@ -256,7 +258,7 @@ export function FilesBrowser() {
         ) : (
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <div className="flex h-10 shrink-0 items-center gap-2 border-b px-3">
-              <span className="min-w-0 flex-1 truncate font-mono text-xs">{path}</span>
+              <PathLabel path={path} className="flex-1 text-xs" />
               <HoverTip label={t("git-files.openEditor")}>
                 <Button
                   type="button"
@@ -268,29 +270,10 @@ export function FilesBrowser() {
                   <SquarePenIcon />
                 </Button>
               </HoverTip>
-              <div className="flex shrink-0 rounded-md bg-muted p-0.5">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={mode === "browse" ? "secondary" : "ghost"}
-                  className="h-6 px-2 text-xs"
-                  onClick={() => setMode("browse")}
-                >
-                  {t("git-files.file")}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={mode === "history" ? "secondary" : "ghost"}
-                  className="h-6 px-2 text-xs"
-                  onClick={() => {
-                    setPin(null);
-                    setMode("history");
-                  }}
-                >
-                  {t("git-files.history")}
-                </Button>
-              </div>
+              <FileViewSwitch value={mode} onChange={next => {
+                if (next === "history") setPin(null);
+                setMode(next);
+              }} />
               <HoverTip label={t("git-files.close")}>
                 <Button
                   type="button"

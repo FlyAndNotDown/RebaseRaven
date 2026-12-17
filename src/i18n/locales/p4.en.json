@@ -439,8 +439,7 @@
   "history": {
     "revisions": "File revisions",
     "loadMore": "Load older revisions",
-    "openChange": "View changelist",
-    "view": "File view"
+    "openChange": "View changelist"
   },
   "workspaceSettings": {
     "section": "Workspace settings",
