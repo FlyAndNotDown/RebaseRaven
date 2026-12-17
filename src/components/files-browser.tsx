@@ -703,21 +703,44 @@ function FileHistory({
   onLoadMore?: () => void;
 }) {
   useTranslation();
-  const selectedRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    selectedRef.current?.scrollIntoView({ block: "nearest" });
-  }, [selectedId]);
+  const rowHeight = 32;
+  const { viewportRef, viewport, start, end, before, after } = useWindowedRows(commits.length, rowHeight);
+  const selected = commits.findIndex(commit => commit.id === selectedId);
+  const focusSelection = useRef(false);
+  useLayoutEffect(() => {
+    if (!viewport || selected < 0) return;
+    const top = selected * rowHeight;
+    if (top < viewport.scrollTop) viewport.scrollTo({ top });
+    else if (top + rowHeight > viewport.scrollTop + viewport.clientHeight) {
+      viewport.scrollTo({ top: top + rowHeight - viewport.clientHeight });
+    }
+  }, [selected, viewport]);
+  useLayoutEffect(() => {
+    if (!focusSelection.current || selected < start || selected >= end) return;
+    viewport?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus({ preventScroll: true });
+    focusSelection.current = false;
+  }, [selected, start, end, viewport]);
 
   return (
-    <ScrollArea className="absolute inset-0">
+    <ScrollArea className="size-full" viewportRef={viewportRef} scrollbars="vertical">
       {commits.length === 0 && loading ? <DiffSkeleton fill label={t("git-files.loadingHistory")} /> : null}
       {commits.length === 0 && !loading && !error ? (
         <div className="p-4 text-sm text-muted-foreground">{t("git-files.noFileCommits")}</div>
       ) : null}
-      {commits.map((commit) => (
+      <div aria-hidden style={{ height: before }} />
+      {commits.slice(start, end).map((commit, offset) => (
         <button
           key={commit.id}
-          ref={commit.id === selectedId ? selectedRef : undefined}
+          aria-pressed={commit.id === selectedId}
+          onKeyDown={event => {
+            const index = start + offset;
+            const target = event.key === "ArrowDown" ? index + 1 : event.key === "ArrowUp" ? index - 1
+              : event.key === "Home" ? 0 : event.key === "End" ? commits.length - 1 : null;
+            if (target === null || !commits[target] || target === index) return;
+            event.preventDefault();
+            focusSelection.current = true;
+            onSelect(commits[target].id);
+          }}
           type="button"
           className={cn(
             "flex h-8 w-full items-center gap-3 px-3 text-left hover:bg-muted/70",
@@ -731,7 +754,9 @@ function FileHistory({
           <ExactTime time={commit.timestamp} />
         </button>
       ))}
+      <div aria-hidden style={{ height: after }} />
       {error ? <p role="alert" className="break-words p-2 text-xs text-destructive">{error}</p> : null}
+      {loading && commits.length > 0 ? <p role="status" className="p-2 text-center text-xs text-muted-foreground">{t("git-files.loading")}</p> : null}
       {onLoadMore ? (
         <div className="px-3 py-2 text-center">
           <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={onLoadMore}>
