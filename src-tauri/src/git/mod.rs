@@ -21,6 +21,7 @@ mod cli;
 mod conflicts;
 mod diff;
 mod external;
+mod file_history;
 mod file_search;
 mod files;
 mod history;
@@ -60,6 +61,7 @@ pub use cli::{
 pub use conflicts::*;
 pub use diff::*;
 pub use external::editor_file;
+pub use file_history::FileHistory;
 pub use file_search::FileSearchIndex;
 pub use files::*;
 pub use history::*;

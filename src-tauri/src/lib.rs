@@ -413,16 +413,28 @@ async fn file_blame(webview: tauri::Webview, rid: tauri::ResourceId) -> AppResul
 }
 
 #[tauri::command]
-async fn file_commits(
+async fn open_git_file_history(
+    webview: tauri::Webview,
     repo_path: String,
     path: String,
+) -> AppResult<tauri::ResourceId> {
+    let history =
+        with_repo_async(repo_path, move |repo| git::FileHistory::open(repo, &path)).await?;
+    Ok(webview.resources_table().add_arc(history))
+}
+
+#[tauri::command]
+async fn file_commits(
+    webview: tauri::Webview,
+    rid: tauri::ResourceId,
     limit: usize,
     skip: usize,
 ) -> AppResult<Vec<CommitSummary>> {
-    with_repo_async(repo_path, move |repo| {
-        git::file_commits(repo, &path, limit, skip)
-    })
-    .await
+    let history = webview
+        .resources_table()
+        .get::<git::FileHistory>(rid)
+        .map_err(|_| AppError::cancelled())?;
+    blocking(move || history.page(limit, skip)).await
 }
 
 #[tauri::command]
@@ -2700,6 +2712,7 @@ pub fn run() {
             search_files,
             read_file,
             file_blame,
+            open_git_file_history,
             file_commits,
             get_commit_diff,
             compare_revisions,

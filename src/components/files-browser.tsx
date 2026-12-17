@@ -23,6 +23,7 @@ import { textColumns, type TokenRange } from "@/lib/diff-text";
 import { formatAbsoluteTime, formatBlameWhen } from "@/lib/format";
 import { errorMessage, gitApi } from "@/lib/git";
 import { type SearchNode } from "@/lib/file-search";
+import { useGitFileHistory } from "@/state/use-git-file-history";
 import { useGitFilePreview } from "@/state/use-git-file-preview";
 import { dirsToReload } from "@/lib/repo-paths";
 import { useGitFileSearch } from "@/state/use-git-file-search";
@@ -34,7 +35,6 @@ import { useRepoChanged } from "@/state/use-repo-changed";
 import type { FileDiff } from "@/types/diff";
 import type { BlameHunk, CommitSummary, DirEntry } from "@/types/git";
 
-const PAGE = 80;
 const relativePath = (relative: string) => relative;
 
 function ancestorDirs(path: string): string[] {
@@ -349,62 +349,7 @@ function FileBrowsePane({
 function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: string; pin: string | null }) {
   useTranslation();
   const layout = usePanelGroupLayout("fileHistory");
-  const { beginActivity, endActivity } = useGitPick(["beginActivity", "endActivity"]);
-  const [commits, setCommits] = useState<CommitSummary[]>([]);
-  // Commits read from the log so far; the pinned commit may be extra.
-  const [fetched, setFetched] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState<string | null>(pin);
-
-  useEffect(() => {
-    let cancelled = false;
-    const activity = beginActivity(t("git-files.loadingFileHistory"), path);
-    void (async () => {
-      try {
-        const page = await gitApi.fileCommits(repoPath, path, PAGE, 0);
-        let items = page;
-        if (pin && !page.some((commit) => commit.id === pin)) {
-          const details = await gitApi.getCommitDetails(repoPath, pin);
-          items = [details.commit, ...page];
-        }
-        if (cancelled) return;
-        setCommits(items);
-        setFetched(page.length);
-        setHasMore(page.length === PAGE);
-        setSelectedId((current) => current ?? page[0]?.id ?? null);
-      } catch (error) {
-        if (!cancelled) toast.error(errorMessage(error));
-      } finally {
-        endActivity(activity);
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-      endActivity(activity);
-    };
-  }, [beginActivity, endActivity, path, pin, repoPath]);
-
-  async function loadMore() {
-    if (loading) return;
-    setLoading(true);
-    const activity = beginActivity(t("git-files.loadingFileHistory"), path);
-    try {
-      const page = await gitApi.fileCommits(repoPath, path, PAGE, fetched);
-      setCommits((current) => [
-        ...current,
-        ...page.filter((item) => !current.some((have) => have.id === item.id)),
-      ]);
-      setFetched((count) => count + page.length);
-      setHasMore(page.length === PAGE);
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      endActivity(activity);
-      setLoading(false);
-    }
-  }
+  const { commits, loading, error, next, selectedId, setSelectedId } = useGitFileHistory(repoPath, path, pin);
 
   // Before a rename the file had another name, and its diff lives under that one.
   const diffPath = commits.find((commit) => commit.id === selectedId)?.path ?? path;
@@ -427,10 +372,10 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
         <FileHistory
           commits={commits}
           loading={loading}
-          hasMore={hasMore}
+          error={error}
           selectedId={selectedId}
           onSelect={setSelectedId}
-          onLoadMore={() => void loadMore()}
+          onLoadMore={next}
         />
       </ResizablePanel>
       <ResizableHandle withHandle />
@@ -745,17 +690,17 @@ function HighlightedLine({ text, ranges }: { text: string; ranges: TokenRange[] 
 function FileHistory({
   commits,
   loading,
-  hasMore,
+  error,
   selectedId,
   onSelect,
   onLoadMore,
 }: {
   commits: CommitSummary[];
   loading: boolean;
-  hasMore: boolean;
+  error?: string;
   selectedId: string | null;
   onSelect: (id: string) => void;
-  onLoadMore: () => void;
+  onLoadMore?: () => void;
 }) {
   useTranslation();
   const selectedRef = useRef<HTMLButtonElement>(null);
@@ -766,7 +711,7 @@ function FileHistory({
   return (
     <ScrollArea className="absolute inset-0">
       {commits.length === 0 && loading ? <DiffSkeleton fill label={t("git-files.loadingHistory")} /> : null}
-      {commits.length === 0 && !loading ? (
+      {commits.length === 0 && !loading && !error ? (
         <div className="p-4 text-sm text-muted-foreground">{t("git-files.noFileCommits")}</div>
       ) : null}
       {commits.map((commit) => (
@@ -786,10 +731,11 @@ function FileHistory({
           <ExactTime time={commit.timestamp} />
         </button>
       ))}
-      {hasMore ? (
+      {error ? <p role="alert" className="break-words p-2 text-xs text-destructive">{error}</p> : null}
+      {onLoadMore ? (
         <div className="px-3 py-2 text-center">
           <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={onLoadMore}>
-            {loading ? t("git-files.loading") : t("git-files.loadEarlier")}
+            {t(error ? "common.retry" : "git-files.loadEarlier")}
           </Button>
         </div>
       ) : null}

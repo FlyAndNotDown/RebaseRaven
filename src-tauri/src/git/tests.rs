@@ -1004,7 +1004,8 @@ fn file_history_follows_a_rename() {
     run_git_stdout(&root, &["mv", "old.txt", "new name.txt"]).unwrap();
     run_git_stdout(&root, &["commit", "-q", "-m", "rename"]).unwrap();
 
-    let commits = file_commits(&repo, "new name.txt", 10, 0).unwrap();
+    let history = FileHistory::open(&repo, "new name.txt").unwrap();
+    let commits = history.page(10, 0).unwrap();
     let seen: Vec<_> = commits
         .iter()
         .map(|commit| {
@@ -1022,8 +1023,15 @@ fn file_history_follows_a_rename() {
             ("add old", "old.txt")
         ]
     );
-    let paged = file_commits(&repo, "new name.txt", 1, 1).unwrap();
+    assert_eq!(history.page(1, 0).unwrap()[0].id, commits[0].id);
+    let paged = history.page(1, 1).unwrap();
     assert_eq!(paged[0].path.as_deref(), Some("old.txt"));
+    history.expire(Duration::ZERO);
+    commit_file(&repo, &root, "new name.txt", "later", "another commit");
+    assert_eq!(history.page(1, 2).unwrap()[0].id, commits[2].id);
+    assert!(history.page(1, 3).unwrap().is_empty());
+    tauri::Resource::close(history.clone());
+    assert!(history.page(1, 0).unwrap_err().is_cancelled());
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1578,7 +1586,12 @@ fn follow_log_parser_tracks_names_across_records() {
     let raw = "\u{1e}aaaaaaa\0aaaaaaa\0rename\0A\0a@x\x001\0bbbbbbb\0\nR100\0old.txt\0new.txt\0\
                \u{1e}bbbbbbb\0bbbbbbb\0merge\0A\0a@x\x000\0ccccccc ddddddd\0\
                \u{1e}ccccccc\0ccccccc\0edit\0A\0a@x\x000\0\0\nM\0old.txt\0";
-    let commits = parse_follow_log(raw.as_bytes(), "new.txt");
+    let mut log =
+        file_history::FollowLog::new(BufReader::with_capacity(2, raw.as_bytes()), "new.txt");
+    let mut commits = Vec::new();
+    while let Some(commit) = log.next_commit().unwrap() {
+        commits.push(commit);
+    }
     let paths: Vec<_> = commits
         .iter()
         .map(|commit| commit.path.clone().unwrap())

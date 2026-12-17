@@ -145,8 +145,14 @@ export const gitApi = {
       close: () => reader?.close(),
     };
   },
-  fileCommits: (repoPath: string, path: string, limit: number, skip: number) =>
-    call<CommitSummary[]>("file_commits", { repoPath, path, limit, skip }),
+  openFileHistory: async (repoPath: string, path: string) => {
+    const rid = await call<number>("open_git_file_history", { repoPath, path });
+    const resource = new Resource(rid);
+    return {
+      page: (limit: number, skip: number) => call<CommitSummary[]>("file_commits", { rid, limit, skip }),
+      close: () => resource.close(),
+    };
+  },
   getCommitDetails: (repoPath: string, oid: string) =>
     call<CommitDetails>("get_commit_details", { repoPath, oid }),
   getCommitMessage: (repoPath: string, oid: string) =>
