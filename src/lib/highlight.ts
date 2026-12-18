@@ -146,16 +146,6 @@ function flatten(stream: Prism.TokenStream, inherited: string | null, out: Flat[
   flatten(stream.content, tokenClass(stream) ?? inherited, out);
 }
 
-function withinLimits(lines: string[]): boolean {
-  let total = 0;
-  for (const line of lines) {
-    if (line.length > MAX_LINE) return false;
-    total += line.length;
-    if (total > MAX_TOTAL) return false;
-  }
-  return true;
-}
-
 /** Tokenizes consecutive lines as one block and returns ranges per line. */
 function tokenizeBlock(texts: string[], grammar: Prism.Grammar): TokenRange[][] {
   const out: TokenRange[][] = texts.map(() => []);
@@ -179,55 +169,55 @@ function tokenizeBlock(texts: string[], grammar: Prism.Grammar): TokenRange[][] 
   return out;
 }
 
-/** Syntax ranges for a whole file, or null when the language is unknown or the text is too large. */
-export function highlightText(lines: string[], language: string): TokenRange[][] | null {
-  if (language === "ini") return highlightIni(lines);
+type DiffRow = { kind: string; text: string };
+
+/** Plain text uses the new side only. In a diff, each side needs its own
+ * multiline context, and unchanged rows take their colors from the new side. */
+function highlightRows(texts: string[], language: string, diff?: DiffRow[]): TokenRange[][] | null {
+  if (language === "ini") return highlightIni(texts);
   const grammar = Prism.languages[language];
-  if (!grammar || !withinLimits(lines)) return null;
-  return tokenizeBlock(lines, grammar);
+  if (!grammar) return null;
+
+  const oldSide: number[] = [];
+  const newSide: number[] = [];
+  const result: TokenRange[][] = texts.map(() => []);
+  let remaining = MAX_TOTAL;
+  const flush = (side: number[]) => {
+    if (!side.length) return;
+    const ranges = tokenizeBlock(side.map(index => texts[index]), grammar);
+    side.forEach((index, position) => {
+      if (side === newSide || diff?.[index].kind === "delete") {
+        result[index] = ranges[position];
+      }
+    });
+    side.length = 0;
+  };
+
+  for (let index = 0; index < texts.length; index++) {
+    const kind = diff?.[index].kind ?? "add";
+    const length = texts[index].length;
+    // Never feed a minified line to Prism or join unrelated tokens across it.
+    // A skipped addition must not interrupt a multiline token on the old side.
+    if (kind === "hunk" || length > MAX_LINE) {
+      if (kind !== "add") flush(oldSide);
+      if (kind !== "delete") flush(newSide);
+      continue;
+    }
+    if (length + 1 > remaining) break;
+    remaining -= length + 1;
+    if (kind !== "add") oldSide.push(index);
+    if (kind !== "delete") newSide.push(index);
+  }
+  flush(oldSide);
+  flush(newSide);
+  return remaining === MAX_TOTAL ? null : result;
 }
 
-/**
- * Syntax ranges for every line of a diff, or null when the language is
- * unknown. Each hunk's old side (context and removals) and new side (context
- * and additions) are tokenized as whole blocks, so comments and strings that
- * span lines stay colored; context lines take their colors from the new side.
- */
-export function highlightDiff(
-  lines: { kind: string; text: string }[],
-  language: string,
-): TokenRange[][] | null {
-  if (language === "ini") return highlightIni(lines.map(line => line.kind === "hunk" ? "" : line.text));
-  const grammar = Prism.languages[language];
-  if (!grammar || !withinLimits(lines.map((line) => line.text))) return null;
+export function highlightText(lines: string[], language: string): TokenRange[][] | null {
+  return highlightRows(lines, language);
+}
 
-  const result: TokenRange[][] = lines.map(() => []);
-  let oldSide: number[] = [];
-  let newSide: number[] = [];
-  const flush = () => {
-    const oldRanges = tokenizeBlock(oldSide.map((index) => lines[index].text), grammar);
-    oldSide.forEach((index, position) => {
-      if (lines[index].kind === "delete") result[index] = oldRanges[position];
-    });
-    const newRanges = tokenizeBlock(newSide.map((index) => lines[index].text), grammar);
-    newSide.forEach((index, position) => {
-      result[index] = newRanges[position];
-    });
-    oldSide = [];
-    newSide = [];
-  };
-  lines.forEach((line, index) => {
-    if (line.kind === "hunk") {
-      flush();
-    } else if (line.kind === "delete") {
-      oldSide.push(index);
-    } else if (line.kind === "add") {
-      newSide.push(index);
-    } else {
-      oldSide.push(index);
-      newSide.push(index);
-    }
-  });
-  flush();
-  return result;
+export function highlightDiff(lines: DiffRow[], language: string): TokenRange[][] | null {
+  const texts = lines.map(line => line.kind === "hunk" ? "" : line.text);
+  return highlightRows(texts, language, lines);
 }

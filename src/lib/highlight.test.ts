@@ -31,6 +31,24 @@ describe("INI highlighting", () => {
 });
 
 describe("highlightDiff", () => {
+  it("isolates oversized changes without interrupting the opposite side or the next hunk", () => {
+    const ranges = highlightDiff([
+      { kind: "context", text: "/* start" },
+      { kind: "add", text: "x".repeat(5000) },
+      { kind: "delete", text: "end */" },
+      { kind: "add", text: "const added = 1;" },
+      { kind: "hunk", text: "@@ -8 +8 @@" },
+      { kind: "delete", text: "x".repeat(5000) },
+      { kind: "context", text: "const next = 2;" },
+    ], "typescript");
+    expect(ranges?.[1]).toEqual([]);
+    expect(classesOf(ranges?.[2])).toContain("comment");
+    expect(classesOf(ranges?.[3])).toContain("keyword");
+    expect(ranges?.[4]).toEqual([]);
+    expect(ranges?.[5]).toEqual([]);
+    expect(classesOf(ranges?.[6])).toContain("keyword");
+  });
+
   it("keeps a comment that spans context lines colored", () => {
     const ranges = highlightDiff(
       [
@@ -56,6 +74,21 @@ describe("highlightDiff", () => {
 });
 
 describe("highlightText", () => {
+  it("keeps normal lines on either side of a minified line at their original indices", () => {
+    const ranges = highlightText(["const first = 1;", "x".repeat(5000), "/* note", "end */"], "typescript");
+    expect(classesOf(ranges?.[0])).toContain("keyword");
+    expect(ranges?.[1]).toEqual([]);
+    expect(classesOf(ranges?.[2])).toEqual(["comment"]);
+    expect(classesOf(ranges?.[3])).toEqual(["comment"]);
+  });
+
+  it("keeps the highlighted prefix when the file exceeds the total parsing budget", () => {
+    const lines = ["const first = 1;", ...Array(210).fill("//" + "x".repeat(1998)), "const last = 2;"];
+    const ranges = highlightText(lines, "typescript");
+    expect(classesOf(ranges?.[0])).toContain("keyword");
+    expect(ranges?.at(-1)).toEqual([]);
+  });
+
   it("colors a file as one block, including a comment that spans lines", () => {
     const ranges = highlightText(["/* starts", "ends */", "const n = 1;"], "typescript");
     expect(ranges).not.toBeNull();
