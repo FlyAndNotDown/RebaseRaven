@@ -1,15 +1,15 @@
 {
-  "version": "0.1.27",
-  "notes": "- Stage or unstage both paths of a renamed Git file in one action.\n- Keep Git status entries aligned when the working tree contains renames or copies.\n- Load long Git file histories faster and follow renames across pages.\n- Keep keyboard navigation responsive in long file histories and speed up branch selection in large repositories.\n- Cancel Git blame reads when a preview closes and skip blame for binary files and large previews.\n- Keep Git selections and history results tied to the correct repository when switching tabs.\n- Retry failed Git and Perforce diffs in place without showing a previous selection’s contents.\n- Preserve the result of a Perforce operation when refreshing pending changes fails.\n- Open Git repositories at the correct root when detecting the workspace.\n- Save workspace changes in the background and finish pending saves before exit.\n- Load Perforce workspace and integration dialogs only when opened.\n",
-  "pub_date": "2026-12-17T07:37:45.403Z",
+  "version": "0.1.28",
+  "notes": "- Group Git and Perforce toolbar actions and show incoming and outgoing commit counts without shifting nearby buttons.\n- Use Maple Mono for code and Noto Sans SC for Chinese interface text across the desktop app and website.\n- Restore syntax highlighting for long INI values in manual merges, file previews, and diffs. Keep surrounding lines highlighted when a line is too long to process.\n- Keep loading placeholders below the Git file filter and align them with the content in Git, Perforce, and settings panels.\n- Keep filenames and revision summaries visible in narrow panes and show the active file view consistently.\n- Allow Git and Perforce file browsers to open and search folders with names such as `constructor` and `__proto__`.\n- Show the active branch mode when creating a Git worktree and prevent the use of stale branch selections.\n- Let Escape close focused filters and menus before closing diff search.\n- Explore Git and Perforce workflows in the redesigned website’s interactive previews.\n",
+  "pub_date": "2026-12-18T09:56:15.001Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5RE5BbnE3UnBZM1JyVTlWOTdoWEJldnhOb2ZxaFVOV0ZnTktNYlJ1aEM4b1NEVXpLeWtzak5UdHlwSlB0b2hTaFMzeks1eWQxSTBPRmxkd203NG1BYXdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDkyOTIwCWZpbGU6UmViYXNlUmF2ZW5fMC4xLjI3X3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMjcKa3RaOWdmR0FMQS9CbGh6OXF1UnUweEswRk1TRmhJbnBJTVFvWmx3TlRNSnlEVFNYdWkyTzNwYUphRmQvU0hHTEN0dkhDRHQyUlFxSzlxSGRtZ0xuQlE9PQo=",
-      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.27/RebaseRaven_v0.1.27_windows_x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5REFaM09kMWY5TU05b0JLZ290UHdvWGtkd3dvTHlSMExkeDh6bjBYWEthS25McTBqR1dsYjVzZzl1SXFQTWN6cWZ6aVNvNWJKVW1ZVnVjdDhoMDgwR1FnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTg3NzU0CWZpbGU6UmViYXNlUmF2ZW5fMC4xLjI4X3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMjgKQWdTbStxNzR6ckJCcXA1RmRZTkl3bjNqWi91T1VjbmVlQnVtMkNjQjVlcGxmMWV5dmtXclc4cWtZeWZaa3B4Q1ovWHIvZk5TVUlQbzFtbWxVUHhMREE9PQo=",
+      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.28/RebaseRaven_v0.1.28_windows_x64.exe"
     },
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5RFBvcmVEck1Hdml1a3BLbXJRVDBiUjVERTZHdW9CSE9kekJqRStINS95REZXZitaUkRTMDd3LzhqSWwrTmZJSEhyc3VvSlVXcFd0MkY3WFpkd0E3QlFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDkzMDQzCWZpbGU6UmViYXNlUmF2ZW4uYXBwLnRhci5negl2ZXJzaW9uOjAuMS4yNwpSaWJnTjhJZ0c2MXpmOWpJMklPRks1cDB3a3phbk4reVBTeHl5RUJoVFE4TldudFJEZk1GVlMvQXBuc1d2cnlHQTJnaXpFVFFzc2pINjduUFRGeFJCZz09Cg==",
-      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.27/RebaseRaven_v0.1.27_macos_arm64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5REFyZy9UTWt2QUtSOU12Wmhhc3V3S2FoUTdFWWhjRzhnbS9ENGxvUGdUZ3l4YXRGUDVSaU1NZ29FekNNYTR4cVlGYUdUODdBTFd1dXVVQ0psc050ckEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTg3NjI1CWZpbGU6UmViYXNlUmF2ZW4uYXBwLnRhci5negl2ZXJzaW9uOjAuMS4yOAp1eHNCd3d4WENKZzBCMXcwVTRnYUtpVTdteUs1YlVLWjhIbFo5NXJMRllIWE4yRU15VW00RzdEQStMNUJtZjNGQjc2NUZ4Z1R5WFhYUFZ0RW0zOXNCUT09Cg==",
+      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.28/RebaseRaven_v0.1.28_macos_arm64.app.tar.gz"
     }
   }
 }
