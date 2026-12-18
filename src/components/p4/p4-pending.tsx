@@ -108,6 +108,18 @@ export function P4Pending() {
     if (selected && needsShelf && !selectedShelf) void loadPendingShelf(selected.id);
   }, [loadPendingShelf, needsShelf, selected, selectedShelf]);
 
+  // A shelf submit lists the shelved files, so read the shelf if it has not been yet.
+  const submittingShelfId = changeDialog?.mode === "submitShelf" ? changeDialog.id : null;
+  const dialogShelf = submittingShelfId ? p4.pendingShelves[submittingShelfId] : undefined;
+  useEffect(() => {
+    if (submittingShelfId && !dialogShelf) void loadPendingShelf(submittingShelfId);
+  }, [loadPendingShelf, submittingShelfId, dialogShelf]);
+  const dialogFiles = changeDialog?.mode === "submit"
+    ? (dialogChange?.files ?? []).filter((file) => !file.shelved).map((file) => ({ path: file.depotPath, action: file.action }))
+    : changeDialog?.mode === "submitShelf"
+      ? dialogShelf?.status === "ready" ? dialogShelf.detail.files.map((file) => ({ path: file.depotPath, action: file.action })) : null
+      : undefined;
+
   useEffect(() => {
     if (!searchView.active) return;
     for (const entry of searchView.changes) {
@@ -814,6 +826,8 @@ export function P4Pending() {
           conflict={dialogChange?.files.some(file => file.status === "conflict")}
           onManageShelf={() => {p4.selectChange(changeDialog.id); setChangeDialog(null); setDeletingShelf(true);}}
           available={!!dialogChange}
+          files={dialogFiles}
+          filesError={dialogShelf?.status === "error" ? dialogShelf.message : null}
           busy={p4.busy}
           onConfirm={(description) => changeDialog.mode === "submit"
             ? p4.submitChange(changeDialog.id, description)
