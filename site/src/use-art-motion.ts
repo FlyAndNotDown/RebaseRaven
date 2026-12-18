@@ -16,7 +16,11 @@ export function useArtMotion() {
   const foreground = useSyncExternalStore(subscribeVisibility, pageVisible, serverVisible);
 
   useEffect(() => {
-    const observer = new IntersectionObserver(entries => setInView(entries.some(entry => entry.isIntersecting)), { threshold: .2 });
+    const threshold = .2;
+    const observer = new IntersectionObserver(entries => {
+      const latest = entries.at(-1);
+      setInView(Boolean(latest && latest.intersectionRatio >= threshold));
+    }, { threshold });
     if (ref.current) observer.observe(ref.current);
     return () => observer.disconnect();
   }, []);
