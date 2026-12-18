@@ -1,7 +1,11 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "@fontsource-variable/geist";
-@import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/noto-sans-sc";
+@import "@fontsource/maple-mono/400.css";
+@import "@fontsource/maple-mono/500.css";
+@import "@fontsource/maple-mono/600.css";
+@import "@mogeko/maple-mono-cn/dist/font/result.css";
 
 @custom-variant dark (&:is(.dark *));
 @custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
@@ -89,8 +93,8 @@
   --ref-branch-fg: #f4fffe;
   --ref-tag: #a82020;
   --ref-tag-fg: #fff7f7;
-  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Geist Variable", "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Maple Mono", "Maple Mono CN", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .dark {
@@ -228,6 +232,13 @@
 
   body {
     @apply bg-background text-foreground font-sans antialiased;
+  }
+
+  /* Keep individual operators visible in diffs and aligned with editable text. */
+  .font-mono,
+  pre,
+  code {
+    font-variant-ligatures: none;
   }
 
   button,
