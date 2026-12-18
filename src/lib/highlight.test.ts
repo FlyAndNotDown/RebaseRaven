@@ -3,6 +3,33 @@ import { highlightDiff, highlightText } from "./highlight";
 
 const classesOf = (ranges: { cls: string }[] | undefined) => (ranges ?? []).map((range) => range.cls);
 
+describe("INI highlighting", () => {
+  it("colors sections, comments and long assignments without splitting embedded equals signs", () => {
+    const value = `(Title="Sample",Notes="${"x".repeat(5000)}")`;
+    const lines = ["\uFEFF[Library.Catalog]", "  ; comment", " # note", `  +Books =  ${value}  \r`, "Empty=", "=======", "Order=Title"];
+    const ranges = highlightText(lines, "ini")!;
+    expect(ranges.map((row, i) => row.map(({ start, end, cls }) => [cls, lines[i].slice(start, end)]))).toEqual([
+      [["tag", "Library.Catalog"]],
+      [["comment", "; comment"]],
+      [["comment", "# note"]],
+      [["property", "+Books"], ["string", value]],
+      [["property", "Empty"]],
+      [],
+      [["property", "Order"], ["string", "Title"]],
+    ]);
+  });
+
+  it("keeps both sides of a large configuration diff colored and skips hunk headers", () => {
+    const ranges = highlightDiff([
+      { kind: "hunk", text: "@@ -1 +1 @@ Key=Value" },
+      { kind: "delete", text: "Data=" + "a".repeat(250_000) },
+      { kind: "add", text: "Data=" + "b".repeat(250_000) },
+      { kind: "context", text: "[Library]" },
+    ], "ini");
+    expect(ranges?.map(classesOf)).toEqual([[], ["property", "string"], ["property", "string"], ["tag"]]);
+  });
+});
+
 describe("highlightDiff", () => {
   it("keeps a comment that spans context lines colored", () => {
     const ranges = highlightDiff(

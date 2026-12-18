@@ -20,7 +20,6 @@ import "prismjs/components/prism-scss";
 import "prismjs/components/prism-markdown";
 import "prismjs/components/prism-yaml";
 import "prismjs/components/prism-toml";
-import "prismjs/components/prism-ini";
 import "prismjs/components/prism-bash";
 import "prismjs/components/prism-powershell";
 import "prismjs/components/prism-batch";
@@ -91,6 +90,37 @@ const TOKEN_CLASS: Record<string, string> = {
 const MAX_LINE = 2000;
 const MAX_TOTAL = 400_000;
 
+// INI is line-oriented. A single configuration value can exceed Prism's line
+// budget, but only the first '=' is needed to color the entire assignment.
+function iniRanges(line: string): TokenRange[] {
+  const start = line.length - line.trimStart().length;
+  const end = line.trimEnd().length;
+  if (start >= end) return [];
+  if (line[start] === ";" || line[start] === "#") return [{ start, end, cls: "comment" }];
+  if (line[start] === "[") {
+    const close = line.indexOf("]", start + 1);
+    const stop = close < 0 ? end : close;
+    return stop > start + 1 ? [{ start: start + 1, end: stop, cls: "tag" }] : [];
+  }
+  const equal = line.indexOf("=", start);
+  if (equal <= start) return [];
+  const keyEnd = line.slice(0, equal).trimEnd().length;
+  const ranges = [{ start, end: keyEnd, cls: "property" }];
+  const valueStart = line.length - line.slice(equal + 1).trimStart().length;
+  if (valueStart < end) ranges.push({ start: valueStart, end, cls: "string" });
+  return ranges;
+}
+
+// Bound both the scan and the number of spans in editable merge previews.
+function highlightIni(lines: string[]): TokenRange[][] {
+  let remaining = 2 * 1024 * 1024;
+  return lines.map((line, index) => {
+    if (index >= 20_000 || line.length > remaining) return [];
+    remaining -= line.length;
+    return iniRanges(line);
+  });
+}
+
 type Flat = { text: string; cls: string | null };
 
 function tokenClass(token: Prism.Token): string | null {
@@ -151,6 +181,7 @@ function tokenizeBlock(texts: string[], grammar: Prism.Grammar): TokenRange[][] 
 
 /** Syntax ranges for a whole file, or null when the language is unknown or the text is too large. */
 export function highlightText(lines: string[], language: string): TokenRange[][] | null {
+  if (language === "ini") return highlightIni(lines);
   const grammar = Prism.languages[language];
   if (!grammar || !withinLimits(lines)) return null;
   return tokenizeBlock(lines, grammar);
@@ -166,6 +197,7 @@ export function highlightDiff(
   lines: { kind: string; text: string }[],
   language: string,
 ): TokenRange[][] | null {
+  if (language === "ini") return highlightIni(lines.map(line => line.kind === "hunk" ? "" : line.text));
   const grammar = Prism.languages[language];
   if (!grammar || !withinLimits(lines.map((line) => line.text))) return null;
 
