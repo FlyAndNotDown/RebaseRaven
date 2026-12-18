@@ -209,8 +209,6 @@ a { text-decoration: none; }
 .demo-repository-panel[data-slot="tabs-content"] { height: calc(var(--demo-pane-height) + 36px); margin: 0; outline: none; }
 .workspace-preview .demo-repository-panel[hidden], .workspace-preview .demo-view-panel[hidden] { display: none; }
 .demo-toolbar { display: flex; align-items: center; gap: 6px; height: 36px; padding-inline: 8px; border-block: 1px solid var(--border); }
-.demo-toolbar-external { display: flex; gap: 4px; margin-left: auto; }
-.demo-toolbar-divider { width: 1px; height: 14px; background: color-mix(in oklch, var(--foreground) 20%, transparent); }
 .demo-desktop-tool { display: inline-flex; }
 .demo-desktop-tool:focus-visible { outline: 2px solid var(--ring); border-radius: 6px; }
 .demo-view-tabs[data-slot="tabs"] { display: flex; flex-direction: row; gap: 0; height: var(--demo-pane-height); min-width: 0; }

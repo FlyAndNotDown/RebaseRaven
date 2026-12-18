@@ -276,6 +276,24 @@
   }
 }
 
+/* The website wraps disabled toolbar buttons in focusable tooltip triggers. */
+.repository-action-group > * {
+  @apply relative h-full;
+}
+
+.repository-action-group > :first-child {
+  border-radius: calc(var(--radius-lg) - 1px) 0 0 calc(var(--radius-lg) - 1px);
+}
+
+.repository-action-group > :last-child {
+  border-radius: 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0;
+}
+
+.repository-action-group > * + *::before {
+  content: "";
+  @apply absolute top-1/2 left-0 h-3 -translate-y-1/2 border-l border-foreground/12;
+}
+
 @keyframes activity-indeterminate {
   0% {
     transform: translateX(-100%);

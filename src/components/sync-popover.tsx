@@ -41,7 +41,7 @@ export function SyncPopover<Action extends string>({
             </ToolbarButton>
           </PopoverPrimitive.Trigger>
         </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
+        <TooltipContent className="wrap-anywhere">{hint}</TooltipContent>
       </Tooltip>
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content

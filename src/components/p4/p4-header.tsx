@@ -2,7 +2,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { SyncPopover } from "@/components/sync-popover";
 import { P4WorkspaceActions } from "@/components/p4/p4-workspace-actions";
-import { RepositoryActions, RepositoryRefButton, ToolbarButton } from "@/components/repository-toolbar";
+import { RepositoryActions, RepositoryRefButton, ToolbarAction } from "@/components/repository-toolbar";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { errorMessage } from "@/lib/git";
@@ -35,12 +35,12 @@ export function P4Header() {
     catch (error) { toast.error(errorMessage(error)); }
     finally { setSaving(false); }
   }
-  return <div className="flex min-w-0 items-center gap-1.5">
-    {connection?.client ? <HoverTip label={t("p4.editWorkspace")}>
-      <RepositoryRefButton disabled={busy} onClick={() => p4.setWorkspaceOpen(true)}>{connection.client}</RepositoryRefButton>
+  return <>
+    {connection?.client ? <HoverTip label={`${t("p4.editWorkspace")} · ${connection.client}`}>
+      <RepositoryRefButton kind="workspace" disabled={busy} onClick={() => p4.setWorkspaceOpen(true)}>{connection.client}</RepositoryRefButton>
     </HoverTip> : null}
     <RepositoryActions>
-      <HoverTip label={t("p4.refresh")}><ToolbarButton label={t("p4.refresh")} disabled={busy} onClick={() => void p4.refresh()}><RefreshCwIcon /></ToolbarButton></HoverTip>
+      <ToolbarAction label={t("p4.refresh")} disabled={busy} onClick={() => void p4.refresh()}><RefreshCwIcon /></ToolbarAction>
       <SyncPopover action={syncAction} openAction={openAction} onOpenAction={setOpenAction} label={t("p4.getLatest")} hint={t("p4.getLatest")} icon={<DownloadIcon />} disabled={busy}
         onOpenAutoFocus={event => {
           event.preventDefault();
@@ -55,10 +55,8 @@ export function P4Header() {
         </div>
       </SyncPopover>
       <P4WorkspaceActions renderAction={(action, label, icon) => (
-        <HoverTip label={label}>
-          <ToolbarButton label={label} disabled={busy} onClick={workspaceActions[action]}>{icon}</ToolbarButton>
-        </HoverTip>
+        <ToolbarAction label={label} disabled={busy} onClick={workspaceActions[action]}>{icon}</ToolbarAction>
       )} />
     </RepositoryActions>
-  </div>;
+  </>;
 }

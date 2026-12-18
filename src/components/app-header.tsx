@@ -37,7 +37,7 @@ import { HoverTip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/
 import { ActivityMeter } from "@/components/activity-meter";
 import { AppMenu } from "@/components/app-menu";
 import { AppToolbar } from "@/components/app-toolbar";
-import { RepositoryRefButton } from "@/components/repository-toolbar";
+import { RepositoryRefButton, RepositoryTools, ToolbarAction } from "@/components/repository-toolbar";
 import { P4Header } from "@/components/p4/p4-header";
 import { VcsIcon } from "@/components/vcs-icon";
 import { WindowControls } from "@/components/window-controls";
@@ -148,9 +148,11 @@ export function AppHeader() {
               else setBranchQuery("");
             }}
           >
-            <DropdownMenuTrigger asChild>
-              <RepositoryRefButton>{current}</RepositoryRefButton>
-            </DropdownMenuTrigger>
+            <HoverTip label={current}>
+              <DropdownMenuTrigger asChild>
+                <RepositoryRefButton kind={repo.isDetached ? "commit" : "branch"}>{current}</RepositoryRefButton>
+              </DropdownMenuTrigger>
+            </HoverTip>
             <DropdownMenuContent className="w-80">
               <div className="px-1.5 pb-1.5" onPointerDown={(event) => event.stopPropagation()}>
                 <Input
@@ -230,38 +232,17 @@ export function AppHeader() {
       <ActivityMeter />
 
       {repoOpen ? (
-        <>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="ml-auto"
-                aria-label={t("desktop.appHeader.open_in_editor")}
-                onClick={() => void openInEditor()}
-              >
-                <CodeXmlIcon />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("desktop.appHeader.open_in_editor")}</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label={t("desktop.appHeader.open_terminal")} onClick={() => void openTerminal()}>
-                <SquareTerminalIcon />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("desktop.appHeader.open_terminal")}</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label={t("desktop.appHeader.open_repository_folder")} onClick={() => void revealRepo()}>
-                <FolderOpenIcon />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("desktop.sshKeysSettings.open_folder")}</TooltipContent>
-          </Tooltip>
-        </>
+        <RepositoryTools>
+          <ToolbarAction label={t("desktop.appHeader.open_in_editor")} onClick={() => void openInEditor()}>
+            <CodeXmlIcon />
+          </ToolbarAction>
+          <ToolbarAction label={t("desktop.appHeader.open_terminal")} onClick={() => void openTerminal()}>
+            <SquareTerminalIcon />
+          </ToolbarAction>
+          <ToolbarAction label={t("desktop.appHeader.open_repository_folder")} onClick={() => void revealRepo()}>
+            <FolderOpenIcon />
+          </ToolbarAction>
+        </RepositoryTools>
       ) : null}
       </div>
 
