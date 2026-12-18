@@ -54,6 +54,13 @@ describe("nestSearchNodes", () => {
     expect(tree.entries.cache.find(node=>node.relative.endsWith("keep.txt"))?.ignored).toBe(false);
   });
 
+  it("retains search hits under directories named like object properties", () => {
+    const folders = ["__proto__", "constructor", "toString"];
+    const tree = nestSearchNodes(folders.map(name => ({ relative: name + "/note.md", dir: false })));
+    expect(tree.open).toEqual(folders);
+    for (const name of folders) expect(names(tree.entries[name])).toEqual(["note.md"]);
+  });
+
   it("lists folders before files", () => {
     const tree = nestSearchNodes([
       { relative: "zeta.txt", dir: false },

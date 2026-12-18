@@ -27,7 +27,7 @@ import {
   UndoDotIcon,
   UserIcon,
 } from "lucide-react";
-import { AuthorName, ExactTime } from "@/components/revision-meta";
+import { HistoryMetadata } from "@/components/revision-meta";
 import { CommitLine, CreateBranchDialog, CreateTagDialog } from "@/components/create-ref-dialogs";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -442,7 +442,7 @@ export function HistoryPane() {
           </Button>
         </HoverTip>
       </div>
-      <ScrollArea className="min-h-0 flex-1" viewportRef={rows.viewportRef} onScroll={onScroll}>
+      <ScrollArea className="@container min-h-0 flex-1" viewportRef={rows.viewportRef} onScroll={onScroll}>
         {visible.length === 0 ? (
           loading ? (
             <HistorySkeleton fill label={searchingMode ? t("git.ui.searching") : t("git.ui.loading_history")} />
@@ -792,6 +792,7 @@ const CommitRow = memo(function CommitRow({
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             <CommitRefs refs={commit.refs ?? []} />
             <span
+              title={commit.summary}
               className={cn(
                 "min-w-0 truncate text-sm",
                 commit.onCurrentBranch === false && "text-muted-foreground/50",
@@ -800,8 +801,7 @@ const CommitRow = memo(function CommitRow({
               {commit.summary || t("git.ui.no_message")}
             </span>
           </span>
-          <AuthorName name={commit.authorName} email={commit.authorEmail} />
-          <ExactTime time={commit.timestamp} />
+          <HistoryMetadata name={commit.authorName} email={commit.authorEmail} time={commit.timestamp} />
         </button>
       </ContextMenuTrigger>
       <ContextMenuContent className="min-w-48">
@@ -906,12 +906,12 @@ function CommitRefs({ refs }: { refs: CommitRef[] }) {
   if (refs.length === 0) return null;
 
   return (
-    <span className="flex shrink-0 items-center gap-1">
+    <span className="flex max-w-[45%] shrink-0 items-center gap-1 overflow-hidden" title={refs.map(ref => ref.name).join(", ")}>
       {refs.map((ref) => (
         <span
           key={`${ref.kind}:${ref.name}`}
           className={cn(
-            "inline-flex h-4 items-center rounded px-1.5 font-sans text-[10px] leading-none font-medium whitespace-nowrap",
+            "h-4 truncate rounded px-1.5 font-sans text-[10px] leading-4 font-medium",
             ref.kind === "head" && "bg-[var(--ref-head)] text-[var(--ref-head-fg)]",
             ref.kind === "branch" && "bg-[var(--ref-branch)] text-[var(--ref-branch-fg)]",
             ref.kind === "tag" && "bg-[var(--ref-tag)] text-[var(--ref-tag-fg)]",

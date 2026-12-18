@@ -429,7 +429,17 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
           ) : section === "network" ? (
             <>
               <DialogHeader><DialogTitle>{t("desktop.settingsDialog.network")}</DialogTitle></DialogHeader>
-              <div className="mt-6">{loaded ? <NetworkSettings value={prefs.httpProxy} onSave={(httpProxy) => persistPrefs({ httpProxy })} /> : <div role="status" aria-label={t("common.loadingNamed", {name:t("desktop.settingsDialog.network")})} className="grid gap-4"><Skeleton className="h-8 w-full" /><Skeleton className="h-8 w-full" /></div>}</div>
+              <div className="mt-6">
+                {loaded ? (
+                  <NetworkSettings value={prefs.httpProxy} onSave={(httpProxy) => persistPrefs({ httpProxy })} />
+                ) : (
+                  <div role="status" aria-label={t("common.loadingNamed", { name: t("desktop.settingsDialog.network") })} className="flex items-center gap-1.5">
+                    <Label className="mr-auto">{t("desktop.networkSettings.proxy")}</Label>
+                    <Skeleton className="h-8 w-36" />
+                    <Skeleton className="size-8 shrink-0" />
+                  </div>
+                )}
+              </div>
             </>
           ) : section === "diagnostics" ? (
             <>

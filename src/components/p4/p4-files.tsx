@@ -1,3 +1,5 @@
+import { FileViewSwitch, type FileView } from "@/components/file-view-switch";
+import { PathLabel } from "@/components/path-label";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { ArrowRightLeftIcon, BrushCleaningIcon, DownloadIcon, FilePenIcon, FolderIcon, FolderOpenIcon, FolderSearchIcon, FolderTreeIcon, GitMergeIcon, HistoryIcon, ListChecksIcon, PlusIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { toast } from "sonner";
@@ -22,7 +24,6 @@ import {
   ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { HoverTip } from "@/components/ui/tooltip";
 import { FileTreeSkeleton } from "@/components/skeletons";
 import { normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
 import { notifyP4Error } from "@/lib/p4-output-notice";
@@ -96,7 +97,7 @@ export function P4Files() {
   const [revisionTarget, setRevisionTarget] = useState<Extract<P4RevisionTarget, { path: string }> | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedIsFile, setSelectedIsFile] = useState(false);
-  const [fileView, setFileView] = useState<"file" | "history">("file");
+  const [fileView, setFileView] = useState<FileView>("browse");
   const revealId = useRef(0);
   const [reveal, setReveal] = useState<TreeReveal | null>(null);
 
@@ -259,7 +260,7 @@ export function P4Files() {
                   <FileTreeRoot key={`${mode}:${root}`} entry={mode === "depot" ? depotRoot : workspaceRoot} selected={selected} onOpenDirectory={chooseDirectory} menu={fileMenu} revealKey={query}>
                   {
                     fileQuery.searching ? (
-                    <FileTreeSkeleton fill label={t("p4.searchingFiles")} />
+                    <FileTreeSkeleton depth={1} label={t("p4.searchingFiles")} />
                   ) : (
                     <>
                       {fileQuery.result?.scope ? (
@@ -320,17 +321,15 @@ export function P4Files() {
       <ResizablePanel id="p4-file-main" defaultSize="72%" minSize="40%">
         <div className="absolute inset-0 flex min-h-0 flex-col">
           <div className="flex h-10 shrink-0 items-center gap-3 border-b px-3">
-            <HoverTip label={selected ? shownPath(mode, root, selected) : ""}>
-              <div className="min-w-0 flex-1 truncate font-mono text-xs">
-                {selected ? shownPath(mode, root, selected) : t("p4.selectAFileOrFolder")}
-              </div>
-            </HoverTip>
-            {selected && selectedIsFile ? <SegmentedControl label={t("p4.history.view")} value={fileView}
-              onChange={setFileView}
-              options={[{value:"file",label:t("git-files.file")},{value:"history",label:t("git-files.history")}]} /> : null}
+            {selected ? (
+              <PathLabel path={shownPath(mode, root, selected)} className="flex-1 text-xs" />
+            ) : (
+              <span className="truncate font-mono text-xs">{t("p4.selectAFileOrFolder")}</span>
+            )}
+            {selected && selectedIsFile ? <FileViewSwitch value={fileView} onChange={setFileView} /> : null}
           </div>
           {selected ? (
-            selectedIsFile ? fileView === "file"
+            selectedIsFile ? fileView === "browse"
               ? <P4FileView key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
               : <P4FileHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
             : <P4DirectoryHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
@@ -482,7 +481,7 @@ function P4DirectoryTree({
     if (tree.failed) {
       return <p className="px-3 py-2 text-xs text-muted-foreground">{t(workspace ? "p4.couldNotReadTheWorkspaceFolder" : "p4.couldNotReadTheDepot")}</p>;
     }
-    return <FileTreeSkeleton fill label={t(workspace ? "p4.loadingWorkspace" : "p4.loadingDepot")} />;
+    return <FileTreeSkeleton depth={1} label={t(workspace ? "p4.loadingWorkspace" : "p4.loadingDepot")} />;
   }
   return (
     <VirtualFileTree

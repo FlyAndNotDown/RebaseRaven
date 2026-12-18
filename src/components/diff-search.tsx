@@ -79,10 +79,13 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
       if (!find && !next && !dismiss) return;
       const node = root.current;
       if (!node || !visibleSearchTarget(node)) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[role="menu"]')) return;
+      if (dismiss && target && !node.contains(target) && target.closest('input, textarea, [contenteditable="true"], [role="listbox"]')) return;
       const dialog = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(visibleSearchTarget).at(-1);
       if (dialog && !dialog.contains(node)) return;
       const scopes = Array.from((dialog ?? document).querySelectorAll<HTMLElement>("[data-diff-search]")).filter(visibleSearchTarget);
-      const focused = event.target instanceof Element ? event.target.closest("[data-diff-search]") : null;
+      const focused = target?.closest("[data-diff-search]");
       if ((focused ?? scopes.at(-1)) !== node) return;
       event.preventDefault();
       event.stopPropagation();
@@ -94,7 +97,7 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
     return () => window.removeEventListener("keydown", keydown, true);
   });
 
-  return <SearchContext.Provider value={{ open: enabled && open, query, matchCase, matches, byLine, active, navigationId, show, close,
+  return <SearchContext.Provider value={!enabled ? null : { open, query, matchCase, matches, byLine, active, navigationId, show, close,
     change: value => {setQuery(value); setPosition(0); requestNavigation();}, toggleCase: () => {setMatchCase(value => !value); setPosition(0); requestNavigation();}, step }}>
     <div ref={root} tabIndex={-1} data-diff-search={enabled ? "" : undefined} className={cn("flex min-h-0 min-w-0 flex-col outline-none", className)}>{children}</div>
   </SearchContext.Provider>;

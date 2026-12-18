@@ -4,7 +4,7 @@ import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { t, useTranslation } from "@/i18n";
 import { useEffect, useMemo, useRef, useState, type UIEvent } from "react";
 import { DownloadIcon, HistoryIcon } from "lucide-react";
-import { AuthorName, ExactTime } from "@/components/revision-meta";
+import { HistoryMetadata } from "@/components/revision-meta";
 import { ChangeNumber, SubmittedHistoryMarker } from "@/components/p4/change-badge";
 import { P4ChangeFiles } from "@/components/p4/p4-change-files";
 import { P4Diff } from "@/components/p4/p4-diff";
@@ -293,7 +293,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
               className="h-8"
             />
           </div>
-          <div ref={listRef} className="relative min-h-0 flex-1 overflow-auto px-1 py-1" onScroll={onScroll}>
+          <div ref={listRef} className="@container relative min-h-0 flex-1 overflow-auto px-1 py-1" onScroll={onScroll}>
             {changes.length === 0 ? (
               listBusy ? (
                 <HistorySkeleton fill label={needle ? t("p4.searchingChangelists") : t("p4.loadingChangelists")} />
@@ -319,11 +319,10 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
                         >
                           <SubmittedHistoryMarker before={index > 0} after={index < changes.length - 1 || hasMore} className="-my-1.5" />
                           <ChangeNumber id={change.id} />
-                          <span className="min-w-0 flex-1 truncate text-xs">
+                          <span title={change.description} className="min-w-0 flex-1 truncate text-xs">
                             {changeSummary(change.description) || t("p4.noDescription")}
                           </span>
-                          <AuthorName vcs="perforce" name={change.user} />
-                          <ExactTime time={change.time} />
+                          <HistoryMetadata vcs="perforce" name={change.user} time={change.time} />
                         </button>
                       </ContextMenuTrigger>
                       <ContextMenuContent className="min-w-44">

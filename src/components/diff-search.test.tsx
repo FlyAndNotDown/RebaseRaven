@@ -114,3 +114,28 @@ it("closes search before Radix dismisses the containing dialog", async () => {
   expect(document.querySelector('[role="dialog"]')).not.toBeNull(); expect(change).not.toHaveBeenCalled();
   await key(document.querySelector('[role="dialog"]')!,"Escape"); expect(change).toHaveBeenCalledWith(false);
 });
+
+it("leaves Escape to a file filter or an open menu without dismissing diff search", async () => {
+  await act(async () => root.render(<TooltipProvider>
+    <input aria-label="Filter files" />
+    <div role="listbox" aria-label="Changed files" />
+    {scope()}
+    <div role="menu"><button role="menuitem">Copy</button></div>
+  </TooltipProvider>));
+  await key(container.querySelector('[role="listbox"]')!, "f", { ctrlKey: true });
+  const search = container.querySelector('[role="search"] input')!;
+  for (const target of container.querySelectorAll('[aria-label="Filter files"], [role="menuitem"]')) {
+    expect((await key(target, "Escape")).defaultPrevented).toBe(false);
+    expect(search.isConnected).toBe(true);
+  }
+  await key(search, "Escape");
+  expect(search.isConnected).toBe(false);
+});
+
+it("does not offer a dead find button while a diff cannot be searched", async () => {
+  await act(async () => root.render(<TooltipProvider>
+    <DiffSearchScope lines={[]} enabled={false}><DiffSearchButton /><DiffSearchBar /></DiffSearchScope>
+  </TooltipProvider>));
+  expect(container.querySelector("button")).toBeNull();
+  expect((await key(document.body, "f", { ctrlKey: true })).defaultPrevented).toBe(false);
+});

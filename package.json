@@ -3,7 +3,7 @@
   "description": "A Rust-powered Git and Perforce desktop client",
   "license": "MIT",
   "private": true,
-  "version": "0.1.27",
+  "version": "0.1.28",
   "type": "module",
   "engines": {
     "node": "^22.13.0 || ^24.0.0 || >=26.0.0"
@@ -29,7 +29,9 @@
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",
-    "@fontsource-variable/geist-mono": "^5.2.7",
+    "@fontsource-variable/noto-sans-sc": "^5.3.2",
+    "@fontsource/maple-mono": "^5.3.1",
+    "@mogeko/maple-mono-cn": "^7.9.0",
     "@tauri-apps/api": "^2.12.4",
     "@tauri-apps/plugin-dialog": "^2.7.3",
     "class-variance-authority": "^0.7.1",

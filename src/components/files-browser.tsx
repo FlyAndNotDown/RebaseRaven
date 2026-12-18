@@ -1,3 +1,5 @@
+import { FileViewSwitch, type FileView } from "@/components/file-view-switch";
+import { PathLabel } from "@/components/path-label";
 import { DiffReadError } from "@/components/diff-read-error";
 import { useDiffRequest } from "@/state/use-diff-request";
 import { SyntaxLine } from "@/components/syntax-text";
@@ -8,12 +10,13 @@ import { t, useTranslation } from "@/i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FolderOpenIcon, SquarePenIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
-import { AuthorName, ExactTime } from "@/components/revision-meta";
+import { HistoryMetadata } from "@/components/revision-meta";
 import { BuiltinAvatar } from "@/components/builtin-avatar";
 import { DiffLines } from "@/components/diff-viewer";
 import { FileTreeFilter, FilteredFileTree, VirtualFileTree, type FileTreeEntry } from "@/components/file-tree";
 import { ImageDiff, isImagePath } from "@/components/image-diff";
-import { DiffSkeleton, FileTreeSkeleton } from "@/components/skeletons";
+import { Skeleton } from "@/components/ui/skeleton";
+import { DiffSkeleton, FileTreeSkeleton, HistorySkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { ContextMenuContent, ContextMenuItem } from "@/components/ui/context-menu";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -22,6 +25,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { textColumns, type TokenRange } from "@/lib/diff-text";
 import { formatAbsoluteTime, formatBlameWhen } from "@/lib/format";
 import { errorMessage, gitApi } from "@/lib/git";
+import { directoryListing } from "@/lib/file-tree-rows";
 import { type SearchNode } from "@/lib/file-search";
 import { useGitFileHistory } from "@/state/use-git-file-history";
 import { useGitFilePreview } from "@/state/use-git-file-preview";
@@ -59,7 +63,7 @@ export function FilesBrowser() {
     () => (fileQuery.result?.hits ?? []).map((hit) => ({ relative: hit.path, dir: hit.dir, kind: hit.kind })),
     [fileQuery.result],
   );
-  const [mode, setMode] = useState<"browse" | "history">(fileFocus?.mode ?? "browse");
+  const [mode, setMode] = useState<FileView>(fileFocus?.mode ?? "browse");
   // A commit picked from blame, to select when the history opens.
   const [pin, setPin] = useState<string | null>(null);
   const [shownFocus, setShownFocus] = useState(fileFocus?.nonce ?? 0);
@@ -127,7 +131,7 @@ export function FilesBrowser() {
   // Folders opened on another view's behalf are listed here.
   useEffect(() => {
     for (const dir of open) {
-      if (dir && !entriesRef.current[dir]) void loadDir(dir, true);
+      if (dir && !directoryListing(entriesRef.current, dir)) void loadDir(dir, true);
     }
   }, [loadDir, open]);
 
@@ -170,10 +174,10 @@ export function FilesBrowser() {
       <ResizablePanel id="files-tree" defaultSize="22%" minSize="14%" maxSize="40%">
         <div className="absolute inset-0 flex min-h-0 flex-col">
           <FileTreeFilter title={t("git-files.files")} query={query} onQuery={setQuery} />
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 flex-1 flex-col">
             <div className={cn("flex min-h-0 flex-1 flex-col", fileQuery.active && "hidden")}>
               {!entries[""] ? (
-                loadingDirs.has("") ? <FileTreeSkeleton fill /> : (
+                loadingDirs.has("") ? <FileTreeSkeleton label={t("desktop.skeletons.loading_files")} /> : (
                   <Button type="button" variant="ghost" size="sm" className="m-2" onClick={() => void loadDir("")}>
                     {t("git.ui.retry")}
                   </Button>
@@ -196,7 +200,7 @@ export function FilesBrowser() {
                     return;
                   }
                   setOpen((current) => new Set(current).add(dir));
-                  if (!entries[dir]) void loadDir(dir);
+                  if (!directoryListing(entries, dir)) void loadDir(dir);
                 }}
                 onOpenFile={(next) => {
                   setPath(next);
@@ -206,7 +210,7 @@ export function FilesBrowser() {
             </div>
             {fileQuery.active ? (
               fileQuery.searching ? (
-                <FileTreeSkeleton fill />
+                <FileTreeSkeleton />
               ) : (
                 <>
                   <FilteredFileTree
@@ -255,7 +259,7 @@ export function FilesBrowser() {
         ) : (
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <div className="flex h-10 shrink-0 items-center gap-2 border-b px-3">
-              <span className="min-w-0 flex-1 truncate font-mono text-xs">{path}</span>
+              <PathLabel path={path} className="flex-1 text-xs" />
               <HoverTip label={t("git-files.openEditor")}>
                 <Button
                   type="button"
@@ -267,29 +271,10 @@ export function FilesBrowser() {
                   <SquarePenIcon />
                 </Button>
               </HoverTip>
-              <div className="flex shrink-0 rounded-md bg-muted p-0.5">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={mode === "browse" ? "secondary" : "ghost"}
-                  className="h-6 px-2 text-xs"
-                  onClick={() => setMode("browse")}
-                >
-                  {t("git-files.file")}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={mode === "history" ? "secondary" : "ghost"}
-                  className="h-6 px-2 text-xs"
-                  onClick={() => {
-                    setPin(null);
-                    setMode("history");
-                  }}
-                >
-                  {t("git-files.history")}
-                </Button>
-              </div>
+              <FileViewSwitch value={mode} onChange={next => {
+                if (next === "history") setPin(null);
+                setMode(next);
+              }} />
               <HoverTip label={t("git-files.close")}>
                 <Button
                   type="button"
@@ -579,12 +564,12 @@ const FileLine = memo(function FileLine({
       style={{ gridTemplateColumns: FILE_COLUMNS, background: hot ? BLAME_HOT : undefined }}
     >
       {blameLoading ? (
-        <span
+        <div
           className="sticky left-0 z-20 flex h-5 items-center border-r border-border pr-2 pl-2.5"
           style={{ background: BLAME_FILL }}
         >
-          <span className={cn("h-3 flex-1 rounded-sm bg-foreground/10", index < 12 && "animate-pulse")} />
-        </span>
+          <Skeleton className="h-2.5 flex-1" />
+        </div>
       ) : (
         <BlameMargin row={row} divided={index > 0 && row.label} hot={hot} onOpenCommit={onOpenCommit} />
       )}
@@ -722,8 +707,8 @@ function FileHistory({
   }, [selected, start, end, viewport]);
 
   return (
-    <ScrollArea className="size-full" viewportRef={viewportRef} scrollbars="vertical">
-      {commits.length === 0 && loading ? <DiffSkeleton fill label={t("git-files.loadingHistory")} /> : null}
+    <ScrollArea className="@container size-full" viewportRef={viewportRef} scrollbars="vertical">
+      {commits.length === 0 && loading ? <HistorySkeleton fill label={t("git-files.loadingHistory")} /> : null}
       {commits.length === 0 && !loading && !error ? (
         <div className="p-4 text-sm text-muted-foreground">{t("git-files.noFileCommits")}</div>
       ) : null}
@@ -749,9 +734,8 @@ function FileHistory({
           onClick={() => onSelect(commit.id)}
         >
           <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-muted-foreground">{commit.shortId}</span>
-          <span className="min-w-0 flex-1 truncate text-sm">{commit.summary || t("git-files.noMessage")}</span>
-          <AuthorName name={commit.authorName} email={commit.authorEmail} />
-          <ExactTime time={commit.timestamp} />
+          <span title={commit.summary} className="min-w-0 flex-1 truncate text-sm">{commit.summary || t("git-files.noMessage")}</span>
+          <HistoryMetadata name={commit.authorName} email={commit.authorEmail} time={commit.timestamp} />
         </button>
       ))}
       <div aria-hidden style={{ height: after }} />

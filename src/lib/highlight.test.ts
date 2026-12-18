@@ -3,7 +3,52 @@ import { highlightDiff, highlightText } from "./highlight";
 
 const classesOf = (ranges: { cls: string }[] | undefined) => (ranges ?? []).map((range) => range.cls);
 
+describe("INI highlighting", () => {
+  it("colors sections, comments and long assignments without splitting embedded equals signs", () => {
+    const value = `(Title="Sample",Notes="${"x".repeat(5000)}")`;
+    const lines = ["\uFEFF[Library.Catalog]", "  ; comment", " # note", `  +Books =  ${value}  \r`, "Empty=", "=======", "Order=Title"];
+    const ranges = highlightText(lines, "ini")!;
+    expect(ranges.map((row, i) => row.map(({ start, end, cls }) => [cls, lines[i].slice(start, end)]))).toEqual([
+      [["tag", "Library.Catalog"]],
+      [["comment", "; comment"]],
+      [["comment", "# note"]],
+      [["property", "+Books"], ["string", value]],
+      [["property", "Empty"]],
+      [],
+      [["property", "Order"], ["string", "Title"]],
+    ]);
+  });
+
+  it("keeps both sides of a large configuration diff colored and skips hunk headers", () => {
+    const ranges = highlightDiff([
+      { kind: "hunk", text: "@@ -1 +1 @@ Key=Value" },
+      { kind: "delete", text: "Data=" + "a".repeat(250_000) },
+      { kind: "add", text: "Data=" + "b".repeat(250_000) },
+      { kind: "context", text: "[Library]" },
+    ], "ini");
+    expect(ranges?.map(classesOf)).toEqual([[], ["property", "string"], ["property", "string"], ["tag"]]);
+  });
+});
+
 describe("highlightDiff", () => {
+  it("isolates oversized changes without interrupting the opposite side or the next hunk", () => {
+    const ranges = highlightDiff([
+      { kind: "context", text: "/* start" },
+      { kind: "add", text: "x".repeat(5000) },
+      { kind: "delete", text: "end */" },
+      { kind: "add", text: "const added = 1;" },
+      { kind: "hunk", text: "@@ -8 +8 @@" },
+      { kind: "delete", text: "x".repeat(5000) },
+      { kind: "context", text: "const next = 2;" },
+    ], "typescript");
+    expect(ranges?.[1]).toEqual([]);
+    expect(classesOf(ranges?.[2])).toContain("comment");
+    expect(classesOf(ranges?.[3])).toContain("keyword");
+    expect(ranges?.[4]).toEqual([]);
+    expect(ranges?.[5]).toEqual([]);
+    expect(classesOf(ranges?.[6])).toContain("keyword");
+  });
+
   it("keeps a comment that spans context lines colored", () => {
     const ranges = highlightDiff(
       [
@@ -29,6 +74,21 @@ describe("highlightDiff", () => {
 });
 
 describe("highlightText", () => {
+  it("keeps normal lines on either side of a minified line at their original indices", () => {
+    const ranges = highlightText(["const first = 1;", "x".repeat(5000), "/* note", "end */"], "typescript");
+    expect(classesOf(ranges?.[0])).toContain("keyword");
+    expect(ranges?.[1]).toEqual([]);
+    expect(classesOf(ranges?.[2])).toEqual(["comment"]);
+    expect(classesOf(ranges?.[3])).toEqual(["comment"]);
+  });
+
+  it("keeps the highlighted prefix when the file exceeds the total parsing budget", () => {
+    const lines = ["const first = 1;", ...Array(210).fill("//" + "x".repeat(1998)), "const last = 2;"];
+    const ranges = highlightText(lines, "typescript");
+    expect(classesOf(ranges?.[0])).toContain("keyword");
+    expect(ranges?.at(-1)).toEqual([]);
+  });
+
   it("colors a file as one block, including a comment that spans lines", () => {
     const ranges = highlightText(["/* starts", "ends */", "const n = 1;"], "typescript");
     expect(ranges).not.toBeNull();

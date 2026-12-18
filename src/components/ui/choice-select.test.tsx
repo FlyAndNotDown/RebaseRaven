@@ -16,6 +16,8 @@ afterEach(async () => {await act(async () => root.unmount());container.remove();
 
 it("supports an empty selection through the styled menu without submitting its form", async () => {
   await act(async () => root.render(<Field />));const trigger=document.getElementById("remote")!;
+  await chooseChoice(trigger,"origin");
+  expect(change).not.toHaveBeenCalled();
   await chooseChoice(trigger,"");expect(change).toHaveBeenLastCalledWith("");expect(trigger.textContent).toContain("None");expect(submit).not.toHaveBeenCalled();
   await chooseChoice(trigger,"origin");expect(change).toHaveBeenLastCalledWith("origin");expect(trigger.textContent).toContain("Origin");
 });
@@ -32,4 +34,15 @@ it("respects disabled options and disables the field as a whole", async () => {
   await chooseChoice(trigger,"blocked");expect(change).not.toHaveBeenCalled();
   await act(async () => window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
   await act(async () => root.render(<Field disabled />));expect((document.getElementById("remote") as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("dismisses an open menu when the field becomes unavailable and keeps it closed on return", async () => {
+  await act(async () => root.render(<Field />));
+  await act(async () => document.getElementById("remote")!.click());
+  expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  await act(async () => root.render(<Field disabled />));
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+  await act(async () => root.render(<Field />));
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+  expect(change).not.toHaveBeenCalled();
 });

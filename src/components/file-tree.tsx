@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { HoverTip } from "@/components/ui/tooltip";
 import { nestSearchNodes, type SearchNode } from "@/lib/file-search";
-import { fileTreeRows } from "@/lib/file-tree-rows";
+import { directoryListing, fileTreeRows } from "@/lib/file-tree-rows";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 
@@ -229,7 +229,7 @@ function buildFilteredTree(
   decorate?: (node: SearchNode, entry: FileTreeEntry) => FileTreeEntry,
 ) {
   const nested = nestSearchNodes(nodes);
-  const entries: Record<string, FileTreeEntry[]> = {};
+  const entries: Record<string, FileTreeEntry[]> = Object.create(null);
   for (const [parent, list] of Object.entries(nested.entries)) {
     entries[toPath(parent)] = list.map((node) => {
       const entry = treeEntry(node, toPath);
@@ -278,7 +278,7 @@ export function FilteredFileTree({
     return result;
   }, [source.open, overrides]);
   const entries = useMemo(() => {
-    const result = {...source.entries};
+    const result: Record<string, FileTreeEntry[]> = Object.assign(Object.create(null), source.entries);
     for (const [path, children] of Object.entries(loaded)) {
       const matches = new Map(source.entries[path]?.map(entry => [entry.path, entry]));
       result[path] = children.map(entry => {
@@ -293,7 +293,7 @@ export function FilteredFileTree({
   async function toggle(path: string) {
     const expand = !open.has(path);
     setOverrides(current => new Map(current).set(path, expand));
-    if (!expand || entries[path] || !onLoadDir || inflight.current.has(path)) return;
+    if (!expand || directoryListing(entries, path) || !onLoadDir || inflight.current.has(path)) return;
     inflight.current.add(path);
     setLoading(new Set(inflight.current));
     try {

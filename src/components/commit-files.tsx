@@ -4,7 +4,7 @@ import { memo, useCallback } from "react";
 import { ArrowLeftRightIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { AuthorAvatar } from "@/components/author-avatar";
-import { CommitFilesSkeleton } from "@/components/skeletons";
+import { CommitFilesSkeleton, FileRowsSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -84,7 +84,7 @@ export function CommitFiles() {
           </HoverTip>
         </div>
         {comparison.files === null ? (
-          <CommitFilesSkeleton />
+          <FileRowsSkeleton className="border-t" />
         ) : comparison.files.length === 0 ? (
           <div className="flex min-h-0 flex-1 items-center justify-center border-t p-4 text-sm text-muted-foreground">
             {t("git-files.noDifferences")}
@@ -109,9 +109,7 @@ export function CommitFiles() {
   if (!commitDetails) {
     return (
       historySelection ? (
-        <div className="absolute inset-0 flex flex-col">
-          <CommitFilesSkeleton />
-        </div>
+        <CommitFilesSkeleton />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center p-4 text-sm text-muted-foreground">
           {t("git-files.selectCommitFiles")}
@@ -143,20 +141,20 @@ export function CommitFiles() {
           <HoverTip label={t("git-files.copyAuthor")}>
           <button
             type="button"
-            className="inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-muted hover:text-foreground"
+            className="inline-flex min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-muted hover:text-foreground"
             onClick={() => void copyText(commit.authorName, t("git-files.copiedAuthor"))}
           >
             <AuthorAvatar
               name={commit.authorName}
               email={commit.authorEmail}
             />
-            {commit.authorName}
+            <span className="truncate">{commit.authorName}</span>
           </button>
           </HoverTip>
           <HoverTip label={t("git-files.copyTime")}>
           <button
             type="button"
-            className="rounded-md px-1 py-0.5 tabular-nums hover:bg-muted hover:text-foreground"
+            className="truncate rounded-md px-1 py-0.5 tabular-nums hover:bg-muted hover:text-foreground"
             onClick={() => void copyText(formatAbsoluteTime(commit.timestamp), t("git-files.copiedTime"))}
           >
             {formatAbsoluteTime(commit.timestamp)}

@@ -1,7 +1,11 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "@fontsource-variable/geist";
-@import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/noto-sans-sc";
+@import "@fontsource/maple-mono/400.css";
+@import "@fontsource/maple-mono/500.css";
+@import "@fontsource/maple-mono/600.css";
+@import "@mogeko/maple-mono-cn/dist/font/result.css";
 
 @custom-variant dark (&:is(.dark *));
 @custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
@@ -89,8 +93,8 @@
   --ref-branch-fg: #f4fffe;
   --ref-tag: #a82020;
   --ref-tag-fg: #fff7f7;
-  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Geist Variable", "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Maple Mono", "Maple Mono CN", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .dark {
@@ -230,6 +234,13 @@
     @apply bg-background text-foreground font-sans antialiased;
   }
 
+  /* Keep individual operators visible in diffs and aligned with editable text. */
+  .font-mono,
+  pre,
+  code {
+    font-variant-ligatures: none;
+  }
+
   button,
   [role="button"] {
     cursor: pointer;
@@ -276,6 +287,24 @@
   }
 }
 
+/* The website wraps disabled toolbar buttons in focusable tooltip triggers. */
+.repository-action-group > * {
+  @apply relative h-full;
+}
+
+.repository-action-group > :first-child {
+  border-radius: calc(var(--radius-lg) - 1px) 0 0 calc(var(--radius-lg) - 1px);
+}
+
+.repository-action-group > :last-child {
+  border-radius: 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0;
+}
+
+.repository-action-group > * + *::before {
+  content: "";
+  @apply absolute top-1/2 left-0 h-3 -translate-y-1/2 border-l border-foreground/12;
+}
+
 @keyframes activity-indeterminate {
   0% {
     transform: translateX(-100%);
@@ -292,9 +321,14 @@
   to { opacity: 1; }
 }
 
-.loading-placeholder,
+[data-slot="skeleton"],
 [data-loading-placeholder] {
   animation: loading-placeholder-in 120ms ease-out 160ms both;
+}
+
+/* Fade a group once, including any nested rows or panes. */
+[data-loading-placeholder] :is([data-slot="skeleton"], [data-loading-placeholder]) {
+  animation: none;
 }
 
 .activity-indeterminate {

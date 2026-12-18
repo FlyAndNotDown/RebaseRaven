@@ -18,6 +18,26 @@ async function click(label: string) { await act(async () => button(label).click(
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); setLanguagePreference("en"); vi.clearAllMocks(); prefs.diffSplit = false; Object.assign(HTMLElement.prototype, { scrollIntoView: vi.fn() }); container = document.createElement("div"); document.body.append(container); root = createRoot(container); });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); });
 
+it("keeps a long Perforce configuration highlighted in the merge preview and full editor", async () => {
+  const text = `[Library]\n+Authors=${"x".repeat(3000)}\nOrder=Title\n`;
+  await act(async () => root.render(
+    <TooltipProvider>
+      <ConflictTextEditor path="//example/library/catalog.ini" initialText={text} current="Yours" incoming="Theirs" onExternal={external} onSave={save} />
+    </TooltipProvider>,
+  ));
+  for (const whole of [false, true]) {
+    if (whole) await click("Edit full text");
+    for (let attempt = 0; attempt < 40 && !container.querySelector(".tok-property"); attempt++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    }
+    expect(container.querySelector(".tok-tag")?.textContent).toBe("Library");
+    expect([...container.querySelectorAll(".tok-property")].map(node => node.textContent)).toEqual(["+Authors", "Order"]);
+    expect(container.querySelector("textarea")?.value).toBe(text);
+  }
+  await click("Mark resolved");
+  expect(save).toHaveBeenCalledWith(text);
+});
+
 it("keeps conflict choices and undo history when switching between single and split layouts", async () => {
   await render(); expect(button("Mark resolved").disabled).toBe(true); await click("Side by side"); await render(); expect(button("Side by side").getAttribute("aria-pressed")).toBe("true");
   await click("Current"); expect(button("Mark resolved").disabled).toBe(false); await click("Side by side"); await render();

@@ -31,7 +31,7 @@ export function SegmentedControl<T extends string>({
             variant="ghost"
             disabled={disabled || option.disabled}
             aria-pressed={selected}
-            aria-label={option.tip}
+            aria-label={typeof option.label === "string" ? undefined : option.tip}
             className={cn(
               "shadow-none",
               dense ? "size-6" : "h-6 px-2 text-xs",
@@ -39,14 +39,16 @@ export function SegmentedControl<T extends string>({
                 ? "bg-background text-foreground ring-1 ring-foreground/20"
                 : "text-muted-foreground hover:text-foreground",
             )}
-            onClick={() => onChange(option.value)}
+            onClick={() => { if (!selected) onChange(option.value); }}
           >
             {option.label}
           </Button>
         );
         return option.tip ? (
           <HoverTip key={option.value} label={option.tip}>
-            {button}
+            {disabled || option.disabled ? (
+              <span className="grid" tabIndex={0}>{button}</span>
+            ) : button}
           </HoverTip>
         ) : (
           <Fragment key={option.value}>{button}</Fragment>

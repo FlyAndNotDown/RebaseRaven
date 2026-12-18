@@ -439,8 +439,7 @@
   "history": {
     "revisions": "文件修订",
     "loadMore": "加载更早的修订",
-    "openChange": "查看变更列表",
-    "view": "文件视图"
+    "openChange": "查看变更列表"
   },
   "workspaceSettings": {
     "section": "工作区设置",

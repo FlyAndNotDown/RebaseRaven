@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileTreeRows, type TreeEntry } from "./file-tree-rows";
+import { directoryListing, fileTreeRows, type TreeEntry } from "./file-tree-rows";
 
 const entry = (path: string, dir = false): TreeEntry => ({ path, dir });
 
@@ -40,6 +40,16 @@ describe("fileTreeRows", () => {
       { entry: entries.depot[0], depth: 2 },
       { entry: entries.depot[1], depth: 2 },
     ]);
+  });
+
+  it("distinguishes unlisted folders from cached empty listings for every path", () => {
+    for (const name of ["constructor", "toString", "__proto__"]) {
+      const entries = { "": [entry(name, true)] };
+      expect(directoryListing(entries, name)).toBeUndefined();
+      expect(directoryListing({ ...entries, [name]: [] }, name)).toEqual([]);
+      const loaded = { ...entries, [name]: [entry(name + "/note.md")] };
+      expect(fileTreeRows(loaded, new Set([name])).map(row => row.entry.path)).toEqual([name, name + "/note.md"]);
+    }
   });
 
   it("handles deeply expanded trees without recursive calls", () => {
