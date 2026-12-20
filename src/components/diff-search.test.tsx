@@ -139,3 +139,28 @@ it("does not offer a dead find button while a diff cannot be searched", async ()
   expect(container.querySelector("button")).toBeNull();
   expect((await key(document.body, "f", { ctrlKey: true })).defaultPrevented).toBe(false);
 });
+
+it("can wrap to the last match on a dense line without mounting every mark", async () => {
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const content = "ab ".repeat(2000);
+  const diff = { path: "dense.txt", oldPath: null, binary: false, truncated: false,
+    lines: [{ kind: "add", content, oldLineno: null, newLineno: 1 }] };
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  try {
+    await act(async () => root.render(<TooltipProvider><DiffSearchScope lines={diff}>
+      <DiffSearchBar /><DiffCode diff={diff} />
+    </DiffSearchScope></TooltipProvider>));
+    await key(document.body, "f", { ctrlKey: true });
+    const input = await query("ab");
+    expect(container.querySelectorAll("mark").length).toBeLessThan(200);
+    await key(input, "Enter", { shiftKey: true });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("2000 / 2000");
+    expect(container.querySelector('[data-search-match="1999"]')?.textContent).toBe("ab");
+    expect(container.querySelector("pre")?.textContent).toContain(content);
+  } finally {
+    if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});

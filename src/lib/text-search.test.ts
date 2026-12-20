@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { findText, searchSpans } from "@/lib/text-search";
+import { indexText, lineMatches, matchAt, searchSpans } from "@/lib/text-search";
+
+function findText(lines: string[], query: string, matchCase = false) {
+  const index = indexText({ lines, query, matchCase });
+  return Array.from({ length: index.length }, (_, id) => matchAt(index, id)!);
+}
 
 it("matches literal punctuation and Unicode without changing source offsets", () => {
   expect(findText(["İx .*[foo] 😀 Rust RUST rust"], ".*[foo]")).toEqual([{id:0,line:0,start:3,end:10}]);
@@ -25,4 +30,12 @@ it("preserves syntax and change tones when a match crosses token boundaries", ()
     {text:"ue",cls:"name",changed:true,match:null},
   ]);
   expect(parts.map(part => part.text).join("")).toBe("return value");
+});
+
+it("windows a dense line while retaining a distant active result and overlapping edges", () => {
+  const index = indexText({ lines: ["", "ab ".repeat(20000), "", "ab"], query: "ab", matchCase: true });
+  expect(index.length).toBe(20001);
+  expect(matchAt(index, 20000)).toEqual({ id: 20000, line: 3, start: 0, end: 2 });
+  expect(lineMatches(index, 1, matchAt(index, 19999), 301, 304).map(m => m.id)).toEqual([100, 101, 19999]);
+  expect(lineMatches(index, 1, matchAt(index, 1), 301, 304).map(m => m.id)).toEqual([1, 100, 101]);
 });

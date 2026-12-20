@@ -75,7 +75,7 @@ export function P4Diff({
     );
   }
   return (
-    <DiffSearchScope lines={diff.lines.map(line => line.kind === "hunk" ? "" : line.content.replace(/\r/g, ""))} enabled={!loading && !error && !diff.binary && !image} className={frame}>
+    <DiffSearchScope lines={diff} enabled={!loading && !error && !diff.binary && !image} className={frame}>
       {chrome ? (
         <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b px-3">
           <button

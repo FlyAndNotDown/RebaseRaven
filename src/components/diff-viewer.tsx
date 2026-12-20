@@ -151,7 +151,7 @@ export function DiffViewer({ source }: { source: DiffSource }) {
   if (!selection) return null;
 
   return (
-    <DiffSearchScope lines={diff?.lines.map(line => line.kind === "hunk" ? "" : line.content.replace(/\r/g, "")) ?? []} enabled={textual} className="absolute inset-0">
+    <DiffSearchScope lines={diff} enabled={textual} className="absolute inset-0">
       <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b px-3">
         <div className="min-w-0">
           <div className="truncate font-mono text-sm">{title}</div>

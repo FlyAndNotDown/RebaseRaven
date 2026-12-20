@@ -5,17 +5,68 @@ export interface TextMatch {
   end: number;
 }
 
-/** Literal Unicode-aware matching keeps offsets in the original displayed text. */
-export function findText(lines: string[], query: string, matchCase = false): TextMatch[] {
-  if (!query) return [];
+/** Half-open match id ranges per line, plus pairs of original UTF-16 offsets. */
+export interface TextIndex {
+  rows: Uint32Array;
+  offsets: Uint32Array;
+  length: number;
+}
+
+export interface SearchJob { lines: string[]; query: string; matchCase: boolean }
+
+export function indexText({ lines, query, matchCase }: SearchJob): TextIndex {
+  const rows = new Uint32Array(lines.length + 1);
+  let offsets = new Uint32Array(128);
+  let length = 0;
+  if (!query) return { rows, offsets, length };
   const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), matchCase ? "gu" : "giu");
-  const matches: TextMatch[] = [];
   lines.forEach((text, line) => {
-    for (const match of text.matchAll(pattern)) {
-      matches.push({ id: matches.length, line, start: match.index, end: match.index + match[0].length });
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text))) {
+      if (2 * length === offsets.length) {
+        const larger = new Uint32Array(offsets.length * 2);
+        larger.set(offsets);
+        offsets = larger;
+      }
+      offsets[2 * length] = match.index;
+      offsets[2 * length + 1] = pattern.lastIndex;
+      length++;
     }
+    rows[line + 1] = length;
   });
-  return matches;
+  return { rows, offsets, length };
+}
+
+export function matchAt(index: TextIndex, id: number): TextMatch | undefined {
+  if (id < 0 || id >= index.length) return;
+  let lo = 0, hi = index.rows.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (index.rows[mid] <= id) lo = mid;
+    else hi = mid;
+  }
+  return readMatch(index, id, lo);
+}
+
+function readMatch({ offsets }: TextIndex, id: number, line: number): TextMatch {
+  return { id, line, start: offsets[2 * id], end: offsets[2 * id + 1] };
+}
+
+/** Always mount the navigation target, even before the viewport scrolls to it. */
+export function lineMatches(index: TextIndex, line: number, active?: TextMatch, start = 0, end = Infinity) {
+  let lo = index.rows[line], hi = index.rows[line + 1];
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (index.offsets[2 * mid + 1] <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  const result: TextMatch[] = [];
+  if (active?.line === line && active.id < lo) result.push(active);
+  for (; lo < index.rows[line + 1] && index.offsets[2 * lo] < end; lo++) {
+    result.push(readMatch(index, lo, line));
+  }
+  if (active?.line === line && active.id >= lo) result.push(active);
+  return result;
 }
 
 /** Search marks can cross syntax tokens and character-change spans. */

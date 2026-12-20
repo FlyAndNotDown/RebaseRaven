@@ -1,10 +1,12 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CaseSensitiveIcon, ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HoverTip } from "@/components/ui/tooltip";
-import { findText, type TextMatch } from "@/lib/text-search";
+import { useTextSearch } from "@/lib/use-text-search";
+import type { FileDiff } from "@/types/diff";
+import { matchAt, type TextIndex, type TextMatch } from "@/lib/text-search";
 import { formatCombo, isComposingKey } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
@@ -12,8 +14,8 @@ interface SearchState {
   open: boolean;
   query: string;
   matchCase: boolean;
-  matches: TextMatch[];
-  byLine: Map<number, TextMatch[]>;
+  matches: TextIndex;
+  pending: boolean;
   active: TextMatch | undefined;
   navigationId: number;
   show: () => void;
@@ -31,7 +33,7 @@ function visibleSearchTarget(node: HTMLElement) {
 }
 
 export function DiffSearchScope({ lines, children, enabled = true, className, onOpen }: {
-  lines: string[];
+  lines: string[] | FileDiff | null;
   children: ReactNode;
   enabled?: boolean;
   className?: string;
@@ -43,17 +45,8 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
   const [matchCase, setMatchCase] = useState(false);
   const [position, setPosition] = useState(0);
   const [navigationId, requestNavigation] = useReducer((id: number) => id + 1, 0);
-  const matches = useMemo(() => enabled && open ? findText(lines, query, matchCase) : [], [enabled, lines, open, query, matchCase]);
-  const byLine = useMemo(() => {
-    const map = new Map<number, TextMatch[]>();
-    for (const match of matches) {
-      const row = map.get(match.line) ?? [];
-      row.push(match);
-      map.set(match.line, row);
-    }
-    return map;
-  }, [matches]);
-  const active = matches[Math.min(position, Math.max(0, matches.length - 1))];
+  const { matches, pending } = useTextSearch(enabled && open ? lines : null, query, matchCase);
+  const active = matchAt(matches, Math.min(position, matches.length - 1));
   const show = () => {
     onOpen?.();
     requestNavigation();
@@ -97,7 +90,7 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
     return () => window.removeEventListener("keydown", keydown, true);
   });
 
-  return <SearchContext.Provider value={!enabled ? null : { open, query, matchCase, matches, byLine, active, navigationId, show, close,
+  return <SearchContext.Provider value={!enabled ? null : { open, query, matchCase, matches, pending, active, navigationId, show, close,
     change: value => {setQuery(value); setPosition(0); requestNavigation();}, toggleCase: () => {setMatchCase(value => !value); setPosition(0); requestNavigation();}, step }}>
     <div ref={root} tabIndex={-1} data-diff-search={enabled ? "" : undefined} className={cn("flex min-h-0 min-w-0 flex-col outline-none", className)}>{children}</div>
   </SearchContext.Provider>;
@@ -124,7 +117,7 @@ export function DiffSearchBar() {
       if (event.key === "Escape") {event.preventDefault(); event.stopPropagation(); search.close();}
       else if (event.key === "Enter") {event.preventDefault(); event.stopPropagation(); search.step(event.shiftKey ? -1 : 1);}
     }} />
-    <span role="status" aria-live="polite" className="shrink-0 px-2 text-[11px] text-muted-foreground tabular-nums">{search.query && !search.matches.length ? t("git-files.search.noMatches") : `${search.active ? search.active.id + 1 : 0} / ${search.matches.length}`}</span>
+    <span role="status" aria-live="polite" aria-busy={search.pending} className="shrink-0 px-2 text-[11px] text-muted-foreground tabular-nums">{search.pending ? "…" : search.query && !search.matches.length ? t("git-files.search.noMatches") : `${search.active ? search.active.id + 1 : 0} / ${search.matches.length}`}</span>
     <SearchAction label={t("git-files.search.matchCase")} pressed={search.matchCase} onClick={search.toggleCase}><CaseSensitiveIcon /></SearchAction>
     <SearchAction label={t("git-files.search.previous")} disabled={!search.matches.length} onClick={() => search.step(-1)}><ChevronUpIcon /></SearchAction>
     <SearchAction label={t("git-files.search.next")} disabled={!search.matches.length} onClick={() => search.step(1)}><ChevronDownIcon /></SearchAction>

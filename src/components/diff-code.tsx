@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { useDiffSearch } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
@@ -6,7 +6,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { changeRange, hunkChanges, isChange, lineRefs, splitRows, type SplitRow } from "@/lib/diff-select";
 import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, type StyledSpan, type TextSpan } from "@/lib/diff-text";
-import { searchSpans, type TextMatch } from "@/lib/text-search";
+import { useVisibleText } from "@/lib/use-visible-text";
+import { lineMatches, searchSpans, type TextIndex, type TextMatch } from "@/lib/text-search";
 import { useSyntax } from "@/lib/use-file-syntax";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
@@ -234,15 +235,15 @@ export const DiffCode = memo(function DiffCode({
   }
 
   function lineText(index: number, wrap = false) {
-    return (
-      <DiffLineText
-        spans={styleSpans(lineSpans[index] ?? [], syntax?.[index])}
-        kind={diff.lines[index].kind}
-        wrap={wrap}
-        matches={search?.byLine.get(index)}
-        active={search?.active?.id}
-      />
-    );
+    const spans = styleSpans(lineSpans[index] ?? [], syntax?.[index]);
+    const { kind, content } = diff.lines[index];
+    const matches = search?.matches;
+    if (matches && matches.rows[index + 1] - matches.rows[index] > 256) {
+      return <DenseSearchLine spans={spans} kind={kind} wrap={wrap} length={content.length}
+        viewport={viewport} line={index} index={matches} active={search?.active} />;
+    }
+    return <DiffLineText spans={spans} kind={kind} wrap={wrap} active={search?.active?.id}
+      matches={matches?.length ? lineMatches(matches, index) : undefined} />;
   }
 
   function hunkActions(index: number) {
@@ -448,7 +449,29 @@ function marker(line: DiffLine) {
   return line.kind === "hunk" ? "" : " ";
 }
 
-function DiffLineText({ spans, kind, wrap, matches = [], active }: { spans: StyledSpan[]; kind: string; wrap?: boolean; matches?: TextMatch[]; active?: number }) {
+interface LineTextProps {
+  spans: StyledSpan[];
+  kind: string;
+  wrap: boolean;
+}
+
+function DenseSearchLine({ viewport, index, line, active, length, ...props }: LineTextProps & {
+  viewport: HTMLElement | null;
+  index: TextIndex;
+  line: number;
+  active?: TextMatch;
+  length: number;
+}) {
+  const { ref, start, end } = useVisibleText(viewport, props.wrap, length);
+  return <DiffLineText {...props} textRef={ref} active={active?.id}
+    matches={lineMatches(index, line, active, start, end)} />;
+}
+
+function DiffLineText({ spans, kind, wrap, matches = [], active, textRef }: LineTextProps & {
+  matches?: TextMatch[];
+  active?: number;
+  textRef?: Ref<HTMLSpanElement>;
+}) {
   const body = searchSpans(spans, matches).map((span, index) => {
     if (!span.text) return null;
     const tone = span.tone ?? (span.changed ? kind : "");
@@ -460,7 +483,7 @@ function DiffLineText({ spans, kind, wrap, matches = [], active }: { spans: Styl
     );
   });
   return (
-    <span className={cn("min-w-0", wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre")}>
+    <span ref={textRef} className={cn("min-w-0", wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre")}>
       {body.every((part) => part === null) ? " " : body}
     </span>
   );
