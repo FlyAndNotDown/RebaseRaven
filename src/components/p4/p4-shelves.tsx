@@ -59,6 +59,8 @@ function ShelfBrowser() {
   const needle = query.trim().replace(/^#(?=\d+$)/, "").toLowerCase();
   const changes = useMemo(() => (page?.changes ?? []).filter(entry => !needle || [entry.id, entry.description, entry.user, entry.client].some(value => value.toLowerCase().includes(needle))), [page, needle]);
 
+  const { viewportRef: shelfRef, visible: visibleShelves, padding: shelfPadding } = useFileWindow(changes, 32);
+
   const load = useCallback(async (owner: string, workspace: string, before: number | null) => {
     const token = ++generation.current;
     if (!before) { ++detailGeneration.current; setDetail(null); setFile(null); setPage(null); setDetailLoading(false); setRestoring(false); }
@@ -67,7 +69,11 @@ function ShelfBrowser() {
       const next = await listShelves(owner, workspace, before);
       if (mounted.current && token === generation.current) {
         filter.current = { user: owner, client: workspace };
-        setPage(old => before && old ? { ...next, changes: [...old.changes, ...next.changes.filter(item => !old.changes.some(previous => item.id === previous.id))] } : next);
+        setPage(old => {
+          if (!before || !old) return next;
+          const known = new Set(old.changes.map(item => item.id));
+          return { ...next, changes: [...old.changes, ...next.changes.filter(item => !known.has(item.id))] };
+        });
       }
     } catch (caught) { if (mounted.current && token === generation.current) setError(p4DisplayError(caught)); }
     finally { if (mounted.current && token === generation.current) setLoading(false); }
@@ -125,9 +131,9 @@ function ShelfBrowser() {
             </div>
             <div className="flex min-w-0 gap-1"><Input aria-label={t("p4.filterChangelists")} placeholder={t("p4.filterChangelists")} value={query} onChange={event => setQuery(event.target.value)} className="h-8 min-w-0 flex-1" /><HoverTip label={t("p4.refresh")}><Button type="button" size="icon-sm" variant="ghost" aria-label={t("p4.refresh")} disabled={loading} onClick={() => void load(user, client, null)}><RefreshCwIcon /></Button></HoverTip></div>
           </form>
-          <div className="min-h-0 flex-1 overflow-auto p-1">
-            <div className="grid grid-cols-[auto_minmax(0,1fr)_fit-content(48%)] gap-x-2">
-              {changes.map(entry => (
+          <div ref={shelfRef} className="min-h-0 flex-1 overflow-auto p-1">
+            <div style={shelfPadding} className="grid grid-cols-[auto_minmax(0,1fr)_fit-content(48%)] gap-x-2">
+              {visibleShelves.map(entry => (
                 <button
                   key={entry.id}
                   type="button"
