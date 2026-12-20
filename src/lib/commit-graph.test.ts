@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layoutCommitGraph } from "./commit-graph";
+import { layoutCommitGraph, updateCommitGraph } from "./commit-graph";
 
 function assert(condition: boolean, message: string) {
   expect(condition, message).toBe(true);
@@ -113,4 +113,21 @@ describe("layoutCommitGraph", () => {
   it("does not let a later side child steal the merge", laterSideChildDoesNotStealMerge);
   it("keeps each joining branch's color", mergeLineKeepsBranchColor);
   it("interleaves a side tip by date", sideTipInterleavesByDate);
+});
+
+it("continues merge lanes over pages and invalidates replaced prefixes", () => {
+  const commits = [
+    { id: "merge", parents: ["left", "right"] },
+    { id: "right", parents: ["base"] },
+    { id: "left", parents: ["base"] },
+    { id: "base", parents: [] },
+  ];
+  const first = updateCommitGraph(commits.slice(0, 2));
+  const full = updateCommitGraph(commits, first);
+  expect(full.rows).toEqual(layoutCommitGraph(commits));
+  expect(full.rows[1]).toBe(first.rows[1]);
+  expect(first.rows).toHaveLength(2);
+  const changed = [commits[0], commits[2], commits[1], commits[3]];
+  expect(updateCommitGraph(changed, full).rows).toEqual(layoutCommitGraph(changed));
+  expect(updateCommitGraph(first.commits, full).rows).toEqual(first.rows);
 });
