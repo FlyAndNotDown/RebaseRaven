@@ -1,3 +1,4 @@
+import { useFileWindow } from "@/lib/use-file-window";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArchiveRestoreIcon, ChevronRightIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
@@ -47,6 +48,7 @@ export function PendingRestoreShelfDialog({ id, cached, ...destination }: Restor
 export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClose }: RestoreDestination & { detail: P4Changelist }) {
   const { t } = useTranslation();
   const { connection, selectedChange, previewUnshelve, restoreShelf, busy: workspaceBusy } = useP4();
+  const { viewportRef, visible, padding } = useFileWindow(detail.files, 32);
   const directory = useMemo(() => sharedDepotDirectory(detail.files), [detail.files]);
   const [picked, setPicked] = useState(() => {
     const initial = initialFiles && new Set(initialFiles);
@@ -121,18 +123,20 @@ export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClos
           </Label>
           {directory && <PathLabel path={directory} className="ml-auto text-[11px] text-muted-foreground" />}
         </div>
-        <div className="max-h-[30vh] overflow-y-auto">
-          {detail.files.map(entry => <Label key={entry.depotPath} className="min-h-8 px-3 py-1 font-normal hover:bg-muted/50">
-            <Checkbox aria-label={entry.depotPath} checked={picked.has(entry.depotPath)} disabled={blocked || !!override}
-              onCheckedChange={checked => edit(() => setPicked(current => {
-                const next = new Set(current);
-                if (checked === true) next.add(entry.depotPath);
-                else next.delete(entry.depotPath);
-                return next;
-              }))} />
-            <FileStatusIcon status={p4ActionStatus(entry.action)} />
-            <ShelfFilePath path={entry.depotPath} directory={directory} />
-          </Label>)}
+        <div ref={viewportRef} className="max-h-[30vh] overflow-y-auto">
+          <div style={padding}>
+            {visible.map(entry => <Label key={entry.depotPath} className="h-8 px-3 py-1 font-normal hover:bg-muted/50">
+              <Checkbox aria-label={entry.depotPath} checked={picked.has(entry.depotPath)} disabled={blocked || !!override}
+                onCheckedChange={checked => edit(() => setPicked(current => {
+                  const next = new Set(current);
+                  if (checked === true) next.add(entry.depotPath);
+                  else next.delete(entry.depotPath);
+                  return next;
+                }))} />
+              <FileStatusIcon status={p4ActionStatus(entry.action)} />
+              <ShelfFilePath path={entry.depotPath} directory={directory} />
+            </Label>)}
+          </div>
         </div>
       </div>
       {preview && !error ? <pre className="max-h-[20vh] overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/20 p-2 font-mono text-[11px]">{preview.output}</pre> : null}

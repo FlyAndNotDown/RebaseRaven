@@ -1,3 +1,4 @@
+import { useFileWindow } from "@/lib/use-file-window";
 import { RestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { P4StreamName, ShelfFilePath } from "./p4-path-labels";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -51,6 +52,7 @@ function ShelfBrowser() {
   const loaded = useRef({ users: false, clientsFor: "" });
   const invalidateRequests = useCallback(() => { ++generation.current; ++detailGeneration.current; }, []);
   const detailId = detail?.id ?? "";
+  const { viewportRef, visible, padding } = useFileWindow(detail?.files ?? [], 28);
   const directory = useMemo(() => sharedDepotDirectory(detail?.files ?? []), [detail?.files]);
   const diffKey = detailId && file ? JSON.stringify([detailId, file]) : "";
   const diff = diffResult.key === diffKey ? diffResult.value : null;
@@ -161,16 +163,18 @@ function ShelfBrowser() {
                   </div>
                   <CommitMessage key={detail.id} message={detail.description} className="px-0 py-0" />
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto">
+                <div ref={viewportRef} className="min-h-0 flex-1 overflow-auto">
                   {detail.shelvedStream ? <button type="button" className="flex h-8 w-full items-center gap-2 border-b px-3 text-left text-xs hover:bg-muted/50" onClick={() => setStreamDiff({kind:"shelf", path:detail.shelvedStream!.path, change:detail.id})}>
                     <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate">{t("p4.streamWork.shelved")}</span>
                     <P4StreamName path={detail.shelvedStream.path} />
                   </button> : null}
-                  {detail.files.map(entry => <button key={entry.depotPath} type="button" aria-label={entry.depotPath} onClick={() => setFile(entry.depotPath)} className={cn("flex h-7 w-full items-center gap-2 px-3 text-left text-xs hover:bg-muted/50", file === entry.depotPath && "bg-muted/60")}>
-                    <FileStatusIcon status={p4ActionStatus(entry.action)} />
-                    <ShelfFilePath path={entry.depotPath} directory={directory} />
-                  </button>)}
+                  <div style={padding}>
+                    {visible.map(entry => <button key={entry.depotPath} type="button" aria-label={entry.depotPath} onClick={() => setFile(entry.depotPath)} className={cn("flex h-7 w-full items-center gap-2 px-3 text-left text-xs hover:bg-muted/50", file === entry.depotPath && "bg-muted/60")}>
+                      <FileStatusIcon status={p4ActionStatus(entry.action)} />
+                      <ShelfFilePath path={entry.depotPath} directory={directory} />
+                    </button>)}
+                  </div>
                 </div>
               </div>
             </ResizablePanel>

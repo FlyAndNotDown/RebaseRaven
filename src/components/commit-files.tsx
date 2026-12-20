@@ -1,18 +1,15 @@
 import { CommitMessage } from "@/components/commit-message";
 import { t, useTranslation } from "@/i18n";
-import { memo, useCallback } from "react";
+import { useCallback } from "react";
 import { ArrowLeftRightIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { AuthorAvatar } from "@/components/author-avatar";
 import { CommitFilesSkeleton, FileRowsSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
-import { ScrollArea } from "@/components/ui/scroll-area";
+import { CommitFileList } from "@/components/commit-file-list";
 import { formatAbsoluteTime } from "@/lib/format";
-import { fileKindClass, fileKindLabel } from "@/lib/file-kind";
-import { cn } from "@/lib/utils";
 import { useGitPick } from "@/state/git-context";
-import type { CommitFile } from "@/types/git";
 
 export function CommitFiles() {
   useTranslation();
@@ -90,18 +87,7 @@ export function CommitFiles() {
             {t("git-files.noDifferences")}
           </div>
         ) : (
-          <ScrollArea className="min-h-0 flex-1 border-t">
-            <ul className="px-1 py-1">
-              {comparison.files.map((file) => (
-                <CommitFileRow
-                  key={file.path}
-                  file={file}
-                  selected={selectedPath === file.path}
-                  onSelect={selectCompareFile}
-                />
-              ))}
-            </ul>
-          </ScrollArea>
+          <CommitFileList className="border-t" files={comparison.files} selectedPath={selectedPath} onSelect={selectCompareFile} />
         )}
       </div>
     );
@@ -171,48 +157,7 @@ export function CommitFiles() {
           </HoverTip>
         </div>
       } />
-      <ScrollArea className="min-h-0 flex-1 border-t">
-      <ul className="px-1 py-1">
-        {commitDetails.files.map((file) => (
-          <CommitFileRow
-            key={file.path}
-            file={file}
-            selected={selectedPath === file.path}
-            onSelect={onSelect}
-          />
-        ))}
-      </ul>
-      </ScrollArea>
+      <CommitFileList className="border-t" files={commitDetails.files} selectedPath={selectedPath} onSelect={onSelect} />
     </div>
   );
 }
-
-const CommitFileRow = memo(function CommitFileRow({
-  file,
-  selected,
-  onSelect,
-}: {
-  file: CommitFile;
-  selected: boolean;
-  onSelect: (path: string) => void;
-}) {
-  useTranslation();
-  return (
-    <li>
-      <button
-        type="button"
-        className={cn(
-          "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-muted/70",
-          selected && "bg-muted",
-        )}
-        onClick={() => onSelect(file.path)}
-      >
-        <span className={cn("w-3 shrink-0 font-mono text-[11px] font-medium", fileKindClass(file.kind))}>
-          {fileKindLabel(file.kind)}
-        </span>
-        <span className="min-w-0 flex-1 truncate font-mono">{file.path}</span>
-        {file.binary ? <span className="shrink-0 text-muted-foreground">{t("git-files.binary")}</span> : null}
-      </button>
-    </li>
-  );
-});
