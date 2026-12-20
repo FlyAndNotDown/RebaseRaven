@@ -67,3 +67,31 @@ it("retains the following editors when a conflict side changes length", async ()
   await click("Mark resolved");
   expect(save).toHaveBeenCalledWith("header\nlonger local\ntail\n");
 });
+
+it("mounts the next conflict across an unobserved group boundary and keeps edits in full text", async () => {
+  vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
+  try {
+    const text = Array.from({ length: 100 }, (_, i) =>
+      `<<<<<<< local\nlocal ${i}\n=======\nremote ${i}\n>>>>>>> incoming\n`).join("");
+    await act(async () => root.render(
+      <TooltipProvider>
+        <ConflictTextEditor path="sample.txt" initialText={text} current="Current" incoming="Incoming" onExternal={external} />
+      </TooltipProvider>,
+    ));
+    const fields = () => [...container.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="Current"]')];
+    const count = fields().length;
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThan(100);
+    for (let i = 0; i < count; i++) await click("Next conflict");
+    const target = fields().find(field => field.value === `local ${count}`)!;
+    expect(target).toBeDefined();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(target, "updated");
+      target.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    });
+    await click("Edit full text");
+    expect(container.querySelector("textarea")?.value).toBe(text.replace(`local ${count}\n`, "updated\n"));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
