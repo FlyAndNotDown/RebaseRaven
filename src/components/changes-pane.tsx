@@ -39,7 +39,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  ContextMenu,
+  LazyContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
@@ -232,15 +232,15 @@ export function ChangesPane() {
     activeSection === section && changeSelection?.path === path;
   const isSelected = (section: ChangeSection, path: string) =>
     (selection.section === section && selection.paths.has(path)) || isActive(section, path);
-  const selectedIn = (section: ChangeSection) =>
-    selection.section === section
-      ? [...selection.paths].filter((path) => byPath[section].has(path))
-      : [];
-  /** The files a row action applies to: the selection when the row is part of it. */
-  const targetsFor = (section: ChangeSection, path: string) => {
-    const selected = selectedIn(section);
-    return selected.length > 1 && selected.includes(path) ? selected : [path];
-  };
+  const selectedPaths = useMemo(
+    () => [...selection.paths].filter((path) => byPath[selection.section].has(path)),
+    [byPath, selection],
+  );
+  /** A rendered path is already known to exist in its section. */
+  const targetsFor = (section: ChangeSection, path: string) =>
+    section === selection.section && selectedPaths.length > 1 && selection.paths.has(path)
+      ? selectedPaths
+      : [path];
 
   const canAmend = Boolean(snapshot?.headCommit) && !operation;
   const canCommit = (operation
@@ -574,7 +574,7 @@ export function ChangesPane() {
     }
     if (row.kind === "dir") {
       return (
-        <ContextMenu>
+        <LazyContextMenu content={() => folderMenu(row)}>
           <ContextMenuTrigger asChild>
             <div
               className="group mx-2 flex h-7 items-center gap-1 rounded-md pr-1 text-sm hover:bg-muted/70"
@@ -605,15 +605,14 @@ export function ChangesPane() {
               </Button>
             </div>
           </ContextMenuTrigger>
-          {folderMenu(row)}
-        </ContextMenu>
+        </LazyContextMenu>
       );
     }
     const { file, section } = row;
     const directory = parentPath(file.path);
     const selected = isSelected(section, file.path);
     return (
-      <ContextMenu>
+      <LazyContextMenu content={() => fileMenu(section, file)}>
         <ContextMenuTrigger asChild>
           <div
             className={cn(
@@ -654,12 +653,11 @@ export function ChangesPane() {
             </Button>
           </div>
         </ContextMenuTrigger>
-        {fileMenu(section, file)}
-      </ContextMenu>
+      </LazyContextMenu>
     );
   }
 
-  const totalSelected = selectedIn(selection.section).length;
+  const totalSelected = selectedPaths.length;
   const stashUntracked = (stashTarget ?? []).some(
     (path) => byPath.unstaged.get(path)?.kind === "untracked",
   );

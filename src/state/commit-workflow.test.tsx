@@ -820,3 +820,28 @@ it("ignores a refresh snapshot that arrives after staging completes", async () =
   await act(async () => { pending[0].resolve(original); await refresh; });
   expect(model.snapshot?.status.staged).toEqual([]);
 });
+
+it("stages the surviving multi-selection from a row menu after a status refresh", async () => {
+  const files = ["a.txt", "b.txt", "c.txt"].map(path => ({
+    path, oldPath: null, kind: "modified" as const, staged: false,
+  }));
+  const stage = vi.spyOn(gitApi, "stagePaths").mockResolvedValue(snapshots[A].status);
+  vi.spyOn(gitApi, "getWorkdirDiff").mockResolvedValue({
+    path: "a.txt", oldPath: null, binary: false, truncated: false, lines: [],
+  });
+  snapshots[A] = { ...snapshots[A], status: { staged: [], unstaged: files } };
+  await act(async () => { await model.refreshRepository(); });
+  const list = container.querySelector('[role="listbox"]')!;
+  const row = (name: string) => [...list.querySelectorAll("button")].find(button => button.textContent?.endsWith(name))!;
+  await act(async () => { await model.selectChange("a.txt", false); });
+  await act(async () => {
+    list.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true }));
+  });
+  snapshots[A] = { ...snapshots[A], status: { staged: [], unstaged: files.slice(0, 2) } };
+  await act(async () => { await model.refreshRepository(); });
+  await act(async () => {
+    row("b.txt").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+  await act(async () => document.querySelector<HTMLElement>('[role="menuitem"]')!.click());
+  expect(stage).toHaveBeenCalledExactlyOnceWith(A, ["a.txt", "b.txt"]);
+});
