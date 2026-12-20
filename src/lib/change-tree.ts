@@ -8,17 +8,16 @@ export interface ChangeDir {
   label: string;
   dirs: ChangeDir[];
   files: FileStatus[];
+  count: number;
 }
 
 export type ChangeRow =
   | {
       kind: "dir";
       section: ChangeSection;
-      path: string;
-      label: string;
+      dir: ChangeDir;
       depth: number;
       open: boolean;
-      paths: string[];
     }
   | { kind: "file"; section: ChangeSection; file: FileStatus; depth: number };
 
@@ -26,12 +25,12 @@ const byName = new Intl.Collator(undefined, { sensitivity: "base", numeric: true
 
 /** Groups files by folder, folders before files, both sorted by name. */
 export function buildChangeTree(files: FileStatus[]): ChangeDir {
-  const root: ChangeDir = { path: "", label: "", dirs: [], files: [] };
+  const root: ChangeDir = { path: "", label: "", dirs: [], files: [], count: 0 };
   const index = new Map<string, ChangeDir>([["", root]]);
   const dirFor = (path: string): ChangeDir => {
     const existing = index.get(path);
     if (existing) return existing;
-    const dir: ChangeDir = { path, label: fileName(path), dirs: [], files: [] };
+    const dir: ChangeDir = { path, label: fileName(path), dirs: [], files: [], count: 0 };
     dirFor(parentPath(path)).dirs.push(dir);
     index.set(path, dir);
     return dir;
@@ -41,6 +40,7 @@ export function buildChangeTree(files: FileStatus[]): ChangeDir {
     dir.dirs.sort((left, right) => byName(left.label, right.label));
     dir.files.sort((left, right) => byName(fileName(left.path), fileName(right.path)));
     dir.dirs = dir.dirs.map((child) => compact(finish(child)));
+    dir.count = dir.dirs.reduce((count, child) => count + child.count, dir.files.length);
     return dir;
   };
   return finish(root);
@@ -58,8 +58,12 @@ function compact(dir: ChangeDir): ChangeDir {
 }
 
 export function filePathsUnder(dir: ChangeDir): string[] {
-  const paths = dir.files.map((file) => file.path);
-  for (const child of dir.dirs) paths.push(...filePathsUnder(child));
+  const paths: string[] = [];
+  const collect = (folder: ChangeDir) => {
+    for (const file of folder.files) paths.push(file.path);
+    for (const child of folder.dirs) collect(child);
+  };
+  collect(dir);
   return paths;
 }
 
@@ -69,11 +73,10 @@ export function filePathsUnder(dir: ChangeDir): string[] {
  */
 export function changeRows(
   section: ChangeSection,
-  files: FileStatus[],
-  tree: boolean,
+  source: FileStatus[] | ChangeDir,
   collapsed: ReadonlySet<string>,
 ): ChangeRow[] {
-  if (!tree) return files.map((file) => ({ kind: "file", section, file, depth: 0 }));
+  if (Array.isArray(source)) return source.map((file) => ({ kind: "file", section, file, depth: 0 }));
   const rows: ChangeRow[] = [];
   const walk = (dir: ChangeDir, depth: number) => {
     for (const child of dir.dirs) {
@@ -81,17 +84,15 @@ export function changeRows(
       rows.push({
         kind: "dir",
         section,
-        path: child.path,
-        label: child.label,
+        dir: child,
         depth,
         open,
-        paths: filePathsUnder(child),
       });
       if (open) walk(child, depth + 1);
     }
     for (const file of dir.files) rows.push({ kind: "file", section, file, depth });
   };
-  walk(buildChangeTree(files), 0);
+  walk(source, 0);
   return rows;
 }
 

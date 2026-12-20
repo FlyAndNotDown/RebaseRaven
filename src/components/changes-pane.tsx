@@ -59,7 +59,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  buildChangeTree,
   changeRows,
+  filePathsUnder,
   ignoreExtensionPattern,
   ignorePathPattern,
   rangeBetween,
@@ -105,7 +107,7 @@ function plural(count: number, noun: string) {
 
 function rowKey(row: ListRow) {
   if (row.kind === "file") return `${row.section}:file:${row.file.path}`;
-  if (row.kind === "dir") return `${row.section}:dir:${row.path}`;
+  if (row.kind === "dir") return `${row.section}:dir:${row.dir.path}`;
   return `${row.section}:${row.kind}`;
 }
 
@@ -188,12 +190,16 @@ export function ChangesPane() {
   );
   const conflicted = files.unstaged.some((file) => file.kind === "conflicted");
 
+  const sources = useMemo(() => tree ? {
+    unstaged: buildChangeTree(files.unstaged),
+    staged: buildChangeTree(files.staged),
+  } : files, [files, tree]);
   const sectionRows = useMemo(
     () => ({
-      unstaged: changeRows("unstaged", files.unstaged, tree, collapsed),
-      staged: changeRows("staged", files.staged, tree, collapsed),
+      unstaged: sectionOpen.unstaged ? changeRows("unstaged", sources.unstaged, collapsed) : [],
+      staged: sectionOpen.staged ? changeRows("staged", sources.staged, collapsed) : [],
     }),
-    [collapsed, files, tree],
+    [collapsed, sources, sectionOpen],
   );
   const rows = useMemo(() => {
     const list: ListRow[] = [];
@@ -505,29 +511,30 @@ export function ChangesPane() {
   }
 
   function folderMenu(row: Extract<ChangeRow, { kind: "dir" }>) {
-    const allUntracked = row.paths.every((path) => byPath[row.section].get(path)?.kind === "untracked");
+    const paths = filePathsUnder(row.dir);
+    const allUntracked = paths.every((path) => byPath[row.section].get(path)?.kind === "untracked");
     return (
       <ContextMenuContent className="min-w-52">
-        <ContextMenuItem onClick={() => primaryAction(row.section, row.paths)}>
+        <ContextMenuItem onClick={() => primaryAction(row.section, paths)}>
           {row.section === "staged" ? <MinusIcon /> : <PlusIcon />}
           {row.section === "staged" ? t("git.ui.unstage_folder") : t("git.ui.stage_folder")}
         </ContextMenuItem>
         {row.section === "unstaged" ? (
           <>
-            <ContextMenuItem onClick={() => setStashTarget(row.paths)}>
+            <ContextMenuItem onClick={() => setStashTarget(paths)}>
               <ArchiveIcon />{t("git.ui.stash_folder")}</ContextMenuItem>
-            <ContextMenuItem variant="destructive" onClick={() => setDiscardTarget(row.paths)}>
+            <ContextMenuItem variant="destructive" onClick={() => setDiscardTarget(paths)}>
               <Trash2Icon />{t("git.ui.discard_folder")}</ContextMenuItem>
             {allUntracked ? (
-              <ContextMenuItem onClick={() => void ignorePaths([ignorePathPattern(row.path, true)])}>
+              <ContextMenuItem onClick={() => void ignorePaths([ignorePathPattern(row.dir.path, true)])}>
                 <FileXIcon />{t("git.ui.add_folder_to_gitignore")}</ContextMenuItem>
             ) : null}
           </>
         ) : null}
         <ContextMenuSeparator />
-        <ContextMenuItem onClick={() => void revealRepoFile(row.path)}>
+        <ContextMenuItem onClick={() => void revealRepoFile(row.dir.path)}>
           <FolderOpenIcon />{t("git.ui.reveal_in_file_manager")}</ContextMenuItem>
-        <ContextMenuItem onClick={() => void copyText(row.path)}>
+        <ContextMenuItem onClick={() => void copyText(row.dir.path)}>
           <CopyIcon />{t("git.ui.copy_relative_path")}</ContextMenuItem>
       </ContextMenuContent>
     );
@@ -583,23 +590,23 @@ export function ChangesPane() {
               <button
                 type="button"
                 className="flex min-w-0 flex-1 items-center gap-1 text-left"
-                onClick={() => toggleFolder(row.section, row.path)}
+                onClick={() => toggleFolder(row.section, row.dir.path)}
                 aria-expanded={row.open}
               >
                 <ChevronRightIcon
                   className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", row.open && "rotate-90")}
                 />
                 <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{row.label}</span>
-                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{row.paths.length}</span>
+                <span className="truncate">{row.dir.label}</span>
+                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{row.dir.count}</span>
               </button>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
                 className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
-                onClick={() => primaryAction(row.section, row.paths)}
-                aria-label={t(row.section === "staged" ? "git.dynamic.unstageFolder" : "git.dynamic.stageFolder", { path: row.path })}
+                onClick={() => primaryAction(row.section, filePathsUnder(row.dir))}
+                aria-label={t(row.section === "staged" ? "git.dynamic.unstageFolder" : "git.dynamic.stageFolder", { path: row.dir.path })}
               >
                 {row.section === "staged" ? <MinusIcon /> : <PlusIcon />}
               </Button>

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildChangeTree,
   changeRows,
+  filePathsUnder,
   ignoreExtensionPattern,
   ignorePathPattern,
   rangeBetween,
@@ -46,8 +47,17 @@ describe("buildChangeTree", () => {
 describe("changeRows", () => {
   const files = [file("a/x.ts"), file("a/y.ts"), file("b/z.ts"), file("top.ts")];
 
+  it("counts nested files and includes hidden descendants in folder actions", () => {
+    const tree = buildChangeTree([file("a/b/x"), file("a/c/y"), file("a/z")]);
+    const rows = changeRows("unstaged", tree, new Set(["unstaged:a"]));
+    expect(rows).toHaveLength(1);
+    expect(tree.dirs[0].count).toBe(3);
+    expect(filePathsUnder(tree.dirs[0])).toEqual(["a/z", "a/b/x", "a/c/y"]);
+    expect(changeRows("unstaged", tree, new Set())).toHaveLength(6);
+  });
+
   it("lists files flat outside tree mode", () => {
-    expect(changeRows("unstaged", files, false, new Set()).map((row) => row.kind)).toEqual([
+    expect(changeRows("unstaged", files, new Set()).map((row) => row.kind)).toEqual([
       "file",
       "file",
       "file",
@@ -56,12 +66,12 @@ describe("changeRows", () => {
   });
 
   it("nests files under folders and hides collapsed folders", () => {
-    const rows = changeRows("staged", files, true, new Set(["staged:a"]));
+    const rows = changeRows("staged", buildChangeTree(files), new Set(["staged:a"]));
     expect(
-      rows.map((row) => (row.kind === "dir" ? `dir:${row.path}:${row.open}` : row.file.path)),
+      rows.map((row) => (row.kind === "dir" ? `dir:${row.dir.path}:${row.open}` : row.file.path)),
     ).toEqual(["dir:a:false", "dir:b:true", "b/z.ts", "top.ts"]);
     const folder = rows[0];
-    expect(folder.kind === "dir" && folder.paths).toEqual(["a/x.ts", "a/y.ts"]);
+    expect(folder.kind === "dir" && filePathsUnder(folder.dir)).toEqual(["a/x.ts", "a/y.ts"]);
   });
 });
 
