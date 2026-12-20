@@ -5,8 +5,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { changeRange, hunkChanges, isChange, lineRefs, splitRows, type SplitRow } from "@/lib/diff-select";
-import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, type StyledSpan, type TextSpan, type TokenRange } from "@/lib/diff-text";
+import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, type StyledSpan, type TextSpan } from "@/lib/diff-text";
 import { searchSpans, type TextMatch } from "@/lib/text-search";
+import { useSyntax } from "@/lib/use-file-syntax";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import type { DiffLine, FileDiff } from "@/types/diff";
@@ -16,34 +17,17 @@ const DIFF_ROW_HEIGHT = 20;
 const DIFF_GUTTER = "5.25rem";
 const NO_PICKS: ReadonlySet<number> = new Set();
 
-type Highlighter = (lines: { kind: string; text: string }[], language: string) => TokenRange[][] | null;
-let loadedHighlighter: Highlighter | null = null;
-function loadHighlighter(): Promise<Highlighter> {
-  return import("@/lib/highlight").then((module) => (loadedHighlighter = module.highlightDiff));
-}
-
-/** Syntax ranges per line, once the highlighter has loaded; null for unknown languages. */
 function useSyntaxRanges(diff: FileDiff, spans: TextSpan[][]) {
-  const language = languageFor(diff.path);
-  const [highlighter, setHighlighter] = useState<Highlighter | null>(() => loadedHighlighter);
-  useEffect(() => {
-    if (!language || highlighter) return;
-    let live = true;
-    void loadHighlighter().then((next) => {
-      if (live) setHighlighter(() => next);
-    }).catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [highlighter, language]);
-  return useMemo(() => {
-    if (!language || !highlighter) return null;
-    const texts = diff.lines.map((line, index) => ({
+  const source = useMemo(() => {
+    const language = languageFor(diff.path);
+    if (!language) return null;
+    const lines = diff.lines.map((line, index) => ({
       kind: line.kind,
-      text: (spans[index] ?? []).map((span) => span.text).join(""),
+      text: spans[index].map(span => span.text).join(""),
     }));
-    return highlighter(texts, language);
-  }, [diff, highlighter, language, spans]);
+    return { kind: "diff" as const, language, lines };
+  }, [diff, spans]);
+  return useSyntax(source);
 }
 
 export interface DiffLineActions {

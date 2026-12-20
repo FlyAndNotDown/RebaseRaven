@@ -1,3 +1,4 @@
+import type { SyntaxSource } from "./syntax-requests";
 import Prism from "prismjs";
 // Order matters: each grammar extends the ones imported before it.
 import "prismjs/components/prism-c";
@@ -220,4 +221,10 @@ export function highlightText(lines: string[], language: string): TokenRange[][]
 export function highlightDiff(lines: DiffRow[], language: string): TokenRange[][] | null {
   const texts = lines.map(line => line.kind === "hunk" ? "" : line.text);
   return highlightRows(texts, language, lines);
+}
+
+export function highlightSource(source: SyntaxSource) {
+  return source.kind === "diff"
+    ? highlightDiff(source.lines, source.language)
+    : highlightText(source.lines, source.language);
 }
