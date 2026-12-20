@@ -1,6 +1,10 @@
 use super::*;
 
 pub fn repo_info(repo: &Repository) -> AppResult<RepoInfo> {
+    read_repo_info(repo, None)
+}
+
+fn read_repo_info(repo: &Repository, catalog: Option<&refs::RefCatalog>) -> AppResult<RepoInfo> {
     let path = canonical_workdir(repo)?;
     let name = path
         .file_name()
@@ -8,29 +12,47 @@ pub fn repo_info(repo: &Repository) -> AppResult<RepoInfo> {
         .unwrap_or("repository")
         .to_string();
 
-    let branch = symbolic_branch(repo);
-    let head = head_oid(repo);
-    let is_detached = branch.is_none() && head.is_some();
-    let current_branch = if is_detached {
-        Some("HEAD".to_string())
+    // A snapshot already has the branch tips. Standalone queries (pull and
+    // push) should not have to enumerate every ref to find the current one.
+    let (head_id, current_branch, is_detached) = if let Some(refs) = catalog {
+        let head = refs.head(repo);
+        let (branch, detached) = refs.current_branch(repo, head.as_deref());
+        (head, branch, detached)
     } else {
-        branch.clone()
+        let branch = symbolic_branch(repo);
+        let head = head_oid(repo);
+        let detached = branch.is_none() && head.is_some();
+        (
+            head,
+            if detached {
+                Some("HEAD".into())
+            } else {
+                branch
+            },
+            detached,
+        )
     };
-    let head_id = head.clone();
-    let (ahead, behind, upstream) = if branch.is_some() && head.is_some() {
-        match (head.as_deref(), rev_parse(repo, "@{upstream}")) {
-            (Some(local), Some(upstream_oid)) => {
-                let name = upstream_name(repo);
-                match cached_ahead_behind(repo, local, &upstream_oid) {
-                    Some((a, b)) => (Some(a), Some(b), name),
-                    None => (None, None, name),
-                }
+    let mut ahead = None;
+    let mut behind = None;
+    let mut upstream = None;
+    if let Some(local) = head_id
+        .as_deref()
+        .filter(|_| !is_detached && current_branch.is_some())
+    {
+        let tracking = match catalog {
+            Some(refs) => refs.upstream_oid(repo),
+            None => rev_parse(repo, "@{upstream}"),
+        };
+        if let Some(tracking) = tracking {
+            upstream = catalog
+                .and_then(refs::RefCatalog::upstream_name)
+                .or_else(|| upstream_name(repo));
+            if let Some((a, b)) = cached_ahead_behind(repo, local, &tracking) {
+                ahead = Some(a);
+                behind = Some(b);
             }
-            _ => (None, None, None),
         }
-    } else {
-        (None, None, None)
-    };
+    }
 
     Ok(RepoInfo {
         path: path.to_string_lossy().into_owned(),
@@ -75,9 +97,13 @@ pub struct WorkspaceRefs {
 }
 
 pub fn workspace_refs(repo: &Repository) -> AppResult<WorkspaceRefs> {
-    let info = repo_info(repo)?;
-    let branches = refs::RefCatalog::read(repo, true)?
-        .branch_list(info.current_branch.clone(), info.is_detached);
+    read_workspace_refs(repo, true)
+}
+
+fn read_workspace_refs(repo: &Repository, include_remote: bool) -> AppResult<WorkspaceRefs> {
+    let refs = refs::RefCatalog::read(repo, include_remote)?;
+    let info = read_repo_info(repo, Some(&refs))?;
+    let branches = refs.branch_list(info.current_branch.clone(), info.is_detached);
     Ok(WorkspaceRefs {
         repo: info,
         branches,
@@ -270,32 +296,34 @@ pub fn snapshot_with_refs(
         waited,
         &Ok::<(), AppError>(()),
     );
-    let status_root = root.clone();
-    let status_task = thread::spawn(move || status_from_git(&status_root));
-    let built: AppResult<_> = (|| {
-        let info = repo_info(repo)?;
-        let branches = refs::RefCatalog::read(repo, include_remote)?
-            .branch_list(info.current_branch.clone(), info.is_detached);
-        let remotes = list_remotes(repo)?;
-        let stashes = list_stashes(repo)?;
-        let head = info
+    // At most three independent CLI reads at once per repository. Join all
+    // lanes before releasing the snapshot gate, including on a failed read.
+    let repo = &*repo;
+    thread::scope(|scope| {
+        let status = scope.spawn(|| status_from_git(&root));
+        let extras =
+            scope.spawn(|| -> AppResult<_> { Ok((list_remotes(repo)?, list_stashes(repo)?)) });
+        let WorkspaceRefs {
+            repo: info,
+            branches,
+        } = read_workspace_refs(repo, include_remote)?;
+        let head_commit = info
             .head_id
             .as_deref()
             .and_then(|oid| summarize_oid(repo, oid).ok());
-        Ok((info, branches, remotes, stashes, head))
-    })();
-    let status_result = match status_task.join() {
-        Ok(result) => result,
-        Err(_) => Err(AppError::msg("Could not read status")),
-    };
-    let (info, branches, remotes, stashes, head) = built?;
-    let status = status_result?;
-    Ok(WorkspaceSnapshot {
-        repo: info,
-        status,
-        branches,
-        remotes,
-        stashes,
-        head_commit: head,
+        let (remotes, stashes) = extras
+            .join()
+            .map_err(|_| AppError::msg("Could not read repository metadata"))??;
+        let status = status
+            .join()
+            .map_err(|_| AppError::msg("Could not read status"))??;
+        Ok(WorkspaceSnapshot {
+            repo: info,
+            status,
+            branches,
+            remotes,
+            stashes,
+            head_commit,
+        })
     })
 }

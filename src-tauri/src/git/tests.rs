@@ -227,7 +227,7 @@ fn stash_diff_includes_tracked_and_untracked_files() {
     fs::write(root.join("extra.txt"), "new\n").unwrap();
     stash_save(&mut repo, "wip", true, &[]).unwrap();
 
-    let id = list_stashes(&mut repo).unwrap()[0].id.clone();
+    let id = list_stashes(&repo).unwrap()[0].id.clone();
 
     let details = stash_details(&repo, &id).unwrap();
     let kind = |path: &str| {
@@ -972,13 +972,13 @@ fn stash_actions_follow_the_id_after_indexes_shift() {
     commit_file(&repo, &root, "file.txt", "base\n", "base");
     fs::write(root.join("file.txt"), "first\n").unwrap();
     stash_save(&mut repo, "first", false, &[]).unwrap();
-    let first = list_stashes(&mut repo).unwrap()[0].id.clone();
+    let first = list_stashes(&repo).unwrap()[0].id.clone();
     fs::write(root.join("file.txt"), "second\n").unwrap();
     stash_save(&mut repo, "second", false, &[]).unwrap();
 
     // "first" is now stash@{1}; dropping by id must not touch "second".
     stash_drop(&mut repo, &first).unwrap();
-    let left = list_stashes(&mut repo).unwrap();
+    let left = list_stashes(&repo).unwrap();
     assert_eq!(left.len(), 1);
     assert!(left[0].message.contains("second"), "{:?}", left[0].message);
     assert!(stash_apply(&mut repo, &first).is_err());
@@ -1673,14 +1673,14 @@ fn stash_round_trip_runs_both_filters() {
     fs::write(root.join("asset.dat"), "plain\nplain\n").unwrap();
 
     stash_save(&mut repo, "wip", false, &[]).unwrap();
-    let id = list_stashes(&mut repo).unwrap()[0].id.clone();
+    let id = list_stashes(&repo).unwrap()[0].id.clone();
     assert_eq!(
         blob_text(&repo, &format!("{id}:asset.dat")),
         "CLEAN\nCLEAN\n"
     );
     stash_pop(&mut repo, &id).unwrap();
     assert_eq!(workdir_text(&root, "asset.dat"), "smudged\nsmudged\n");
-    assert!(list_stashes(&mut repo).unwrap().is_empty());
+    assert!(list_stashes(&repo).unwrap().is_empty());
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1805,7 +1805,7 @@ fn conflicts_from_a_stash_apply_can_be_resolved() {
     fs::write(root.join("file.txt"), "stashed\n").unwrap();
     stash_save(&mut repo, "wip", false, &[]).unwrap();
     commit_file(&repo, &root, "file.txt", "committed\n", "move on");
-    let id = list_stashes(&mut repo).unwrap()[0].id.clone();
+    let id = list_stashes(&repo).unwrap()[0].id.clone();
     assert!(stash_apply(&mut repo, &id).is_err());
     assert!(git_operation(&repo).is_none());
     resolve_conflict(&mut repo, "file.txt", "theirs").unwrap();
@@ -3130,4 +3130,35 @@ fn directory_listing_applies_case_insensitive_rules_and_reloads_index_changes() 
         .unwrap()
         .is_empty());
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn snapshots_match_git_for_unborn_tracking_missing_and_detached_heads() {
+    let (root, mut repo) = temp_repo();
+    let compare = |repo: &mut Repository| {
+        let expected = repo_info(repo).unwrap();
+        for remote in [false, true] {
+            let snapshot = snapshot_with_refs(repo, remote).unwrap();
+            assert_eq!(snapshot.repo.head_id, expected.head_id);
+            assert_eq!(snapshot.repo.current_branch, expected.current_branch);
+            assert_eq!(snapshot.repo.is_detached, expected.is_detached);
+            assert_eq!(snapshot.repo.upstream, expected.upstream);
+            assert_eq!(snapshot.repo.ahead, expected.ahead);
+            assert_eq!(snapshot.repo.behind, expected.behind);
+            assert_eq!(snapshot.branches.remote_loaded, remote);
+        }
+    };
+    compare(&mut repo);
+    commit_file(&repo, &root, "base.txt", "base\n", "base");
+    let branch = symbolic_branch(&repo).unwrap();
+    add_remote(&repo, "origin", "https://example.invalid/project.git").unwrap();
+    run_git_stdout(&root, &["update-ref", "refs/remotes/origin/topic", "HEAD"]).unwrap();
+    set_branch_upstream(&repo, &branch, Some("origin/topic")).unwrap();
+    commit_file(&repo, &root, "local.txt", "local\n", "local");
+    compare(&mut repo);
+    run_git_stdout(&root, &["update-ref", "-d", "refs/remotes/origin/topic"]).unwrap();
+    compare(&mut repo);
+    run_git_stdout(&root, &["switch", "--detach"]).unwrap();
+    compare(&mut repo);
+    fs::remove_dir_all(root).unwrap();
 }
