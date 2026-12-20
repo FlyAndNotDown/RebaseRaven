@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GitMergeIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { ConflictTextEditor } from "@/components/conflict-editor";
@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { PathLabel } from "@/components/path-label";
 import { depotBase } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
+import { runWorkerTask } from "@/lib/worker-task";
 import { hasConflictMarkers, threeWayText } from "@/lib/three-way-text";
 import { useP4 } from "@/state/p4-context";
 import type { P4ManualResolve } from "@/types/p4";
@@ -16,7 +17,8 @@ const displayError = (error: unknown) => p4DisplayError(error);
 export function P4ManualResolve({ path, onClose, onBack, external = false }: { path: string; onClose: () => void; onBack: () => void; external?: boolean }) {
   const { t } = useTranslation();
   const { manualResolveView, manualResolveApply, manualResolveExternal, busy: workspaceBusy } = useP4();
-  const [view, setView] = useState<P4ManualResolve | null>(null);
+  const [prepared, setPrepared] = useState<{ view: P4ManualResolve; initial: string } | null>(null);
+  const { view, initial = "" } = prepared ?? {};
   const [externalResult, setExternalResult] = useState<string | null>(null);
   const [externalUsed, setExternalUsed] = useState(false);
   const [edited, setEdited] = useState<string | null>(null);
@@ -27,7 +29,6 @@ export function P4ManualResolve({ path, onClose, onBack, external = false }: { p
   const running = useRef(false);
   const mounted = useRef(false);
   const externalStarted = useRef(false);
-  const initial = useMemo(() => view ? threeWayText(view.base, view.yours, view.theirs).replace(/\r\n/g, "\n") : "", [view]);
   const text = edited ?? externalResult ?? initial;
   const dirty = text !== initial;
 
@@ -37,14 +38,22 @@ export function P4ManualResolve({ path, onClose, onBack, external = false }: { p
   }, []);
 
   useEffect(() => {
-    let live = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     void (async () => {
       try {
-        const next = await manualResolveView(path);
-        if (live) setView(next);
-      } catch (caught) { if (live) setError(displayError(caught)); }
+        const view = await manualResolveView(path);
+        if (signal.aborted) return;
+        const inputs: Parameters<typeof threeWayText> = [view.base, view.yours, view.theirs];
+        const initial = await runWorkerTask(
+          () => new Worker(new URL("../../lib/three-way-worker.ts", import.meta.url), { type: "module" }),
+          inputs, values => threeWayText(...values), signal,
+        );
+        // Expose the fingerprint and its merged text together, including to external tools.
+        if (!signal.aborted) setPrepared({ view, initial });
+      } catch (caught) { if (!signal.aborted) setError(displayError(caught)); }
     })();
-    return () => { live = false; };
+    return () => controller.abort();
   }, [path, manualResolveView, attempt]);
 
   useEffect(() => {

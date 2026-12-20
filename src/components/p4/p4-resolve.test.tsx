@@ -86,3 +86,23 @@ it("retains the edited result after a save failure and preserves workspace line 
   expect(calls.manualResolveApply).toHaveBeenLastCalledWith("//depot/app.ts", "incoming\r\n", "reviewed");
   expect(close).toHaveBeenCalledOnce();
 });
+
+it("cancels a pending merge before opening the external tool", async () => {
+  const terminate = vi.fn();
+  const postMessage = vi.fn();
+  vi.stubGlobal("Worker", class {
+    terminate = terminate;
+    postMessage = postMessage;
+  });
+  try {
+    await render();
+    await act(async () => button("Open in merge tool").click());
+    expect(postMessage).toHaveBeenCalledWith(["base\n", "local\n", "incoming\n"]);
+    expect(calls.manualResolveExternal).not.toHaveBeenCalled();
+    await act(async () => button("Back to resolve options").click());
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(calls.manualResolveExternal).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
