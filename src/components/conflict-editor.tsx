@@ -1,7 +1,7 @@
 import { SyntaxText, SyntaxTextarea } from "@/components/syntax-text";
 import { DiffSearchBar, DiffSearchButton, DiffSearchScope, DiffSearchSelection } from "@/components/diff-search";
 import { formatNumber, t, useTranslation } from "@/i18n";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDownIcon, ChevronUpIcon, Columns2Icon, ExternalLinkIcon, Redo2Icon, Undo2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -13,6 +13,7 @@ import {
   setConflictSide,
   visibleBody,
   type ConflictSide,
+  type ConflictSegment,
 } from "@/lib/conflict-text";
 import { errorMessage, gitApi } from "@/lib/git";
 import { hasConflictMarkers } from "@/lib/three-way-text";
@@ -95,8 +96,9 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   useLayoutEffect(() => {
     textRef.current = text;
   });
-  const hunks = conflictHunks(text);
-  const segments = conflictSegments(text);
+  const hunks = useMemo(() => conflictHunks(text), [text]);
+  const segments = useMemo(() => conflictSegments(text, hunks), [text, hunks]);
+  const searchLines = useMemo(() => text.split("\n"), [text]);
   const shown = hunks.length === 0 ? 0 : Math.min(active, hunks.length - 1);
 
   useEffect(() => {
@@ -199,7 +201,7 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   }
 
   return (
-    <DiffSearchScope lines={text.split("\n")} className="flex-1" onOpen={() => setWhole(true)}>
+    <DiffSearchScope lines={searchLines} className="flex-1" onOpen={() => setWhole(true)}>
     <div className="flex min-h-0 flex-1 flex-col" data-conflict-editor="">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b px-3">
         <IconButton label={t("git-files.previousConflict")} disabled={blocked || hunks.length === 0 || shown === 0} onClick={() => go(shown - 1)}>
@@ -238,12 +240,12 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
         <section className="flex min-h-0 min-w-0 flex-col"><MarkerLine>{t("git-files.mergedResult")}</MarkerLine><SyntaxTextarea path={path} ref={editor} aria-label={t("git-files.mergedResult")} value={text} disabled={blocked} onChange={(event) => edit(event.target.value)} spellCheck={false} wrap="off" className="min-h-0 flex-1" inputClassName="h-full w-full resize-none p-3 font-mono text-xs leading-5 outline-none [tab-size:4]" /></section>
       </div> : <div className="min-h-0 flex-1 overflow-auto">
         <div className="min-w-0 py-2">
-          {segments.map((segment) =>
+          {segments.map((segment, position) =>
             segment.kind === "text" ? (
               <FitText
                 path={path}
                 disabled={blocked}
-                key={`text-${segment.start}`}
+                key={textGapKey(segments[position - 1])}
                 value={shownText(segment.text, segment.end < text.length)}
                 onChange={(value) =>
                   edit(replaceRange(textRef.current, segment.start, segment.end, storedText(value, segment.end < text.length)))
@@ -278,11 +280,11 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
                 <div className={cn("grid min-w-0", split && "grid-cols-2 divide-x")}>
                   <section className="min-w-0">
                     <MarkerLine>{current}</MarkerLine>
-                    <FitText path={path} disabled={blocked} value={visibleBody(segment.hunk.ours)} label={current} className="bg-diff-del-bg text-diff-del" onChange={(value) => edit(setConflictSide(textRef.current, segment.index, "ours", value))} />
+                    <FitText path={path} disabled={blocked} value={visibleBody(segment.hunk.ours)} label={current} className="bg-diff-del-bg text-diff-del" onChange={(value) => edit(setConflictSide(text, segment.hunk, "ours", value))} />
                   </section>
                   <section className="min-w-0">
                     <MarkerLine>{incoming}</MarkerLine>
-                    <FitText path={path} disabled={blocked} value={visibleBody(segment.hunk.theirs)} label={incoming} className="bg-diff-add-bg text-diff-add" onChange={(value) => edit(setConflictSide(textRef.current, segment.index, "theirs", value))} />
+                    <FitText path={path} disabled={blocked} value={visibleBody(segment.hunk.theirs)} label={incoming} className="bg-diff-add-bg text-diff-add" onChange={(value) => edit(setConflictSide(text, segment.hunk, "theirs", value))} />
                   </section>
                 </div>
                 {segment.hunk.hasBase ? <details>
@@ -333,6 +335,11 @@ function storedText(value: string, hideTrailingBreak: boolean): string {
 
 function MarkerLine({ children }: { children: string }) {
   return <div className="bg-muted/50 px-3 font-mono text-[12px] leading-5 text-muted-foreground">{children}</div>;
+}
+
+// An editable gap belongs to the preceding conflict, independent of byte offsets.
+function textGapKey(previous?: ConflictSegment) {
+  return previous?.kind === "conflict" ? `after-${previous.index}` : "leading";
 }
 
 function FitText({

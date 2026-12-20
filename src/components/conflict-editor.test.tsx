@@ -50,3 +50,20 @@ it("keeps full editing results across layout changes and imports external output
   expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Merged result"]')?.value).toBe("external result\n");
   await click("Side by side"); await render(); await click("Mark resolved"); expect(save).toHaveBeenCalledWith("external result\n");
 });
+
+it("retains the following editors when a conflict side changes length", async () => {
+  await render();
+  const current = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Current"]')!;
+  const tail = [...container.querySelectorAll("textarea")].at(-1)!;
+  current.focus();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(current, "longer local");
+    current.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+  });
+  expect(document.activeElement).toBe(current);
+  expect(tail.isConnected).toBe(true);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  await click("Current");
+  await click("Mark resolved");
+  expect(save).toHaveBeenCalledWith("header\nlonger local\ntail\n");
+});
