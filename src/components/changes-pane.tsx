@@ -407,16 +407,16 @@ export function ChangesPane() {
   function fileMenu(section: ChangeSection, file: FileStatus) {
     const targets = targetsFor(section, file.path);
     const many = targets.length > 1;
+    const action = section === "staged" ? t("git.ui.unstage") : t("git.ui.stage");
     const untracked = targets.every((path) => byPath[section].get(path)?.kind === "untracked");
     const tracked = file.kind !== "untracked" && file.kind !== "added";
     const extension = ignoreExtensionPattern(file.path);
     const folder = parentPath(file.path);
     return (
-      <ContextMenuContent className="min-w-52">
+      <ContextMenuContent className={many ? "min-w-64" : "min-w-52"}>
         <ContextMenuItem onClick={() => primaryAction(section, targets)}>
           {section === "staged" ? <MinusIcon /> : <PlusIcon />}
-          {section === "staged" ? t("git.ui.unstage") : t("git.ui.stage")}
-          {many ? ` ${plural(targets.length, "file")}` : ""}
+          {many ? `${action} ${plural(targets.length, "file")}` : action}
         </ContextMenuItem>
         {section === "unstaged" ? (
           <>
