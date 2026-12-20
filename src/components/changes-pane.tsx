@@ -188,45 +188,44 @@ export function ChangesPane() {
     () => ({ unstaged: unstaged ?? [], staged: staged ?? [] }),
     [staged, unstaged],
   );
-  const conflicted = files.unstaged.some((file) => file.kind === "conflicted");
+  const { byPath, conflicted, changedCount } = useMemo(() => {
+    const unstaged = new Map(files.unstaged.map(file => [file.path, file]));
+    const staged = new Map(files.staged.map(file => [file.path, file]));
+    let changedCount = unstaged.size;
+    for (const path of staged.keys()) {
+      if (!unstaged.has(path)) changedCount++;
+    }
+    return {
+      byPath: { unstaged, staged },
+      conflicted: files.unstaged.some(file => file.kind === "conflicted"),
+      changedCount,
+    };
+  }, [files]);
 
   const sources = useMemo(() => tree ? {
     unstaged: buildChangeTree(files.unstaged),
     staged: buildChangeTree(files.staged),
   } : files, [files, tree]);
-  const sectionRows = useMemo(
-    () => ({
-      unstaged: sectionOpen.unstaged ? changeRows("unstaged", sources.unstaged, collapsed) : [],
-      staged: sectionOpen.staged ? changeRows("staged", sources.staged, collapsed) : [],
-    }),
-    [collapsed, sources, sectionOpen],
-  );
-  const rows = useMemo(() => {
-    const list: ListRow[] = [];
+  // Derive range selection and keyboard navigation from the same visible rows.
+  const { rows, order, combined } = useMemo(() => {
+    const rows: ListRow[] = [];
+    const order: Record<ChangeSection, string[]> = { unstaged: [], staged: [] };
+    const combined: Extract<ChangeRow, { kind: "file" }>[] = [];
     for (const section of SECTIONS) {
       const open = sectionOpen[section];
-      list.push({ kind: "section", section, count: files[section].length, open });
+      rows.push({ kind: "section", section, count: files[section].length, open });
       if (!open) continue;
-      if (files[section].length === 0) list.push({ kind: "empty", section });
-      for (const row of sectionRows[section]) list.push(row);
+      if (files[section].length === 0) rows.push({ kind: "empty", section });
+      for (const row of changeRows(section, sources[section], collapsed)) {
+        rows.push(row);
+        if (row.kind === "file") {
+          order[section].push(row.file.path);
+          combined.push(row);
+        }
+      }
     }
-    return list;
-  }, [files, sectionOpen, sectionRows]);
-  // Visible files of each section in display order, for range selection and arrow keys.
-  const order = useMemo(() => {
-    const visible = (section: ChangeSection) =>
-      sectionOpen[section]
-        ? sectionRows[section].flatMap((row) => (row.kind === "file" ? [row.file.path] : []))
-        : [];
-    return { unstaged: visible("unstaged"), staged: visible("staged") };
-  }, [sectionOpen, sectionRows]);
-  const byPath = useMemo(
-    () => ({
-      unstaged: new Map(files.unstaged.map((file) => [file.path, file])),
-      staged: new Map(files.staged.map((file) => [file.path, file])),
-    }),
-    [files],
-  );
+    return { rows, order, combined };
+  }, [collapsed, files, sectionOpen, sources]);
   const windowed = useWindowedRows(rows.length, ROW_HEIGHT);
 
   const activeSection: ChangeSection | null = changeSelection
@@ -321,13 +320,10 @@ export function ChangesPane() {
   }
 
   function onListKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const combined = SECTIONS.flatMap((section) =>
-      order[section].map((path) => ({ section, path })),
-    );
     if (combined.length === 0) return;
     const current = changeSelection
       ? combined.findIndex(
-          (item) => item.section === activeSection && item.path === changeSelection.path,
+          (item) => item.section === activeSection && item.file.path === changeSelection.path,
         )
       : -1;
     const section = current >= 0 ? combined[current].section : combined[0].section;
@@ -337,20 +333,20 @@ export function ChangesPane() {
       const next =
         combined[Math.min(combined.length - 1, Math.max(0, current < 0 ? 0 : current + step))];
       if (event.shiftKey && next.section === selection.section) {
-        const anchor = selection.anchor ?? changeSelection?.path ?? next.path;
+        const anchor = selection.anchor ?? changeSelection?.path ?? next.file.path;
         setSelection({
           section: next.section,
-          paths: new Set(rangeBetween(order[next.section], anchor, next.path)),
+          paths: new Set(rangeBetween(order[next.section], anchor, next.file.path)),
           anchor,
         });
-        focusFile(next.section, next.path);
+        focusFile(next.section, next.file.path);
       } else {
-        selectOnly(next.section, next.path);
+        selectOnly(next.section, next.file.path);
       }
       return;
     }
     if (current < 0) return;
-    const targets = targetsFor(section, combined[current].path);
+    const targets = targetsFor(section, combined[current].file.path);
     if (event.key === " " || event.key === "Enter") {
       event.preventDefault();
       primaryAction(section, targets);
@@ -675,7 +671,7 @@ export function ChangesPane() {
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {totalSelected > 1
             ? t("git.dynamic.selectedCount", { count: totalSelected })
-            : plural(new Set([...files.unstaged, ...files.staged].map((file) => file.path)).size, "changed file")}
+            : plural(changedCount, "changed file")}
         </span>
         <SegmentedControl
           label={t("git.ui.changed_files_layout")}

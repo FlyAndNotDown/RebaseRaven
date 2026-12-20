@@ -845,3 +845,23 @@ it("stages the surviving multi-selection from a row menu after a status refresh"
   await act(async () => document.querySelector<HTMLElement>('[role="menuitem"]')!.click());
   expect(stage).toHaveBeenCalledExactlyOnceWith(A, ["a.txt", "b.txt"]);
 });
+
+it("counts a partially staged path once and navigates its two scopes independently", async () => {
+  const staged = snapshots[A].status.staged[0];
+  snapshots[A] = { ...snapshots[A], status: { staged: [staged], unstaged: [{ ...staged, staged: false }] } };
+  const diff = vi.spyOn(gitApi, "getWorkdirDiff").mockResolvedValue({
+    path: staged.path, oldPath: null, binary: false, truncated: false, lines: [],
+  });
+  await act(async () => { await model.refreshRepository(); });
+  expect(container.textContent).toContain("1 changed file");
+  const list = container.querySelector('[role="listbox"]')!;
+  Object.defineProperty(list.closest('[data-slot="scroll-area-viewport"]'), "clientHeight", { value: 500 });
+  for (const key of ["ArrowDown", "ArrowDown", "ArrowUp"]) {
+    await act(async () => {
+      list.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+  }
+  expect(diff.mock.calls.map(([, path, staged]) => [path, staged])).toEqual([
+    ["file.txt", false], ["file.txt", true], ["file.txt", false],
+  ]);
+});
