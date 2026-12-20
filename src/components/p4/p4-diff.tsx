@@ -1,6 +1,5 @@
 import { DiffToolbar } from "@/components/diff-toolbar";
 import { PathLabel } from "@/components/path-label";
-import { useMemo } from "react";
 import { useP4Pick } from "@/state/p4-context";
 import type { TextPair, DiffToolSource } from "@/lib/diff-tools";
 import { t, useTranslation } from "@/i18n";
@@ -13,8 +12,7 @@ import { toast } from "sonner";
 import { DiffSkeleton } from "@/components/skeletons";
 import { cn } from "@/lib/utils";
 import { useWorkspaceSelect } from "@/state/workspace-context";
-import { p4ComparisonDiff } from "@/lib/p4-comparison";
-import { p4DisplayError } from "@/lib/p4-operation-preview";
+import { useP4Comparison } from "@/lib/use-p4-comparison";
 
 async function copyPath(value: string) {
   if (!value) {
@@ -37,6 +35,7 @@ export function P4Diff({
   chrome = true,
   fileSource,
   textSource,
+  textCompared = false,
 }: {
   diff: P4OpenedDiff | null;
   loading: boolean;
@@ -45,28 +44,19 @@ export function P4Diff({
   chrome?: boolean;
   fileSource?: P4FileSource;
   textSource?: TextPair;
+  textCompared?: boolean;
 }) {
   const { t } = useTranslation();
   const originalDiff = preview && "unavailable" in preview ? null : preview;
   const prefs = useWorkspaceSelect(state => state.prefs);
   const { connection } = useP4Pick(["connection"]);
   const source: Exclude<DiffToolSource, {kind:"git"}> | null = textSource ? {kind:"text", ...textSource} : fileSource && connection ? {kind:"perforce", connection, source:fileSource} : null;
-  const before = textSource?.before;
-  const after = textSource?.after;
-  const path = textSource?.path;
-  const { diff, error } = useMemo(() => {
-    if (!prefs.diffIgnoreWhitespace || !originalDiff || originalDiff.binary ||
-        path === undefined || before === undefined || after === undefined) {
-      return { diff: originalDiff, error: null };
-    }
-    try {
-      return { diff: p4ComparisonDiff({ kind: "text", path, before, after }, true), error: null };
-    } catch (caught) {
-      return { diff: originalDiff, error: p4DisplayError(caught) };
-    }
-  }, [prefs.diffIgnoreWhitespace, originalDiff, path, before, after]);
-  const loading = originalLoading;
-
+  const comparison = useP4Comparison(
+    !textCompared && prefs.diffIgnoreWhitespace && originalDiff && !originalDiff.binary ? textSource : undefined, true,
+  );
+  const diff = comparison.diff ?? originalDiff;
+  const error = comparison.error;
+  const loading = originalLoading || comparison.loading;
   const sideBySide = prefs.diffSplit;
   const image = Boolean(fileSource && diff && isImagePath(diff.path));
   const frame = chrome ? "absolute inset-0" : "min-h-0 flex-1";

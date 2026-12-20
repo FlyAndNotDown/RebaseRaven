@@ -10,6 +10,7 @@ import { setLanguagePreference } from "@/i18n";
 import type { P4StreamWork, P4StreamWorkRequest } from "@/types/p4-stream-specs";
 
 const actions = vi.hoisted(() => ({work:vi.fn(), previewWork:vi.fn(), applyWork:vi.fn(), read:vi.fn(), selectChange:vi.fn(), setView:vi.fn()}));
+vi.mock("@/state/workspace-context", () => ({ useWorkspaceSelect: () => false }));
 vi.mock("@/state/p4-context", () => ({useP4: () => ({streamSpecs:actions, busy:false, connection:{stream:"//project/dev"}, pending:[{id:"default",description:""},{id:"42",description:"Stream edits"}], selectChange:actions.selectChange, setView:actions.setView})}));
 vi.mock("@/components/p4/p4-diff", () => ({P4Diff:({diff}: {diff?: {lines:{content:string}[]}}) => <div>{diff?.lines.map(line=>line.content).join("\n")}</div>}));
 let root: Root, container: HTMLDivElement;

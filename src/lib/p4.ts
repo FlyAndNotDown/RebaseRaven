@@ -1,4 +1,5 @@
-import { p4ComparisonDiff, type P4Comparison } from "@/lib/p4-comparison";
+import { compareP4Text } from "./compare-p4-text";
+import type { P4Comparison } from "@/lib/p4-comparison";
 import { Channel, Resource, invoke } from "@tauri-apps/api/core";
 import { t } from "@/i18n";
 import type {
@@ -135,7 +136,7 @@ export const p4Api = {
   annotate: (connection: P4Connection, depotPath: string, revision: string) => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision }),
   compareFiles: (connection: P4Connection, request: P4CompareRequest, ignoreWhitespace = false) =>
     call<P4Comparison>("p4_compare_files", { connection, request, ignoreWhitespace })
-      .then((result) => p4ComparisonDiff(result, ignoreWhitespace)),
+      .then((result) => compareP4Text(result, ignoreWhitespace)),
   revisionDiff: (connection: P4Connection, depotPath: string, rev: string, ignoreWhitespace = false) =>
     call<FileDiff>("p4_revision_diff", { connection, depotPath, rev, ignoreWhitespace }),
   filelog: (connection: P4Connection, path: string, cursor: P4HistoryCursor | null = null) =>
