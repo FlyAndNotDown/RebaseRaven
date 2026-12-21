@@ -18,6 +18,36 @@ const DIFF_ROW_HEIGHT = 20;
 const DIFF_GUTTER = "5.25rem";
 const NO_PICKS: ReadonlySet<number> = new Set();
 
+// Only offscreen rows need estimates. Let the grid size each mounted pair
+// to its taller side, then reuse that height for scroll padding and search.
+function useDiffRows(count: number, estimates: number[] | null) {
+  const [measured, setMeasured] = useState<{ estimates: number[]; heights: number[] } | null>(null);
+  const heights = measured?.estimates === estimates ? measured.heights : estimates;
+  const rows = useWindowedRows(heights ?? count, heights ? 8 : DIFF_ROW_HEIGHT);
+  const { viewport, start, end } = rows;
+
+  useLayoutEffect(() => {
+    if (!viewport || !estimates) return;
+    const observer = new ResizeObserver(entries => {
+      setMeasured(previous => {
+        const current = previous?.estimates === estimates ? previous.heights : estimates;
+        let next: number[] | undefined;
+        for (const { target, contentRect } of entries) {
+          const index = Number((target as HTMLElement).dataset.splitRow);
+          if (contentRect.height <= 0 || current[index] === contentRect.height) continue;
+          next ??= current.slice();
+          next[index] = contentRect.height;
+        }
+        return next ? { estimates, heights: next } : previous;
+      });
+    });
+    viewport.querySelectorAll("[data-split-row]").forEach(row => observer.observe(row));
+    return () => observer.disconnect();
+  }, [viewport, start, end, estimates]);
+
+  return rows;
+}
+
 function useSyntaxRanges(diff: FileDiff, spans: TextSpan[][]) {
   const source = useMemo(() => {
     const language = languageFor(diff.path);
@@ -67,10 +97,9 @@ export const DiffCode = memo(function DiffCode({
     if (!split || paneWidth <= 0) return 0;
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const side = (paneWidth - 16) / 2 - 4.25 * rem;
-    // One column short, so a rounding miss makes the row taller instead of overlapping the next one.
     return Math.max(1, Math.floor(side / ch) - 1);
   }, [ch, paneWidth, split]);
-  const splitHeights = useMemo(() => {
+  const estimatedHeights = useMemo(() => {
     if (!pairs) return null;
     return pairs.map((row) => {
       if (row.kind === "hunk" || charsPerSide <= 0) return DIFF_ROW_HEIGHT;
@@ -81,15 +110,7 @@ export const DiffCode = memo(function DiffCode({
       return Math.max(wraps(row.left), wraps(row.right)) * DIFF_ROW_HEIGHT;
     });
   }, [charsPerSide, diff, pairs]);
-  const rows = useWindowedRows(
-    splitHeights ?? (pairs ? pairs.length : diff.lines.length),
-    splitHeights ? 8 : DIFF_ROW_HEIGHT,
-  );
-  const searchOffsets = useMemo(() => {
-    if (!splitHeights) return null;
-    let offset = 0;
-    return splitHeights.map(height => {const top = offset; offset += height; return top;});
-  }, [splitHeights]);
+  const rows = useDiffRows(diff.lines.length, estimatedHeights);
   const { id: matchId, line: matchLine, start: matchStart, end: matchEnd } = search?.active ?? {};
   const pendingJump = useRef<"requested" | "waitingForRow" | null>(null);
   const viewport = rows.viewport;
@@ -109,7 +130,7 @@ export const DiffCode = memo(function DiffCode({
       const index = pairs ? pairs.findIndex(row => row.kind === "hunk" ? row.index === matchLine : row.left === matchLine || row.right === matchLine) : matchLine;
       if (index < 0) return;
       pendingJump.current = "waitingForRow";
-      const top = searchOffsets?.[index] ?? index * DIFF_ROW_HEIGHT;
+      const top = rows.offsetAt(index);
       viewport.scrollTo({ top: Math.max(0, top - viewport.clientHeight / 2) });
     }
   });
@@ -294,13 +315,13 @@ export const DiffCode = memo(function DiffCode({
 
   function splitSide(index: number | null, side: "left" | "right") {
     if (index === null) {
-      return <span className={cn("h-full min-h-5 bg-muted/30", side === "right" && "border-l border-border")} />;
+      return <span className={cn("min-h-5 bg-muted/30", side === "right" && "border-l border-border")} />;
     }
     const line = diff.lines[index];
     return (
       <span
         className={cn(
-          "grid h-full min-h-5 min-w-0 grid-cols-[3rem_1.25rem_minmax(0,1fr)] items-start",
+          "grid min-h-5 min-w-0 grid-cols-[3rem_1.25rem_minmax(0,1fr)] items-start",
           rowTone(line, highlighted),
           picked.has(index) && "shadow-[inset_3px_0_0_var(--diff-hunk)]",
           side === "right" && "border-l border-border",
@@ -334,7 +355,7 @@ export const DiffCode = memo(function DiffCode({
       <div
         key={key}
         className="grid min-h-5 w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)] px-2"
-        style={splitHeights ? { height: splitHeights[key] } : undefined}
+        data-split-row={key}
       >
         {splitSide(row.left, "left")}
         {splitSide(row.right, "right")}
