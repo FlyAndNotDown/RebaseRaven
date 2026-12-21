@@ -85,6 +85,31 @@ it("reviews the actual shelved definition before removal rather than the private
   expect(document.body.textContent).toContain("Shelved definition");expect(document.body.textContent).not.toContain("Unrelated private work");expect(actions.applyWork).not.toHaveBeenCalled();
 });
 
+it.each([true, false])("keeps the confirmed file count until submit settles (accepted: %s)", async accepted => {
+  let finish!: (result: boolean) => void;
+  const submit = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  const request = { id: "42", description: "Update scene", mode: "submit" } as const;
+  const dialog = (available: boolean) => (
+    <P4ChangeDialog request={request} openedCount={available ? 2 : 0} available={available}
+      busy={false} onConfirm={submit} onClose={closed} />
+  );
+  await render(dialog(true));
+  await click("Submit changelist");
+  await render(dialog(false));
+  expect(document.body.textContent).toContain("2 opened files");
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(button("Submitting").disabled).toBe(true);
+  expect(closed).not.toHaveBeenCalled();
+  await act(async () => finish(accepted));
+  if (accepted) {
+    expect(closed).toHaveBeenCalledOnce();
+  } else {
+    expect(closed).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("no longer pending");
+    expect(button("Submit changelist").disabled).toBe(true);
+  }
+});
+
 it("allows a stream-only changelist through the existing submit dialog",async()=>{
   const submit=vi.fn(async()=>true);
   await render(<P4ChangeDialog request={{id:"42",description:"Update mappings",mode:"submit"}} openedCount={0} openedStream available busy={false} onConfirm={submit} onClose={closed}/>);

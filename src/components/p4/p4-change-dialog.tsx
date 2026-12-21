@@ -10,16 +10,12 @@ export type ChangeDialogRequest = { id: string; description: string; mode: "edit
 
 export function P4ChangeDialog({
   request,
-  openedCount,
-  openedStream = false,
-  shelved = false,
-  conflict = false,
   onManageShelf,
-  available,
   busy,
   onConfirm,
   onClose,
   onCloseAutoFocus,
+  ...change
 }: {
   request: ChangeDialogRequest;
   openedCount: number;
@@ -36,7 +32,10 @@ export function P4ChangeDialog({
   const { t } = useTranslation();
   const descriptionId = useId();
   const [description, setDescription] = useState(request.description);
-  const [working, setWorking] = useState(false);
+  // A pending refresh can remove the submitted change before the request finishes.
+  const [inFlight, setInFlight] = useState<typeof change | null>(null);
+  const working = inFlight !== null;
+  const { openedCount, openedStream, shelved, conflict, available } = inFlight ?? change;
   const [failed, setFailed] = useState(false);
   const running = useRef(false);
   const submitting = request.mode !== "edit";
@@ -47,14 +46,14 @@ export function P4ChangeDialog({
   async function confirm() {
     if (blocked || running.current || !canConfirm) return;
     running.current = true;
-    setWorking(true);
+    setInFlight(change);
     setFailed(false);
     try {
       if (await onConfirm(description)) onClose();
       else setFailed(true);
     } finally {
       running.current = false;
-      setWorking(false);
+      setInFlight(null);
     }
   }
 
@@ -86,7 +85,7 @@ export function P4ChangeDialog({
           {submitting && !submittingShelf && shelved ? <div className="grid gap-2"><p role="alert" className="text-xs text-muted-foreground">{t("p4.changeDialog.shelvedSubmit")}</p>{onManageShelf ? <Button variant="outline" size="sm" className="justify-self-start" disabled={blocked} onClick={onManageShelf}>{t("p4.deleteShelf")}</Button> : null}</div> : null}
           {submittingShelf && (openedCount > 0 || openedStream) ? <p role="alert" className="text-xs text-muted-foreground">{t("p4.changeDialog.submitShelfOpened")}</p> : null}
           {!available ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.unavailable")}</p> : null}
-          {failed ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.failed")}</p> : null}
+          {failed && available ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.failed")}</p> : null}
           <DialogFooter>
             <Button variant="outline" disabled={working} onClick={onClose}>{t("p4.cancel")}</Button>
             <Button type="submit" disabled={blocked || !canConfirm}>
