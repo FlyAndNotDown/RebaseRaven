@@ -40,16 +40,14 @@ type ToolbarButtonProps = ComponentProps<typeof Button> & { label: string; badge
 
 export function ToolbarButton({ label, badge, children, className, ...props }: ToolbarButtonProps) {
   const showBadge = badge != null && badge > 0;
+  const capped = showBadge && badge > 99;
   return (
     <Button
       type="button"
       variant="ghost"
       size="icon-sm"
       className={cn(
-        "h-full gap-1 rounded-none border-0 text-foreground/80 hover:bg-foreground/8 aria-expanded:bg-foreground/10 dark:hover:bg-foreground/10",
-        // Reserve space for the counter even when it is zero so adjacent actions stay put.
-        badge == null ? "w-10" : "w-16",
-        showBadge && "pr-0.5",
+        "relative h-full w-10 rounded-none border-0 text-foreground/80 hover:bg-foreground/8 aria-expanded:bg-foreground/10 dark:hover:bg-foreground/10",
         className,
       )}
       aria-label={label}
@@ -57,8 +55,14 @@ export function ToolbarButton({ label, badge, children, className, ...props }: T
     >
       {children}
       {showBadge && (
-        <span aria-hidden className="min-w-4 rounded-full bg-foreground/15 px-1 text-center text-[10px] leading-4 font-semibold text-foreground tabular-nums">
-          {badge > 99 ? "99+" : badge}
+        <span
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute top-0.5 right-0.5 min-w-3 rounded-full bg-primary text-center font-semibold text-primary-foreground tabular-nums ring-1 ring-background",
+            capped ? "px-px text-[8px] leading-2.5 tracking-tighter" : "px-0.5 text-[9px] leading-3 tracking-tight",
+          )}
+        >
+          {capped ? "99+" : badge}
         </span>
       )}
     </Button>
