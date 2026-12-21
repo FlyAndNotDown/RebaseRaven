@@ -10,6 +10,7 @@ import { setLanguagePreference } from "@/i18n";
 import type { P4StreamWork, P4StreamWorkRequest } from "@/types/p4-stream-specs";
 
 const actions = vi.hoisted(() => ({work:vi.fn(), previewWork:vi.fn(), applyWork:vi.fn(), read:vi.fn(), selectChange:vi.fn(), setView:vi.fn()}));
+vi.mock("@/state/workspace-context", () => ({ useWorkspaceSelect: () => false }));
 vi.mock("@/state/p4-context", () => ({useP4: () => ({streamSpecs:actions, busy:false, connection:{stream:"//project/dev"}, pending:[{id:"default",description:""},{id:"42",description:"Stream edits"}], selectChange:actions.selectChange, setView:actions.setView})}));
 vi.mock("@/components/p4/p4-diff", () => ({P4Diff:({diff}: {diff?: {lines:{content:string}[]}}) => <div>{diff?.lines.map(line=>line.content).join("\n")}</div>}));
 let root: Root, container: HTMLDivElement;
@@ -82,6 +83,31 @@ it("reviews the actual shelved definition before removal rather than the private
   actions.previewWork.mockImplementation(async(request:P4StreamWorkRequest)=>({request,work:await actions.work(),convertedText:"Name: Shelved definition\n",output:"",fingerprint:"shelved-definition"}));
   await render(<P4StreamWorkDialog removeShelf="50" onClose={closed}/>);await click("Preview");
   expect(document.body.textContent).toContain("Shelved definition");expect(document.body.textContent).not.toContain("Unrelated private work");expect(actions.applyWork).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("keeps the confirmed file count until submit settles (accepted: %s)", async accepted => {
+  let finish!: (result: boolean) => void;
+  const submit = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  const request = { id: "42", description: "Update scene", mode: "submit" } as const;
+  const dialog = (available: boolean) => (
+    <P4ChangeDialog request={request} openedCount={available ? 2 : 0} available={available}
+      busy={false} onConfirm={submit} onClose={closed} />
+  );
+  await render(dialog(true));
+  await click("Submit changelist");
+  await render(dialog(false));
+  expect(document.body.textContent).toContain("2 opened files");
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(button("Submitting").disabled).toBe(true);
+  expect(closed).not.toHaveBeenCalled();
+  await act(async () => finish(accepted));
+  if (accepted) {
+    expect(closed).toHaveBeenCalledOnce();
+  } else {
+    expect(closed).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("no longer pending");
+    expect(button("Submit changelist").disabled).toBe(true);
+  }
 });
 
 it("allows a stream-only changelist through the existing submit dialog",async()=>{

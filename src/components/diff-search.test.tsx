@@ -98,6 +98,40 @@ it("releases the viewport after locating a virtual row and can revisit a single 
   }
 });
 
+it("uses the rendered height of wrapped split rows when jumping to a distant match", async () => {
+  const observers = new Map<Element, (height: number) => void>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      observers.set(target, height => this.callback([{
+        target, contentRect: new DOMRect(0, 0, 500, height),
+        borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [],
+      }], this));
+    }
+    unobserve(node: Element) { observers.delete(node); }
+    disconnect() {}
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const lines = Array.from({ length: 200 }, (_, index) => ({
+    kind: "context", content: index === 150 ? "destination" : "sample", oldLineno: index + 1, newLineno: index + 1,
+  }));
+  const diff = { path: "notes.txt", oldPath: null, binary: false, truncated: false, lines };
+  await act(async () => root.render(<TooltipProvider>
+    <DiffSearchScope lines={diff}><DiffSearchBar /><DiffCode diff={diff} split /></DiffSearchScope>
+  </TooltipProvider>));
+  const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  Object.defineProperty(viewport, "clientHeight", { value: 160 });
+  const jump = vi.fn();
+  Object.assign(viewport, { scrollTo: jump });
+  const first = viewport.querySelector<HTMLElement>("[data-split-row]")!;
+  expect(first.style.height).toBe("");
+  const resize = observers.get(first)!;
+  await act(async () => resize(60));
+  await key(document.body, "f", { ctrlKey: true });
+  await query("destination");
+  expect(jump).toHaveBeenCalledWith({ top: 60 + 149 * 20 - 80 });
+});
+
 it("ignores retained inactive workspaces even when they still have layout rectangles", async () => {
   await act(async () => root.render(<TooltipProvider><div data-active>{scope()}</div><div inert aria-hidden="true" style={{opacity:0}}>{scope()}</div></TooltipProvider>));
   await key(document.body,"f",{ctrlKey:true});
@@ -138,4 +172,29 @@ it("does not offer a dead find button while a diff cannot be searched", async ()
   </TooltipProvider>));
   expect(container.querySelector("button")).toBeNull();
   expect((await key(document.body, "f", { ctrlKey: true })).defaultPrevented).toBe(false);
+});
+
+it("can wrap to the last match on a dense line without mounting every mark", async () => {
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const content = "ab ".repeat(2000);
+  const diff = { path: "dense.txt", oldPath: null, binary: false, truncated: false,
+    lines: [{ kind: "add", content, oldLineno: null, newLineno: 1 }] };
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  try {
+    await act(async () => root.render(<TooltipProvider><DiffSearchScope lines={diff}>
+      <DiffSearchBar /><DiffCode diff={diff} />
+    </DiffSearchScope></TooltipProvider>));
+    await key(document.body, "f", { ctrlKey: true });
+    const input = await query("ab");
+    expect(container.querySelectorAll("mark").length).toBeLessThan(200);
+    await key(input, "Enter", { shiftKey: true });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("2000 / 2000");
+    expect(container.querySelector('[data-search-match="1999"]')?.textContent).toBe("ab");
+    expect(container.querySelector("pre")?.textContent).toContain(content);
+  } finally {
+    if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
 });

@@ -7,6 +7,7 @@ export interface WindowedRows {
   end: number;
   before: number;
   after: number;
+  offsetAt: (index: number) => number;
 }
 
 /**
@@ -75,6 +76,7 @@ export function useWindowedRows(
       end,
       before: prefix[start] ?? 0,
       after: (prefix[count] ?? 0) - (prefix[end] ?? 0),
+      offsetAt: index => prefix[index],
     };
   }
 
@@ -87,6 +89,7 @@ export function useWindowedRows(
     end,
     before: start * rowHeight,
     after: (count - end) * rowHeight,
+    offsetAt: index => index * rowHeight,
   };
 }
 

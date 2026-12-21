@@ -820,3 +820,48 @@ it("ignores a refresh snapshot that arrives after staging completes", async () =
   await act(async () => { pending[0].resolve(original); await refresh; });
   expect(model.snapshot?.status.staged).toEqual([]);
 });
+
+it("stages the surviving multi-selection from a row menu after a status refresh", async () => {
+  const files = ["a.txt", "b.txt", "c.txt"].map(path => ({
+    path, oldPath: null, kind: "modified" as const, staged: false,
+  }));
+  const stage = vi.spyOn(gitApi, "stagePaths").mockResolvedValue(snapshots[A].status);
+  vi.spyOn(gitApi, "getWorkdirDiff").mockResolvedValue({
+    path: "a.txt", oldPath: null, binary: false, truncated: false, lines: [],
+  });
+  snapshots[A] = { ...snapshots[A], status: { staged: [], unstaged: files } };
+  await act(async () => { await model.refreshRepository(); });
+  const list = container.querySelector('[role="listbox"]')!;
+  const row = (name: string) => [...list.querySelectorAll("button")].find(button => button.textContent?.endsWith(name))!;
+  await act(async () => { await model.selectChange("a.txt", false); });
+  await act(async () => {
+    list.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true }));
+  });
+  snapshots[A] = { ...snapshots[A], status: { staged: [], unstaged: files.slice(0, 2) } };
+  await act(async () => { await model.refreshRepository(); });
+  await act(async () => {
+    row("b.txt").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+  await act(async () => document.querySelector<HTMLElement>('[role="menuitem"]')!.click());
+  expect(stage).toHaveBeenCalledExactlyOnceWith(A, ["a.txt", "b.txt"]);
+});
+
+it("counts a partially staged path once and navigates its two scopes independently", async () => {
+  const staged = snapshots[A].status.staged[0];
+  snapshots[A] = { ...snapshots[A], status: { staged: [staged], unstaged: [{ ...staged, staged: false }] } };
+  const diff = vi.spyOn(gitApi, "getWorkdirDiff").mockResolvedValue({
+    path: staged.path, oldPath: null, binary: false, truncated: false, lines: [],
+  });
+  await act(async () => { await model.refreshRepository(); });
+  expect(container.textContent).toContain("1 changed file");
+  const list = container.querySelector('[role="listbox"]')!;
+  Object.defineProperty(list.closest('[data-slot="scroll-area-viewport"]'), "clientHeight", { value: 500 });
+  for (const key of ["ArrowDown", "ArrowDown", "ArrowUp"]) {
+    await act(async () => {
+      list.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+  }
+  expect(diff.mock.calls.map(([, path, staged]) => [path, staged])).toEqual([
+    ["file.txt", false], ["file.txt", true], ["file.txt", false],
+  ]);
+});

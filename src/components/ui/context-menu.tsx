@@ -14,6 +14,17 @@ function ContextMenu({
   return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />
 }
 
+/** Defer row actions and selection lookups until the user opens the menu. */
+function LazyContextMenu({ children, content }: { children: React.ReactNode; content: () => React.ReactNode }) {
+  const [open, setOpen] = React.useState(false)
+  return (
+    <ContextMenu open={open} onOpenChange={setOpen}>
+      {children}
+      {open ? content() : null}
+    </ContextMenu>
+  )
+}
+
 function ContextMenuTrigger({
   className,
   ...props
@@ -325,6 +336,7 @@ function ContextMenuShortcut({
 
 export {
   ContextMenu,
+  LazyContextMenu,
   ContextMenuTrigger,
   ContextMenuContent,
   ContextMenuItem,

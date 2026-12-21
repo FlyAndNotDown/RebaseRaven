@@ -39,7 +39,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  ContextMenu,
+  LazyContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
@@ -59,7 +59,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  buildChangeTree,
   changeRows,
+  filePathsUnder,
   ignoreExtensionPattern,
   ignorePathPattern,
   rangeBetween,
@@ -105,7 +107,7 @@ function plural(count: number, noun: string) {
 
 function rowKey(row: ListRow) {
   if (row.kind === "file") return `${row.section}:file:${row.file.path}`;
-  if (row.kind === "dir") return `${row.section}:dir:${row.path}`;
+  if (row.kind === "dir") return `${row.section}:dir:${row.dir.path}`;
   return `${row.section}:${row.kind}`;
 }
 
@@ -186,41 +188,44 @@ export function ChangesPane() {
     () => ({ unstaged: unstaged ?? [], staged: staged ?? [] }),
     [staged, unstaged],
   );
-  const conflicted = files.unstaged.some((file) => file.kind === "conflicted");
+  const { byPath, conflicted, changedCount } = useMemo(() => {
+    const unstaged = new Map(files.unstaged.map(file => [file.path, file]));
+    const staged = new Map(files.staged.map(file => [file.path, file]));
+    let changedCount = unstaged.size;
+    for (const path of staged.keys()) {
+      if (!unstaged.has(path)) changedCount++;
+    }
+    return {
+      byPath: { unstaged, staged },
+      conflicted: files.unstaged.some(file => file.kind === "conflicted"),
+      changedCount,
+    };
+  }, [files]);
 
-  const sectionRows = useMemo(
-    () => ({
-      unstaged: changeRows("unstaged", files.unstaged, tree, collapsed),
-      staged: changeRows("staged", files.staged, tree, collapsed),
-    }),
-    [collapsed, files, tree],
-  );
-  const rows = useMemo(() => {
-    const list: ListRow[] = [];
+  const sources = useMemo(() => tree ? {
+    unstaged: buildChangeTree(files.unstaged),
+    staged: buildChangeTree(files.staged),
+  } : files, [files, tree]);
+  // Derive range selection and keyboard navigation from the same visible rows.
+  const { rows, order, combined } = useMemo(() => {
+    const rows: ListRow[] = [];
+    const order: Record<ChangeSection, string[]> = { unstaged: [], staged: [] };
+    const combined: Extract<ChangeRow, { kind: "file" }>[] = [];
     for (const section of SECTIONS) {
       const open = sectionOpen[section];
-      list.push({ kind: "section", section, count: files[section].length, open });
+      rows.push({ kind: "section", section, count: files[section].length, open });
       if (!open) continue;
-      if (files[section].length === 0) list.push({ kind: "empty", section });
-      for (const row of sectionRows[section]) list.push(row);
+      if (files[section].length === 0) rows.push({ kind: "empty", section });
+      for (const row of changeRows(section, sources[section], collapsed)) {
+        rows.push(row);
+        if (row.kind === "file") {
+          order[section].push(row.file.path);
+          combined.push(row);
+        }
+      }
     }
-    return list;
-  }, [files, sectionOpen, sectionRows]);
-  // Visible files of each section in display order, for range selection and arrow keys.
-  const order = useMemo(() => {
-    const visible = (section: ChangeSection) =>
-      sectionOpen[section]
-        ? sectionRows[section].flatMap((row) => (row.kind === "file" ? [row.file.path] : []))
-        : [];
-    return { unstaged: visible("unstaged"), staged: visible("staged") };
-  }, [sectionOpen, sectionRows]);
-  const byPath = useMemo(
-    () => ({
-      unstaged: new Map(files.unstaged.map((file) => [file.path, file])),
-      staged: new Map(files.staged.map((file) => [file.path, file])),
-    }),
-    [files],
-  );
+    return { rows, order, combined };
+  }, [collapsed, files, sectionOpen, sources]);
   const windowed = useWindowedRows(rows.length, ROW_HEIGHT);
 
   const activeSection: ChangeSection | null = changeSelection
@@ -232,15 +237,15 @@ export function ChangesPane() {
     activeSection === section && changeSelection?.path === path;
   const isSelected = (section: ChangeSection, path: string) =>
     (selection.section === section && selection.paths.has(path)) || isActive(section, path);
-  const selectedIn = (section: ChangeSection) =>
-    selection.section === section
-      ? [...selection.paths].filter((path) => byPath[section].has(path))
-      : [];
-  /** The files a row action applies to: the selection when the row is part of it. */
-  const targetsFor = (section: ChangeSection, path: string) => {
-    const selected = selectedIn(section);
-    return selected.length > 1 && selected.includes(path) ? selected : [path];
-  };
+  const selectedPaths = useMemo(
+    () => [...selection.paths].filter((path) => byPath[selection.section].has(path)),
+    [byPath, selection],
+  );
+  /** A rendered path is already known to exist in its section. */
+  const targetsFor = (section: ChangeSection, path: string) =>
+    section === selection.section && selectedPaths.length > 1 && selection.paths.has(path)
+      ? selectedPaths
+      : [path];
 
   const canAmend = Boolean(snapshot?.headCommit) && !operation;
   const canCommit = (operation
@@ -315,13 +320,10 @@ export function ChangesPane() {
   }
 
   function onListKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const combined = SECTIONS.flatMap((section) =>
-      order[section].map((path) => ({ section, path })),
-    );
     if (combined.length === 0) return;
     const current = changeSelection
       ? combined.findIndex(
-          (item) => item.section === activeSection && item.path === changeSelection.path,
+          (item) => item.section === activeSection && item.file.path === changeSelection.path,
         )
       : -1;
     const section = current >= 0 ? combined[current].section : combined[0].section;
@@ -331,20 +333,20 @@ export function ChangesPane() {
       const next =
         combined[Math.min(combined.length - 1, Math.max(0, current < 0 ? 0 : current + step))];
       if (event.shiftKey && next.section === selection.section) {
-        const anchor = selection.anchor ?? changeSelection?.path ?? next.path;
+        const anchor = selection.anchor ?? changeSelection?.path ?? next.file.path;
         setSelection({
           section: next.section,
-          paths: new Set(rangeBetween(order[next.section], anchor, next.path)),
+          paths: new Set(rangeBetween(order[next.section], anchor, next.file.path)),
           anchor,
         });
-        focusFile(next.section, next.path);
+        focusFile(next.section, next.file.path);
       } else {
-        selectOnly(next.section, next.path);
+        selectOnly(next.section, next.file.path);
       }
       return;
     }
     if (current < 0) return;
-    const targets = targetsFor(section, combined[current].path);
+    const targets = targetsFor(section, combined[current].file.path);
     if (event.key === " " || event.key === "Enter") {
       event.preventDefault();
       primaryAction(section, targets);
@@ -405,16 +407,16 @@ export function ChangesPane() {
   function fileMenu(section: ChangeSection, file: FileStatus) {
     const targets = targetsFor(section, file.path);
     const many = targets.length > 1;
+    const action = section === "staged" ? t("git.ui.unstage") : t("git.ui.stage");
     const untracked = targets.every((path) => byPath[section].get(path)?.kind === "untracked");
     const tracked = file.kind !== "untracked" && file.kind !== "added";
     const extension = ignoreExtensionPattern(file.path);
     const folder = parentPath(file.path);
     return (
-      <ContextMenuContent className="min-w-52">
+      <ContextMenuContent className={many ? "min-w-64" : "min-w-52"}>
         <ContextMenuItem onClick={() => primaryAction(section, targets)}>
           {section === "staged" ? <MinusIcon /> : <PlusIcon />}
-          {section === "staged" ? t("git.ui.unstage") : t("git.ui.stage")}
-          {many ? ` ${plural(targets.length, "file")}` : ""}
+          {many ? `${action} ${plural(targets.length, "file")}` : action}
         </ContextMenuItem>
         {section === "unstaged" ? (
           <>
@@ -505,29 +507,30 @@ export function ChangesPane() {
   }
 
   function folderMenu(row: Extract<ChangeRow, { kind: "dir" }>) {
-    const allUntracked = row.paths.every((path) => byPath[row.section].get(path)?.kind === "untracked");
+    const paths = filePathsUnder(row.dir);
+    const allUntracked = paths.every((path) => byPath[row.section].get(path)?.kind === "untracked");
     return (
       <ContextMenuContent className="min-w-52">
-        <ContextMenuItem onClick={() => primaryAction(row.section, row.paths)}>
+        <ContextMenuItem onClick={() => primaryAction(row.section, paths)}>
           {row.section === "staged" ? <MinusIcon /> : <PlusIcon />}
           {row.section === "staged" ? t("git.ui.unstage_folder") : t("git.ui.stage_folder")}
         </ContextMenuItem>
         {row.section === "unstaged" ? (
           <>
-            <ContextMenuItem onClick={() => setStashTarget(row.paths)}>
+            <ContextMenuItem onClick={() => setStashTarget(paths)}>
               <ArchiveIcon />{t("git.ui.stash_folder")}</ContextMenuItem>
-            <ContextMenuItem variant="destructive" onClick={() => setDiscardTarget(row.paths)}>
+            <ContextMenuItem variant="destructive" onClick={() => setDiscardTarget(paths)}>
               <Trash2Icon />{t("git.ui.discard_folder")}</ContextMenuItem>
             {allUntracked ? (
-              <ContextMenuItem onClick={() => void ignorePaths([ignorePathPattern(row.path, true)])}>
+              <ContextMenuItem onClick={() => void ignorePaths([ignorePathPattern(row.dir.path, true)])}>
                 <FileXIcon />{t("git.ui.add_folder_to_gitignore")}</ContextMenuItem>
             ) : null}
           </>
         ) : null}
         <ContextMenuSeparator />
-        <ContextMenuItem onClick={() => void revealRepoFile(row.path)}>
+        <ContextMenuItem onClick={() => void revealRepoFile(row.dir.path)}>
           <FolderOpenIcon />{t("git.ui.reveal_in_file_manager")}</ContextMenuItem>
-        <ContextMenuItem onClick={() => void copyText(row.path)}>
+        <ContextMenuItem onClick={() => void copyText(row.dir.path)}>
           <CopyIcon />{t("git.ui.copy_relative_path")}</ContextMenuItem>
       </ContextMenuContent>
     );
@@ -574,7 +577,7 @@ export function ChangesPane() {
     }
     if (row.kind === "dir") {
       return (
-        <ContextMenu>
+        <LazyContextMenu content={() => folderMenu(row)}>
           <ContextMenuTrigger asChild>
             <div
               className="group mx-2 flex h-7 items-center gap-1 rounded-md pr-1 text-sm hover:bg-muted/70"
@@ -583,37 +586,36 @@ export function ChangesPane() {
               <button
                 type="button"
                 className="flex min-w-0 flex-1 items-center gap-1 text-left"
-                onClick={() => toggleFolder(row.section, row.path)}
+                onClick={() => toggleFolder(row.section, row.dir.path)}
                 aria-expanded={row.open}
               >
                 <ChevronRightIcon
                   className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", row.open && "rotate-90")}
                 />
                 <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{row.label}</span>
-                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{row.paths.length}</span>
+                <span className="truncate">{row.dir.label}</span>
+                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{row.dir.count}</span>
               </button>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
                 className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
-                onClick={() => primaryAction(row.section, row.paths)}
-                aria-label={t(row.section === "staged" ? "git.dynamic.unstageFolder" : "git.dynamic.stageFolder", { path: row.path })}
+                onClick={() => primaryAction(row.section, filePathsUnder(row.dir))}
+                aria-label={t(row.section === "staged" ? "git.dynamic.unstageFolder" : "git.dynamic.stageFolder", { path: row.dir.path })}
               >
                 {row.section === "staged" ? <MinusIcon /> : <PlusIcon />}
               </Button>
             </div>
           </ContextMenuTrigger>
-          {folderMenu(row)}
-        </ContextMenu>
+        </LazyContextMenu>
       );
     }
     const { file, section } = row;
     const directory = parentPath(file.path);
     const selected = isSelected(section, file.path);
     return (
-      <ContextMenu>
+      <LazyContextMenu content={() => fileMenu(section, file)}>
         <ContextMenuTrigger asChild>
           <div
             className={cn(
@@ -654,12 +656,11 @@ export function ChangesPane() {
             </Button>
           </div>
         </ContextMenuTrigger>
-        {fileMenu(section, file)}
-      </ContextMenu>
+      </LazyContextMenu>
     );
   }
 
-  const totalSelected = selectedIn(selection.section).length;
+  const totalSelected = selectedPaths.length;
   const stashUntracked = (stashTarget ?? []).some(
     (path) => byPath.unstaged.get(path)?.kind === "untracked",
   );
@@ -670,7 +671,7 @@ export function ChangesPane() {
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {totalSelected > 1
             ? t("git.dynamic.selectedCount", { count: totalSelected })
-            : plural(new Set([...files.unstaged, ...files.staged].map((file) => file.path)).size, "changed file")}
+            : plural(changedCount, "changed file")}
         </span>
         <SegmentedControl
           label={t("git.ui.changed_files_layout")}

@@ -1,3 +1,4 @@
+import { useFileWindow } from "@/lib/use-file-window";
 import { RestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { P4StreamName, ShelfFilePath } from "./p4-path-labels";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -51,11 +52,14 @@ function ShelfBrowser() {
   const loaded = useRef({ users: false, clientsFor: "" });
   const invalidateRequests = useCallback(() => { ++generation.current; ++detailGeneration.current; }, []);
   const detailId = detail?.id ?? "";
+  const { viewportRef, visible, padding } = useFileWindow(detail?.files ?? [], 28);
   const directory = useMemo(() => sharedDepotDirectory(detail?.files ?? []), [detail?.files]);
   const diffKey = detailId && file ? JSON.stringify([detailId, file]) : "";
   const diff = diffResult.key === diffKey ? diffResult.value : null;
   const needle = query.trim().replace(/^#(?=\d+$)/, "").toLowerCase();
   const changes = useMemo(() => (page?.changes ?? []).filter(entry => !needle || [entry.id, entry.description, entry.user, entry.client].some(value => value.toLowerCase().includes(needle))), [page, needle]);
+
+  const { viewportRef: shelfRef, visible: visibleShelves, padding: shelfPadding } = useFileWindow(changes, 32);
 
   const load = useCallback(async (owner: string, workspace: string, before: number | null) => {
     const token = ++generation.current;
@@ -65,7 +69,11 @@ function ShelfBrowser() {
       const next = await listShelves(owner, workspace, before);
       if (mounted.current && token === generation.current) {
         filter.current = { user: owner, client: workspace };
-        setPage(old => before && old ? { ...next, changes: [...old.changes, ...next.changes.filter(item => !old.changes.some(previous => item.id === previous.id))] } : next);
+        setPage(old => {
+          if (!before || !old) return next;
+          const known = new Set(old.changes.map(item => item.id));
+          return { ...next, changes: [...old.changes, ...next.changes.filter(item => !known.has(item.id))] };
+        });
       }
     } catch (caught) { if (mounted.current && token === generation.current) setError(p4DisplayError(caught)); }
     finally { if (mounted.current && token === generation.current) setLoading(false); }
@@ -123,9 +131,9 @@ function ShelfBrowser() {
             </div>
             <div className="flex min-w-0 gap-1"><Input aria-label={t("p4.filterChangelists")} placeholder={t("p4.filterChangelists")} value={query} onChange={event => setQuery(event.target.value)} className="h-8 min-w-0 flex-1" /><HoverTip label={t("p4.refresh")}><Button type="button" size="icon-sm" variant="ghost" aria-label={t("p4.refresh")} disabled={loading} onClick={() => void load(user, client, null)}><RefreshCwIcon /></Button></HoverTip></div>
           </form>
-          <div className="min-h-0 flex-1 overflow-auto p-1">
-            <div className="grid grid-cols-[auto_minmax(0,1fr)_fit-content(48%)] gap-x-2">
-              {changes.map(entry => (
+          <div ref={shelfRef} className="min-h-0 flex-1 overflow-auto p-1">
+            <div style={shelfPadding} className="grid grid-cols-[auto_minmax(0,1fr)_fit-content(48%)] gap-x-2">
+              {visibleShelves.map(entry => (
                 <button
                   key={entry.id}
                   type="button"
@@ -161,16 +169,18 @@ function ShelfBrowser() {
                   </div>
                   <CommitMessage key={detail.id} message={detail.description} className="px-0 py-0" />
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto">
+                <div ref={viewportRef} className="min-h-0 flex-1 overflow-auto">
                   {detail.shelvedStream ? <button type="button" className="flex h-8 w-full items-center gap-2 border-b px-3 text-left text-xs hover:bg-muted/50" onClick={() => setStreamDiff({kind:"shelf", path:detail.shelvedStream!.path, change:detail.id})}>
                     <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate">{t("p4.streamWork.shelved")}</span>
                     <P4StreamName path={detail.shelvedStream.path} />
                   </button> : null}
-                  {detail.files.map(entry => <button key={entry.depotPath} type="button" aria-label={entry.depotPath} onClick={() => setFile(entry.depotPath)} className={cn("flex h-7 w-full items-center gap-2 px-3 text-left text-xs hover:bg-muted/50", file === entry.depotPath && "bg-muted/60")}>
-                    <FileStatusIcon status={p4ActionStatus(entry.action)} />
-                    <ShelfFilePath path={entry.depotPath} directory={directory} />
-                  </button>)}
+                  <div style={padding}>
+                    {visible.map(entry => <button key={entry.depotPath} type="button" aria-label={entry.depotPath} onClick={() => setFile(entry.depotPath)} className={cn("flex h-7 w-full items-center gap-2 px-3 text-left text-xs hover:bg-muted/50", file === entry.depotPath && "bg-muted/60")}>
+                      <FileStatusIcon status={p4ActionStatus(entry.action)} />
+                      <ShelfFilePath path={entry.depotPath} directory={directory} />
+                    </button>)}
+                  </div>
                 </div>
               </div>
             </ResizablePanel>

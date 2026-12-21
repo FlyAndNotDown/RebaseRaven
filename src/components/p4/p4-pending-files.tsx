@@ -1,7 +1,7 @@
-import { useState, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { FileStatusIcon } from "@/components/p4/file-status-icon";
 import { FileStatusTip, fileStatusText } from "@/components/p4/file-status-tip";
-import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { LazyContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/i18n";
 import { depotBase, p4ActionStatus } from "@/lib/p4";
@@ -99,11 +99,11 @@ export function PendingFiles({
     const key = `${file.depotPath}:${file.shelved ? "shelf" : "open"}`;
     if (menu) {
       return (
-        <PendingFileMenu key={key} content={() => menu(file, drag)}>
+        <LazyContextMenu key={key} content={() => menu(file, drag)}>
           <HoverTip className="max-w-lg" label={tip}>
             <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
           </HoverTip>
-        </PendingFileMenu>
+        </LazyContextMenu>
       );
     }
     return (
@@ -114,14 +114,6 @@ export function PendingFiles({
     })}
     {virtual && windowed.after > 0 ? <div aria-hidden style={{ height: windowed.after }} /> : null}
   </div>;
-}
-
-function PendingFileMenu({ children, content }: { children: ReactNode; content: () => ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return <ContextMenu open={open} onOpenChange={setOpen}>
-    {children}
-    {open ? content() : null}
-  </ContextMenu>;
 }
 
 export function rowKey(file: PendingDragFile) {

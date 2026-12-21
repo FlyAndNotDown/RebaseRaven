@@ -654,44 +654,40 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
   }, [reloadPending]);
 
-  const submitChange = useCallback(async (changeId: string, description: string) => {
+  const submit = useCallback(async (command: typeof p4Api.submit, changeId: string, description: string) => {
     const current = sessionRef.current;
     if (!current || !description.trim()) return false;
     const release = lockMutation(current, t("p4.submittingChangelist"), "submit");
     if (!release) return false;
     const id = beginActivity(t("p4.submitting"), changeId);
+    let submitted = false;
     try {
-      await guard(current.connection, () =>
-        p4Api.submit(current.connection, changeId, description),
-      );
+      await guard(current.connection, () => command(current.connection, changeId, description));
+      submitted = true;
+      await reloadPending(current, current.selectedChange === changeId ? "default" : undefined);
       toast.success(t("p4.submitted"));
-      await refreshAfterMutation(current, current.selectedChange === changeId ? "default" : undefined);
       return true;
-    } catch (caught) {
+    } catch (error) {
+      // Refresh failures cannot undo an accepted submit or make it safe to retry.
+      if (submitted) {
+        if (error instanceof LoginCancelled) toast.success(t("p4.submitted"));
+        else toast.warning(t("p4.submitted"), { description: t("p4.pendingRefreshFailed", { message: errorMessage(error) }) });
+        return true;
+      }
       // A rejected default submit can leave the files in a new numbered changelist.
       await reloadPending(current).catch(() => {});
-      report(caught);
+      report(error);
       return false;
     } finally {
       endActivity(id);
       release();
     }
-  }, [lockMutation, beginActivity, endActivity, guard, reloadPending, refreshAfterMutation, report]);
+  }, [lockMutation, beginActivity, endActivity, guard, reloadPending, report]);
 
-  const submitShelf = useCallback(async (changeId:string, description:string) => {
-    const current = sessionRef.current;
-    if (!current || !description.trim()) return false;
-    const release = lockMutation(current, t("p4.submittingChangelist"), "submit");
-    if (!release) return false;
-    const id = beginActivity(t("p4.submitting"), changeId);
-    try {
-      await guard(current.connection, () => p4Api.submitShelf(current.connection, changeId, description));
-      toast.success(t("p4.submitted"));
-      await refreshAfterMutation(current, current.selectedChange === changeId ? "default" : undefined);
-      return true;
-    } catch (caught) { await reloadPending(current).catch(() => {}); report(caught); return false; }
-    finally {endActivity(id);release();}
-  }, [lockMutation, beginActivity, endActivity, guard, reloadPending, refreshAfterMutation, report]);
+  const submitChange = useCallback((changeId: string, description: string) =>
+    submit(p4Api.submit, changeId, description), [submit]);
+  const submitShelf = useCallback((changeId: string, description: string) =>
+    submit(p4Api.submitShelf, changeId, description), [submit]);
 
   const saveChange = useCallback(async (changeId: string, description: string) => {
     const current = sessionRef.current;

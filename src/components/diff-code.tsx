@@ -1,12 +1,14 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { useDiffSearch } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { changeRange, hunkChanges, isChange, lineRefs, splitRows, type SplitRow } from "@/lib/diff-select";
-import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, type StyledSpan, type TextSpan, type TokenRange } from "@/lib/diff-text";
-import { searchSpans, type TextMatch } from "@/lib/text-search";
+import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, type StyledSpan, type TextSpan } from "@/lib/diff-text";
+import { useVisibleText } from "@/lib/use-visible-text";
+import { lineMatches, searchSpans, type TextIndex, type TextMatch } from "@/lib/text-search";
+import { useSyntax } from "@/lib/use-file-syntax";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import type { DiffLine, FileDiff } from "@/types/diff";
@@ -16,34 +18,47 @@ const DIFF_ROW_HEIGHT = 20;
 const DIFF_GUTTER = "5.25rem";
 const NO_PICKS: ReadonlySet<number> = new Set();
 
-type Highlighter = (lines: { kind: string; text: string }[], language: string) => TokenRange[][] | null;
-let loadedHighlighter: Highlighter | null = null;
-function loadHighlighter(): Promise<Highlighter> {
-  return import("@/lib/highlight").then((module) => (loadedHighlighter = module.highlightDiff));
+// Only offscreen rows need estimates. Let the grid size each mounted pair
+// to its taller side, then reuse that height for scroll padding and search.
+function useDiffRows(count: number, estimates: number[] | null) {
+  const [measured, setMeasured] = useState<{ estimates: number[]; heights: number[] } | null>(null);
+  const heights = measured?.estimates === estimates ? measured.heights : estimates;
+  const rows = useWindowedRows(heights ?? count, heights ? 8 : DIFF_ROW_HEIGHT);
+  const { viewport, start, end } = rows;
+
+  useLayoutEffect(() => {
+    if (!viewport || !estimates) return;
+    const observer = new ResizeObserver(entries => {
+      setMeasured(previous => {
+        const current = previous?.estimates === estimates ? previous.heights : estimates;
+        let next: number[] | undefined;
+        for (const { target, contentRect } of entries) {
+          const index = Number((target as HTMLElement).dataset.splitRow);
+          if (contentRect.height <= 0 || current[index] === contentRect.height) continue;
+          next ??= current.slice();
+          next[index] = contentRect.height;
+        }
+        return next ? { estimates, heights: next } : previous;
+      });
+    });
+    viewport.querySelectorAll("[data-split-row]").forEach(row => observer.observe(row));
+    return () => observer.disconnect();
+  }, [viewport, start, end, estimates]);
+
+  return rows;
 }
 
-/** Syntax ranges per line, once the highlighter has loaded; null for unknown languages. */
 function useSyntaxRanges(diff: FileDiff, spans: TextSpan[][]) {
-  const language = languageFor(diff.path);
-  const [highlighter, setHighlighter] = useState<Highlighter | null>(() => loadedHighlighter);
-  useEffect(() => {
-    if (!language || highlighter) return;
-    let live = true;
-    void loadHighlighter().then((next) => {
-      if (live) setHighlighter(() => next);
-    }).catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [highlighter, language]);
-  return useMemo(() => {
-    if (!language || !highlighter) return null;
-    const texts = diff.lines.map((line, index) => ({
+  const source = useMemo(() => {
+    const language = languageFor(diff.path);
+    if (!language) return null;
+    const lines = diff.lines.map((line, index) => ({
       kind: line.kind,
-      text: (spans[index] ?? []).map((span) => span.text).join(""),
+      text: spans[index].map(span => span.text).join(""),
     }));
-    return highlighter(texts, language);
-  }, [diff, highlighter, language, spans]);
+    return { kind: "diff" as const, language, lines };
+  }, [diff, spans]);
+  return useSyntax(source);
 }
 
 export interface DiffLineActions {
@@ -82,10 +97,9 @@ export const DiffCode = memo(function DiffCode({
     if (!split || paneWidth <= 0) return 0;
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const side = (paneWidth - 16) / 2 - 4.25 * rem;
-    // One column short, so a rounding miss makes the row taller instead of overlapping the next one.
     return Math.max(1, Math.floor(side / ch) - 1);
   }, [ch, paneWidth, split]);
-  const splitHeights = useMemo(() => {
+  const estimatedHeights = useMemo(() => {
     if (!pairs) return null;
     return pairs.map((row) => {
       if (row.kind === "hunk" || charsPerSide <= 0) return DIFF_ROW_HEIGHT;
@@ -96,15 +110,7 @@ export const DiffCode = memo(function DiffCode({
       return Math.max(wraps(row.left), wraps(row.right)) * DIFF_ROW_HEIGHT;
     });
   }, [charsPerSide, diff, pairs]);
-  const rows = useWindowedRows(
-    splitHeights ?? (pairs ? pairs.length : diff.lines.length),
-    splitHeights ? 8 : DIFF_ROW_HEIGHT,
-  );
-  const searchOffsets = useMemo(() => {
-    if (!splitHeights) return null;
-    let offset = 0;
-    return splitHeights.map(height => {const top = offset; offset += height; return top;});
-  }, [splitHeights]);
+  const rows = useDiffRows(diff.lines.length, estimatedHeights);
   const { id: matchId, line: matchLine, start: matchStart, end: matchEnd } = search?.active ?? {};
   const pendingJump = useRef<"requested" | "waitingForRow" | null>(null);
   const viewport = rows.viewport;
@@ -124,7 +130,7 @@ export const DiffCode = memo(function DiffCode({
       const index = pairs ? pairs.findIndex(row => row.kind === "hunk" ? row.index === matchLine : row.left === matchLine || row.right === matchLine) : matchLine;
       if (index < 0) return;
       pendingJump.current = "waitingForRow";
-      const top = searchOffsets?.[index] ?? index * DIFF_ROW_HEIGHT;
+      const top = rows.offsetAt(index);
       viewport.scrollTo({ top: Math.max(0, top - viewport.clientHeight / 2) });
     }
   });
@@ -250,15 +256,15 @@ export const DiffCode = memo(function DiffCode({
   }
 
   function lineText(index: number, wrap = false) {
-    return (
-      <DiffLineText
-        spans={styleSpans(lineSpans[index] ?? [], syntax?.[index])}
-        kind={diff.lines[index].kind}
-        wrap={wrap}
-        matches={search?.byLine.get(index)}
-        active={search?.active?.id}
-      />
-    );
+    const spans = styleSpans(lineSpans[index] ?? [], syntax?.[index]);
+    const { kind, content } = diff.lines[index];
+    const matches = search?.matches;
+    if (matches && matches.rows[index + 1] - matches.rows[index] > 256) {
+      return <DenseSearchLine spans={spans} kind={kind} wrap={wrap} length={content.length}
+        viewport={viewport} line={index} index={matches} active={search?.active} />;
+    }
+    return <DiffLineText spans={spans} kind={kind} wrap={wrap} active={search?.active?.id}
+      matches={matches?.length ? lineMatches(matches, index) : undefined} />;
   }
 
   function hunkActions(index: number) {
@@ -309,13 +315,13 @@ export const DiffCode = memo(function DiffCode({
 
   function splitSide(index: number | null, side: "left" | "right") {
     if (index === null) {
-      return <span className={cn("h-full min-h-5 bg-muted/30", side === "right" && "border-l border-border")} />;
+      return <span className={cn("min-h-5 bg-muted/30", side === "right" && "border-l border-border")} />;
     }
     const line = diff.lines[index];
     return (
       <span
         className={cn(
-          "grid h-full min-h-5 min-w-0 grid-cols-[3rem_1.25rem_minmax(0,1fr)] items-start",
+          "grid min-h-5 min-w-0 grid-cols-[3rem_1.25rem_minmax(0,1fr)] items-start",
           rowTone(line, highlighted),
           picked.has(index) && "shadow-[inset_3px_0_0_var(--diff-hunk)]",
           side === "right" && "border-l border-border",
@@ -349,7 +355,7 @@ export const DiffCode = memo(function DiffCode({
       <div
         key={key}
         className="grid min-h-5 w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)] px-2"
-        style={splitHeights ? { height: splitHeights[key] } : undefined}
+        data-split-row={key}
       >
         {splitSide(row.left, "left")}
         {splitSide(row.right, "right")}
@@ -464,7 +470,29 @@ function marker(line: DiffLine) {
   return line.kind === "hunk" ? "" : " ";
 }
 
-function DiffLineText({ spans, kind, wrap, matches = [], active }: { spans: StyledSpan[]; kind: string; wrap?: boolean; matches?: TextMatch[]; active?: number }) {
+interface LineTextProps {
+  spans: StyledSpan[];
+  kind: string;
+  wrap: boolean;
+}
+
+function DenseSearchLine({ viewport, index, line, active, length, ...props }: LineTextProps & {
+  viewport: HTMLElement | null;
+  index: TextIndex;
+  line: number;
+  active?: TextMatch;
+  length: number;
+}) {
+  const { ref, start, end } = useVisibleText(viewport, props.wrap, length);
+  return <DiffLineText {...props} textRef={ref} active={active?.id}
+    matches={lineMatches(index, line, active, start, end)} />;
+}
+
+function DiffLineText({ spans, kind, wrap, matches = [], active, textRef }: LineTextProps & {
+  matches?: TextMatch[];
+  active?: number;
+  textRef?: Ref<HTMLSpanElement>;
+}) {
   const body = searchSpans(spans, matches).map((span, index) => {
     if (!span.text) return null;
     const tone = span.tone ?? (span.changed ? kind : "");
@@ -476,7 +504,7 @@ function DiffLineText({ spans, kind, wrap, matches = [], active }: { spans: Styl
     );
   });
   return (
-    <span className={cn("min-w-0", wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre")}>
+    <span ref={textRef} className={cn("min-w-0", wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre")}>
       {body.every((part) => part === null) ? " " : body}
     </span>
   );

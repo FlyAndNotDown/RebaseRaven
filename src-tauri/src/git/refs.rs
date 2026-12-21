@@ -86,6 +86,11 @@ impl RefCatalog {
         None
     }
 
+    pub(super) fn upstream_name(&self) -> Option<String> {
+        let name = &self.current()?.upstream_short;
+        (!name.is_empty()).then(|| name.clone())
+    }
+
     pub(super) fn current_branch(
         &self,
         repo: &Repository,

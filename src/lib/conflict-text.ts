@@ -29,8 +29,7 @@ export function conflictHunks(text: string): ConflictHunk[] {
   return hunks;
 }
 
-export function conflictSegments(text: string): ConflictSegment[] {
-  const hunks = conflictHunks(text);
+export function conflictSegments(text: string, hunks = conflictHunks(text)): ConflictSegment[] {
   const segments: ConflictSegment[] = [];
   let cursor = 0;
   hunks.forEach((hunk, index) => {
@@ -52,8 +51,8 @@ export function applyConflictChoice(text: string, index: number, side: ConflictS
   return text.slice(0, hunk.start) + sideText(hunk, side) + text.slice(hunk.end);
 }
 
-export function setConflictSide(text: string, index: number, side: "ours" | "theirs", value: string): string {
-  const hunk = conflictHunks(text)[index];
+export function setConflictSide(text: string, index: number | ConflictHunk, side: "ours" | "theirs", value: string): string {
+  const hunk = typeof index === "number" ? conflictHunks(text)[index] : index;
   if (!hunk) return text;
   const body = value.length === 0 || value.endsWith("\n") ? value : `${value}\n`;
   if (side === "ours") return text.slice(0, hunk.oursStart) + body + text.slice(hunk.oursEnd);
@@ -85,7 +84,8 @@ function readHunk(text: string, from: number): ConflictHunk | null {
   if (body < 0) return null;
   const divider = lineIndex(text, "=======", body);
   if (divider < 0) return null;
-  const baseAt = lineIndex(text, "|||||||", body);
+  const relativeBase = lineIndex(text.slice(body, divider), "|||||||", 0);
+  const baseAt = relativeBase < 0 ? -1 : body + relativeBase;
   const hasBase = baseAt >= 0 && baseAt < divider;
   const oursEnd = hasBase ? baseAt : divider;
   const baseBody = hasBase ? nextLine(text, baseAt) : divider;

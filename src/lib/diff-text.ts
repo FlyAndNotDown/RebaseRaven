@@ -211,14 +211,11 @@ function emphasizeWhitespace(line: { kind: string; content: string }): TextSpan[
   const cr = line.content.endsWith("\r");
   const content = cr ? line.content.slice(0, -1) : line.content;
   const ending: TextSpan[] = cr ? [{ text: "\r", changed: false }] : [];
-  if (/^[ \t]+$/.test(content)) return [{ text: content, changed: true }, ...ending];
-  const trailing = content.match(/[ \t]+$/);
-  if (!trailing || trailing.index === undefined) return [...unchanged(content), ...ending];
-  return [
-    { text: content.slice(0, trailing.index), changed: false },
-    { text: trailing[0], changed: true },
-    ...ending,
-  ];
+  // A suffix regex retries the entire run at each position in a long indent.
+  let start = content.length;
+  while (start > 0 && (content[start - 1] === " " || content[start - 1] === "\t")) start--;
+  if (start === content.length) return [...unchanged(content), ...ending];
+  return [...unchanged(content.slice(0, start)), { text: content.slice(start), changed: true }, ...ending];
 }
 
 function unchanged(content: string): TextSpan[] {

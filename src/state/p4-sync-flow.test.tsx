@@ -52,6 +52,49 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 
+it.each([
+  ["submitChange", "submit"],
+  ["submitShelf", "submitShelf"],
+] as const)("waits for the full pending refresh before announcing %s", async (action, command) => {
+  const submit = vi.spyOn(p4Api, command).mockResolvedValue(undefined);
+  let finish!: () => void;
+  vi.mocked(p4Api.refreshPending).mockImplementationOnce(async (_, preview) => {
+    preview?.([]);
+    await new Promise<void>(resolve => { finish = resolve; });
+    return [];
+  });
+  let result!: Promise<boolean>;
+  await act(async () => { result = state[action]("42", "Update scene"); });
+  expect(submit).toHaveBeenCalledOnce();
+  expect(state.busy).toBe(true);
+  expect(toast.success).not.toHaveBeenCalled();
+  await act(async () => { finish(); expect(await result).toBe(true); });
+  expect(state.busy).toBe(false);
+  expect(toast.success).toHaveBeenCalledExactlyOnceWith("Submitted");
+});
+
+it("reports a refresh failure as a warning without asking to resubmit", async () => {
+  const submit = vi.spyOn(p4Api, "submit").mockResolvedValue(undefined);
+  vi.mocked(p4Api.refreshPending).mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => { expect(await state.submitChange("42", "Update scene")).toBe(true); });
+  expect(submit).toHaveBeenCalledOnce();
+  expect(toast.warning).toHaveBeenCalledExactlyOnceWith("Submitted", {
+    description: "Could not refresh pending changes: Offline",
+  });
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(state.busy).toBe(false);
+});
+
+it("refreshes after a rejected default submit without announcing success", async () => {
+  vi.spyOn(p4Api, "submit").mockRejectedValueOnce(new Error("Submit rejected"));
+  await act(async () => { expect(await state.submitChange("default", "Update scene")).toBe(false); });
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledOnce();
+  expect(state.busy).toBe(false);
+});
+
 it("keeps a confirmed changelist when its refresh fails and retries only the read", async () => {
   const create = vi.spyOn(p4Api, "newChange").mockResolvedValue("123");
   vi.mocked(p4Api.refreshPending).mockRejectedValueOnce(new Error("Connection lost"));

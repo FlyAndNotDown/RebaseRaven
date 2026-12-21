@@ -55,7 +55,7 @@ import { MergeDialog, RebaseOntoDialog } from "@/components/rebase-dialog";
 import { HistorySkeleton } from "@/components/skeletons";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { errorMessage, expandHistoryRevs, gitApi } from "@/lib/git";
-import { graphWidth, laneColor, layoutCommitGraph, type GraphRow } from "@/lib/commit-graph";
+import { graphWidth, laneColor, updateCommitGraph, type GraphRow } from "@/lib/commit-graph";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { COMMIT_PAGE, useGitPick, type ResetMode } from "@/state/git-context";
@@ -198,10 +198,10 @@ export function HistoryPane() {
   const searching = Boolean(applied) && (!answered || loadingPageFor === searchKey);
   const searchingMode = Boolean(applied);
   const visible = searchingMode ? (results ?? NO_COMMITS) : commits;
-  const graph = useMemo(
-    () => (searchingMode ? [] : layoutCommitGraph(visible)),
-    [searchingMode, visible],
-  );
+  const graphSource = searchingMode || !visible.length ? NO_COMMITS : visible;
+  const [layout, setLayout] = useState(() => updateCommitGraph(graphSource));
+  if (layout.commits !== graphSource) setLayout(updateCommitGraph(graphSource, layout));
+  const graph = layout.rows;
   const loading = searchingMode ? searching : commitsLoading;
   const hasMore = searchingMode ? searchHasMore : commitsHasMore;
   const effectiveSelection = useMemo(
@@ -682,19 +682,6 @@ const CommitList = memo(function CommitList({
   getSelectedCommits: () => CommitSummary[];
 }) {
   useTranslation();
-  const graphCells = useMemo(
-    () =>
-      commits.map((_, index) =>
-        showGraph && graph[index]
-          ? {
-              width: rowGraphWidth(graph[index], graph[index - 1]),
-              row: graph[index],
-              previous: graph[index - 1],
-            }
-          : null,
-      ),
-    [commits, graph, showGraph],
-  );
   const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
   const multi = selectedIds.length > 1;
 
@@ -707,7 +694,8 @@ const CommitList = memo(function CommitList({
           commit={commit}
           selected={selected.has(commit.id)}
           multi={multi && selected.has(commit.id)}
-          graph={graphCells[start + offset]}
+          graph={showGraph ? graph[start + offset] : undefined}
+          previous={showGraph ? graph[start + offset - 1] : undefined}
           canResetBranch={canResetBranch}
           canRebase={canRebase}
           onSelect={onSelect}
@@ -733,6 +721,7 @@ const CommitRow = memo(function CommitRow({
   selected,
   multi,
   graph,
+  previous,
   canResetBranch,
   canRebase,
   onSelect,
@@ -742,7 +731,8 @@ const CommitRow = memo(function CommitRow({
   commit: CommitSummary;
   selected: boolean;
   multi: boolean;
-  graph: { width: number; row: GraphRow; previous?: GraphRow } | null;
+  graph?: GraphRow;
+  previous?: GraphRow;
   canResetBranch: boolean;
   canRebase: boolean;
   onSelect: (id: string, mode: "single" | "toggle" | "range") => void;
@@ -783,9 +773,9 @@ const CommitRow = memo(function CommitRow({
         >
           {graph ? (
             <GraphCell
-              width={graph.width}
-              row={graph.row}
-              previous={graph.previous}
+              width={rowGraphWidth(graph, previous)}
+              row={graph}
+              previous={previous}
               selected={selected}
             />
           ) : null}

@@ -6,8 +6,18 @@ export type P4Comparison = { kind: "diff"; diff: FileDiff } | { kind: "text"; pa
 /** Workspace comparisons also work when the base revision used an older depot name. */
 export function p4ComparisonDiff(result: P4Comparison, ignoreWhitespace = false): FileDiff {
   if (result.kind === "diff") return result.diff;
+  // Myers revisits lines many times. Keep the cache local to this comparison.
+  const normalized = new Map<string, string>();
+  function clean(line: string) {
+    let value = normalized.get(line);
+    if (value === undefined) {
+      value = line.replace(/[\t\v\f\r ]/g, "");
+      normalized.set(line, value);
+    }
+    return value;
+  }
   const options = { context: 3, timeout: 500,
-    comparator: ignoreWhitespace ? (a: string, b: string) => a.replace(/[\t\v\f\r ]/g, "") === b.replace(/[\t\v\f\r ]/g, "") : undefined,
+    comparator: ignoreWhitespace ? (a: string, b: string) => a === b || clean(a) === clean(b) : undefined,
   };
   const patch = structuredPatch("before", "after", result.before, result.after, "", "", options);
   if (!patch) throw new Error("The text comparison is too complex to preview.");

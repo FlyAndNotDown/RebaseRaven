@@ -10,8 +10,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { HoverTip } from "@/components/ui/tooltip";
-import { p4ComparisonDiff } from "@/lib/p4-comparison";
+import { useP4Comparison } from "@/lib/use-p4-comparison";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
+import { useWorkspaceSelect } from "@/state/workspace-context";
 import { useP4 } from "@/state/p4-context";
 import type { FileDiff } from "@/types/diff";
 import type { P4StreamDiffRequest, P4StreamWork, P4StreamWorkPreview, P4StreamWorkRequest } from "@/types/p4-stream-specs";
@@ -74,14 +75,15 @@ export function P4StreamWorkDialog({ onClose, restore, removeShelf, onNavigate }
     }
     finally {running.current = false; if (live.current) setBusy(false);}
   }
-  let diff = work?.diff ?? null;
-  let diffError: string | null = null;
+  const ignoreWhitespace = useWorkspaceSelect(state => state.prefs.diffIgnoreWhitespace);
+  const compare = Boolean(approved && work && (approved.convertedText || operation === "resolve"));
   let textSource = work ? {path:`${work.spec.path}/stream.txt`, before:work.baseText, after:work.currentText} : undefined;
-  if (approved && work && (approved.convertedText || operation === "resolve")) {
+  if (compare && approved && work) {
     textSource = {path:`${work.spec.path}/stream.txt`, before:operation === "deleteShelf" ? approved.convertedText! : work.currentText, after:operation === "deleteShelf" ? "" : approved.convertedText ?? work.headText};
-    try {diff = p4ComparisonDiff({kind:"text", ...textSource});}
-    catch (caught) {diffError = p4DisplayError(caught);}
   }
+  const comparison = useP4Comparison(compare ? textSource : undefined, ignoreWhitespace);
+  const diff = compare ? comparison.diff ?? null : work?.diff ?? null;
+  const diffError = comparison.error;
   return <Dialog open onOpenChange={open => {if (!open && !busy) onClose();}}><DialogContent className="flex h-[min(760px,85vh)] max-h-[85vh] flex-col gap-3 sm:max-w-5xl" showCloseButton={!busy}>
     <DialogHeader><DialogTitle className="flex items-center gap-2"><GitBranchIcon className="size-4 text-muted-foreground" />{t("p4.streamWork.title")}</DialogTitle>
       <DialogDescription className="font-mono text-xs">
@@ -100,11 +102,11 @@ export function P4StreamWorkDialog({ onClose, restore, removeShelf, onNavigate }
         <Button variant="outline" size="sm" disabled={blocked || !valid} onClick={() => {if (approved) invalidate(); else void run();}}>{busy && !approved ? <LoaderCircleIcon className="animate-spin" /> : null}{t(approved ? "p4.streamWork.back" : "p4-operations.preview")}</Button>
       </div>
       {approved ? <div className="grid shrink-0 gap-2"><p className="text-xs text-muted-foreground">{t(`p4.streamWork.effects.${operation}`)}</p>{["revert", "deleteShelf"].includes(operation) ? <div className="grid gap-1.5"><Label htmlFor="p4-stream-revert">{t(operation === "deleteShelf" ? "p4.streamWork.confirmDeleteShelf" : "p4.streamWork.confirmRevert")}</Label><Input id="p4-stream-revert" value={confirmation} disabled={blocked} className="h-8 font-mono text-xs" onChange={event => setConfirmation(event.target.value)} /></div> : null}</div> : null}
-      <div className="relative flex min-h-32 flex-1 flex-col overflow-hidden rounded-lg border">{approved && ["resolve", "unshelve"].includes(operation) ? <p className="shrink-0 border-b px-3 py-2 text-xs text-muted-foreground">{t(operation === "resolve" ? "p4.streamWork.resolveComparison" : "p4.streamWork.shelfComparison", {change:operation === "resolve" ? work.headChange : operationMode})}</p> : null}<div className="relative min-h-0 flex-1"><P4Diff textSource={textSource} diff={diff} loading={false} empty={t(work.opened ? "p4.streamWork.noChanges" : "p4.streamWork.openHint")} /></div></div>
+      <div className="relative flex min-h-32 flex-1 flex-col overflow-hidden rounded-lg border">{approved && ["resolve", "unshelve"].includes(operation) ? <p className="shrink-0 border-b px-3 py-2 text-xs text-muted-foreground">{t(operation === "resolve" ? "p4.streamWork.resolveComparison" : "p4.streamWork.shelfComparison", {change:operation === "resolve" ? work.headChange : operationMode})}</p> : null}<div className="relative min-h-0 flex-1"><P4Diff textCompared={compare} textSource={textSource} diff={diff} loading={comparison.loading} empty={t(work.opened ? "p4.streamWork.noChanges" : "p4.streamWork.openHint")} /></div></div>
       {approved?.output ? <pre className="max-h-24 shrink-0 overflow-auto rounded border bg-muted/10 p-2 font-mono text-[11px] text-muted-foreground">{approved.output}</pre> : null}
     </> : !error ? <div role="status" className="flex flex-1 items-center justify-center text-muted-foreground"><LoaderCircleIcon className="size-5 animate-spin" /></div> : null}
     {error || diffError ? <p role="alert" className="shrink-0 whitespace-pre-wrap text-xs text-destructive">{error ?? diffError}</p> : null}
-    <DialogFooter className="shrink-0">{error ? <Button variant="ghost" disabled={blocked} onClick={reload}>{t("common.retry")}</Button> : null}{work?.opened ? <Button variant="ghost" className="mr-auto" disabled={blocked} onClick={() => {p4.selectChange(work.opened!.change); p4.setView("pending"); (onNavigate ?? onClose)();}}>{t("p4.streamWork.showPending")}</Button> : null}<Button variant="outline" disabled={busy} onClick={onClose}>{t("common.close")}</Button>{approved ? <Button variant={["revert", "deleteShelf"].includes(operation) ? "destructive" : "default"} disabled={blocked || Boolean(diffError) || ["revert", "deleteShelf"].includes(operation) && confirmation !== work?.spec.path} onClick={() => void run()}>{busy ? <LoaderCircleIcon className="animate-spin" /> : null}{t(`p4.streamWork.actions.${operation}`)}</Button> : null}</DialogFooter>
+    <DialogFooter className="shrink-0">{error ? <Button variant="ghost" disabled={blocked} onClick={reload}>{t("common.retry")}</Button> : null}{work?.opened ? <Button variant="ghost" className="mr-auto" disabled={blocked} onClick={() => {p4.selectChange(work.opened!.change); p4.setView("pending"); (onNavigate ?? onClose)();}}>{t("p4.streamWork.showPending")}</Button> : null}<Button variant="outline" disabled={busy} onClick={onClose}>{t("common.close")}</Button>{approved ? <Button variant={["revert", "deleteShelf"].includes(operation) ? "destructive" : "default"} disabled={blocked || comparison.loading || Boolean(diffError) || ["revert", "deleteShelf"].includes(operation) && confirmation !== work?.spec.path} onClick={() => void run()}>{busy ? <LoaderCircleIcon className="animate-spin" /> : null}{t(`p4.streamWork.actions.${operation}`)}</Button> : null}</DialogFooter>
     {editing && work ? <P4StreamSpecDialog target={{mode:"edit", path:work.spec.path}} onClose={() => setEditing(false)} onChanged={() => {setEditing(false); reload();}} /> : null}
   </DialogContent></Dialog>;
 }

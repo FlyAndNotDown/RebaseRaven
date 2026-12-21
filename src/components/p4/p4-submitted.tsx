@@ -2,7 +2,7 @@ import { P4FilterMenu as FilterMenu, withCurrent } from "@/components/p4/p4-filt
 import { P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { t, useTranslation } from "@/i18n";
-import { useEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type UIEvent } from "react";
 import { DownloadIcon, HistoryIcon } from "lucide-react";
 import { HistoryMetadata } from "@/components/revision-meta";
 import { ChangeNumber, SubmittedHistoryMarker } from "@/components/p4/change-badge";
@@ -11,7 +11,7 @@ import { P4Diff } from "@/components/p4/p4-diff";
 import { P4GetRevisionDialog, type P4RevisionTarget } from "@/components/p4/p4-get-revision-dialog";
 import { HistorySkeleton } from "@/components/skeletons";
 import {
-  ContextMenu,
+  LazyContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuTrigger,
@@ -21,6 +21,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { notifyP4Error } from "@/lib/p4-output-notice";
 import { errorMessage } from "@/lib/git";
 import { changeSummary } from "@/lib/p4";
+import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { type useP4, useP4Pick } from "@/state/p4-context";
 import type { FileDiff } from "@/types/diff";
@@ -72,7 +73,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     return mergeById(search.changes, localMatches);
   }, [localMatches, needle, remoteReady, search]);
   const hasMore = needle ? Boolean(remoteReady && search?.hasMore) : p4.submittedHasMore;
-  const listRef = useRef<HTMLDivElement>(null);
+  const { viewportRef, viewport, start, end, before, after } = useWindowedRows(changes.length, 28, 12, 640);
   const paging = useRef(false);
   const detail = p4.submittedDetail;
   const selectSubmitted = p4.selectSubmitted;
@@ -234,7 +235,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   });
 
   useEffect(() => {
-    const node = listRef.current;
+    const node = viewport;
     if (!node || !hasMore || searching || p4.submittedLoading) return;
     if (!needle && changes.length === 0) return;
     if (node.scrollHeight > node.clientHeight + 48) return;
@@ -243,7 +244,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     if (autoLoads.current.count >= 4) return;
     autoLoads.current.count += 1;
     void loadMoreRef.current();
-  }, [changes.length, hasMore, needle, p4.submittedLoading, search?.scannedThrough, searching, submittedClient, submittedUser]);
+  }, [viewport, changes.length, hasMore, needle, p4.submittedLoading, search?.scannedThrough, searching, submittedClient, submittedUser]);
 
   function onScroll(event: UIEvent<HTMLDivElement>) {
     const node = event.currentTarget;
@@ -293,7 +294,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
               className="h-8"
             />
           </div>
-          <div ref={listRef} className="@container relative min-h-0 flex-1 overflow-auto px-1 py-1" onScroll={onScroll}>
+          <div ref={viewportRef} className="@container relative min-h-0 flex-1 overflow-auto px-1 py-1" onScroll={onScroll}>
             {changes.length === 0 ? (
               listBusy ? (
                 <HistorySkeleton fill label={needle ? t("p4.searchingChangelists") : t("p4.loadingChangelists")} />
@@ -304,48 +305,14 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
               )
             ) : (
               <>
-                {changes.map((change, index) => {
-                  const active = change.id === p4.selectedSubmitted;
-                  return (
-                    <ContextMenu key={change.id}>
-                      <ContextMenuTrigger asChild>
-                        <button
-                          type="button"
-                          className={cn(
-                            "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/70",
-                            active && "bg-muted",
-                          )}
-                          onClick={() => void p4.selectSubmitted(change.id)}
-                        >
-                          <SubmittedHistoryMarker before={index > 0} after={index < changes.length - 1 || hasMore} className="-my-1.5" />
-                          <ChangeNumber id={change.id} />
-                          <span title={change.description} className="min-w-0 flex-1 truncate text-xs">
-                            {changeSummary(change.description) || t("p4.noDescription")}
-                          </span>
-                          <HistoryMetadata vcs="perforce" name={change.user} time={change.time} />
-                        </button>
-                      </ContextMenuTrigger>
-                      <ContextMenuContent className="min-w-44">
-                        <ContextMenuItem disabled={p4.busy} onSelect={() => {
-                          void p4.getRevision({
-                            paths: [],
-                            ...(historyScope ? {targets:[{path:historyScope,recursive:true}]} : {changeId:change.id}),
-                            mode: "latest",
-                            value: "",
-                            force: false,
-                            safe: false,
-                            changelistFilesOnly: false,
-                            removeNotInLabel: false,
-                            preview: false,
-                          }).catch(() => { /* The operation reports errors. */ });
-                        }}>
-                          <DownloadIcon />{t("p4.getLatest")}
-                        </ContextMenuItem>
-                        <ContextMenuItem disabled={p4.busy} onSelect={() => setRevisionTarget(historyScope ? {path:historyScope,recursive:true,revision:change.id} : {changeId:change.id,revision:change.id})}><HistoryIcon />{t("p4.getRevision")}</ContextMenuItem>
-                      </ContextMenuContent>
-                    </ContextMenu>
-                  );
-                })}
+                <div style={{ paddingTop: before, paddingBottom: after }}>
+                  {changes.slice(start, end).map((change, offset) => (
+                    <SubmittedRow key={change.id} change={change} active={change.id === selectedSubmitted}
+                      before={start + offset > 0} after={start + offset < changes.length - 1 || hasMore}
+                      busy={p4.busy} historyScope={historyScope} getRevision={p4.getRevision}
+                      selectSubmitted={selectSubmitted} setRevisionTarget={setRevisionTarget} />
+                  ))}
+                </div>
                 {listBusy ? (
                   <p className="px-2 py-2 text-center text-xs text-muted-foreground">
                     {needle ? t("p4.searchingOlderChangelists") : t("p4.loading")}
@@ -410,3 +377,56 @@ function appendChanges(current: P4Changelist[], next: P4Changelist[]) {
   const seen = new Set(current.map((change) => change.id));
   return [...current, ...next.filter((change) => !seen.has(change.id))];
 }
+
+const SubmittedRow = memo(function SubmittedRow({
+  change, active, before, after, historyScope, busy, getRevision, selectSubmitted, setRevisionTarget,
+}: Pick<ReturnType<typeof useP4>, "busy" | "getRevision" | "selectSubmitted"> & {
+  change: P4Changelist;
+  active: boolean;
+  before: boolean;
+  after: boolean;
+  historyScope?: string;
+  setRevisionTarget: (target: P4RevisionTarget) => void;
+}) {
+  useTranslation();
+  return (
+    <LazyContextMenu content={() => (
+      <ContextMenuContent className="min-w-44">
+        <ContextMenuItem disabled={busy} onSelect={() => {
+          void getRevision({
+            paths: [],
+            ...(historyScope ? {targets:[{path:historyScope,recursive:true}]} : {changeId:change.id}),
+            mode: "latest",
+            value: "",
+            force: false,
+            safe: false,
+            changelistFilesOnly: false,
+            removeNotInLabel: false,
+            preview: false,
+          }).catch(() => { /* The operation reports errors. */ });
+        }}>
+          <DownloadIcon />{t("p4.getLatest")}
+        </ContextMenuItem>
+        <ContextMenuItem disabled={busy} onSelect={() => setRevisionTarget(historyScope ? {path:historyScope,recursive:true,revision:change.id} : {changeId:change.id,revision:change.id})}><HistoryIcon />{t("p4.getRevision")}</ContextMenuItem>
+      </ContextMenuContent>
+    )}>
+      <ContextMenuTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            "flex h-7 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/70",
+            active && "bg-muted",
+          )}
+          onClick={() => void selectSubmitted(change.id)}
+        >
+          <SubmittedHistoryMarker before={before} after={after} className="-my-1.5" />
+          <ChangeNumber id={change.id} />
+          <span title={change.description} className="min-w-0 flex-1 truncate text-xs">
+            {changeSummary(change.description) || t("p4.noDescription")}
+          </span>
+          <HistoryMetadata vcs="perforce" name={change.user} time={change.time} />
+        </button>
+      </ContextMenuTrigger>
+    </LazyContextMenu>
+  );
+});

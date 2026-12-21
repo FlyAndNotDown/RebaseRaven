@@ -87,6 +87,12 @@ function sharedIndentStaysPlain() {
 }
 
 describe("diffLineSpans", () => {
+  it("keeps a long internal run plain and marks only the spaces and tabs before CR", () => {
+    const text = " ".repeat(40_000) + "value";
+    const [row] = diffLineSpans([{ kind: "add", content: text + " \t\r" }]);
+    expect(row.map(({ text, changed }) => [text, changed])).toEqual([[text, false], [" \t", true]]);
+  });
+
   it("highlights only a trailing space", trailingSpace);
   it("keeps a trailing CR on its own line", lineEndingStaysOnItsOwnLine);
   it("highlights the tail after an inner CR", returnInsideLineHighlightsTail);

@@ -11,17 +11,33 @@ export interface GraphRow {
   merges: GraphLine[];
 }
 
+interface GraphCommit { id: string; parents: string[] }
+
+interface GraphLayout {
+  commits: GraphCommit[];
+  rows: GraphRow[];
+  lanes: (string | null)[];
+  seen: Set<string>;
+}
+
+export function layoutCommitGraph(commits: GraphCommit[]): GraphRow[] {
+  return updateCommitGraph(commits).rows;
+}
+
 // Commits must be newest-first and already constrained so every parent appears
 // after its children (`git log --date-order`). A parent that showed up
 // earlier is ignored, because a line back up the list would cross the date order.
-export function layoutCommitGraph(
-  commits: { id: string; parents: string[] }[],
-): GraphRow[] {
-  const rows: GraphRow[] = [];
-  let lanes: (string | null)[] = [];
-  const seen = new Set<string>();
+export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout): GraphLayout {
+  // Pagination preserves object identity. Replacements, reorders and shorter
+  // histories must start fresh. Never mutate a prior render's frontier.
+  const prefix = previous && previous.commits.length <= commits.length &&
+    previous.commits.every((commit, index) => commit === commits[index]) ? previous : undefined;
+  const rows = prefix?.rows.slice() ?? [];
+  let lanes = prefix?.lanes.slice() ?? [];
+  const seen = new Set(prefix?.seen);
 
-  for (const commit of commits) {
+  for (let i = rows.length; i < commits.length; i++) {
+    const commit = commits[i];
     const reserved: number[] = [];
     for (let index = 0; index < lanes.length; index += 1) {
       if (lanes[index] === commit.id) reserved.push(index);
@@ -104,7 +120,7 @@ export function layoutCommitGraph(
     seen.add(commit.id);
   }
 
-  return rows;
+  return { commits, rows, lanes, seen };
 }
 
 function firstEmpty(lanes: (string | null)[]): number {

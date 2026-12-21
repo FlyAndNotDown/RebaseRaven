@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn list_stashes(repo: &mut Repository) -> AppResult<Vec<StashInfo>> {
+pub fn list_stashes(repo: &Repository) -> AppResult<Vec<StashInfo>> {
     let output = run_git(workdir(repo)?, &["stash", "list", "--format=%H%x1f%gs"])?;
     if !output.status.success() {
         return Err(git_output_error(output));
