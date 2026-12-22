@@ -18,6 +18,15 @@
   "binaryFile": "Binary file",
   "diffTruncated": "Diff truncated",
   "thatPathIsNotInThisWorkspace": "That path is not in this workspace.",
+  "progress": {
+    "counting": "Counting files",
+    "syncing": "Syncing",
+    "synced": "Synced",
+    "resolving": "Resolving files",
+    "previewing": "Previewing",
+    "checking": "Checking file status",
+    "comparing": "Comparing edited files"
+  },
   "getLatest": "Get latest",
   "getRevision": "Get revision",
   "revisionDirectoryScope": "Files in {{path}}",

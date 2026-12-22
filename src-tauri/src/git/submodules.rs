@@ -556,6 +556,7 @@ pub fn add_submodule(
         "--literal-pathspecs".to_string(),
         "submodule".to_string(),
         "add".to_string(),
+        "--progress".to_string(),
     ];
     if let Some(branch) = branch {
         args.extend(["--branch".to_string(), branch]);

@@ -1,3 +1,4 @@
+import { ActivityProgress } from "@/components/activity-progress";
 import { useEffect, useRef, useState } from "react";
 import { InfoIcon, LoaderCircleIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { formatBytes, useTranslation } from "@/i18n";
@@ -93,6 +94,7 @@ export function LfsSession({repoPath,onClose}: {repoPath:string;onClose:()=>void
       {report ? <pre role="status" className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted/10 p-3 font-mono text-xs leading-relaxed">{report}</pre> : null}
       {error ? <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{error}</p> : null}
     </div>
+    {activity ? <ActivityProgress activity={activity} /> : null}
     <DialogFooter>
       {busy && activity ? <Button variant="outline" className="sm:mr-auto" disabled={activity.cancelling} onClick={() => void cancelActivity(activity.id)}>{t(activity.cancelling ? "desktop.activityMeter.stopping" : "git.sparse.cancel")}</Button>
         : !state && error ? <Button variant="ghost" className="sm:mr-auto" onClick={reload}>{t("common.retry")}</Button> : null}

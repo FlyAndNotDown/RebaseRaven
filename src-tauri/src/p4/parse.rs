@@ -550,18 +550,15 @@ fn header_type_is_binary(header: &str) -> bool {
 }
 
 /// `p4 sync -N` prints `files added/updated/deleted=1/2/3`.
-#[cfg(any(not(windows), test))]
 pub fn sync_estimate_files(text: &str) -> Option<u64> {
-    let rest = text.split_once("files added/updated/deleted=")?.1;
-    let numbers = rest.split([',', ' ', '\r', '\n']).next()?.trim();
-    if numbers.is_empty() {
-        return None;
-    }
+    let (_, counts) = text.split_once("files added/updated/deleted")?;
+    let counts = counts.trim_start().strip_prefix('=')?.trim_start();
+    let mut parts = counts.split([',', ' ', '\r', '\n']).next()?.split('/');
     let mut total = 0_u64;
-    for part in numbers.split('/') {
-        total = total.checked_add(part.parse::<u64>().ok()?)?;
+    for _ in 0..3 {
+        total = total.checked_add(parts.next()?.parse::<u64>().ok()?)?;
     }
-    Some(total)
+    parts.next().is_none().then_some(total)
 }
 
 fn body_is_binary(body: &str) -> bool {
@@ -826,6 +823,15 @@ error: something failed for //depot/main/Other.ini#1
         assert!(diffs[1].binary);
         let typed = parse_describe_diffs("==== //depot/main/mesh.uasset#4 (binary+l) ====\n");
         assert!(typed[0].binary);
+    }
+
+    #[test]
+    fn network_estimates_require_all_three_file_counts() {
+        assert_eq!(
+            sync_estimate_files("files added/updated/deleted = 4/0/7, bytes added/updated=10/3"),
+            Some(11)
+        );
+        assert_eq!(sync_estimate_files("files added/updated/deleted=4/0"), None);
         assert_eq!(
             sync_estimate_files("files added/updated/deleted=1/2/3, bytes added/updated=4/5"),
             Some(6)

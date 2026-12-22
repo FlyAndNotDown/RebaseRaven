@@ -9,9 +9,7 @@ use super::{
 use crate::diagnostics::{record, Code, Status};
 use crate::error::{AppError, AppResult};
 use crate::p4::cli::{self, P4Env};
-#[cfg(not(windows))]
-use crate::p4::parse::sync_estimate_files;
-use crate::p4::parse::{parse_ztag, valid_client_name};
+use crate::p4::parse::{parse_ztag, sync_estimate_files, valid_client_name};
 use crate::p4::sync_output::{SyncOutput, TransferProgress};
 use crate::p4::SyncSummary;
 use serde::{Deserialize, Serialize};
@@ -47,7 +45,6 @@ pub struct P4GetRevision {
 struct SyncFlags {
     force: bool,
     safe: bool,
-    preview: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,7 +107,7 @@ pub fn sync(
     connection: &P4Connection,
     paths: &[String],
     auto_resolve: bool,
-    progress: impl FnMut(&str),
+    mut progress: impl FnMut(&str, Option<u8>),
 ) -> AppResult<P4SyncResult> {
     let paths: Vec<_> = paths
         .iter()
@@ -123,10 +120,11 @@ pub fn sync(
         &paths,
         SyncFlags::default(),
         "",
-        progress,
+        &mut progress,
         &mut output,
     )?;
     let auto_resolve = if success && auto_resolve {
+        progress("resolving", None);
         Some(auto_resolve_files(&env, &connection.client)?)
     } else {
         None
@@ -147,7 +145,7 @@ pub enum RevisionOutput {
 pub fn get_revision(
     connection: &P4Connection,
     request: &P4GetRevision,
-    mut progress: impl FnMut(&str),
+    mut progress: impl FnMut(&str, Option<u8>),
 ) -> AppResult<RevisionOutput> {
     if request.force && request.safe {
         return Err(AppError::msg(
@@ -198,36 +196,30 @@ pub fn get_revision(
     let flags = SyncFlags {
         force: request.force,
         safe: request.safe,
-        preview: request.preview,
     };
+    if !request.preview {
+        let mut summary = SyncOutput::default();
+        let success = sync_paths(&env, &paths, flags, &suffix, progress, &mut summary)?;
+        return Ok(RevisionOutput::Summary(summary.finish(success)));
+    }
     let mut output = String::new();
-    let mut summary = SyncOutput::default();
-    let mut success = true;
-    // Keep argument lists short even for large changelists on Windows.
-    let mut remaining = paths.as_slice();
-    while !remaining.is_empty() {
-        let (chunk, rest) = next_batch(remaining);
-        remaining = rest;
-        if request.preview {
-            progress("Previewing");
-            let text = run_owned(&env, &sync_args(chunk, false, false, flags), None)?;
-            output.push_str(&text);
-            if output.lines().count() > REVISION_PREVIEW_LINES {
-                output = output
-                    .lines()
-                    .take(REVISION_PREVIEW_LINES)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                output.push_str("\nPreview truncated.");
-                break;
-            }
-        } else if !sync_paths(&env, chunk, flags, &suffix, &mut progress, &mut summary)? {
-            success = false;
+    let batches = sync_batches(&paths);
+    let mut completed = 0;
+    for chunk in &batches {
+        let percent = (batches.len() > 1).then(|| (completed * 100 / paths.len()) as u8);
+        progress("previewing", percent);
+        completed += chunk.len();
+        let text = run_owned(&env, &sync_args(chunk, SyncMode::Preview, flags), None)?;
+        output.push_str(&text);
+        if output.lines().count() > REVISION_PREVIEW_LINES {
+            output = output
+                .lines()
+                .take(REVISION_PREVIEW_LINES)
+                .collect::<Vec<_>>()
+                .join("\n");
+            output.push_str("\nPreview truncated.");
             break;
         }
-    }
-    if !request.preview {
-        return Ok(RevisionOutput::Summary(summary.finish(success)));
     }
     if output.trim().is_empty() {
         output = "Up to date.".to_string();
@@ -407,17 +399,68 @@ pub(super) fn file_at(path: &str, suffix: &str) -> String {
 
 const SYNC_ARG_BYTES: usize = 16_384;
 
-fn next_batch(paths: &[String]) -> (&[String], &[String]) {
-    let mut arg_bytes = 0;
-    let count = paths
-        .iter()
-        .take_while(|path| {
-            arg_bytes += path.len() + 3;
-            arg_bytes <= SYNC_ARG_BYTES
-        })
-        .count()
-        .max(1);
-    paths.split_at(count)
+fn sync_batches(mut paths: &[String]) -> Vec<&[String]> {
+    // An empty list means the whole workspace, not an empty transfer.
+    let mut batches = Vec::new();
+    loop {
+        let mut bytes = 0;
+        let count = paths
+            .iter()
+            .take_while(|path| {
+                bytes += path.len() + 3;
+                bytes <= SYNC_ARG_BYTES
+            })
+            .count()
+            .max(1)
+            .min(paths.len());
+        let (batch, rest) = paths.split_at(count);
+        batches.push(batch);
+        if rest.is_empty() {
+            return batches;
+        }
+        paths = rest;
+    }
+}
+
+fn file_count(value: &serde_json::Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+// The first tagged preview record carries the total for the whole scope,
+// even with the output limited to one file. Older clients can use sync -N.
+fn preview_total(text: &str) -> Option<u64> {
+    text.lines().find_map(|line| {
+        let row: serde_json::Value = serde_json::from_str(line).ok()?;
+        file_count(row.get("totalFileCount")?)
+    })
+}
+
+fn estimate_files(env: &P4Env, paths: &[String], flags: SyncFlags) -> AppResult<Option<u64>> {
+    let read = |mode| {
+        let args = sync_args(paths, mode, flags);
+        match run_owned(env, &args, None) {
+            Err(error) if !error.is_cancelled() => Ok(String::new()),
+            result => result,
+        }
+    };
+    if let Some(total) = preview_total(&read(SyncMode::TaggedCount)?) {
+        return Ok(Some(total));
+    }
+    Ok(sync_estimate_files(&read(SyncMode::Estimate)?))
+}
+
+fn batch_total(
+    batches: &[&[String]],
+    mut count: impl FnMut(&[String]) -> AppResult<Option<u64>>,
+) -> AppResult<Option<u64>> {
+    let mut total = 0_u64;
+    for batch in batches {
+        let Some(sum) = count(batch)?.and_then(|n| total.checked_add(n)) else {
+            return Ok(None);
+        };
+        total = sum;
+    }
+    Ok(Some(total))
 }
 
 fn sync_paths(
@@ -425,63 +468,84 @@ fn sync_paths(
     paths: &[String],
     flags: SyncFlags,
     _revision: &str,
-    mut progress: impl FnMut(&str),
+    mut progress: impl FnMut(&str, Option<u8>),
     output: &mut SyncOutput,
 ) -> AppResult<bool> {
     let started = Instant::now();
-    progress("Counting files");
-    #[cfg(windows)]
-    let plan = locked::plan(env, paths, flags, _revision, output)?;
-    #[cfg(windows)]
-    let total = plan.total;
-    #[cfg(not(windows))]
-    let total = match run_owned(env, &sync_args(paths, false, true, flags), None) {
-        Ok(estimate) => sync_estimate_files(&estimate),
-        Err(error) if error.is_cancelled() => return Err(error),
-        Err(_) => None,
+    progress("counting", None);
+    let batches = sync_batches(paths);
+    // Keep one denominator across revision batches. On Windows, check sharing
+    // immediately before each transfer and retain only one filtered plan.
+    let estimate = |paths: &[String]| estimate_files(env, paths, flags);
+    let total = if cfg!(windows) && batches.len() == 1 {
+        None
+    } else {
+        batch_total(&batches, estimate)?
     };
-    record(
-        Code::PerforceSyncPlan,
-        Status::Success,
-        Some(started.elapsed()),
-    );
-    if total.is_some_and(|count| count > 0) {
-        progress("0% Syncing");
-    }
     let mut transfer = TransferProgress::default();
-    let mut emit = |line: &str, count: u64| {
-        if count == 1 {
+    for (index, batch) in batches.iter().enumerate() {
+        #[cfg(windows)]
+        let plan = locked::plan(env, batch, flags, _revision, output)?;
+        #[cfg(windows)]
+        let total = if batches.len() == 1 {
+            match plan.total {
+                Some(n) => Some(n),
+                None => estimate(batch)?,
+            }
+        } else {
+            total
+        };
+        if index == 0 {
             record(
-                Code::PerforceSyncFirstFile,
+                Code::PerforceSyncPlan,
                 Status::Success,
                 Some(started.elapsed()),
             );
+            progress("syncing", transfer_percent(0, total));
         }
-        let line = crate::error::redact_credentials(line);
-        if let Some(total) = total.filter(|n| *n > 0) {
-            progress(&format!(
-                "{}% {line}",
-                (count.saturating_mul(100) / total).min(100)
-            ));
+        let mut emit = |line: &str, count: u64| {
+            if count == 1 {
+                record(
+                    Code::PerforceSyncFirstFile,
+                    Status::Success,
+                    Some(started.elapsed()),
+                );
+            }
+            progress(
+                &crate::error::redact_credentials(line),
+                transfer_percent(count, total),
+            );
+        };
+        let mut run = |targets: &[String]| {
+            transfer_batch(env, targets, flags, output, |line| {
+                transfer.record(line, Instant::now(), &mut emit);
+            })
+        };
+        #[cfg(windows)]
+        let success = if let Some(targets) = plan.targets {
+            locked::run_batches(targets, run)?
         } else {
-            progress(&line);
+            run(batch)?
+        };
+        #[cfg(not(windows))]
+        let success = run(batch)?;
+        if !success || index + 1 == batches.len() {
+            transfer.finish(&mut emit);
+            if success && total == Some(transfer.transferred) && transfer.transferred > 0 {
+                progress("synced", Some(100));
+            }
+            if !success {
+                return Ok(false);
+            }
         }
-    };
-    let mut run = |targets: &[String]| {
-        transfer_batch(env, targets, flags, output, |line| {
-            transfer.record(line, Instant::now(), &mut emit);
-        })
-    };
-    #[cfg(windows)]
-    let success = if let Some(targets) = plan.targets {
-        locked::run_batches(targets, run)?
-    } else {
-        run(paths)?
-    };
-    #[cfg(not(windows))]
-    let success = run(paths)?;
-    transfer.finish(&mut emit);
-    Ok(success)
+    }
+    Ok(true)
+}
+
+fn transfer_percent(count: u64, total: Option<u64>) -> Option<u8> {
+    // p4 announces files before the command has finished writing them.
+    let total = total.filter(|n| *n > 0 && count <= *n)?;
+    Some(((u128::from(count) * 100 / u128::from(total)).min(99)) as u8)
 }
 
 fn transfer_batch(
@@ -495,7 +559,7 @@ fn transfer_batch(
     // Progress is counted from the file lines, because asking p4 for its own
     // progress indicator turns parallel transfer off.
     for parallel in [true, false] {
-        let args = sync_args(paths, parallel, false, flags);
+        let args = sync_args(paths, SyncMode::Transfer { parallel }, flags);
         let refs: Vec<_> = args.iter().map(String::as_str).collect();
         let mut batch = SyncOutput::default();
         let mut saw_file = false;
@@ -521,24 +585,34 @@ fn transfer_batch(
     unreachable!("the serial transfer always returns")
 }
 
-fn sync_args(paths: &[String], parallel: bool, estimate: bool, flags: SyncFlags) -> Vec<String> {
+#[derive(Clone, Copy)]
+enum SyncMode {
+    Preview,
+    TaggedCount,
+    Estimate,
+    Transfer { parallel: bool },
+}
+
+fn sync_args(paths: &[String], mode: SyncMode, flags: SyncFlags) -> Vec<String> {
     let mut args = Vec::new();
-    // A file can become busy after the sharing check. Bound the native
-    // fallback too: current p4 clients clamp these settings to 10 and 50 ms.
-    if cfg!(windows) && !estimate && !flags.preview {
+    if matches!(mode, SyncMode::TaggedCount) {
+        args.extend(["-Mj".into(), "-ztag".into()]);
+    }
+    // Bound native retries if a Windows file becomes busy after the sharing check.
+    if cfg!(windows) && matches!(mode, SyncMode::Transfer { .. }) {
         args.extend(["-vsys.rename.max=10".into(), "-vsys.rename.wait=50".into()]);
     }
     args.push("sync".into());
-    if flags.preview {
-        args.extend([
-            "-n".to_string(),
-            "-m".to_string(),
+    match mode {
+        SyncMode::Preview => args.extend([
+            "-n".into(),
+            "-m".into(),
             (REVISION_PREVIEW_LINES + 1).to_string(),
-        ]);
-    } else if estimate {
-        args.push("-N".to_string());
-    } else if parallel {
-        args.push("--parallel=threads=4".to_string());
+        ]),
+        SyncMode::TaggedCount => args.extend(["-n".into(), "-m".into(), "1".into()]),
+        SyncMode::Estimate => args.push("-N".into()),
+        SyncMode::Transfer { parallel: true } => args.push("--parallel=threads=4".into()),
+        SyncMode::Transfer { parallel: false } => {}
     }
     if flags.force {
         args.push("-f".to_string());
@@ -564,6 +638,60 @@ fn parallel_rejected(message: &str) -> bool {
 mod tests {
     use super::super::local_unc_path;
     use super::*;
+    #[test]
+    fn tagged_preview_reads_the_scope_total_instead_of_counting_preview_rows() {
+        assert_eq!(
+            preview_total(r#"{"action":"updated","totalFileCount":"8400","totalFileSize":"12"}"#),
+            Some(8400)
+        );
+        assert_eq!(preview_total("notice\n{\"totalFileCount\":4}"), Some(4));
+        assert_eq!(preview_total(r#"{"totalFileSize":1200}"#), None);
+        assert_eq!(preview_total(r#"{"totalFileCount":"-2"}"#), None);
+        assert_eq!(
+            sync_args(
+                &["//depot/...#2".into()],
+                SyncMode::TaggedCount,
+                SyncFlags {
+                    force: true,
+                    safe: false
+                }
+            ),
+            [
+                "-Mj",
+                "-ztag",
+                "sync",
+                "-n",
+                "-m",
+                "1",
+                "-f",
+                "//depot/...#2"
+            ]
+        );
+    }
+
+    #[test]
+    fn counts_the_entire_transfer_across_argument_batches_or_leaves_it_unknown() {
+        assert_eq!(sync_batches(&[]).len(), 1);
+        let paths = ["a".repeat(SYNC_ARG_BYTES), "b".into()];
+        let batches = sync_batches(&paths);
+        assert_eq!(batches.len(), 2);
+        let total = batch_total(&batches, |chunk| {
+            Ok(Some(if chunk[0] == "b" { 3 } else { 1 }))
+        })
+        .unwrap();
+        assert_eq!(transfer_percent(1, total), Some(25));
+        assert_eq!(transfer_percent(4, total), Some(99));
+        assert_eq!(transfer_percent(5, total), None);
+        assert_eq!(transfer_percent(0, Some(0)), None);
+        assert_eq!(
+            batch_total(&batches, |chunk| Ok((chunk[0] != "b").then_some(1))).unwrap(),
+            None
+        );
+        assert!(batch_total(&batches, |_| Err(AppError::cancelled()))
+            .unwrap_err()
+            .is_cancelled());
+    }
+
     #[test]
     fn revision_specifiers_match_the_get_revision_dialog() {
         assert_eq!(revision_suffix("latest", "", false).unwrap(), "");

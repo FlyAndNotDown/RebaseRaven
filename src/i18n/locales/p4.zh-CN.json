@@ -18,6 +18,15 @@
   "binaryFile": "二进制文件",
   "diffTruncated": "差异内容已截断",
   "thatPathIsNotInThisWorkspace": "此路径不在当前工作区中。",
+  "progress": {
+    "counting": "正在统计文件",
+    "syncing": "正在同步文件",
+    "synced": "文件同步完成",
+    "resolving": "正在自动解决冲突",
+    "previewing": "正在预览",
+    "checking": "正在检查文件状态",
+    "comparing": "正在比较已编辑的文件"
+  },
   "getLatest": "获取最新版本",
   "getRevision": "获取指定版本",
   "revisionDirectoryScope": "{{path}} 中的文件",

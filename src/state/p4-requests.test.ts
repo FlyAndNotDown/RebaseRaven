@@ -32,11 +32,11 @@ describe("Perforce credential retries", () => {
   it("lets a user-started refresh log in and retry its original workspace", async () => {
     const refresh = vi.spyOn(p4Api, "refreshPending").mockRejectedValueOnce(P4_LOGIN).mockResolvedValueOnce([]);
     const login = vi.fn(async () => {});
-    const result = await pendingRefreshRequest(connection, false, (request) => withP4Login(request, login));
+    const result = await pendingRefreshRequest(connection, false, (request) => withP4Login(request, login), undefined, "refresh");
     expect(result).toEqual([]);
     expect(login).toHaveBeenCalledOnce();
     expect(refresh).toHaveBeenCalledTimes(2);
-    expect(refresh).toHaveBeenLastCalledWith(connection, undefined);
+    expect(refresh).toHaveBeenLastCalledWith(connection, undefined, "refresh");
   });
 
   it("creates a fresh opened-file diff request after logging in", async () => {

@@ -258,7 +258,11 @@ pub fn open_workspace(
             start.to_string_lossy()
         )));
     };
-    match refresh_pending(&connection, |pending| preview(&connection, pending)) {
+    match refresh_pending(
+        &connection,
+        |pending| preview(&connection, pending),
+        |_, _| {},
+    ) {
         Ok(pending) => Ok(P4Open::Ready {
             connection,
             pending,
@@ -271,10 +275,11 @@ pub fn open_workspace(
 pub fn refresh_pending(
     connection: &P4Connection,
     preview: impl FnOnce(&[P4Changelist]),
+    progress: impl FnMut(&str, Option<u8>),
 ) -> AppResult<Vec<P4Changelist>> {
     let mut changes = load_pending_summary(connection)?;
     preview(&changes);
-    annotate_pending(connection, &mut changes);
+    annotate_pending(connection, &mut changes, progress);
     Ok(changes)
 }
 
@@ -311,6 +316,7 @@ pub fn pending_files(connection: &P4Connection, paths: &[String]) -> AppResult<V
     browse::annotate_open_files(
         connection,
         rows.iter_mut().map(|row| &mut row.file).collect(),
+        |_, _| {},
     );
     Ok(rows)
 }
@@ -869,7 +875,7 @@ pub fn login(connection: &P4Connection, password: &str) -> AppResult<()> {
 
 pub fn create_workspace(
     request: P4CreateRequest,
-    mut progress: impl FnMut(&str),
+    mut progress: impl FnMut(&str, Option<u8>),
 ) -> AppResult<P4Connection> {
     let port = request.port.trim().to_string();
     let user = request.user.trim().to_string();

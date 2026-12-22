@@ -663,25 +663,40 @@ async fn push_remote(
 }
 
 #[derive(Clone, Serialize)]
-struct GitProgressEvent {
-    id: String,
-    line: String,
+#[serde(untagged)]
+enum ActivityProgress<'a> {
+    Git {
+        id: &'a str,
+        line: &'a str,
+    },
+    Perforce {
+        id: &'a str,
+        line: &'a str,
+        progress: Option<u8>,
+    },
 }
 
 fn progress_sink(app: &AppHandle, activity_id: Option<&str>) -> impl FnMut(&str) + Send + 'static {
     let app = app.clone();
     let activity_id = activity_id.map(str::to_string);
-    move |line: &str| {
-        let Some(id) = activity_id.clone() else {
-            return;
-        };
-        let _ = app.emit(
-            "git-progress",
-            GitProgressEvent {
-                id,
-                line: line.to_string(),
-            },
-        );
+    move |line| {
+        if let Some(id) = activity_id.as_deref() {
+            let _ = app.emit("activity-progress", ActivityProgress::Git { id, line });
+        }
+    }
+}
+
+fn p4_progress_sink<'a>(
+    app: &'a AppHandle,
+    activity_id: Option<&'a str>,
+) -> impl FnMut(&str, Option<u8>) + 'a {
+    move |line, progress| {
+        if let Some(id) = activity_id {
+            let _ = app.emit(
+                "activity-progress",
+                ActivityProgress::Perforce { id, line, progress },
+            );
+        }
     }
 }
 
@@ -1393,16 +1408,22 @@ async fn p4_open(
 #[tauri::command]
 async fn p4_refresh_pending(
     connection: p4::P4Connection,
+    app: AppHandle,
+    activity_id: Option<String>,
     preview: Option<tauri::ipc::JavaScriptChannelId>,
     webview: tauri::Webview,
 ) -> AppResult<Vec<p4::P4Changelist>> {
     let preview = preview.map(|id| id.channel_on(webview));
     blocking(move || {
-        p4::refresh_pending(&connection, |pending| {
-            if let Some(channel) = preview {
-                let _ = channel.send(pending.to_vec());
-            }
-        })
+        p4::refresh_pending(
+            &connection,
+            |pending| {
+                if let Some(channel) = preview {
+                    let _ = channel.send(pending.to_vec());
+                }
+            },
+            p4_progress_sink(&app, activity_id.as_deref()),
+        )
     })
     .await
 }
@@ -1937,7 +1958,7 @@ async fn p4_get_revision(
             p4::get_revision(
                 &connection,
                 &request,
-                progress_sink(&app, activity_id.as_deref()),
+                p4_progress_sink(&app, activity_id.as_deref()),
             )
         })
     })
@@ -1959,7 +1980,7 @@ async fn p4_sync(
                 &connection,
                 &paths,
                 auto_resolve,
-                progress_sink(&app, activity_id.as_deref()),
+                p4_progress_sink(&app, activity_id.as_deref()),
             )
         })
     })
@@ -2132,7 +2153,7 @@ async fn p4_create_workspace(
     activity_id: Option<String>,
     app: AppHandle,
 ) -> AppResult<p4::P4Connection> {
-    blocking(move || p4::create_workspace(request, progress_sink(&app, activity_id.as_deref())))
+    blocking(move || p4::create_workspace(request, p4_progress_sink(&app, activity_id.as_deref())))
         .await
 }
 

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { listen } from "@tauri-apps/api/event";
 import { workspaceApi } from "@/lib/workspace";
 import { WorkspaceProvider } from "@/state/workspace-context";
 import { act, useLayoutEffect } from "react";
@@ -74,7 +75,20 @@ it("cancels only the chosen activity, offers a retry, and keeps pending state on
       refresh = model.beginActivity("Refreshing", undefined, undefined, tabId);
     });
     const trigger = button("3 operations running")!;
+    const progress = vi.mocked(listen).mock.calls.find(([name]) => name === "activity-progress")![1];
+    const send = (value: number | null) => progress({
+      event: "activity-progress", id: 1,
+      payload: { id: ids.get("Getting latest"), line: "//depot/file#2 - updating /work/file", progress: value },
+    });
+    const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    await act(async () => { send(0); await frame(); });
+    expect(trigger.textContent).toBe("0%");
+    await act(async () => { send(45); await frame(); });
+    expect(trigger.textContent).toBe("45%");
     await act(async () => trigger.click());
+    expect(document.body.textContent).toContain("Getting latest45%");
+    await act(async () => { send(null); await frame(); });
+    expect(trigger.textContent).toBe("");
     expect(button("Cancel Refreshing")).toBeNull();
     expect(button("Cancel Another workspace")).toBeNull();
 

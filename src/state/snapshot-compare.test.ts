@@ -5,7 +5,6 @@ import {
   historyGraphChanged,
   keepRemoteBranches,
   mergeRefreshHint,
-  progressFromGitLine,
   sameDiff,
   sameRevs,
   sameSnapshot,
@@ -142,11 +141,6 @@ describe("refresh hints", () => {
 });
 
 describe("small helpers", () => {
-  it("reads git progress percentages", () => {
-    expect(progressFromGitLine("Receiving objects:  42% (420/1000)")).toBe(42);
-    expect(progressFromGitLine("remote: Counting objects")).toBeUndefined();
-  });
-
   it("compares rev lists ignoring order", () => {
     expect(sameRevs(["b", "a"], ["a", "b"])).toBe(true);
     expect(sameRevs(["a"], ["a", "b"])).toBe(false);

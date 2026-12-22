@@ -14,7 +14,7 @@ vi.mock("@/components/p4/p4-connection-dialog", () => ({ P4ConnectionDialog: () 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), info: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
 const tab = { id: "p4:/workspace", kind: "repo", vcs: "perforce", path: "/workspace", name: "example" };
 const model = {
-  activeTab: tab, tabs: [tab], beginActivity: vi.fn(() => "activity"), endActivity: vi.fn(),
+  activeTab: tab, tabs: [tab], beginActivity: vi.fn(() => "activity"), patchActivity: vi.fn(), endActivity: vi.fn(),
   runActivity: vi.fn(async (_label: string, _detail: string, run: (id: string) => Promise<unknown>) => run("activity")),
   setTabMeta: vi.fn(), retargetRepoTab: vi.fn(), refreshRecents: vi.fn(),
   prefs: { ...defaultPrefs, p4RefreshMinutes: 0 },
@@ -263,4 +263,21 @@ it("keeps the newest submitted selection when delayed reads settle out of order"
   await act(async () => { for (const finish of reads.slice(1, 19)) finish(); });
   expect(state.submittedDetail?.id).toBe("20");
   expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("tracks completed files across changelists and clears the percentage before refreshing", async () => {
+  const progress: (number | undefined)[] = [];
+  vi.spyOn(p4Api, "shelve").mockImplementation(async () => {
+    progress.push(model.patchActivity.mock.lastCall?.[1]?.progress);
+  });
+  await act(async () => {
+    await state.shelveFiles([
+      { change: "12", path: "//depot/a" },
+      { change: "13", path: "//depot/b" },
+      { change: "12", path: "//depot/c" },
+      { change: "default", path: "//depot/d" },
+    ]);
+  });
+  expect(progress).toEqual([0, 66]);
+  expect(model.patchActivity).toHaveBeenLastCalledWith("activity", { progress: undefined });
 });

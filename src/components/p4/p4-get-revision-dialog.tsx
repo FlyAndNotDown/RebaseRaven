@@ -1,3 +1,4 @@
+import { ActivityProgress } from "@/components/activity-progress";
 import { PathLabel } from "@/components/path-label";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { t, useTranslation } from "@/i18n";
@@ -124,6 +125,7 @@ export function P4GetRevisionDialog({ target, onClose }: { target: P4RevisionTar
         </fieldset>
         {preview ? <pre role="status" tabIndex={0} className="max-h-44 overflow-auto rounded-lg border bg-background/40 p-3 font-mono text-[11px] whitespace-pre-wrap">{preview}</pre> : null}
       </div>
+      {activity ? <ActivityProgress activity={activity} /> : null}
       <DialogFooter className="sm:justify-between">
         <Button variant="outline" disabled={blocked || invalid} onClick={() => void run(true)}>{busy === "preview" ? <Loader2Icon className="animate-spin" /> : null}{t("p4.preview")}</Button>
         <div className="flex gap-2">

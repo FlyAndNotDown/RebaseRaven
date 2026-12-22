@@ -203,7 +203,7 @@ const P4Context = createContext<Store<P4ContextValue> | null>(null);
 
 export function P4Provider({ children }: { children: ReactNode }) {
   const language = useTranslation().i18n.resolvedLanguage;
-  const {runActivity, beginActivity, endActivity} = useActivityActions();
+  const {runActivity, beginActivity, patchActivity, endActivity} = useActivityActions();
   const { activeTab, tabs, setTabMeta, retargetRepoTab, refreshRecents, prefs } = useWorkspacePick([
     "activeTab",
     "tabs",
@@ -406,7 +406,13 @@ export function P4Provider({ children }: { children: ReactNode }) {
     if (current?.view === "pending") requestDiff(current);
   }, [ignoreWhitespace, requestDiff]);
 
-  const reloadPending = useCallback(async (target: Session, selectId?: string, quiet = false, touched?: string[]) => {
+  const reloadPending = useCallback(async (target: Session, options: {
+    selectId?: string;
+    quiet?: boolean;
+    touched?: string[];
+    activityId?: string;
+  } = {}) => {
+    const { selectId, quiet = false, touched, activityId } = options;
     const owner = cache.current.get(target.tabId);
     if (!owner || !sameP4Connection(owner.connection, target.connection)) return;
     const overlapsRead = pendingInFlight.current.has(target.tabId);
@@ -439,7 +445,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       }
       const pending = await pendingRefreshRequest(
         target.connection, quiet, (request) => guard(target.connection, request),
-        (partial) => publish(partial, true),
+        (partial) => publish(partial, true), activityId,
       );
       publish(pending, false);
     } finally {
@@ -456,7 +462,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     refreshing.current.add(current.tabId);
     const id = beginActivity(t("p4.refreshingWorkspace"), current.connection.client);
     try {
-      await reloadPending(current, undefined, quiet);
+      await reloadPending(current, { quiet, activityId: quiet ? undefined : id });
     } catch (caught) {
       if (!quiet) report(caught);
     } finally {
@@ -646,7 +652,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
 
   const refreshAfterMutation = useCallback(async (owner: Session, selected?: string, touched?: string[]) => {
     try {
-      await reloadPending(owner, selected, false, touched);
+      await reloadPending(owner, { selectId: selected, touched });
       return true;
     } catch (error) {
       if (!(error instanceof LoginCancelled)) toast.warning(t("p4.pendingRefreshFailed", { message: errorMessage(error) }));
@@ -664,7 +670,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     try {
       await guard(current.connection, () => command(current.connection, changeId, description));
       submitted = true;
-      await reloadPending(current, current.selectedChange === changeId ? "default" : undefined);
+      await reloadPending(current, { selectId: current.selectedChange === changeId ? "default" : undefined, activityId: id });
       toast.success(t("p4.submitted"));
       return true;
     } catch (error) {
@@ -967,6 +973,24 @@ export function P4Provider({ children }: { children: ReactNode }) {
     if (current?.resolveRequest?.id === id) updateSession(current.tabId, (value) => ({ ...value, resolveRequest: null }));
   }, [updateSession]);
 
+  const runFileGroups = useCallback(async (
+    id: string,
+    files: { change: string; path: string }[],
+    run: (change: string, paths: string[]) => Promise<void>,
+  ) => {
+    const groups = groupPaths(files);
+    let completed = 0;
+    try {
+      for (const [change, paths] of groups) {
+        if (groups.size > 1) patchActivity(id, { progress: Math.floor(completed * 100 / files.length) });
+        await run(change, paths);
+        completed += paths.length;
+      }
+    } finally {
+      if (groups.size > 1) patchActivity(id, { progress: undefined });
+    }
+  }, [patchActivity]);
+
   const lockFiles = useCallback(async (files: { change: string; path: string }[], locked: boolean) => {
     const current = sessionRef.current;
     if (!current || files.length === 0) return;
@@ -975,9 +999,9 @@ export function P4Provider({ children }: { children: ReactNode }) {
     if (!release) return;
     const id = beginActivity(label);
     try {
-      for (const [changeId, paths] of groupPaths(files)) {
-        await guard(current.connection, () => p4Api.fileAction(current.connection, locked ? "lock" : "unlock", paths, changeId));
-      }
+      await runFileGroups(id, files, (changeId, paths) =>
+        guard(current.connection, () => p4Api.fileAction(current.connection, locked ? "lock" : "unlock", paths, changeId)),
+      );
       toast.success(t(locked ? "p4.lock.locked" : "p4.lock.unlocked"));
     } catch (caught) {
       report(caught);
@@ -988,7 +1012,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       endActivity(id);
       release();
     }
-  }, [lockMutation, beginActivity, endActivity, guard, refreshAfterMutation, bumpFiles, report]);
+  }, [lockMutation, runFileGroups, beginActivity, endActivity, guard, refreshAfterMutation, bumpFiles, report]);
 
   const moveFiles = useCallback(
     async (depotPaths: string[], changeId: string) => {
@@ -1048,10 +1072,10 @@ export function P4Provider({ children }: { children: ReactNode }) {
           }
           const moving = shelf ? files.filter((file) => file.change !== targetChange) : files;
           const restored: string[] = [];
-          for (const [source, paths] of groupPaths(moving)) {
+          await runFileGroups(id, moving, async (source, paths) => {
             const targets = await p4Api.restoreShelf(current.connection, { changeId: source, target: targetChange, files: paths, stream: "" });
             for (const path of targets) restored.push(path);
-          }
+          });
           if (shelf) {
             await p4Api.shelve(
               current.connection,
@@ -1070,7 +1094,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
         release();
       }
     },
-    [lockMutation, beginActivity, endActivity, guard, refreshAfterMutation, bumpFiles, report],
+    [lockMutation, runFileGroups, beginActivity, endActivity, guard, refreshAfterMutation, bumpFiles, report],
   );
 
   const revertPaths = useCallback(
@@ -1106,11 +1130,9 @@ export function P4Provider({ children }: { children: ReactNode }) {
       if (!release) return false;
       const id = beginActivity(t("p4.shelving"));
       try {
-        await guard(current.connection, async () => {
-          for (const [change, paths] of groupPaths(numbered)) {
-            await p4Api.shelve(current.connection, change, paths);
-          }
-        });
+        await guard(current.connection, () =>
+          runFileGroups(id, numbered, (change, paths) => p4Api.shelve(current.connection, change, paths)),
+        );
         const skipped = files.length - numbered.length;
         toast.success(skipped > 0 ? t("p4.shelvedTheFilesInNumberedChangelists") : t("p4.shelved"));
         await refreshAfterMutation(current, numbered[0]?.change);
@@ -1123,7 +1145,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
         release();
       }
     },
-    [lockMutation, beginActivity, endActivity, guard, refreshAfterMutation, report],
+    [lockMutation, runFileGroups, beginActivity, endActivity, guard, refreshAfterMutation, report],
   );
 
   const shelveSelected = useCallback(async () => {
@@ -1254,7 +1276,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     // A stalled server can also stall the refresh. Release the mutation so
     // the user can retry while this read checks for partial updates.
     bumpFiles();
-    void reloadPending(current, undefined, true).catch(() => {});
+    void reloadPending(current, { quiet: true }).catch(() => {});
   }, [bumpFiles, reloadPending]);
 
   const sync = useCallback(
@@ -1624,7 +1646,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       finally {
         if (refreshWorkspace) {
           setFilesEpoch(value => value + 1);
-          void reloadPending(owner, undefined, true).catch(report);
+          void reloadPending(owner, { quiet: true }).catch(report);
         }
         endActivity(activity); release();
       }

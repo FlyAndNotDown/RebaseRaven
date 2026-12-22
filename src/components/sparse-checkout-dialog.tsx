@@ -1,3 +1,4 @@
+import { ActivityProgress } from "@/components/activity-progress";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { InfoIcon, LoaderCircleIcon, RefreshCwIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
@@ -113,6 +114,7 @@ export function SparseCheckoutSession({repoPath, onClose}: {repoPath:string; onC
       </> : null}
       {error ? <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{error}</p> : null}
     </div>
+    {activity ? <ActivityProgress activity={activity} /> : null}
     <DialogFooter className="flex-wrap">
       {working === "apply"
         ? <Button variant="outline" className="sm:mr-auto" disabled={!activity || activity.cancelling} onClick={() => {if (activity) void cancelActivity(activity.id);}}>{t(activity?.cancelling ? "desktop.activityMeter.stopping" : "git.sparse.cancel")}</Button>
