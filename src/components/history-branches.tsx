@@ -294,6 +294,8 @@ export function HistoryBranches() {
   const { rows, visibleRefs, byRef } = useMemo(() => indexBranchTree(root, expanded, forceOpen), [root, expanded, forceOpen]);
   const { viewportRef, start, end, before, after } = useWindowedRows(rows.length, 28, 12, 640);
   const selectedSet = useMemo(() => new Set(selectedRefs), [selectedRefs]);
+  const selectedBranches = useMemo(() => selectedRefs.map(ref => byRef.get(ref))
+    .filter((branch): branch is BranchInfo => Boolean(branch)), [byRef, selectedRefs]);
 
   return (
     <div
@@ -355,9 +357,7 @@ export function HistoryBranches() {
             onPushTag={(remote, name) => void pushTag(remote, name)}
             remotes={snapshot?.remotes.map((remote) => remote.name) ?? []}
             selectedRefs={selectedSet}
-            selectedBranches={selectedRefs
-              .map((name) => byRef.get(name))
-              .filter((branch): branch is BranchInfo => Boolean(branch))}
+            selectedBranches={selectedBranches}
             onSelectBranch={selectBranches}
             onCompareBranches={(branches) => {
               const [base, head] = branches;
