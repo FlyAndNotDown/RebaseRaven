@@ -1,3 +1,4 @@
+import { useGitRevisionDetails } from "./use-git-revision-details";
 import { useGitRefresh } from "./use-git-refresh";
 import { useGitRemotes } from "./use-git-remotes";
 import { createGitFileActions, createGitMutations, useGitReplay, type GitMutation } from "./git-mutations";
@@ -9,7 +10,6 @@ import { usePublishedStore, useStorePick, useStoreSelector, type Store } from ".
 import { RepositoryOperations } from "./repository-operations";
 import {
   createContext,
-  startTransition,
   useCallback,
   useContext,
   useEffect,
@@ -84,14 +84,6 @@ import type {
 export { COMMIT_PAGE, WELCOME_TAB_ID, defaultFetchRemote, primaryRemote };
 export type { Panel } from "./workspace-context";
 export type { AppTab, PublishPrompt, RepoTab, ResetMode, StashSelection, View };
-
-function afterPaint() {
-  return new Promise<void>((resolve) => {
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => resolve());
-    });
-  });
-}
 
 interface GitContextValue {
   recents: RecentRepo[];
@@ -253,7 +245,7 @@ export function GitProvider({children}: {children: ReactNode}) {
     loading, recents, refreshRecents, forgetRecent, setTabMeta, retargetRepoTab: retargetTab,
     savedHistory,
   } = useWorkspaceSelect(state => state);
-  const {runActivity, beginActivity, patchActivity, cancelActivity, endActivity} = useActivityActions();
+  const {runActivity, beginActivity, cancelActivity, endActivity} = useActivityActions();
   const [sessions, setSessions] = useState<Record<string, RepoSession>>({});
   const sessionsRef = useRef(sessions);
   const [operations] = useState(() => new RepositoryOperations());
@@ -516,172 +508,9 @@ export function GitProvider({children}: {children: ReactNode}) {
     [activeRepoPath, activeTabIdRef, patchSession, requestChangeDiff],
   );
 
-  const selectCommit = useCallback(
-    async (id: string) => {
-      const repoPath = activeRepoPath();
-      const tabId = activeTabIdRef.current;
-      if (!repoPath) return;
-      if (sessionsRef.current[tabId]?.comparison) {
-        patchSession(tabId, { view: "history", historySelection: { type: "commit", id } });
-        return;
-      }
-      const current = sessionsRef.current[tabId];
-      const shown = current?.commitDetails;
-      const selectedPath = current?.historySelection?.path;
-      const alreadyShown =
-        current?.view === "history" &&
-        current.historySelection?.id === id &&
-        shown?.commit.id === id &&
-        (shown.files.length === 0 ||
-          (selectedPath != null &&
-            current.historyDiff?.path === selectedPath &&
-            shown.files.some((file) => file.path === selectedPath)));
-      if (alreadyShown) return;
-
-      const isCurrent = operations.latestRead(tabId, "history");
-      const holdPath = current?.historySelection?.path;
-      patchSession(tabId, {
-        view: "history",
-        historySelection: holdPath ? { type: "commit", id, path: holdPath } : { type: "commit", id },
-      });
-      await afterPaint();
-      if (!isCurrent()) return;
-
-      const repoName = sessionsRef.current[tabId]?.snapshot?.repo.name;
-      const activityId = beginActivity(t("operations.loading_commit_files"), repoName, undefined, tabId);
-      try {
-        startTransition(() => {
-          patchSession(
-            tabId,
-            {
-              historySelection: { type: "commit", id },
-              commitDetails: null,
-              historyDiff: null,
-            },
-            isCurrent,
-          );
-        });
-        const details = await gitApi.getCommitDetails(repoPath, id);
-        if (!isCurrent()) return;
-        const first = details.files[0];
-        startTransition(() => {
-          patchSession(
-            tabId,
-            {
-              commitDetails: details,
-              historySelection: first ? { type: "commit", id, path: first.path } : { type: "commit", id },
-              historyDiff: first?.binary ? emptyBinaryDiff(first.path, first.oldPath) : null,
-            },
-            isCurrent,
-          );
-        });
-        if (!first || first.binary) {
-          await afterPaint();
-          return;
-        }
-        patchActivity(activityId, { label: t("operations.loading_file_diff"), detail: first.path });
-        const historyDiff = await gitApi.getCommitDiff(
-          repoPath,
-          id,
-          first.path,
-          prefsRef.current.diffIgnoreWhitespace,
-        );
-        if (!isCurrent()) return;
-        startTransition(() => {
-          patchSession(tabId, { historyDiff }, isCurrent);
-        });
-        await afterPaint();
-      } catch (error) {
-        if (!isCurrent()) return;
-        patchSession(tabId, { commitDetails: null, historyDiff: null }, isCurrent);
-        reportError(error);
-      } finally {
-        endActivity(activityId);
-      }
-    },
-    [activeRepoPath, activeTabIdRef, operations, patchSession, beginActivity, patchActivity, prefsRef, endActivity],
-  );
-
-  const selectCommitFile = useCallback(
-    async (id: string, path: string) => {
-      const repoPath = activeRepoPath();
-      const tabId = activeTabIdRef.current;
-      if (!repoPath) return;
-      const current = sessionsRef.current[tabId];
-      if (
-        current?.view === "history" &&
-        current.historySelection?.id === id &&
-        current.historySelection.path === path &&
-        current.historyDiff?.path === path
-      ) {
-        return;
-      }
-
-      const isCurrent = operations.latestRead(tabId, "history");
-      patchSession(tabId, { view: "history", historySelection: { type: "commit", id, path } });
-      await afterPaint();
-      if (!isCurrent()) return;
-
-      const cached =
-        sessionsRef.current[tabId]?.commitDetails?.commit.id === id
-          ? sessionsRef.current[tabId]?.commitDetails
-          : null;
-      const repoName = sessionsRef.current[tabId]?.snapshot?.repo.name;
-      const activityId = beginActivity(
-        cached ? t("operations.loading_file_diff") : t("operations.loading_commit_files"),
-        cached ? path : repoName,
-        undefined,
-        tabId,
-      );
-      try {
-        const details =
-          cached ??
-          (await gitApi.getCommitDetails(repoPath, id));
-        if (!isCurrent()) return;
-        if (!cached) {
-          startTransition(() => {
-            patchSession(tabId, { commitDetails: details }, isCurrent);
-          });
-        }
-        const file = details.files.find((item) => item.path === path);
-        if (file?.binary) {
-          startTransition(() => {
-            patchSession(
-              tabId,
-              { commitDetails: details, historyDiff: emptyBinaryDiff(path, file.oldPath) },
-              isCurrent,
-            );
-          });
-          await afterPaint();
-          return;
-        }
-        if (!cached) {
-          patchActivity(activityId, { label: t("operations.loading_file_diff"), detail: path });
-        }
-        startTransition(() => {
-          patchSession(tabId, { historyDiff: null }, isCurrent);
-        });
-        const historyDiff = await gitApi.getCommitDiff(
-          repoPath,
-          id,
-          path,
-          prefsRef.current.diffIgnoreWhitespace,
-        );
-        if (!isCurrent()) return;
-        startTransition(() => {
-          patchSession(tabId, { commitDetails: details, historyDiff }, isCurrent);
-        });
-        await afterPaint();
-      } catch (error) {
-        if (!isCurrent()) return;
-        patchSession(tabId, { historyDiff: null }, isCurrent);
-        reportError(error);
-      } finally {
-        endActivity(activityId);
-      }
-    },
-    [activeRepoPath, activeTabIdRef, operations, patchSession, beginActivity, prefsRef, patchActivity, endActivity],
-  );
+  const { selectCommit, selectCommitFile, selectStash, selectStashFile } = useGitRevisionDetails({
+    activeRepoPath, operations, sessionsRef, patchSession,
+  });
 
   const loadComparison = useCallback(
     async (base: CompareRevision, head: CompareRevision, tabId = activeTabIdRef.current) => {
@@ -833,122 +662,6 @@ export function GitProvider({children}: {children: ReactNode}) {
       }
     },
     [activeRepoPath, activeTabIdRef, operations, patchSession, prefsRef],
-  );
-
-  const selectStash = useCallback(
-    async (stash: StashInfo) => {
-      const repoPath = activeRepoPath();
-      const tabId = activeTabIdRef.current;
-      if (!repoPath) return;
-      const current = sessionsRef.current[tabId];
-      if (
-        current?.stashSelection?.id === stash.id &&
-        current.stashDetails?.id === stash.id &&
-        (current.stashDetails.files.length === 0 ||
-          (current.stashSelection.path != null &&
-            current.stashDiff?.path === current.stashSelection.path))
-      ) {
-        return;
-      }
-
-      const isCurrent = operations.latestRead(tabId, "stash");
-      patchSession(
-        tabId,
-        {
-          stashSelection: { type: "stash", id: stash.id, index: stash.index },
-          stashDetails: null,
-          stashDiff: null,
-        },
-        isCurrent,
-      );
-      const repoName = current?.snapshot?.repo.name;
-      const activityId = beginActivity(t("operations.loading_stash"), repoName, undefined, tabId);
-      try {
-        const details = await gitApi.getStashDetails(repoPath, stash.id);
-        if (!isCurrent()) return;
-        const first = details.files[0];
-        patchSession(
-          tabId,
-          {
-            stashDetails: details,
-            stashSelection: first
-              ? { type: "stash", id: stash.id, index: stash.index, path: first.path }
-              : { type: "stash", id: stash.id, index: stash.index },
-            stashDiff: first?.binary ? emptyBinaryDiff(first.path, first.oldPath) : null,
-          },
-          isCurrent,
-        );
-        if (!first || first.binary) return;
-        patchActivity(activityId, { label: t("operations.loading_file_diff"), detail: first.path });
-        const stashDiff = await gitApi.getStashDiff(
-          repoPath,
-          stash.id,
-          first.path,
-          prefsRef.current.diffIgnoreWhitespace,
-        );
-        if (!isCurrent()) return;
-        patchSession(tabId, { stashDiff }, isCurrent);
-      } catch (error) {
-        if (!isCurrent()) return;
-        patchSession(tabId, { stashDetails: null, stashDiff: null }, isCurrent);
-        reportError(error);
-      } finally {
-        endActivity(activityId);
-      }
-    },
-    [activeRepoPath, activeTabIdRef, operations, patchSession, beginActivity, patchActivity, prefsRef, endActivity],
-  );
-
-  const selectStashFile = useCallback(
-    async (id: string, path: string) => {
-      const repoPath = activeRepoPath();
-      const tabId = activeTabIdRef.current;
-      if (!repoPath) return;
-      const current = sessionsRef.current[tabId];
-      if (
-        current?.stashSelection?.id === id &&
-        current.stashSelection.path === path &&
-        current.stashDiff?.path === path
-      ) {
-        return;
-      }
-
-      const isCurrent = operations.latestRead(tabId, "stash");
-      const index =
-        current?.stashSelection?.id === id
-          ? current.stashSelection.index
-          : (current?.snapshot?.stashes.find((stash) => stash.id === id)?.index ?? 0);
-      const cached = current?.stashDetails?.id === id ? current.stashDetails : null;
-      const file = cached?.files.find((item) => item.path === path);
-      patchSession(
-        tabId,
-        {
-          stashSelection: { type: "stash", id, index, path },
-          stashDiff: file?.binary ? emptyBinaryDiff(path, file.oldPath) : null,
-        },
-        isCurrent,
-      );
-      if (file?.binary) return;
-
-      const activityId = beginActivity(t("operations.loading_file_diff"), path, undefined, tabId);
-      try {
-        const stashDiff = await gitApi.getStashDiff(
-          repoPath,
-          id,
-          path,
-          prefsRef.current.diffIgnoreWhitespace,
-        );
-        if (!isCurrent()) return;
-        patchSession(tabId, { stashDiff }, isCurrent);
-      } catch (error) {
-        if (!isCurrent()) return;
-        patchSession(tabId, { stashDiff: null }, isCurrent);
-        reportError(error);
-      } finally {
-        endActivity(activityId);
-      }
-    },
-    [activeRepoPath, activeTabIdRef, operations, patchSession, beginActivity, prefsRef, endActivity],
   );
 
   const runMutation = useCallback<GitMutation>(
