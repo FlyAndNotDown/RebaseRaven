@@ -36,3 +36,9 @@ export function pendingRefreshRequest(
 ) {
   return p4ReadRequest(() => p4Api.refreshPending(connection, preview, activityId), quiet, interactive);
 }
+
+export class LoginCancelled extends Error {
+  constructor() {
+    super("Login cancelled");
+  }
+}
