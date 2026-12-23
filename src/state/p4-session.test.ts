@@ -22,7 +22,7 @@ function session(tabId = "p4:client-a"): P4Session {
     pending, selectedChange: "42", selectedFile: "//depot/main/b.txt", selectedShelved: false,
     description: pending[0].description, diff: emptyBinaryDiff("b.txt"), diffFor: fileKey("42", "//depot/main/b.txt", false),
     submitted: [], submittedHasMore: true, selectedSubmitted: null, submittedDetail: null,
-    submittedDiffs: [], submittedUser: "", submittedClient: "", view: "pending",
+    submittedCursor: null, submittedUser: "", submittedClient: "", view: "pending",
   };
 }
 

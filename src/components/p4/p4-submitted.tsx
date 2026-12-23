@@ -1,3 +1,5 @@
+import { useP4FilterOptions } from "./use-p4-filter-options";
+import { useSubmittedSearch } from "./use-submitted-search";
 import { P4FilterMenu as FilterMenu, withCurrent } from "@/components/p4/p4-filter-menu";
 import { P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
@@ -27,22 +29,13 @@ import { type useP4, useP4Pick } from "@/state/p4-context";
 import type { FileDiff } from "@/types/diff";
 import type { P4Changelist } from "@/types/p4";
 
-interface SubmittedSearch {
-  query: string;
-  user: string;
-  client: string;
-  changes: P4Changelist[];
-  hasMore: boolean;
-  scannedThrough: number | null;
-}
-
 export type SubmittedHistoryModel = Pick<ReturnType<typeof useP4>, "submitted" | "submittedHasMore" | "submittedUser" | "submittedClient" | "selectedSubmitted" | "submittedDetail" | "submittedLoading" | "loadSubmitted" | "selectSubmitted" | "setSubmittedFilter" | "searchSubmitted">;
 
 export function P4Submitted({history, historyScope, layout = "columns"}: {history?: SubmittedHistoryModel; historyScope?: string; layout?: "columns" | "stacked"} = {}) {
   const stacked = layout === "stacked";
   useTranslation();
   const context = useP4Pick([
-    "busy", "connection", "getRevision", "listClients", "listUsers",
+    "busy", "connection", "getRevision",
     "loadSubmitted", "revisionDiff", "searchSubmitted", "selectSubmitted", "selectedSubmitted",
     "setSubmittedFilter", "submitted", "submittedClient", "submittedDetail", "submittedHasMore",
     "submittedLoading", "submittedUser",
@@ -51,10 +44,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
-  const [users, setUsers] = useState<string[]>([]);
-  const [clients, setClients] = useState<string[]>([]);
-  const [search, setSearch] = useState<SubmittedSearch | null>(null);
-  const [searching, setSearching] = useState(false);
+  const { users, clients, ensureUsers, ensureClients } = useP4FilterOptions(p4.submittedUser);
   const [revisionTarget, setRevisionTarget] = useState<P4RevisionTarget | null>(null);
   const connection = p4.connection;
   const scope = connection ? `${connection.port}\n${connection.client}` : "";
@@ -63,16 +53,9 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     if (!needle) return p4.submitted;
     return p4.submitted.filter((change) => changeMatches(change, needle));
   }, [needle, p4.submitted]);
-  const remoteReady =
-    needle.length > 0 &&
-    search?.query === needle &&
-    search.user === p4.submittedUser &&
-    search.client === p4.submittedClient;
-  const changes = useMemo(() => {
-    if (!needle || !remoteReady || !search) return localMatches;
-    return mergeById(search.changes, localMatches);
-  }, [localMatches, needle, remoteReady, search]);
-  const hasMore = needle ? Boolean(remoteReady && search?.hasMore) : p4.submittedHasMore;
+  const { page: search, searching, loadMore: loadSearchPage } = useSubmittedSearch(needle, scope, p4);
+  const changes = useMemo(() => search ? mergeById(search.changes, localMatches) : localMatches, [localMatches, search]);
+  const hasMore = needle ? !!search?.hasMore : p4.submittedHasMore;
   const { viewportRef, viewport, start, end, before, after } = useWindowedRows(changes.length, 28, 12, 640);
   const paging = useRef(false);
   const detail = p4.submittedDetail;
@@ -95,15 +78,13 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   const diff = loadedDiff?.key === diffKey ? loadedDiff.diff : null;
   const diffLoading = diffKey !== "" && loadedDiff?.key !== diffKey;
   const loadSubmitted = p4.loadSubmitted;
-  const listUsers = p4.listUsers;
-  const listClients = p4.listClients;
   const currentUser = connection?.user ?? "";
-  const loaded = useRef({ scope: "", users: false, clientsFor: "" });
+  const loaded = useRef("");
 
   useEffect(() => {
     if (history) return;
-    if (!connection || loaded.current.scope === scope) return;
-    loaded.current = { scope, users: false, clientsFor: "" };
+    if (!connection || loaded.current === scope) return;
+    loaded.current = scope;
     void loadSubmitted(false);
   }, [connection, history, loadSubmitted, scope]);
 
@@ -131,94 +112,10 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     };
   }, [diffPath, diffRev, revisionDiff]);
 
-  function ensureUsers() {
-    if (!connection || loaded.current.users) return;
-    loaded.current.users = true;
-    void listUsers()
-      .then(setUsers)
-      .catch(() => {
-        loaded.current.users = false;
-      });
-  }
-
-  function ensureClients(user: string) {
-    if (!connection || !user || loaded.current.clientsFor === user) return;
-    loaded.current.clientsFor = user;
-    void listClients(user)
-      .then(setClients)
-      .catch(() => {
-        loaded.current.clientsFor = "";
-        setClients([]);
-      });
-  }
-
-  const searchSubmitted = p4.searchSubmitted;
-  const submittedUser = p4.submittedUser;
-  const submittedClient = p4.submittedClient;
-
-  useEffect(() => {
-    if (!connection || !needle) return;
-    let live = true;
-    const timer = window.setTimeout(() => {
-      setSearching(true);
-      void searchSubmitted(needle, null, 40, 500)
-        .then((page) => {
-          if (!live || !page) return;
-          setSearch({
-            query: needle,
-            user: submittedUser,
-            client: submittedClient,
-            changes: page.changes,
-            hasMore: page.hasMore,
-            scannedThrough: page.scannedThrough,
-          });
-        })
-        .finally(() => {
-          if (live) setSearching(false);
-        });
-    }, 250);
-    return () => {
-      live = false;
-      window.clearTimeout(timer);
-    };
-  }, [connection, needle, searchSubmitted, submittedClient, submittedUser]);
-
+  const { submittedUser, submittedClient } = p4;
   async function loadMore() {
+    if (needle) return loadSearchPage();
     if (paging.current) return;
-    if (needle) {
-      if (!remoteReady || !search?.hasMore || search.scannedThrough == null || searching) return;
-      paging.current = true;
-      setSearching(true);
-      try {
-        let cursor: number | null = search.scannedThrough;
-        let more = true;
-        let accumulated = search.changes;
-        let rounds = 0;
-        while (more && cursor != null && rounds < 6) {
-          rounds += 1;
-          const page = await searchSubmitted(needle, cursor, 40, 400);
-          if (!page) {
-            more = false;
-            break;
-          }
-          const beforeCount = accumulated.length;
-          accumulated = appendChanges(accumulated, page.changes);
-          more = page.hasMore;
-          cursor = page.scannedThrough;
-          if (accumulated.length > beforeCount) break;
-        }
-        setSearch((current) => {
-          if (!current || current.query !== needle || current.user !== submittedUser || current.client !== submittedClient) {
-            return current;
-          }
-          return { ...current, changes: accumulated, hasMore: more, scannedThrough: cursor };
-        });
-      } finally {
-        paging.current = false;
-        setSearching(false);
-      }
-      return;
-    }
     if (!p4.submittedHasMore || p4.submittedLoading) return;
     paging.current = true;
     try {
@@ -272,7 +169,6 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
                   const client = user && user === p4.submittedUser ? p4.submittedClient : "";
                   p4.setSubmittedFilter(user, client);
                   if (user) ensureClients(user);
-                  else setClients([]);
                 }}
               />
               <FilterMenu
@@ -371,11 +267,6 @@ function mergeById(remote: P4Changelist[], local: P4Changelist[]) {
     if (!byId.has(change.id)) byId.set(change.id, change);
   }
   return [...byId.values()].sort((left, right) => Number(right.id) - Number(left.id));
-}
-
-function appendChanges(current: P4Changelist[], next: P4Changelist[]) {
-  const seen = new Set(current.map((change) => change.id));
-  return [...current, ...next.filter((change) => !seen.has(change.id))];
 }
 
 const SubmittedRow = memo(function SubmittedRow({

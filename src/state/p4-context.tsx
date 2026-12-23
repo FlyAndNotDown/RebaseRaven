@@ -109,7 +109,6 @@ export interface P4ContextValue {
   submittedHasMore: boolean;
   selectedSubmitted: string | null;
   submittedDetail: P4Changelist | null;
-  submittedDiffs: FileDiff[];
   refresh: (quiet?: boolean) => Promise<void>;
   selectChange: (id: string) => void;
   selectFile: (depotPath: string | null, shelved?: boolean, changeId?: string) => void;
@@ -196,7 +195,6 @@ export interface P4ContextValue {
 
 const NO_CHANGES: P4Changelist[] = [];
 const NO_SHELVES: Record<string, PendingShelf> = {};
-const NO_DIFFS: FileDiff[] = [];
 const P4Context = createContext<Store<P4ContextValue> | null>(null);
 
 
@@ -563,7 +561,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
           submittedHasMore: true,
           selectedSubmitted: null,
           submittedDetail: null,
-          submittedDiffs: [],
+          submittedCursor: null,
           submittedUser: "",
           submittedClient: "",
           view: "pending",
@@ -1299,7 +1297,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
     submittedHasMore: visibleSession?.submittedHasMore ?? true,
     selectedSubmitted: visibleSession?.selectedSubmitted ?? null,
     submittedDetail: visibleSession?.submittedDetail ?? null,
-    submittedDiffs: visibleSession?.submittedDiffs ?? NO_DIFFS,
     refresh,
     selectChange,
     selectFile,

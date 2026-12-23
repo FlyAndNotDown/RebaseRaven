@@ -1,3 +1,4 @@
+import { mergeChangePage } from "@/lib/p4-pages";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { P4Submitted, type SubmittedHistoryModel } from "@/components/p4/p4-submitted";
 import { Button } from "@/components/ui/button";
@@ -6,7 +7,7 @@ import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4Changelist } from "@/types/p4";
 
-const empty = () => ({changes:[] as P4Changelist[], hasMore:true, selected:null as string | null, detail:null as P4Changelist | null, loading:false, describing:false});
+const empty = () => ({changes:[] as P4Changelist[], hasMore:true, scannedThrough:null as number | null, selected:null as string | null, detail:null as P4Changelist | null, loading:false, describing:false});
 
 export function P4DirectoryHistory({path}: {path:string}) {
   const {t} = useTranslation();
@@ -25,16 +26,13 @@ export function P4DirectoryHistory({path}: {path:string}) {
   const loadSubmitted = useCallback(async (more=false) => {
     if (!live.current || paging.current || more && !stateRef.current.hasMore) return;
     const token = generation.current;
-    const before = more ? Number(stateRef.current.changes.at(-1)?.id) || null : null;
+    const before = more ? stateRef.current.scannedThrough : null;
     paging.current = true;setError(null);
     setState(current => ({...(more ? current : empty()), loading:true}));
     try {
       const page = await pathHistory(path,{...filterRef.current,query:"",before,limit:50,scanLimit:500});
       if (!live.current || token !== generation.current) return;
-      setState(current => {
-        const known = new Set(more ? current.changes.map(change=>change.id) : []);
-        return {...current,changes:[...(more ? current.changes : []),...page.changes.filter(change=>!known.has(change.id))],hasMore:page.hasMore};
-      });
+      setState(current => ({ ...current, ...mergeChangePage(current.changes, page, before) }));
     } catch (caught) {if (live.current && token === generation.current) setError(p4DisplayError(caught));}
     finally {if (live.current && token === generation.current) {paging.current=false;setState(current=>({...current,loading:false}));}}
   },[path,pathHistory]);

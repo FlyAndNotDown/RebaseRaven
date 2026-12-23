@@ -1,6 +1,7 @@
+import { mergeChangePage } from "@/lib/p4-pages";
 import { useCallback, useRef, useState, type RefObject } from "react";
 import { p4Api } from "@/lib/p4";
-import type { P4Changelist, P4Connection } from "@/types/p4";
+import type { P4Connection } from "@/types/p4";
 import { sameP4Connection, type P4Session } from "./p4-session";
 
 interface SubmittedOptions {
@@ -42,10 +43,11 @@ export function useP4Submitted({ activePerforceId, sessionRef, cache, updateSess
     async (more = false) => {
       const current = sessionRef.current;
       if (!current) return;
+      if (more && (!current.submittedHasMore || current.submittedCursor == null)) return;
       const key = `${current.tabId}:list`;
       const token = begin(key);
       try {
-        const oldest = more ? oldestChange(current.submitted) : null;
+        const oldest = more ? current.submittedCursor : null;
         const page = await guard(current.connection, () =>
           p4Api.submitted(
             current.connection,
@@ -65,8 +67,10 @@ export function useP4Submitted({ activePerforceId, sessionRef, cache, updateSess
         ) {
           return;
         }
-        const submitted = more ? mergeChanges(latest.submitted, page.changes) : page.changes;
-        updateSession(current.tabId, (value) => ({ ...value, submitted, submittedHasMore: page.hasMore }));
+        const merged = mergeChangePage(latest.submitted, page, oldest);
+        updateSession(current.tabId, value => ({
+          ...value, submitted: merged.changes, submittedHasMore: merged.hasMore, submittedCursor: merged.scannedThrough,
+        }));
       } catch (caught) {
         if (requests.current.get(key) === token) report(caught);
       } finally {
@@ -80,18 +84,19 @@ export function useP4Submitted({ activePerforceId, sessionRef, cache, updateSess
     (user: string, client: string) => {
       const current = sessionRef.current;
       if (!current || (current.submittedUser === user && current.submittedClient === client)) return;
+      invalidateSubmitted(current.tabId);
       patch({
         submittedUser: user,
         submittedClient: client,
         submitted: [],
         submittedHasMore: true,
+        submittedCursor: null,
         selectedSubmitted: null,
         submittedDetail: null,
-        submittedDiffs: [],
       });
       void loadSubmitted(false);
     },
-    [loadSubmitted, patch, sessionRef],
+    [invalidateSubmitted, loadSubmitted, patch, sessionRef],
   );
 
   const selectSubmitted = useCallback(
@@ -99,7 +104,7 @@ export function useP4Submitted({ activePerforceId, sessionRef, cache, updateSess
       const current = sessionRef.current;
       if (!current) return;
       if (current.selectedSubmitted === id && current.submittedDetail?.id === id) return;
-      patch({ selectedSubmitted: id, submittedDetail: null, submittedDiffs: [] });
+      patch({ selectedSubmitted: id, submittedDetail: null });
       const key = `${current.tabId}:detail`;
       const token = begin(key);
       try {
@@ -110,7 +115,6 @@ export function useP4Submitted({ activePerforceId, sessionRef, cache, updateSess
         updateSession(current.tabId, (value) => ({ ...value,
           selectedSubmitted: id,
           submittedDetail: described.change,
-          submittedDiffs: [],
         }));
       } catch (caught) {
         if (requests.current.get(key) !== token) return;
@@ -125,17 +129,6 @@ export function useP4Submitted({ activePerforceId, sessionRef, cache, updateSess
   );
 
   return { loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, invalidateSubmitted };
-}
-
-function oldestChange(changes: P4Changelist[]) {
-  const numbers = changes.map((change) => Number(change.id)).filter((value) => Number.isFinite(value) && value > 0);
-  if (numbers.length === 0) return null;
-  return Math.min(...numbers);
-}
-
-function mergeChanges(current: P4Changelist[], next: P4Changelist[]) {
-  const seen = new Set(current.map((change) => change.id));
-  return [...current, ...next.filter((change) => !seen.has(change.id))];
 }
 
 function withoutKey(values: ReadonlySet<string>, key: string) {
