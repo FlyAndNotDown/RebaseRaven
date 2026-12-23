@@ -303,3 +303,34 @@ it("blocks overlapping undo and releases the owner even if recovery fails", asyn
   expect(undo).toHaveBeenCalledTimes(2);
   expect(state.busy).toBe(false);
 });
+
+it("invalidates only the workspace that started a background sync", async () => {
+  const other = { ...tab, id: "p4:/other", path: "/other" };
+  const initial = state.filesEpoch;
+  let finish!: () => void;
+  vi.mocked(p4Api.sync).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ output: skipped, autoResolve: null });
+  }));
+  vi.mocked(p4Api.open).mockResolvedValueOnce({
+    status: "ready", connection: { ...state.connection!, client: "other", root: other.path }, pending: [],
+  });
+  let sync!: Promise<unknown>;
+  await act(async () => { sync = state.sync(); });
+  const activate = async (target: typeof tab) => {
+    model.activeTab = target;
+    await act(async () => root.render(<P4Provider><Capture /></P4Provider>));
+  };
+  model.tabs = [tab, other];
+  try {
+    await activate(other);
+    expect(state.connection?.root).toBe(other.path);
+    const before = state.filesEpoch;
+    await act(async () => { finish(); await sync; });
+    expect(state.filesEpoch).toBe(before);
+    await activate(tab);
+    expect(state.filesEpoch).toBe(initial + 1);
+  } finally {
+    model.activeTab = tab;
+    model.tabs = [tab];
+  }
+});

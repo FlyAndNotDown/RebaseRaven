@@ -293,3 +293,15 @@ it("restores expanded folders only for the same session connection", async () =>
   expect(rows("/workspace/cache/child.txt")).toHaveLength(0);
   expect(rows("/workspace/cache")[0].getAttribute("aria-expanded")).toBe("false");
 });
+
+it("ignores an obsolete listing that finishes after a newer refresh", async () => {
+  let finish!: (files: P4DirEntry[]) => void;
+  actions.listDir.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await render();
+  actions.listDir.mockResolvedValue([entry("new.txt")]);
+  actions.epoch++;
+  await render();
+  await act(async () => { finish([entry("old.txt")]); });
+  expect(container.textContent).toContain("new.txt");
+  expect(container.textContent).not.toContain("old.txt");
+});

@@ -151,6 +151,7 @@ export interface P4ContextValue {
   sync: (paths?: string[]) => Promise<void>;
   getRevision: (request: P4GetRevision, onActivity?: (id: string) => void) => Promise<string | null>;
   filesEpoch: number;
+  changedFiles?: string[];
   reconcile: (scope?: string) => Promise<void>;
   openClean: (scope?: string) => void;
   previewClean: (request: P4CleanRequest, signal: AbortSignal, onFolder: (path: string) => void) => Promise<P4CleanPreview>;
@@ -249,8 +250,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const [switchOutcome, setSwitchOutcome] = useState<{ tabId: string; connection: P4Connection } | null>(null);
   const switchStream = useCallback((target = "") => setSwitchTarget(target), []);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  const [filesEpoch, setFilesEpoch] = useState(0);
-  const bumpFiles = useCallback(() => setFilesEpoch((value) => value + 1), []);
   const cache = useRef(new Map<string, Session>());
   const generation = useRef(0);
   const diffTokens = useRef(new Map<string, number>());
@@ -351,6 +350,12 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
     return next;
   }, []);
+
+  const bumpFiles = useCallback((owner: Session, changedFiles?: string[]) => {
+    updateSession(owner.tabId, latest => latest.connection === owner.connection
+      ? { ...latest, filesEpoch: (latest.filesEpoch ?? 0) + 1, changedFiles }
+      : latest);
+  }, [updateSession]);
 
   const patch = useCallback((update: Partial<Session>) => {
     const current = sessionRef.current;
@@ -466,7 +471,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     } finally {
       refreshing.current.delete(current.tabId);
       endActivity(id);
-      if (!quiet && activeTabRef.current.id === current.tabId) bumpFiles();
+      if (!quiet) bumpFiles(current);
     }
   }, [beginActivity, bumpFiles, endActivity, reloadPending, report]);
 
@@ -752,14 +757,14 @@ export function P4Provider({ children }: { children: ReactNode }) {
       try {
         await guard(current.connection, () => p4Api.moveFile(current.connection, source, destination));
         await refreshAfterMutation(current);
-        bumpFiles();
+        bumpFiles(current, [source, destination]);
         toast.success(t("p4.fileMoved"));
         return true;
       } catch (caught) {
         // A failed move can leave a previously unopened file checked out.
         // Refresh its owning session without replacing the operation's error.
         await reloadPending(current).catch(() => {});
-        bumpFiles();
+        bumpFiles(current);
         report(caught);
         return false;
       }
@@ -772,7 +777,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     if (!latest || !sameP4Connection(latest.connection, owner.connection)) return;
     const next = updateSession(owner.tabId, (current) => showP4OperationResult(current, target, changeId, ++resolveRequestId.current));
     if (next) requestDiff(next);
-    if (activeTabRef.current.id === owner.tabId) bumpFiles();
+    bumpFiles(owner);
   }, [refreshAfterMutation, updateSession, requestDiff, bumpFiles]);
 
   const loadPendingShelf = useCallback(async (id: string, retry = false) => {
@@ -807,7 +812,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
         updateSession(current.tabId, (session) => sameP4Connection(session.connection, current.connection) ? { ...session, view: "pending" } : session);
       } finally {
         await refreshAfterMutation(current, request.target);
-        if (activeTabRef.current.id === current.tabId) bumpFiles();
+        bumpFiles(current);
       }
     });
   }, [guard, mutate, refreshAfterMutation, bumpFiles, updateSession]);
@@ -835,7 +840,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
           return output;
         } catch (caught) {
           await reloadPending(current).catch(() => {});
-          if (activeTabRef.current.id === current.tabId) bumpFiles();
+          bumpFiles(current);
           throw caught;
         }
       });
@@ -894,7 +899,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       } finally {
         // Earlier groups may have succeeded even when another changelist failed.
         await refreshAfterMutation(current);
-        bumpFiles();
+        bumpFiles(current);
       }
     }, () => undefined);
   }, [mutate, runFileGroups, guard, refreshAfterMutation, bumpFiles, report]);
@@ -948,7 +953,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
           report(caught);
         } finally {
           await refreshAfterMutation(current, targetChange, movedPaths);
-          if (files[0].shelved && activeTabRef.current.id === current.tabId) bumpFiles();
+          if (files[0].shelved) bumpFiles(current);
         }
       }, () => undefined);
     },
@@ -1036,11 +1041,11 @@ export function P4Provider({ children }: { children: ReactNode }) {
           await guard(current.connection, () => p4Api.resolveAccept(current.connection, path, mode));
           toast.success(mode === "merge" ? t("p4.merged") : mode === "yours" ? t("p4.acceptedYours") : t("p4.acceptedTheirs"));
           await refreshAfterMutation(current, current.selectedChange, [path]);
-          bumpFiles();
+          bumpFiles(current);
           return true;
         } catch (caught) {
           await reloadPending(current).catch(() => {});
-          bumpFiles();
+          bumpFiles(current);
           report(caught);
           return false;
         }
@@ -1066,7 +1071,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
         toast.success(t("p4.merged"));
       } finally {
         await refreshAfterMutation(current);
-        bumpFiles();
+        bumpFiles(current);
       }
     });
   }, [guard, mutate, refreshAfterMutation, bumpFiles]);
@@ -1118,7 +1123,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
         toast.success(t("p4.clean.cleaned"));
       } finally {
         await refreshAfterMutation(current);
-        bumpFiles();
+        bumpFiles(current);
       }
     });
   },[guard, mutate, refreshAfterMutation, bumpFiles]);
@@ -1135,7 +1140,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
         toast.success(t("p4.reconciled"));
       } finally {
         await refreshAfterMutation(current, changeId);
-        bumpFiles();
+        bumpFiles(current);
       }
     });
   }, [guard, mutate, refreshAfterMutation, bumpFiles]);
@@ -1149,7 +1154,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
         try {
           await guard(current.connection, () => p4Api.fileAction(current.connection, action, paths));
           await refreshAfterMutation(current, "default", paths);
-          bumpFiles();
+          bumpFiles(current, paths);
         } catch (caught) {
           report(caught);
         }
@@ -1241,7 +1246,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
           return await guard(owner.connection, () => action(owner.connection));
         } finally {
           if (refreshWorkspace) {
-            setFilesEpoch(value => value + 1);
+            bumpFiles(owner);
             void reloadPending(owner, { quiet: true }).catch(report);
           }
         }
@@ -1265,7 +1270,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       save: (edit, fingerprint) => write(c => p4Api.saveStreamSpec(c, edit, fingerprint), true),
       remove: (path, fingerprint) => write(c => p4Api.deleteStreamSpec(c, path, fingerprint), true),
     }};
-  }, [guard, mutate, reloadPending, report, ignoreWhitespace, read]);
+  }, [bumpFiles, guard, mutate, reloadPending, report, ignoreWhitespace, read]);
 
   const store = usePublishedStore<P4ContextValue>({
     ...queries,
@@ -1322,7 +1327,8 @@ export function P4Provider({ children }: { children: ReactNode }) {
     revertUnchanged,
     sync,
     getRevision,
-    filesEpoch,
+    filesEpoch: visibleSession?.filesEpoch ?? 0,
+    changedFiles: visibleSession?.changedFiles,
     reconcile,
     openClean,
     previewClean,

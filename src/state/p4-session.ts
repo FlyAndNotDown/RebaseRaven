@@ -18,6 +18,8 @@ export interface P4Session {
   tabId: string;
   connection: P4Connection;
   pending: P4Changelist[];
+  filesEpoch?: number;
+  changedFiles?: string[];
   pendingEnriching?: boolean;
   pendingRefreshedAt?: number;
   pendingShelves?: Record<string, PendingShelf>;

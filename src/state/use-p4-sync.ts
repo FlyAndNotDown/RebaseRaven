@@ -15,7 +15,7 @@ interface SyncOptions {
   guard: <T>(connection: P4Connection, run: () => Promise<T>) => Promise<T>;
   refreshAfterMutation: (owner: Session) => Promise<boolean>;
   reloadPending: (owner: Session, options?: { quiet?: boolean }) => Promise<unknown>;
-  bumpFiles: () => void;
+  bumpFiles: (owner: Session) => void;
   report: (error: unknown) => void;
 }
 
@@ -46,7 +46,7 @@ export function useP4Sync({
         const notice = p4SyncNotice(output, resolved);
         toast[notice.kind](notice.message);
         await refreshAfterMutation(current);
-        bumpFiles();
+        bumpFiles(current);
       }
       return typeof output === "string" ? output : output.failed ? null : "";
     } catch (caught) {
@@ -55,14 +55,14 @@ export function useP4Sync({
         toast.info(t("operations.cancelled", { value }));
         // A stalled server must not keep the mutation locked while checking for partial updates.
         if (!preview) {
-          bumpFiles();
+          bumpFiles(current);
           void reloadPending(current, { quiet: true }).catch(() => {});
         }
         return null;
       }
       if (!preview) {
         await reloadPending(current).catch(() => {});
-        bumpFiles();
+        bumpFiles(current);
       }
       report(caught);
       if (task.kind === "revision") throw caught;

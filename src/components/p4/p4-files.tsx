@@ -1,6 +1,6 @@
 import { FileViewSwitch, type FileView } from "@/components/file-view-switch";
 import { PathLabel } from "@/components/path-label";
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { ArrowRightLeftIcon, BrushCleaningIcon, DownloadIcon, FilePenIcon, FolderIcon, FolderOpenIcon, FolderSearchIcon, FolderTreeIcon, GitMergeIcon, HistoryIcon, ListChecksIcon, PlusIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { VirtualFileTree, FileTreeFilter, FileTreeRoot, FilteredFileTree, type FileTreeEntry } from "@/components/file-tree";
@@ -38,6 +38,7 @@ import { useP4Pick } from "@/state/p4-context";
 import { setAnalyticsP4FilesMode } from "@/state/analytics-screen";
 import type { P4Connection, P4DirEntry, P4EntryStatus } from "@/types/p4";
 
+import { DirectoryQueue, refreshDirectories } from "./directory-queue";
 import { useTreeCache, type P4TreeEntry } from "./p4-tree-cache";
 
 export function P4Files() {
@@ -345,7 +346,7 @@ export function P4Files() {
 }
 
 function useP4DirectoryTree(mode: "workspace" | "depot", reveal: TreeReveal | null, onResolved: (path: string) => void) {
-  const { connection, listDir, listDepot, filesEpoch } = useP4Pick(["connection", "listDir", "listDepot", "filesEpoch"]);
+  const { connection, listDir, listDepot, filesEpoch, changedFiles } = useP4Pick(["connection", "listDir", "listDepot", "filesEpoch", "changedFiles"]);
   const root = connection?.root ?? "";
   const depot = mode === "depot";
   const cache = useTreeCache(mode);
@@ -354,55 +355,60 @@ function useP4DirectoryTree(mode: "workspace" | "depot", reveal: TreeReveal | nu
   const [open, setOpen] = useState<Set<string>>(() => new Set(cached?.open ?? []));
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState<ReadonlySet<string>>(() => new Set());
-  const pending = useRef(new Set<string>());
+  const [reads] = useState(() => new DirectoryQueue<P4TreeEntry[]>());
+  const [statuses] = useState(() => new DirectoryQueue<void>());
   const openRef = useRef(open);
-  const epochRef = useRef(cached?.epoch ?? filesEpoch);
-  const liveRef = useRef(true);
-  useEffect(() => {
+  const [loadedEpoch, setLoadedEpoch] = useState(cached?.epoch === filesEpoch ? filesEpoch : undefined);
+  const loadedRef = useRef(loadedEpoch);
+  useLayoutEffect(() => {
     openRef.current = open;
-  }, [open]);
+    loadedRef.current = loadedEpoch;
+  }, [open, loadedEpoch]);
   useEffect(() => {
-    liveRef.current = true;
-    return () => {
-      liveRef.current = false;
+    if (connection && entries[""] && loadedEpoch === filesEpoch) {
+      cache?.set(connection, { entries, open: [...open], epoch: filesEpoch });
+    }
+  }, [cache, connection, entries, filesEpoch, loadedEpoch, open]);
+
+  const load = useCallback((path: string) => reads.run(path, async signal => {
+    const names = (list: P4DirEntry[]) => {
+      if (!signal.aborted) setEntries(current => current[path] ? current : { ...current, [path]: list.map(presentFile) });
     };
-  }, []);
-  useEffect(() => {
-    if (connection && entries[""]) cache?.set(connection, {entries, open: [...open], epoch: filesEpoch});
-  }, [cache, connection, entries, filesEpoch, open]);
+    const next = depot ? await listDepot(path) : await listDir(path ? relativeToRoot(root, path) : "", names);
+    signal.throwIfAborted();
+    const shown = next.map(presentFile);
+    setEntries(current => ({ ...current, [path]: keepKnownStatus(current[path], shown) }));
+    void statuses.run(path, status => annotateDirectory(path, depot, connection, setEntries, status)).catch(() => {});
+    return shown;
+  }), [connection, depot, listDepot, listDir, reads, root, statuses]);
 
+  useLayoutEffect(() => {
+    const { signal } = reads;
+    const previous = loadedRef.current;
+    const expanded = openRef.current;
+    const scoped = !depot && previous === filesEpoch - 1;
+    const paths = previous === filesEpoch ? [""] : refreshDirectories(root, expanded, scoped ? changedFiles : undefined);
+    queueMicrotask(() => {
+      if (signal.aborted) return;
+      setLoading(new Set());
+      setFailed(false);
+      // Closed folders must not reuse stale children when they are expanded later.
+      if (previous !== filesEpoch) {
+        setEntries(current => Object.fromEntries(Object.entries(current).filter(([dir]) => !dir || expanded.has(dir))));
+      }
+    });
+    void Promise.all(paths.map(path => load(path).catch(() => {
+      if (!signal.aborted && !path) setFailed(true);
+    }))).then(() => {
+      if (!signal.aborted) setLoadedEpoch(filesEpoch);
+    });
+    return () => {
+      reads.reset();
+      statuses.reset();
+    };
+  }, [changedFiles, depot, filesEpoch, load, reads, root, statuses]);
 
-  const readDirectory = useCallback((path: string, onNames?: (entries: P4DirEntry[]) => void) =>
-    depot ? listDepot(path) : listDir(path ? relativeToRoot(root, path) : "", onNames),
-    [depot, listDepot, listDir, root],
-  );
-
-  const load = useCallback((path: string, live: () => boolean) =>
-    publishDirectory(path, depot, connection, names => readDirectory(path, names), setEntries, live),
-    [connection, depot, readDirectory],
-  );
-
-  useEffect(() => {
-    let live = true;
-    void load("", () => live).catch(() => { if (live) setFailed(true); });
-    return () => { live = false; };
-  }, [load]);
-
-  useEffect(() => {
-    if (epochRef.current === filesEpoch) return;
-    epochRef.current = filesEpoch;
-    let live = true;
-    for (const path of new Set(["", ...openRef.current])) {
-      void load(path, () => live).catch(() => {});
-    }
-    return () => { live = false; };
-  }, [filesEpoch, load]);
-
-  useRevealTree(reveal, readDirectory, setEntries, setOpen, onResolved, directories => {
-    for (const directory of directories) {
-      void annotateDirectory(directory, depot, connection, setEntries, () => liveRef.current);
-    }
-  });
+  useRevealTree(reveal, load, setOpen, onResolved, filesEpoch);
 
   function expand(path: string) {
     setOpen(current => new Set(current).add(path));
@@ -412,25 +418,24 @@ function useP4DirectoryTree(mode: "workspace" | "depot", reveal: TreeReveal | nu
   }
 
   async function loadChildren(path: string, onLoaded?: () => void, onFailure?: () => void) {
-    if (pending.current.has(path)) return;
+    if (loading.has(path)) return;
     if (entries[path]) {
       onLoaded?.();
       return;
     }
-    pending.current.add(path);
+    const { signal } = reads;
     setLoading(current => new Set(current).add(path));
     try {
-      await load(path, () => liveRef.current);
-      if (liveRef.current) onLoaded?.();
+      await load(path);
+      if (!signal.aborted) onLoaded?.();
     } catch {
-      if (liveRef.current) onFailure?.();
+      if (!signal.aborted) onFailure?.();
     } finally {
-      pending.current.delete(path);
-      if (liveRef.current) setLoading(current => withoutPath(current, path));
+      if (!signal.aborted) setLoading(current => withoutPath(current, path));
     }
   }
 
-  return { entries, open, loading, failed, expand, collapse, loadChildren, isPending: (path: string) => pending.current.has(path) };
+  return { entries, open, loading, failed, expand, collapse, loadChildren, isPending: (path: string) => loading.has(path) };
 }
 
 function withoutPath(paths: ReadonlySet<string>, path: string) {
@@ -546,46 +551,23 @@ type TreeReveal = {
 
 function useRevealTree(
   reveal: TreeReveal | null,
-  load: (dir: string) => Promise<P4DirEntry[]>,
-  setEntries: Dispatch<SetStateAction<Record<string, P4TreeEntry[]>>>,
+  load: (dir: string) => Promise<P4TreeEntry[]>,
   setOpen: Dispatch<SetStateAction<Set<string>>>,
   onResolved: (path: string) => void,
-  onExpanded?: (directories: string[]) => void,
+  epoch: number,
 ) {
   const resolvedRef = useRef(onResolved);
-  const expandedRef = useRef(onExpanded);
-  useEffect(() => {
-    resolvedRef.current = onResolved;
-  }, [onResolved]);
-  useEffect(() => {
-    expandedRef.current = onExpanded;
-  }, [onExpanded]);
+  useEffect(() => { resolvedRef.current = onResolved; }, [onResolved]);
   useEffect(() => {
     if (!reveal) return;
     let live = true;
-    void expandTree(async (dir) => (await load(dir)).map(presentFile), reveal.path, reveal.dir)
-      .then((result) => {
-        if (!live) return;
-        setEntries((current) => {
-          const next = { ...current };
-          for (const [dir, list] of Object.entries(result.entries)) {
-            next[dir] = keepKnownStatus(current[dir], list);
-          }
-          return next;
-        });
-        setOpen((current) => {
-          const next = new Set(current);
-          for (const dir of result.open) next.add(dir);
-          return next;
-        });
-        expandedRef.current?.(Object.keys(result.entries));
-        if (result.path !== reveal.path) resolvedRef.current(result.path);
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [reveal, load, setEntries, setOpen]);
+    void expandTree(load, reveal.path, reveal.dir).then(result => {
+      if (!live) return;
+      setOpen(current => new Set([...current, ...result.open]));
+      if (result.path !== reveal.path) resolvedRef.current(result.path);
+    });
+    return () => { live = false; };
+  }, [reveal, load, setOpen, epoch]);
 }
 
 function normalizeTreePath(path: string) {
@@ -597,7 +579,6 @@ async function expandTree(
   target: string,
   openTarget: boolean,
 ) {
-  const entries: Record<string, P4TreeEntry[]> = {};
   const open: string[] = [];
   const wanted = normalizeTreePath(target);
   let current = "";
@@ -606,49 +587,28 @@ async function expandTree(
     try {
       children = await load(current);
     } catch {
-      return { entries, open, path: target };
+      return { open, path: target };
     }
-    entries[current] = children;
     const exact = children.find((child) => normalizeTreePath(child.path) === wanted);
     if (exact) {
       if (openTarget && exact.dir) {
         open.push(exact.path);
         try {
-          entries[exact.path] = await load(exact.path);
+          await load(exact.path);
         } catch {
           // The folder stays selected even if its contents cannot be read.
         }
       }
-      return { entries, open, path: exact.path };
+      return { open, path: exact.path };
     }
     const next = children.find(
       (child) => child.dir && wanted.startsWith(`${normalizeTreePath(child.path)}/`),
     );
-    if (!next || next.path === current) return { entries, open, path: target };
+    if (!next || next.path === current) return { open, path: target };
     open.push(next.path);
     current = next.path;
   }
-  return { entries, open, path: target };
-}
-
-function publishDirectory(
-  directory: string,
-  depot: boolean,
-  connection: P4Connection | null,
-  load: (onNames: (names: P4DirEntry[]) => void) => Promise<P4DirEntry[]>,
-  setEntries: Dispatch<SetStateAction<Record<string, P4TreeEntry[]>>>,
-  live: () => boolean,
-) {
-  return load(names => {
-    if (!live()) return;
-    // Existing rows keep their known status while a background refresh runs.
-    setEntries(current => current[directory] ? current : { ...current, [directory]: names.map(presentFile) });
-  }).then((next) => {
-    if (!live()) return;
-    const shown = next.map(presentFile);
-    setEntries((current) => ({ ...current, [directory]: keepKnownStatus(current[directory], shown) }));
-    void annotateDirectory(directory, depot, connection, setEntries, live);
-  });
+  return { open, path: target };
 }
 
 function annotateDirectory(
@@ -656,20 +616,19 @@ function annotateDirectory(
   depot: boolean,
   connection: P4Connection | null,
   setEntries: Dispatch<SetStateAction<Record<string, P4TreeEntry[]>>>,
-  live: () => boolean,
+  signal: AbortSignal,
 ) {
   if (!connection || (depot && !directory)) return Promise.resolve();
   return p4Api
     .listingStatus(connection, directory, depot)
     .then((statuses) => {
-      if (!live()) return;
+      if (signal.aborted) return;
       setEntries((current) => {
         const existing = current[directory];
         if (!existing) return current;
         return { ...current, [directory]: mergeListingStatus(existing, statuses, depot) };
       });
-    })
-    .catch(() => {});
+    });
 }
 
 function keepKnownStatus(previous: P4TreeEntry[] | undefined, next: P4TreeEntry[]) {
