@@ -324,3 +324,15 @@ it("does not replay a completed move reveal when refreshing a collapsed folder",
   expect(rows("/workspace/cache/child.txt")).toHaveLength(0);
   expect(rows("/workspace/cache")[0].getAttribute("aria-expanded")).toBe("false");
 });
+
+it("resumes an interrupted folder read when returning to a cached workspace", async () => {
+  await render();
+  let finish!: (entries: P4DirEntry[]) => void;
+  actions.listDir.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Expand cache"]')!.click());
+  await render(false);
+  await render();
+  await act(async () => { finish([entry("cache/outdated.txt")]); });
+  expect(rows("/workspace/cache/child.txt")).toHaveLength(1);
+  expect(rows("/workspace/cache/outdated.txt")).toHaveLength(0);
+});

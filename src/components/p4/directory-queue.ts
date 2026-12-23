@@ -10,6 +10,7 @@ export class DirectoryQueue<T> {
   private readonly limit: number;
   constructor(limit = 4) { this.limit = limit; }
 
+  get busy() { return this.jobs.size > 0; }
   get signal() { return this.controller.signal; }
 
   reset() {

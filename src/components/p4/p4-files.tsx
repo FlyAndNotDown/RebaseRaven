@@ -363,12 +363,10 @@ function useP4DirectoryTree(mode: "workspace" | "depot", reveal: TreeReveal | nu
   useLayoutEffect(() => {
     openRef.current = open;
     loadedRef.current = loadedEpoch;
-  }, [open, loadedEpoch]);
-  useEffect(() => {
-    if (connection && entries[""] && loadedEpoch === filesEpoch) {
-      cache?.set(connection, { entries, open: [...open], epoch: filesEpoch });
+    if (connection && entries[""]) {
+      cache?.set(connection, { entries, open: [...open], epoch: loadedEpoch });
     }
-  }, [cache, connection, entries, filesEpoch, loadedEpoch, open]);
+  }, [cache, connection, entries, loadedEpoch, open]);
 
   const load = useCallback((path: string) => reads.run(path, async signal => {
     const names = (list: P4DirEntry[]) => {
@@ -403,10 +401,16 @@ function useP4DirectoryTree(mode: "workspace" | "depot", reveal: TreeReveal | nu
       if (!signal.aborted) setLoadedEpoch(filesEpoch);
     });
     return () => {
+      // Keep expansion state, but never treat partially read or annotated rows as fresh.
+      if (reads.busy || statuses.busy) {
+        loadedRef.current = undefined;
+        const snapshot = connection && cache?.get(connection);
+        if (snapshot) snapshot.epoch = undefined;
+      }
       reads.reset();
       statuses.reset();
     };
-  }, [changedFiles, depot, filesEpoch, load, reads, root, statuses]);
+  }, [cache, changedFiles, connection, depot, filesEpoch, load, reads, root, statuses]);
 
   useRevealTree(reveal, load, setOpen, onResolved, filesEpoch);
 
