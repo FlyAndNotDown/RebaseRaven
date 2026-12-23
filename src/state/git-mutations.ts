@@ -1,3 +1,5 @@
+import { joinRoot } from "@/lib/file-search";
+import { reportError } from "./repository-error";
 import { useMemo, type RefObject } from "react";
 import { t } from "@/i18n";
 import { gitApi } from "@/lib/git";
@@ -125,4 +127,24 @@ export function useGitReplay(
       operationAbort: () => run(t("operations.aborting"), repo => gitApi.operationAbort(repo), t("operations.aborted")),
     };
   }, [active, sessions, run, refresh, clearEditor]);
+}
+
+export function createGitFileActions(activeRepoPath: () => string | null): Pick<GitActions,
+  "openRepoFile" | "revealRepoFile" | "openInEditor" | "openDifftool"
+> {
+  async function run(path: string | undefined, open: (target: string) => Promise<unknown>) {
+    const root = activeRepoPath();
+    if (!root) return;
+    try {
+      await open(path ? joinRoot(root, path) : root);
+    } catch (error) {
+      reportError(error);
+    }
+  }
+  return {
+    openRepoFile: path => run(path, target => gitApi.openInFileManager(target)),
+    revealRepoFile: path => run(path, target => gitApi.revealInFileManager(target)),
+    openInEditor: (path, line) => run(path, target => gitApi.openInEditor(target, line)),
+    openDifftool: source => run(undefined, root => gitApi.openDifftool(root, source)),
+  };
 }

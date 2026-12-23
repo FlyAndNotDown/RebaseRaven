@@ -1,22 +1,32 @@
-import { useCallback, type RefObject } from "react";
+import type { GitSessionAccess } from "./repository-operations";
+import { useCallback } from "react";
 import { t } from "@/i18n";
 import { expandHistoryRevs, gitApi } from "@/lib/git";
 import { useActivityActions } from "./activity-context";
 import { reportError } from "./repository-error";
-import type { RepositoryOperations } from "./repository-operations";
-import { COMMIT_PAGE, type RepoSession } from "./session";
+import { COMMIT_PAGE } from "./session";
 import { sameRevs } from "./snapshot-compare";
 import { useWorkspacePick } from "./workspace-context";
 
-interface HistoryOptions {
-  operations: RepositoryOperations;
-  sessionsRef: RefObject<Record<string, RepoSession>>;
-  patchSession: (id: string, patch: Partial<RepoSession>) => void;
-}
-
-export function useGitHistory({ operations, sessionsRef, patchSession }: HistoryOptions) {
+export function useGitHistory({ operations, sessionsRef, patchSession }: GitSessionAccess) {
   const { activeTabIdRef, tabsRef, saveHistory } = useWorkspacePick(["activeTabIdRef", "tabsRef", "saveHistory"]);
   const { runActivity } = useActivityActions();
+  const ensureBranches = useCallback(async (force = false, tabId = activeTabIdRef.current) => {
+    const tab = tabsRef.current.find((item) => item.id === tabId);
+    const repoPath = tab?.kind === "repo" ? tab.path : null;
+    const current = sessionsRef.current[tabId];
+    if (!repoPath || !current?.snapshot) return;
+    if (!force && current.snapshot.branches.remoteLoaded) return;
+    try {
+      const branches = await gitApi.getBranches(repoPath);
+      const snapshot = sessionsRef.current[tabId]?.snapshot;
+      if (snapshot !== current.snapshot) return;
+      patchSession(tabId, { snapshot: { ...snapshot, branches } });
+    } catch (error) {
+      reportError(error);
+    }
+  }, [activeTabIdRef, patchSession, sessionsRef, tabsRef]);
+
   const loadHistoryPage = useCallback(
     async (tabId: string, reset: boolean) => {
       const tab = tabsRef.current.find((item) => item.id === tabId);
@@ -135,5 +145,5 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: History
     [activeTabIdRef, patchSession, saveHistory, sessionsRef],
   );
 
-  return { loadHistoryPage, ensureHistory, refetchStaleHistory, invalidateHistory, loadMoreCommits, setHistoryRevs, setHistoryExpanded };
+  return { ensureBranches, loadHistoryPage, ensureHistory, refetchStaleHistory, invalidateHistory, loadMoreCommits, setHistoryRevs, setHistoryExpanded };
 }

@@ -1,6 +1,6 @@
+import { snapshot } from "./snapshot-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileDiff } from "@/types/diff";
-import type { WorkspaceSnapshot } from "@/types/git";
 import {
   historyGraphChanged,
   keepRemoteBranches,
@@ -11,29 +11,6 @@ import {
   shouldReloadWorkdirDiff,
   shouldRefreshBinaryDiff,
 } from "./snapshot-compare";
-
-function snapshot(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot {
-  return {
-    repo: {
-      path: "E:\\repo",
-      name: "repo",
-      currentBranch: "main",
-      headId: "a1",
-      isDetached: false,
-      ahead: 0,
-      behind: 0,
-      upstream: "origin/main",
-      rebase: null,
-      operation: null,
-    },
-    status: { staged: [], unstaged: [] },
-    branches: { current: "main", isDetached: false, local: [], remote: [], tags: [] },
-    remotes: [],
-    stashes: [],
-    headCommit: null,
-    ...overrides,
-  };
-}
 
 function diff(lines: string[]): FileDiff {
   return {
