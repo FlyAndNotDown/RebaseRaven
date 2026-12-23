@@ -1,15 +1,15 @@
 {
-  "version": "0.1.29",
-  "notes": "- Keep the Perforce submit dialog stable during refresh and show the submission result when the refresh finishes.\n- Distinguish a successful Perforce submission followed by a refresh failure from a rejected submission.\n- Prevent wrapped lines from overlapping in side-by-side diffs and use their displayed heights when navigating search results.\n- Keep Git toolbar buttons evenly spaced and show incoming and outgoing commit counts inside the Pull and Push buttons.\n- Speed up Git repository refreshes and file searches in large working trees.\n- Make filtering, selecting, and navigating long lists of changed files more responsive.\n- Keep large selection counts readable in the file actions menu.\n- Load more Git history without recalculating the entire commit graph.\n- Reduce scrolling delays in long Git and Perforce revision and shelf file lists.\n- Keep file previews responsive while syntax highlighting runs in the background.\n- Speed up searches in large diffs with many matches.\n- Avoid slowdowns when highlighting long runs of trailing whitespace.\n- Keep large merge conflicts responsive while scrolling and editing.\n- Improve scrolling through submitted and shelved Perforce changelists.\n- Run large Perforce text comparisons and manual merge preparation in the background.\n",
-  "pub_date": "2026-12-21T07:59:42.579Z",
+  "version": "0.1.30",
+  "notes": "- Show progress percentages for Perforce Get Latest and Get Revision when the file count is known.\n- Show progress consistently during long Git and Perforce operations, including cloning, rebasing, and checking workspace files.\n- Choose which files to submit from a Perforce changelist, with all files selected by default.\n- Submit selected shelved files in a new changelist while keeping the original shelf intact.\n- Scroll through large file lists in the submit dialogs while keeping the selection count visible.\n",
+  "pub_date": "2026-12-23T07:07:42.838Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5REVDcUdmWTJjd0FHckVKT01mSzczTEpzWFQzQzJCU1h0NTkzZ0d3enB6YysvMWFMdENxaGs4NkpjRkFjYnMrdmpEa0NjK2h2RTNZK2NzcUdueGFTYUFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODM5OTY2CWZpbGU6UmViYXNlUmF2ZW5fMC4xLjI5X3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMjkKVkFIQ1JIdjEwQkFEQmJub0l0SVNMb0NKQlFtWWxxQVdHZVpQUmFaZSs5NnFwQmpQbW9JUnpCdklKbWVhZUlxbkIwNlJ5MGRvWlNxclNueVE1OXQ1REE9PQo=",
-      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.29/RebaseRaven_v0.1.29_windows_x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5REgvUEJMb2tFNVVKUUVwcHIySjd3U01Uek11MmhZK2o4VHZhdFd6eURFbHdyOG15VG1JSHZXaEdaRy9qdk1SYWRMMXRta2VlTUdBckMrWVF4K2EvOWc4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDA5NjQ2CWZpbGU6UmViYXNlUmF2ZW5fMC4xLjMwX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMzAKb21wTmx0bmVhb0EwbktEc1NWSGR6N01WM05OaTR6am56aWlhOURWbXdqUEcxU2NvaUhteXJmdC9wc0toUm9rM0Y3b1BkdUdWQTVuMzBmcDdMaGRYQUE9PQo=",
+      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.30/RebaseRaven_v0.1.30_windows_x64.exe"
     },
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5REczVGFJNXRPN2VvQ05XVFVKWVVlMWhCUlFkL28xaGhCL09zbmFCeERTZTQ0UC8yUktMQXIyNFF6ejFWRnFsSTBJQTJwUVg2Nnk3TU1KTHhKbVpHYUE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODM5ODMwCWZpbGU6UmViYXNlUmF2ZW4uYXBwLnRhci5negl2ZXJzaW9uOjAuMS4yOQpLeVRhTnR3eHpQRC9YakVTT2VVSVVnNXdwZFhZQXdZeGVDSnltOVZiTTN0Vm5wL3ZFNi9salNWSDd6ZktmWlRRRlBLSm1vRjdCcDFOU0tseWpuTkNCdz09Cg==",
-      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.29/RebaseRaven_v0.1.29_macos_arm64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5REFzNUQzZHNaS3pTcEo0MDZqWkFSajV1T2luQlZRSHJFZWorb1FpcVZOOGFqbTM4QWhFZkR0TXA4LzN5R3lsd3dwWGNWY3Bmdmd4TlltR21HczRPSXc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDA5NDAyCWZpbGU6UmViYXNlUmF2ZW4uYXBwLnRhci5negl2ZXJzaW9uOjAuMS4zMApFTzZwTmVPa0FCSCtTeHFhWjlPV3JkVFBxZ3JIV1Z4dENqaDN3b2tHSEc2aHVac3VLZjhtdklvRTVmQVVhTFArbEUyTmpaKzQ2bDVOdG82ZmZqQ0NBZz09Cg==",
+      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.30/RebaseRaven_v0.1.30_macos_arm64.app.tar.gz"
     }
   }
 }
