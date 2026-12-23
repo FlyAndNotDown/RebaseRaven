@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::error::AppResult;
 use crate::git::strip_verbatim_prefix;
@@ -15,11 +14,11 @@ pub struct OpenRepo {
     pub vcs: String,
 }
 
-fn default_vcs() -> String {
+pub(crate) fn default_vcs() -> String {
     "git".to_string()
 }
 
-fn normalize_vcs(vcs: &str) -> String {
+pub(crate) fn normalize_vcs(vcs: &str) -> String {
     if vcs == "perforce" {
         "perforce".to_string()
     } else {
@@ -57,21 +56,18 @@ impl Default for AppSession {
     }
 }
 
-fn session_path(app: &AppHandle) -> AppResult<PathBuf> {
-    let dir = app.path().app_data_dir().map_err(|err| {
-        crate::error::AppError::msg(format!("Could not resolve app data directory: {err}"))
-    })?;
-    fs::create_dir_all(&dir)?;
-    Ok(dir.join("session.json"))
-}
-
 pub fn load_session(app: &AppHandle) -> AppResult<AppSession> {
-    let path = session_path(app)?;
+    let path = crate::persistence::data_file(app, "session.json")?;
     if !path.exists() {
         return Ok(AppSession::default());
     }
     let data = fs::read_to_string(&path)?;
-    let mut session: AppSession = serde_json::from_str(&data).unwrap_or_default();
+    Ok(normalize_session(
+        serde_json::from_str(&data).unwrap_or_default(),
+    ))
+}
+
+fn normalize_session(mut session: AppSession) -> AppSession {
     session.open_repos = normalize_open_repos(session.open_repos, &session.open_paths);
     session.open_paths = session
         .open_repos
@@ -85,7 +81,7 @@ pub fn load_session(app: &AppHandle) -> AppResult<AppSession> {
     session.history_revs = normalize_path_lists(session.history_revs);
     session.history_expanded = normalize_path_lists(session.history_expanded);
     session.p4_pending_expanded = normalize_path_lists(session.p4_pending_expanded);
-    Ok(session)
+    session
 }
 
 fn normalize_open_repos(repos: Vec<OpenRepo>, paths: &[String]) -> Vec<OpenRepo> {
@@ -134,21 +130,9 @@ fn normalize_path_lists(map: HashMap<String, Vec<String>>) -> HashMap<String, Ve
         .collect()
 }
 
-pub fn save_session(app: &AppHandle, mut session: AppSession) -> AppResult<()> {
-    session.open_repos = normalize_open_repos(session.open_repos, &session.open_paths);
-    session.open_paths = session
-        .open_repos
-        .iter()
-        .map(|repo| repo.path.clone())
-        .collect();
-    session.active = strip_verbatim_prefix(&session.active);
-    if session.active.is_empty() {
-        session.active = "welcome".to_string();
-    }
-    session.history_revs = normalize_path_lists(session.history_revs);
-    session.history_expanded = normalize_path_lists(session.history_expanded);
-    session.p4_pending_expanded = normalize_path_lists(session.p4_pending_expanded);
-    let path = session_path(app)?;
+pub fn save_session(app: &AppHandle, session: AppSession) -> AppResult<()> {
+    let session = normalize_session(session);
+    let path = crate::persistence::data_file(app, "session.json")?;
     crate::fsutil::write_atomic(
         &path,
         serde_json::to_string_pretty(&session)
@@ -156,4 +140,32 @@ pub fn save_session(app: &AppHandle, mut session: AppSession) -> AppResult<()> {
             .as_bytes(),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_legacy_paths_and_keeps_both_systems_at_the_same_root() {
+        let old: AppSession =
+            serde_json::from_str(r#"{"openPaths":["project","","project"],"active":""}"#).unwrap();
+        let mut session = normalize_session(old);
+        assert_eq!(session.active, "welcome");
+        assert_eq!(session.open_paths, ["project"]);
+        assert_eq!(session.open_repos[0].vcs, "git");
+        session.open_repos.push(OpenRepo {
+            path: "project".into(),
+            vcs: "perforce".into(),
+        });
+        session
+            .history_revs
+            .insert("project".into(), vec![" main ".into(), "".into()]);
+        let session = normalize_session(session);
+        assert_eq!(session.open_repos.len(), 2);
+        assert_eq!(session.history_revs["project"], ["main"]);
+        let serialized = serde_json::to_string(&session).unwrap();
+        let restored = normalize_session(serde_json::from_str(&serialized).unwrap());
+        assert_eq!(serde_json::to_string(&restored).unwrap(), serialized);
+    }
 }

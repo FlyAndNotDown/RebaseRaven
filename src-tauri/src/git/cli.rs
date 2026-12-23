@@ -1,4 +1,5 @@
 use super::*;
+use crate::locate::Tool::Git;
 
 use crate::activity::current_cancel;
 use crate::diagnostics::{self, Capture, Code, CommandOutput, CommandTrace, LoggedChild, Status};
@@ -927,7 +928,7 @@ fn find_git() -> Option<PathBuf> {
 /// A missing chosen file does not fall back to PATH.
 pub fn set_git_executable(selected: &str) {
     let mut selected = selected.trim().to_string();
-    if !selected.is_empty() && !is_git_executable_name(Path::new(&selected)) {
+    if !selected.is_empty() && !Git.matches(Path::new(&selected)) {
         selected.clear();
     }
     let mut bin = git_bin().lock().unwrap_or_else(|err| err.into_inner());
@@ -953,7 +954,7 @@ fn resolve_git(selected: &str) -> Option<PathBuf> {
         return which("git");
     }
     let path = PathBuf::from(selected);
-    if is_git_executable_name(&path) && crate::locate::is_executable(&path) {
+    if Git.matches(&path) && crate::locate::is_executable(&path) {
         Some(path)
     } else {
         None
@@ -968,86 +969,12 @@ pub fn active_git() -> Option<String> {
     find_git().map(|path| path.to_string_lossy().into_owned())
 }
 
-/// The file name's stem must be `git`, so `git`, `git.exe`, and `git.cmd` pass.
-fn is_git_executable_name(path: &Path) -> bool {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("git"))
-}
-
-fn same_git_path(left: &str, right: &str) -> bool {
-    fold_git_path(left) == fold_git_path(right)
-}
-
-fn fold_git_path(path: &str) -> String {
-    let slash = if cfg!(windows) {
-        path.trim().replace('\\', "/")
-    } else {
-        path.trim().to_string()
-    };
-    let trimmed = slash.trim_end_matches('/');
-    if cfg!(windows) {
-        trimmed.to_ascii_lowercase()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-pub fn validate_git_choice(path: &str) -> AppResult<()> {
-    let path = path.trim();
-    if path.is_empty() {
-        return Ok(());
-    }
-    let file = Path::new(path);
-    if !is_git_executable_name(file) {
-        return Err(AppError::msg("Choose a file named git."));
-    }
-    if !crate::locate::is_executable(file) {
-        return Err(AppError::GitMissing);
-    }
-    Ok(())
-}
-
-pub fn normalize_extra_git_paths(paths: Vec<String>) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::new();
-    for raw in paths {
-        let path = raw.trim();
-        if path.is_empty() || !is_git_executable_name(Path::new(path)) {
-            continue;
-        }
-        if kept.iter().any(|existing| same_git_path(existing, path)) {
-            continue;
-        }
-        kept.push(path.to_string());
-    }
-    kept
-}
-
-/// Drops a custom path that is the PATH executable, and keeps the chosen file
-/// in the added list so Settings can show it.
-pub fn prepare_git_prefs(git_path: &str, extras: Vec<String>) -> AppResult<(String, Vec<String>)> {
-    let mut git_path = git_path.trim().to_string();
-    let on_path = git_on_path();
-    if !git_path.is_empty() {
-        if let Some(found) = &on_path {
-            if same_git_path(&git_path, found) {
-                git_path.clear();
-            }
-        }
-    }
-    validate_git_choice(&git_path)?;
-    let mut extras = normalize_extra_git_paths(extras);
-    if let Some(found) = &on_path {
-        extras.retain(|path| !same_git_path(path, found));
-    }
-    if !git_path.is_empty() && !extras.iter().any(|path| same_git_path(path, &git_path)) {
-        extras.insert(0, git_path.clone());
-    }
-    Ok((git_path, extras))
+pub fn prepare_git_prefs(path: &str, extras: Vec<String>) -> AppResult<(String, Vec<String>)> {
+    Git.prepare(path, extras, git_on_path())
 }
 
 pub fn check_git_executable(path: &str) -> AppResult<()> {
-    validate_git_choice(path)?;
+    Git.validate(path)?;
     let path = path.trim();
     if path.is_empty() {
         return Err(AppError::GitMissing);
@@ -1181,37 +1108,33 @@ pub(super) fn git_output_error(output: std::process::Output) -> AppError {
 
 #[cfg(test)]
 mod git_executable_tests {
-    use super::{
-        is_git_executable_name, normalize_extra_git_paths, same_git_path, validate_git_choice,
-    };
+    use super::Git;
     use std::path::Path;
 
     #[test]
     fn accepts_only_a_file_named_git() {
-        assert!(is_git_executable_name(Path::new("git")));
-        assert!(is_git_executable_name(Path::new("git.exe")));
-        assert!(is_git_executable_name(Path::new("GIT.EXE")));
-        assert!(is_git_executable_name(Path::new("git.cmd")));
-        assert!(is_git_executable_name(Path::new("/usr/bin/git")));
+        assert!(Git.matches(Path::new("git")));
+        assert!(Git.matches(Path::new("git.exe")));
+        assert!(Git.matches(Path::new("GIT.EXE")));
+        assert!(Git.matches(Path::new("git.cmd")));
+        assert!(Git.matches(Path::new("/usr/bin/git")));
         #[cfg(windows)]
-        assert!(is_git_executable_name(Path::new(
-            r"C:\Program Files\Git\cmd\git.exe"
-        )));
-        assert!(!is_git_executable_name(Path::new("git-lfs.exe")));
-        assert!(!is_git_executable_name(Path::new("gitk.exe")));
-        assert!(!is_git_executable_name(Path::new("git.exe.bak")));
+        assert!(Git.matches(Path::new(r"C:\Program Files\Git\cmd\git.exe")));
+        assert!(!Git.matches(Path::new("git-lfs.exe")));
+        assert!(!Git.matches(Path::new("gitk.exe")));
+        assert!(!Git.matches(Path::new("git.exe.bak")));
     }
 
     #[test]
     fn rejects_a_missing_or_misnamed_choice() {
-        assert!(validate_git_choice("").is_ok());
-        assert!(validate_git_choice("   ").is_ok());
+        assert!(Git.validate("").is_ok());
+        assert!(Git.validate("   ").is_ok());
         assert_eq!(
-            validate_git_choice("gitk.exe").unwrap_err().to_string(),
+            Git.validate("gitk.exe").unwrap_err().to_string(),
             "Choose a file named git."
         );
         assert_eq!(
-            validate_git_choice("rebaseraven-no-such-dir/git.exe")
+            Git.validate("rebaseraven-no-such-dir/git.exe")
                 .unwrap_err()
                 .to_string(),
             crate::error::GIT_MISSING
@@ -1220,40 +1143,24 @@ mod git_executable_tests {
 
     #[test]
     fn keeps_distinct_git_executables() {
-        let paths = normalize_extra_git_paths(vec![
-            "/opt/first/git".into(),
-            "/opt/first/git".into(),
-            "git-lfs.exe".into(),
-            "/usr/bin/git".into(),
-            "  ".into(),
-        ]);
+        let paths = Git
+            .prepare(
+                "",
+                vec![
+                    "/opt/first/git".into(),
+                    "/opt/first/git".into(),
+                    "git-lfs.exe".into(),
+                    "/usr/bin/git".into(),
+                    "  ".into(),
+                ],
+                None,
+            )
+            .unwrap()
+            .1;
         assert_eq!(
             paths,
             vec!["/opt/first/git".to_string(), "/usr/bin/git".to_string()]
         );
-    }
-
-    #[test]
-    fn preserves_unix_path_case() {
-        assert_eq!(
-            same_git_path("/work/Git/git", "/work/git/git"),
-            cfg!(windows)
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn normalizes_windows_executable_separators() {
-        assert!(same_git_path(r"C:\Git\cmd\git.exe", "c:/git/cmd/git.exe"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn preserves_backslashes_in_unix_executable_paths() {
-        assert!(!same_git_path(
-            "/work/with\\slash/git",
-            "/work/with/slash/git"
-        ));
     }
 
     #[cfg(windows)]
@@ -1315,7 +1222,7 @@ mod git_executable_tests {
         std::fs::write(&path, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
-            validate_git_choice(&path.to_string_lossy())
+            Git.validate(&path.to_string_lossy())
                 .unwrap_err()
                 .to_string(),
             crate::error::GIT_MISSING

@@ -45,15 +45,20 @@ pub(super) fn pending_change(connection: &P4Connection, change: &str) -> AppResu
     }
     let id = number(change)?;
     let spec = run(connection, &["change", "-o", &id])?;
-    if spec_field(&spec, "Status") != "pending"
-        || spec_field(&spec, "User") != connection.user
-        || spec_field(&spec, "Client") != connection.client
+    verify_pending_owner(connection, &spec)?;
+    Ok(id)
+}
+
+pub(super) fn verify_pending_owner(connection: &P4Connection, spec: &str) -> AppResult<()> {
+    if spec_field(spec, "Status") != "pending"
+        || spec_field(spec, "User") != connection.user
+        || spec_field(spec, "Client") != connection.client
     {
         return Err(AppError::msg(
             "Choose your own pending changelist in this workspace.",
         ));
     }
-    Ok(id)
+    Ok(())
 }
 
 pub(super) fn number(value: &str) -> AppResult<String> {

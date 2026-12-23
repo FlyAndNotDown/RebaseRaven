@@ -352,10 +352,6 @@ export const gitApi = {
   getGitIdentity: () => call<GitIdentity>("get_git_identity"),
   setGitIdentity: (identity: GitIdentity) =>
     call<GitIdentity>("set_git_identity", { identity }),
-  getLocalGitIdentity: (repoPath: string) =>
-    call<GitIdentity>("get_local_git_identity", { repoPath }),
-  setLocalGitIdentity: (repoPath: string, identity: GitIdentity) =>
-    call<GitIdentity>("set_local_git_identity", { repoPath, identity }),
   openInFileManager: (path: string) => call<void>("open_in_file_manager", { path }),
   openMailto: (email: string) => call<void>("open_mailto", { email }),
   openExternalUrl: (url: string) => call<void>("open_external_url", { url }),

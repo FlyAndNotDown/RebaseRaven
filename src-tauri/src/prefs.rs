@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
+use std::path::Path;
+use tauri::AppHandle;
 
 use crate::error::AppResult;
 
@@ -203,16 +203,8 @@ fn default_analytics_enabled() -> bool {
     true
 }
 
-fn prefs_path(app: &AppHandle) -> AppResult<PathBuf> {
-    let dir = app.path().app_data_dir().map_err(|err| {
-        crate::error::AppError::msg(format!("Could not resolve app data directory: {err}"))
-    })?;
-    fs::create_dir_all(&dir)?;
-    Ok(dir.join("prefs.json"))
-}
-
 pub fn load_prefs(app: &AppHandle) -> AppResult<AppPrefs> {
-    let path = prefs_path(app)?;
+    let path = crate::persistence::data_file(app, "prefs.json")?;
     load_prefs_file(&path)
 }
 
@@ -233,7 +225,7 @@ fn load_prefs_file(path: &Path) -> AppResult<AppPrefs> {
 
 pub fn save_prefs(app: &AppHandle, mut prefs: AppPrefs) -> AppResult<AppPrefs> {
     prefs.http_proxy = crate::network::normalize_proxy(prefs.http_proxy)?;
-    let path = prefs_path(app)?;
+    let path = crate::persistence::data_file(app, "prefs.json")?;
     crate::fsutil::write_atomic(
         &path,
         serde_json::to_string_pretty(&prefs)

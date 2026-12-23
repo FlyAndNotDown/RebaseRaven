@@ -1177,23 +1177,6 @@ async fn set_git_identity(identity: GitIdentity) -> AppResult<GitIdentity> {
 }
 
 #[tauri::command]
-async fn get_local_git_identity(repo_path: String) -> AppResult<GitIdentity> {
-    with_repo_async(repo_path, |repo| git::read_local_git_identity(repo)).await
-}
-
-#[tauri::command]
-async fn set_local_git_identity(
-    repo_path: String,
-    identity: GitIdentity,
-) -> AppResult<GitIdentity> {
-    with_repo_async(repo_path, move |repo| {
-        git::write_local_git_identity(repo, &identity.name, &identity.email)?;
-        git::read_local_git_identity(repo)
-    })
-    .await
-}
-
-#[tauri::command]
 async fn open_in_file_manager(path: String) -> AppResult<()> {
     blocking(move || git::open_in_file_manager(&path)).await
 }
@@ -2596,8 +2579,6 @@ pub fn run() {
             get_stash_diff,
             get_git_identity,
             set_git_identity,
-            get_local_git_identity,
-            set_local_git_identity,
             open_in_file_manager,
             open_mailto,
             open_external_url,

@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::error::AppResult;
 use crate::git::strip_verbatim_prefix;
+use crate::session::{default_vcs, normalize_vcs};
 
 const MAX_RECENTS: usize = 12;
 
@@ -28,33 +28,13 @@ pub struct RecentRepo {
     pub vcs: String,
 }
 
-fn default_vcs() -> String {
-    "git".to_string()
-}
-
-fn normalize_vcs(vcs: &str) -> String {
-    if vcs == "perforce" {
-        "perforce".to_string()
-    } else {
-        "git".to_string()
-    }
-}
-
-fn recents_path(app: &AppHandle) -> AppResult<PathBuf> {
-    let dir = app.path().app_data_dir().map_err(|err| {
-        crate::error::AppError::msg(format!("Could not resolve app data directory: {err}"))
-    })?;
-    fs::create_dir_all(&dir)?;
-    Ok(dir.join("recents.json"))
-}
-
 pub fn load_recents(app: &AppHandle) -> AppResult<Vec<RecentRepo>> {
     let _guard = recents_lock();
     read_recents(app)
 }
 
 fn read_recents(app: &AppHandle) -> AppResult<Vec<RecentRepo>> {
-    let path = recents_path(app)?;
+    let path = crate::persistence::data_file(app, "recents.json")?;
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -75,7 +55,7 @@ fn read_recents(app: &AppHandle) -> AppResult<Vec<RecentRepo>> {
 }
 
 fn save_recents(app: &AppHandle, recents: &[RecentRepo]) -> AppResult<()> {
-    let path = recents_path(app)?;
+    let path = crate::persistence::data_file(app, "recents.json")?;
     let data = serde_json::to_string_pretty(recents).unwrap_or_else(|_| "[]".into());
     crate::fsutil::write_atomic(&path, data.as_bytes())?;
     Ok(())

@@ -5,6 +5,7 @@
 
 pub(in crate::p4) mod read_session;
 
+use crate::locate::Tool::Perforce;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -38,7 +39,7 @@ fn p4_bin() -> &'static Mutex<P4Bin> {
 
 pub fn set_p4_executable(selected: &str) {
     let mut selected = selected.trim().to_string();
-    if !selected.is_empty() && !is_p4_executable_name(Path::new(&selected)) {
+    if !selected.is_empty() && !Perforce.matches(Path::new(&selected)) {
         selected.clear();
     }
     let mut bin = p4_bin().lock().unwrap_or_else(|err| err.into_inner());
@@ -64,7 +65,7 @@ fn resolve_p4(selected: &str) -> Option<PathBuf> {
         return crate::locate::which("p4");
     }
     let path = PathBuf::from(selected);
-    if is_p4_executable_name(&path) && crate::locate::is_executable(&path) {
+    if Perforce.matches(&path) && crate::locate::is_executable(&path) {
         Some(path)
     } else {
         None
@@ -98,83 +99,12 @@ pub fn require_p4() -> AppResult<PathBuf> {
     find_p4().ok_or(AppError::P4Missing)
 }
 
-fn is_p4_executable_name(path: &Path) -> bool {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("p4"))
-}
-
-fn same_p4_path(left: &str, right: &str) -> bool {
-    fold_p4_path(left) == fold_p4_path(right)
-}
-
-fn fold_p4_path(path: &str) -> String {
-    let slash = if cfg!(windows) {
-        path.trim().replace('\\', "/")
-    } else {
-        path.trim().to_string()
-    };
-    let trimmed = slash.trim_end_matches('/');
-    if cfg!(windows) {
-        trimmed.to_ascii_lowercase()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-pub fn validate_p4_choice(path: &str) -> AppResult<()> {
-    let path = path.trim();
-    if path.is_empty() {
-        return Ok(());
-    }
-    let file = Path::new(path);
-    if !is_p4_executable_name(file) {
-        return Err(AppError::msg("Choose a file named p4."));
-    }
-    if !crate::locate::is_executable(file) {
-        return Err(AppError::P4Missing);
-    }
-    Ok(())
-}
-
-pub fn normalize_extra_p4_paths(paths: Vec<String>) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::new();
-    for raw in paths {
-        let path = raw.trim();
-        if path.is_empty() || !is_p4_executable_name(Path::new(path)) {
-            continue;
-        }
-        if kept.iter().any(|existing| same_p4_path(existing, path)) {
-            continue;
-        }
-        kept.push(path.to_string());
-    }
-    kept
-}
-
-pub fn prepare_p4_prefs(p4_path: &str, extras: Vec<String>) -> AppResult<(String, Vec<String>)> {
-    let mut p4_path = p4_path.trim().to_string();
-    let on_path = p4_on_path();
-    if !p4_path.is_empty() {
-        if let Some(found) = &on_path {
-            if same_p4_path(&p4_path, found) {
-                p4_path.clear();
-            }
-        }
-    }
-    validate_p4_choice(&p4_path)?;
-    let mut extras = normalize_extra_p4_paths(extras);
-    if let Some(found) = &on_path {
-        extras.retain(|path| !same_p4_path(path, found));
-    }
-    if !p4_path.is_empty() && !extras.iter().any(|path| same_p4_path(path, &p4_path)) {
-        extras.insert(0, p4_path.clone());
-    }
-    Ok((p4_path, extras))
+pub fn prepare_p4_prefs(path: &str, extras: Vec<String>) -> AppResult<(String, Vec<String>)> {
+    Perforce.prepare(path, extras, p4_on_path())
 }
 
 pub fn check_p4_executable(path: &str) -> AppResult<()> {
-    validate_p4_choice(path)?;
+    Perforce.validate(path)?;
     let path = path.trim();
     if path.is_empty() {
         return Err(AppError::P4Missing);
@@ -1211,10 +1141,7 @@ mod tests {
     }
     #[cfg(unix)]
     use super::collect_activity_output;
-    use super::{
-        is_p4_executable_name, normalize_extra_p4_paths, prepared, validate_p4_choice, P4Env,
-        P4Jobs,
-    };
+    use super::{prepared, P4Env, P4Jobs, Perforce};
     #[cfg(unix)]
     use crate::activity;
     use std::path::Path;
@@ -1545,22 +1472,29 @@ mod tests {
 
     #[test]
     fn accepts_only_a_file_named_p4() {
-        assert!(is_p4_executable_name(Path::new("p4")));
-        assert!(is_p4_executable_name(Path::new("p4.exe")));
-        assert!(is_p4_executable_name(Path::new("P4.CMD")));
-        assert!(!is_p4_executable_name(Path::new("p4v.exe")));
-        assert!(!is_p4_executable_name(Path::new("p4d.exe")));
-        assert!(validate_p4_choice("").is_ok());
-        assert!(validate_p4_choice("p4v.exe").is_err());
+        assert!(Perforce.matches(Path::new("p4")));
+        assert!(Perforce.matches(Path::new("p4.exe")));
+        assert!(Perforce.matches(Path::new("P4.CMD")));
+        assert!(!Perforce.matches(Path::new("p4v.exe")));
+        assert!(!Perforce.matches(Path::new("p4d.exe")));
+        assert!(Perforce.validate("").is_ok());
+        assert!(Perforce.validate("p4v.exe").is_err());
     }
 
     #[test]
     fn extra_paths_drop_duplicates_and_other_tools() {
-        let extras = normalize_extra_p4_paths(vec![
-            "/opt/perforce/p4".into(),
-            "/opt/perforce/p4".into(),
-            "/opt/perforce/p4v".into(),
-        ]);
+        let extras = Perforce
+            .prepare(
+                "",
+                vec![
+                    "/opt/perforce/p4".into(),
+                    "/opt/perforce/p4".into(),
+                    "/opt/perforce/p4v".into(),
+                ],
+                None,
+            )
+            .unwrap()
+            .1;
         assert_eq!(extras, vec!["/opt/perforce/p4".to_string()]);
     }
 
@@ -1598,14 +1532,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_unix_executable_paths_distinct_by_case() {
-        assert_eq!(
-            super::same_p4_path("/work/P4/p4", "/work/p4/p4"),
-            cfg!(windows)
-        );
-    }
-
-    #[test]
     fn reports_a_removed_p4_executable_with_the_recovery_error() {
         let error = super::p4_start_error(
             Path::new("rebaseraven-missing-executable/p4").as_os_str(),
@@ -1624,7 +1550,8 @@ mod tests {
         std::fs::write(&path, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
-            validate_p4_choice(&path.to_string_lossy())
+            Perforce
+                .validate(&path.to_string_lossy())
                 .unwrap_err()
                 .to_string(),
             crate::error::P4_MISSING

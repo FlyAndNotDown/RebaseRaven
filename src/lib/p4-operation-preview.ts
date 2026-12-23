@@ -53,7 +53,7 @@ const operationErrors: Record<string, string> = {
   "The server returned an invalid job field definition.": "jobSchema",
   "Enter one job name without wildcards or search operators.": "jobName",
   "The job, changelist, or fix changed. Preview the association again.": "fixStale",
-  "The job or its field definition changed. Reload it before saving or deleting.": "jobStale",
+  [P4_JOB_STALE]: "jobStale",
   [P4_STREAM_SPEC_STALE]: "streamSpecStale",
   "This stream already exists. Choose another path.": "streamSpecExists",
   "Enter one stream path without wildcards or revision suffixes.": "streamSpecPath",

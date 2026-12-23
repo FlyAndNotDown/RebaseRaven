@@ -4,6 +4,16 @@ use std::thread::{self, JoinHandle};
 
 use crate::error::{AppError, AppResult};
 
+pub(crate) fn data_file(app: &tauri::AppHandle, name: &str) -> AppResult<std::path::PathBuf> {
+    use tauri::Manager;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| AppError::msg(format!("Could not resolve app data directory: {err}")))?;
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.join(name))
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum SaveKind {
     Session,

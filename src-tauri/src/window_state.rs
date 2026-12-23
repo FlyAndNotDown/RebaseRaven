@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -9,8 +8,6 @@ use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalRect, WebviewWindow,
     WindowEvent,
 };
-
-use crate::error::AppResult;
 
 const MIN_WIDTH: f64 = 960.0;
 const MIN_HEIGHT: f64 = 640.0;
@@ -50,16 +47,8 @@ impl Default for WindowState {
     }
 }
 
-fn state_path(app: &AppHandle) -> AppResult<PathBuf> {
-    let dir = app.path().app_data_dir().map_err(|err| {
-        crate::error::AppError::msg(format!("Could not resolve app data directory: {err}"))
-    })?;
-    fs::create_dir_all(&dir)?;
-    Ok(dir.join("window.json"))
-}
-
 fn load_state(app: &AppHandle) -> Option<WindowState> {
-    let path = state_path(app).ok()?;
+    let path = crate::persistence::data_file(app, "window.json").ok()?;
     if !path.exists() {
         return None;
     }
@@ -68,7 +57,7 @@ fn load_state(app: &AppHandle) -> Option<WindowState> {
 }
 
 fn save_state(app: &AppHandle, state: &WindowState) {
-    let Ok(path) = state_path(app) else {
+    let Ok(path) = crate::persistence::data_file(app, "window.json") else {
         return;
     };
     let Ok(data) = serde_json::to_string_pretty(state) else {

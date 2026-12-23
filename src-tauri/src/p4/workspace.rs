@@ -1834,11 +1834,7 @@ fn require_name(value: &str) -> AppResult<String> {
 }
 
 fn require_numbered(change_id: &str) -> AppResult<String> {
-    let change_id = change_id.trim();
-    if change_id.is_empty() || change_id == "default" || change_id.parse::<i64>().is_err() {
-        return Err(AppError::msg("Choose a numbered changelist."));
-    }
-    Ok(change_id.to_string())
+    super::review::number(change_id.trim())
 }
 
 fn field(record: &ZtagRecord, key: &str) -> String {
