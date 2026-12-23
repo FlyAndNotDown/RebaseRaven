@@ -4,7 +4,8 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { ContextMenuContent, ContextMenuItem } from "@/components/ui/context-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { PendingFiles, openedSelection, rowKey, type PendingDragFile, type PendingFile } from "./p4-pending-files";
+import type { PendingDragFile } from "@/state/p4-mutations";
+import { PendingFiles, openedSelection, rowKey, type PendingFile } from "./p4-pending-files";
 
 const files: PendingFile[] = ["edit", "add", "delete"].map((action, index) => ({
   action, depotPath: `//depot/file-${index}`, status: "", detail: "", shelved: false,

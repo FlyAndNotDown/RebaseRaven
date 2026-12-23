@@ -13,13 +13,13 @@ import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { useP4 } from "@/state/p4-context";
 import type { P4StreamOption, P4StreamPreview, P4StreamRequest } from "@/types/p4";
 
-export function P4StreamDialog({ onClose, initial }: { onClose: () => void; initial?: Pick<P4StreamRequest,"mode"|"source"> | null }) {
+export function P4StreamDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const p4 = useP4();
   const listStreams = p4.listStreams;
   const [streams, setStreams] = useState<P4StreamOption[] | null>(null);
-  const [mode, setMode] = useState<P4StreamRequest["mode"]>(initial?.mode ?? "merge");
-  const [child, setChild] = useState(initial?.mode === "copy" ? initial.source : "");
+  const [mode, setMode] = useState<P4StreamRequest["mode"]>("merge");
+  const [child, setChild] = useState("");
   const [changeId, setChangeId] = useState(p4.selectedChange);
   const [preview, setPreview] = useState<{ key: string; value: P4StreamPreview } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -41,10 +41,10 @@ export function P4StreamDialog({ onClose, initial }: { onClose: () => void; init
     void listStreams().then((next) => {
       if (!mounted.current) return;
       setStreams(next);
-      if (!initial) setMode(next.find((stream) => stream.path === target)?.parent?.startsWith("//") ? "merge" : "copy");
+      setMode(next.find((stream) => stream.path === target)?.parent?.startsWith("//") ? "merge" : "copy");
     }).catch((caught: unknown) => { if (mounted.current) setError(p4DisplayError(caught)); });
     return () => { mounted.current = false; };
-  }, [listStreams, target, attempt, initial]);
+  }, [listStreams, target, attempt]);
 
   function edit(update: () => void) { setPreview(null); setError(null); update(); }
 

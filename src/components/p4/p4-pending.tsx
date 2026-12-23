@@ -1,3 +1,4 @@
+import { filePlacement, type PendingDragFile } from "@/state/p4-mutations";
 import { DiffReadError } from "@/components/diff-read-error";
 import { PendingRestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { P4StreamName } from "./p4-path-labels";
@@ -9,7 +10,7 @@ import { GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIc
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
 import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
-import { PendingFiles, openedSelection, rowKey, type PendingFile, type PendingDragFile } from "@/components/p4/p4-pending-files";
+import { PendingFiles, openedSelection, rowKey, type PendingFile } from "@/components/p4/p4-pending-files";
 import { P4Diff } from "@/components/p4/p4-diff";
 import { P4Resolve } from "@/components/p4/p4-resolve";
 import { Button } from "@/components/ui/button";
@@ -240,7 +241,7 @@ export function P4Pending() {
       window.setTimeout(() => {
         didDrag.current = false;
       }, 0);
-      if (!dragging || !files || !target || !acceptsDrop(files, target.change, target.shelf)) return;
+      if (!dragging || !files || !target || !filePlacement(files, target.change, target.shelf)) return;
       if (target.shelf) {
         setShelvedOpen((current) => new Set(current).add(target.change));
         setExpanded((current) => new Set(current ?? openChanges).add(target.change));
@@ -639,18 +640,8 @@ function zoneAt(x: number, y: number) {
 
 function highlightAt(x: number, y: number, files: PendingDragFile[] | null) {
   const target = zoneAt(x, y);
-  if (!target || !acceptsDrop(files, target.change, target.shelf)) return null;
+  if (!target || !filePlacement(files, target.change, target.shelf)) return null;
   return `${target.shelf ? "shelf" : "open"}:${target.change}`;
-}
-
-function acceptsDrop(files: PendingDragFile[] | null, targetChange: string, shelf: boolean) {
-  if (!files || files.length === 0) return false;
-  const shelved = files[0].shelved;
-  if (files.some((file) => file.shelved !== shelved)) return false;
-  if (shelf && targetChange === "default") return false;
-  if (shelf && shelved && files.every((file) => file.change === targetChange)) return false;
-  if (!shelf && !shelved && files.every((file) => file.change === targetChange)) return false;
-  return true;
 }
 
 function NewChangeDialog({

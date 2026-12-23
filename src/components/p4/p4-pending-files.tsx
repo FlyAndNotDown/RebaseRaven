@@ -1,4 +1,5 @@
 import { type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import type { PendingDragFile } from "@/state/p4-mutations";
 import { FileStatusIcon } from "@/components/p4/file-status-icon";
 import { FileStatusTip, fileStatusText } from "@/components/p4/file-status-tip";
 import { LazyContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -17,8 +18,6 @@ export type PendingFile = {
   status: string;
   detail: string;
 };
-
-export type PendingDragFile = { change: string; path: string; shelved: boolean };
 
 export function openedSelection(
   pending: { id: string; files: PendingFile[] }[],

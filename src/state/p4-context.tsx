@@ -28,7 +28,7 @@ import { useWorkspacePick } from "@/state/workspace-context";
 import { repoTabId, type RepoTab } from "@/state/session";
 import { defaultChange, fileKey, finishPendingShelf, mergeOpenedFiles, pendingChangeDescription, refreshPendingSession, savePendingDescription, sameP4Connection, showP4OperationResult, shownFile, updateP4Session, usableP4Session, type PendingShelf, type P4ResolveRequest, type P4Session as Session, type P4View } from "@/state/p4-session";
 import { p4ReadRequest, pendingDiffRequest, pendingRefreshRequest, withP4Login } from "@/state/p4-requests";
-import { acquireP4Mutation, invalidateP4Session } from "@/state/p4-mutations";
+import { acquireP4Mutation, invalidateP4Session, filePlacement, type PendingDragFile } from "@/state/p4-mutations";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import type { FileDiff } from "@/types/diff";
 import type {
@@ -93,8 +93,6 @@ interface P4ContextValue {
   loadPendingShelf: (id: string, retry?: boolean) => Promise<void>;
   loading: boolean;
   busy: boolean;
-  busyLabel: string;
-  busyKind: "submit" | null;
   error: string | null;
   selectedChange: string;
   selectedFile: string | null;
@@ -114,7 +112,6 @@ interface P4ContextValue {
   refresh: (quiet?: boolean) => Promise<void>;
   selectChange: (id: string) => void;
   selectFile: (depotPath: string | null, shelved?: boolean, changeId?: string) => void;
-  saveSelected: () => Promise<void>;
   submitChange: (changeId: string, description: string, selection: P4SubmitSelection) => Promise<boolean>;
   submitShelf: (changeId: string, description: string, selection: P4SubmitSelection) => Promise<boolean>;
   saveChange: (changeId: string, description: string) => Promise<boolean>;
@@ -127,7 +124,6 @@ interface P4ContextValue {
   previewUnshelve: (request: P4UnshelveRequest) => Promise<P4OperationPreview>;
   restoreShelf: (request: P4UnshelveRequest, preview?: P4OperationPreview) => Promise<void>;
   setStreamOpen: (open: boolean) => void;
-  openStreamIntegration: (mode: P4StreamRequest["mode"], source: string) => void;
   previewStream: (request: P4StreamRequest) => Promise<P4StreamPreview>;
   applyStream: (request: P4StreamRequest, preview: P4StreamPreview) => Promise<void>;
   previewIntegrate: (request: P4IntegrateRequest) => Promise<P4OperationPreview>;
@@ -137,9 +133,8 @@ interface P4ContextValue {
   resolveRequest: P4ResolveRequest | null;
   dismissResolveRequest: (id: number) => void;
   lockFiles: (files: { change: string; path: string }[], locked: boolean) => Promise<void>;
-  moveFiles: (depotPaths: string[], changeId: string) => Promise<void>;
   placeFiles: (
-    files: { change: string; path: string; shelved: boolean }[],
+    files: PendingDragFile[],
     targetChange: string,
     shelf: boolean,
   ) => Promise<void>;
@@ -218,34 +213,18 @@ export function P4Provider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => { whitespaceRef.current = ignoreWhitespace; }, [ignoreWhitespace]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{message: string; code?: string} | null>(null);
-  const [mutationLabels, setMutationLabels] = useState<ReadonlyMap<string, { label: string; kind: "submit" | null }>>(() => new Map());
+  const [busyTabs, setBusyTabs] = useState<ReadonlySet<string>>(() => new Set());
   const mutationOwners = useRef(new Set<string>());
   const resolveRequestId = useRef(0);
-  const lockMutation = useCallback((owner: Session, label: string, kind: "submit" | null = null) => {
+  const lockMutation = useCallback((owner: Session) => {
     if (owner.pendingEnriching) return null;
-    const release = acquireP4Mutation(mutationOwners.current, owner.tabId);
-    if (!release) return null;
-    setMutationLabels((labels) => new Map(labels).set(owner.tabId, { label, kind }));
-    let finished = false;
-    return () => {
-      if (finished) return;
-      finished = true;
-      release();
-      setMutationLabels((labels) => {
-        const next = new Map(labels);
-        next.delete(owner.tabId);
-        return next;
-      });
-    };
+    return acquireP4Mutation(mutationOwners.current, owner.tabId, setBusyTabs);
   }, []);
   const [loginOpen, setLoginOpen] = useState(false);
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [integrationInitial, setIntegrationInitial] = useState<P4IntegrationInitial|null>(null);
   const openIntegration = useCallback((initial: P4IntegrationInitial = {}) => setIntegrationInitial(initial), []);
-  const [streamOpen, updateStreamOpen] = useState(false);
-  const [streamInitial, setStreamInitial] = useState<Pick<P4StreamRequest,"mode"|"source"> | null>(null);
-  const setStreamOpen = useCallback((open: boolean) => {setStreamInitial(null);updateStreamOpen(open);},[]);
-  const openStreamIntegration = useCallback((mode:P4StreamRequest["mode"],source:string) => {setStreamInitial({mode,source});updateStreamOpen(true);},[]);
+  const [streamOpen, setStreamOpen] = useState(false);
   const [scanTarget, setScanTarget] = useState<{ operation: "clean" | "reconcile"; connection: P4Connection; scope?: string; tabId: string } | null>(null);
   const [switchTarget, setSwitchTarget] = useState<string | null>(null);
   const [switchOutcome, setSwitchOutcome] = useState<{ tabId: string; connection: P4Connection } | null>(null);
@@ -663,7 +642,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const submit = useCallback(async (command: typeof p4Api.submit, changeId: string, description: string, selection: P4SubmitSelection) => {
     const current = sessionRef.current;
     if (!current || !description.trim()) return false;
-    const release = lockMutation(current, t("p4.submittingChangelist"), "submit");
+    const release = lockMutation(current);
     if (!release) return false;
     const id = beginActivity(t("p4.submitting"), changeId);
     let submitted = false;
@@ -699,7 +678,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     const current = sessionRef.current;
     if (!current || !description.trim()) return false;
     const descriptionAtStart = pendingChangeDescription(current, changeId);
-    const release = lockMutation(current, t("p4.savingChangelist"));
+    const release = lockMutation(current);
     if (!release) return false;
     const id = beginActivity(t("p4.savingChangelist"), changeId);
     try {
@@ -721,16 +700,11 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
   }, [lockMutation, beginActivity, endActivity, guard, updateSession, refreshAfterMutation, report]);
 
-  const saveSelected = useCallback(async () => {
-    const current = sessionRef.current;
-    if (current) await saveChange(current.selectedChange, current.description);
-  }, [saveChange]);
-
   const createChange = useCallback(
     async (description: string) => {
       const current = sessionRef.current;
       if (!current) return false;
-      const release = lockMutation(current, t("p4.creatingChangelist"));
+      const release = lockMutation(current);
       if (!release) return false;
       const id = beginActivity(t("p4.creatingChangelist"));
       try {
@@ -752,7 +726,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const deleteChange = useCallback(async (changeId: string) => {
     const current = sessionRef.current;
     if (!current) return false;
-    const release = lockMutation(current, t("p4.deletingChangelist"));
+    const release = lockMutation(current);
     if (!release) return false;
     const id = beginActivity(t("p4.deletingChangelist"), changeId);
     try {
@@ -772,7 +746,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const renameFile = useCallback(async (source: string, destination: string) => {
     const current = sessionRef.current;
     if (!current) return false;
-    const release = lockMutation(current, t("p4.movingFile"));
+    const release = lockMutation(current);
     if (!release) return false;
     const id = beginActivity(t("p4.movingFile"), source);
     try {
@@ -818,7 +792,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const applyIntegrate = useCallback(async (request: P4IntegrateRequest, preview: P4OperationPreview) => {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
-    const release = lockMutation(current, t("p4-operations.integrate.running"));
+    const release = lockMutation(current);
     if (!release) throw new Error(t("p4-operations.workspaceBusy"));
     const activity = beginActivity(t("p4-operations.integrate.running"), preview.target, undefined, current.tabId);
     try {
@@ -882,7 +856,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const restoreShelf = useCallback(async (request: P4UnshelveRequest, preview?: P4OperationPreview) => {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
-    const release = lockMutation(current, t("p4.unshelving"));
+    const release = lockMutation(current);
     if (!release) throw new Error(t("p4-operations.workspaceBusy"));
     const activity = beginActivity(t("p4.unshelving"), request.changeId);
     try {
@@ -914,7 +888,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     if (current.description !== (current.pending.find(change => change.id === current.selectedChange)?.description ?? "")) {
       throw new Error(t("p4.integration.saveDescription"));
     }
-    const release = lockMutation(current, t("p4-operations.integrate.running"));
+    const release = lockMutation(current);
     if (!release) throw new Error(t("p4-operations.workspaceBusy"));
     const activity = beginActivity(t("p4-operations.integrate.running"), request.target, undefined, current.tabId);
     try {
@@ -931,7 +905,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const applyStream = useCallback(async (request: P4StreamRequest, preview: P4StreamPreview) => {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
-    const release = lockMutation(current, t("p4-operations.integrate.running"));
+    const release = lockMutation(current);
     if (!release) throw new Error(t("p4-operations.workspaceBusy"));
     const activity = beginActivity(t("p4-operations.integrate.running"), current.connection.stream ?? "");
     try {
@@ -948,7 +922,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const applyUndo = useCallback(async (request: P4UndoRequest, preview: P4OperationPreview) => {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
-    const release = lockMutation(current, t("p4-operations.undo.running"));
+    const release = lockMutation(current);
     if (!release) throw new Error(t("p4-operations.workspaceBusy"));
     const activity = beginActivity(t("p4-operations.undo.running"), preview.target, undefined, current.tabId);
     try {
@@ -990,7 +964,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     const current = sessionRef.current;
     if (!current || files.length === 0) return;
     const label = t(locked ? "p4.lock.locking" : "p4.lock.unlocking");
-    const release = lockMutation(current, label);
+    const release = lockMutation(current);
     if (!release) return;
     const id = beginActivity(label);
     try {
@@ -1009,53 +983,29 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
   }, [lockMutation, runFileGroups, beginActivity, endActivity, guard, refreshAfterMutation, bumpFiles, report]);
 
-  const moveFiles = useCallback(
-    async (depotPaths: string[], changeId: string) => {
-      const current = sessionRef.current;
-      if (!current || depotPaths.length === 0) return;
-      const release = lockMutation(current, t("p4.movingFiles"));
-      if (!release) return;
-      const id = beginActivity(t("p4.movingFiles"));
-      try {
-        await guard(current.connection, () => p4Api.reopen(current.connection, changeId, depotPaths));
-        await refreshAfterMutation(current, changeId);
-      } catch (caught) {
-        report(caught);
-      } finally {
-        endActivity(id);
-        release();
-      }
-    },
-    [lockMutation, beginActivity, endActivity, guard, refreshAfterMutation, report],
-  );
-
   const placeFiles = useCallback(
     async (
-      files: { change: string; path: string; shelved: boolean }[],
+      files: PendingDragFile[],
       targetChange: string,
       shelf: boolean,
     ) => {
       const current = sessionRef.current;
-      if (!current || files.length === 0) return;
-      const shelved = files[0].shelved;
-      if (files.some((file) => file.shelved !== shelved)) return;
-      if (shelf && targetChange === "default") return;
-      if (shelf && shelved && files.every((file) => file.change === targetChange)) return;
-      if (!shelf && !shelved && files.every((file) => file.change === targetChange)) return;
-      const label = !shelved && !shelf ? t("p4.moving") : shelved && !shelf ? t("p4.unshelving") : t("p4.shelving");
-      const release = lockMutation(current, label);
+      const placement = filePlacement(files, targetChange, shelf);
+      if (!current || !placement) return;
+      const label = t(placement === "move" ? "p4.moving" : placement === "restore" ? "p4.unshelving" : "p4.shelving");
+      const release = lockMutation(current);
       if (!release) return;
       const id = beginActivity(label, targetChange);
       let movedPaths: string[] | undefined;
       try {
         await guard(current.connection, async () => {
-          if (!shelved && !shelf) {
+          if (placement === "move") {
             const paths = files.filter((file) => file.change !== targetChange).map((file) => file.path);
             await p4Api.reopen(current.connection, targetChange, paths);
             movedPaths = paths;
             return;
           }
-          if (!shelved && shelf) {
+          if (placement === "shelve") {
             const moving = files.filter((file) => file.change !== targetChange).map((file) => file.path);
             if (moving.length > 0) await p4Api.reopen(current.connection, targetChange, moving);
             await p4Api.shelve(
@@ -1079,12 +1029,12 @@ export function P4Provider({ children }: { children: ReactNode }) {
             );
           }
         });
-        toast.success(!shelved && !shelf ? t("p4.moved") : shelved && !shelf ? t("p4.unshelved") : t("p4.shelved"));
+        toast.success(placement === "move" ? t("p4.moved") : placement === "restore" ? t("p4.unshelved") : t("p4.shelved"));
       } catch (caught) {
         report(caught);
       } finally {
         await refreshAfterMutation(current, targetChange, movedPaths);
-        if (shelved && activeTabRef.current.id === current.tabId) bumpFiles();
+        if (files[0].shelved && activeTabRef.current.id === current.tabId) bumpFiles();
         endActivity(id);
         release();
       }
@@ -1096,7 +1046,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     async (paths: string[], wipe: string[] = []) => {
       const current = sessionRef.current;
       if (!current || (paths.length === 0 && wipe.length === 0)) return false;
-      const release = lockMutation(current, t("p4.reverting"));
+      const release = lockMutation(current);
       if (!release) return false;
       const id = beginActivity(t("p4.reverting"));
       try {
@@ -1121,7 +1071,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       const current = sessionRef.current;
       const numbered = files.filter((file) => file.change !== "default");
       if (!current || numbered.length === 0) return false;
-      const release = lockMutation(current, t("p4.shelving"));
+      const release = lockMutation(current);
       if (!release) return false;
       const id = beginActivity(t("p4.shelving"));
       try {
@@ -1146,7 +1096,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const shelveSelected = useCallback(async () => {
     const current = sessionRef.current;
     if (!current) return;
-    const release = lockMutation(current, t("p4.shelving"));
+    const release = lockMutation(current);
     if (!release) return;
     const id = beginActivity(t("p4.shelving"), current.selectedChange);
     try {
@@ -1164,7 +1114,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const deleteSelectedShelf = useCallback(async () => {
     const current = sessionRef.current;
     if (!current) return;
-    const release = lockMutation(current, t("p4.deletingShelf"));
+    const release = lockMutation(current);
     if (!release) return;
     const id = beginActivity(t("p4.deletingShelf"), current.selectedChange);
     try {
@@ -1193,7 +1143,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       const current = sessionRef.current;
       if (!current) return false;
       const label = mode === "yours" ? t("p4.acceptingYours") : mode === "theirs" ? t("p4.acceptingTheirs") : t("p4.merging");
-      const release = lockMutation(current, label);
+      const release = lockMutation(current);
       if (!release) return false;
       const id = beginActivity(label, depotBase(path));
       try {
@@ -1224,7 +1174,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const manualResolveExternal = useCallback(async (path: string, text: string, fingerprint: string) => {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
-    const release = lockMutation(current, t("git-files.openMergeTool"));
+    const release = lockMutation(current);
     if (!release) throw new Error(t("p4-operations.workspaceBusy"));
     const activity = beginActivity(t("git-files.openMergeTool"), depotBase(path));
     try { return await guard(current.connection, () => p4Api.manualResolveExternal(current.connection, path, text, fingerprint, prefs.p4MergeTool)); }
@@ -1234,7 +1184,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const manualResolveApply = useCallback(async (path: string, text: string, fingerprint: string) => {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
-    const release = lockMutation(current, t("p4.merging"));
+    const release = lockMutation(current);
     if (!release) throw new Error(t("p4-operations.workspaceBusy"));
     const activity = beginActivity(t("p4.merging"), depotBase(path));
     try {
@@ -1251,7 +1201,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const revertUnchanged = useCallback(async (scope: {changeId?:string;paths?:string[]} = {}) => {
     const current = sessionRef.current;
     if (!current) return;
-    const release = lockMutation(current, t("p4.revertingUnchanged"));
+    const release = lockMutation(current);
     if (!release) return;
     const id = beginActivity(t("p4.revertingUnchanged"));
     try {
@@ -1279,7 +1229,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       const current = sessionRef.current;
       if (!current) return;
       const label = t("p4.gettingLatest");
-      const release = lockMutation(current, label);
+      const release = lockMutation(current);
       if (!release) return;
       try {
         const output = await guard(current.connection, () =>
@@ -1310,7 +1260,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       const current = sessionRef.current;
       if (!current) return null;
       const label = request.preview ? t("p4.previewingRevision") : t("p4.gettingRevision");
-      const release = lockMutation(current, label);
+      const release = lockMutation(current);
       if (!release) return null;
       try {
         const output = await guard(current.connection, () =>
@@ -1367,7 +1317,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const applyClean = useCallback(async (request: P4CleanRequest, files: P4FileApproval[], fingerprint: string) => {
     const current=sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
-    const release=lockMutation(current,t("p4.clean.cleaning"));
+    const release=lockMutation(current);
     if (!release) throw new Error(t("p4-operations.workspaceBusy"));
     const activity=beginActivity(t("p4.clean.cleaning"),current.connection.client);
     try {
@@ -1384,7 +1334,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const applyReconcile = useCallback(async (files: P4FileApproval[], changeId: string, fingerprint: string, scopes: string[]) => {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
-    const release = lockMutation(current, t("p4.reconciling"));
+    const release = lockMutation(current);
     if (!release) throw new Error(t("p4-operations.workspaceBusy"));
     const activity = beginActivity(t("p4.reconciling"), current.connection.client);
     try {
@@ -1403,7 +1353,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       const current = sessionRef.current;
       if (!current || paths.length === 0) return;
       const label = action === "edit" ? t("p4.openingForEdit") : action === "add" ? t("p4.markingForAdd") : t("p4.markingForDelete");
-      const release = lockMutation(current, label);
+      const release = lockMutation(current);
       if (!release) return;
       const id = beginActivity(label);
       try {
@@ -1545,7 +1495,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     if (current.description !== (current.pending.find((change) => change.id === current.selectedChange)?.description ?? "")) {
       throw new Error(t("p4.switchStream.saveDescription"));
     }
-    const release = lockMutation(current, t("p4.switchStream.running"));
+    const release = lockMutation(current);
     if (!release) throw new Error(t("p4-operations.workspaceBusy"));
     const activity = beginActivity(t("p4.switchStream.running"), request.target);
     try {
@@ -1566,7 +1516,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       const current = sessionRef.current;
       const tab = activeTabRef.current;
       if (!current || tab.kind !== "repo") return;
-      const release = lockMutation(current, t("p4.savingWorkspace"));
+      const release = lockMutation(current);
       if (!release) return;
       const id = beginActivity(t("p4.savingWorkspace"), current.connection.client);
       try {
@@ -1597,7 +1547,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       const current = sessionRef.current;
       const tab = activeTabRef.current;
       if (!current || tab.kind !== "repo") return;
-      const release = lockMutation(current, t("p4.savingConnection"));
+      const release = lockMutation(current);
       if (!release) return;
       const id = beginActivity(t("p4.savingConnection"), edit.client);
       try {
@@ -1632,7 +1582,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     async function write<T>(action: (connection: P4Connection) => Promise<T>, refreshWorkspace = false, label = t("p4.specs.updating")): Promise<T> {
       const owner = sessionRef.current;
       if (!owner) throw new Error(t("p4-operations.connectionRequired"));
-      const release = lockMutation(owner, label);
+      const release = lockMutation(owner);
       if (!release) throw new Error(t("p4-operations.workspaceBusy"));
       const activity = beginActivity(label);
       try {
@@ -1680,9 +1630,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       pendingShelves: visibleSession?.pendingShelves ?? {},
       loadPendingShelf,
       loading,
-      busy: mutationLabels.has(activePerforceId) || Boolean(visibleSession?.pendingEnriching),
-      busyLabel: mutationLabels.get(activePerforceId)?.label ?? (visibleSession?.pendingEnriching ? t("p4.refreshingWorkspace") : ""),
-      busyKind: mutationLabels.get(activePerforceId)?.kind ?? null,
+      busy: busyTabs.has(activePerforceId) || Boolean(visibleSession?.pendingEnriching),
       error: error?.code === "p4Missing" ? t("desktop.dependencies.p4Missing", { lng: language }) : error ? p4DisplayError(error, language) : null,
       selectedChange,
       selectedFile,
@@ -1702,7 +1650,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       refresh,
       selectChange,
       selectFile,
-      saveSelected,
       submitChange,
       submitShelf,
       saveChange,
@@ -1715,7 +1662,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       previewUnshelve,
       restoreShelf,
       setStreamOpen,
-      openStreamIntegration,
       previewStream,
       applyStream,
       previewIntegrate,
@@ -1725,7 +1671,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       resolveRequest: visibleSession?.resolveRequest ?? null,
       dismissResolveRequest,
       lockFiles,
-      moveFiles,
       placeFiles,
       revertPaths,
       shelveFiles,
@@ -1784,7 +1729,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       applyIntegration,
       activePerforceId,
       language,
-      mutationLabels,
+      busyTabs,
       connection,
       createChange,
       deleteChange,
@@ -1795,7 +1740,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       previewUnshelve,
       restoreShelf,
       setStreamOpen,
-      openStreamIntegration,
       previewStream,
       applyStream,
       previewIntegrate,
@@ -1828,7 +1772,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       listUsers,
       loadSubmitted,
       loading,
-      moveFiles,
       placeFiles,
       reconcile,
       openClean,
@@ -1852,7 +1795,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       compareFiles,
       annotate,
       revisionDiff,
-      saveSelected,
       saveChange,
       selectChange,
       selectFile,
@@ -1875,7 +1817,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
 
   const dialogs = useMemo<P4Dialogs>(() => ({
     integration: integrationInitial && connection ? {initial: integrationInitial, close: () => setIntegrationInitial(null)} : null,
-    stream: streamOpen && connection ? {initial: streamInitial, close: () => setStreamOpen(false)} : null,
+    stream: streamOpen && connection ? {close: () => setStreamOpen(false)} : null,
     scan: scanTarget && activePerforceId === scanTarget.tabId && connection && sameP4Connection(scanTarget.connection, connection) ? {
       key: JSON.stringify(scanTarget), operation: scanTarget.operation, scope: scanTarget.scope,
       close: () => setScanTarget(current => current === scanTarget ? null : current),
@@ -1883,7 +1825,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     switchStream: switchTarget !== null && connection ? {target: switchTarget, close: () => setSwitchTarget(null)} : null,
     update: switchOutcome && activePerforceId === switchOutcome.tabId ? {
       stream: switchOutcome.connection.stream ?? "",
-      disabled: loading || mutationLabels.has(activePerforceId) || !connection || !sameP4Connection(connection, switchOutcome.connection),
+      disabled: loading || busyTabs.has(activePerforceId) || !connection || !sameP4Connection(connection, switchOutcome.connection),
       close: () => setSwitchOutcome(null),
       apply: () => {
         const current = sessionRef.current;
@@ -1894,7 +1836,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       },
     } : null,
     login: {open: loginOpen, ...loginTarget, finish: finishLogin},
-  }), [activePerforceId, connection, finishLogin, integrationInitial, loading, loginOpen, loginTarget, mutationLabels, scanTarget, setStreamOpen, setView, streamInitial, streamOpen, switchOutcome, switchTarget, sync]);
+  }), [activePerforceId, connection, finishLogin, integrationInitial, loading, loginOpen, loginTarget, busyTabs, scanTarget, setView, streamOpen, switchOutcome, switchTarget, sync]);
 
   return <P4StateProvider value={value}>
     <P4DialogContext.Provider value={dialogs}>{children}</P4DialogContext.Provider>
