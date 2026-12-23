@@ -1,13 +1,14 @@
 import { useOperationPreview } from "./use-operation-preview";
 import { useId, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { CheckIcon, ChevronDownIcon, FolderOpenIcon, Loader2Icon } from "lucide-react";
+import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { P4StreamDialog } from "@/components/p4/p4-stream-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { P4ChangeSelect } from "./p4-change-select";
+import { ownsChange } from "@/lib/p4";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -48,8 +49,7 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
   const valid = Boolean(connection && target.trim()) && (operation === "integrate"
     ? source.startsWith("//") && (!limited || validRange)
     : mode === "revision" ? positive(revision) : mode === "range" ? validRange : positive(submittedChange));
-  const choices = [...new Set(["default", ...p4.pending.filter((change) => change.id !== "default" && change.user === connection?.user && change.client === connection.client).map((change) => change.id)])];
-  const availableChange = choices.includes(changeId);
+  const availableChange = changeId === "default" || p4.pending.some(change => change.id === changeId && ownsChange(change, connection));
   const changeLabel = changeId === "default" ? t("p4-operations.defaultChange") : changeId;
 
   const { preview, error, busy, blocked, approved, edit, close, browse, inspect, apply } = useOperationPreview({
@@ -117,9 +117,7 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
             </div> : null}
             <div className="grid gap-2">
               <Label>{t("p4-operations.pendingChange")}</Label>
-              <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" disabled={blocked} className="justify-between" aria-label={t("p4-operations.pendingChange")}><span>{changeLabel}</span><ChevronDownIcon /></Button></DropdownMenuTrigger>
-                <DropdownMenuContent className="max-h-60 min-w-48">{choices.map((choice) => <DropdownMenuItem key={choice} onClick={() => edit(() => setChangeId(choice))}><span className="min-w-4">{choice === changeId ? <CheckIcon className="size-3.5" /> : null}</span>{choice === "default" ? t("p4-operations.defaultChange") : choice}</DropdownMenuItem>)}</DropdownMenuContent>
-              </DropdownMenu>
+              <P4ChangeSelect value={changeId} onChange={value => edit(() => setChangeId(value))} disabled={blocked} />
               {!availableChange ? <p role="alert" className="text-xs text-destructive">{t("p4-operations.changeUnavailable")}</p> : null}
             </div>
             <div className="grid gap-2 rounded-md border p-3">

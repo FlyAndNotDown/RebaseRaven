@@ -276,6 +276,10 @@ export function formatSyncCounts({updated, added, deleted}: Pick<P4SyncSummary, 
   return [head, ...rest].join(t("p4.sync.separator")) + t("p4.sync.punctuation");
 }
 
+export function ownsChange(change: P4Changelist, connection: P4Connection | null) {
+  return !!connection && change.user === connection.user && change.client === connection.client;
+}
+
 export function changeSummary(description: string): string {
   return description
     .split("\n")

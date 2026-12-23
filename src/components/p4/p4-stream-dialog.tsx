@@ -1,5 +1,6 @@
+import { useP4Streams } from "./use-p4-streams";
 import { useOperationPreview } from "./use-operation-preview";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ArrowDownIcon, GitMergeIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { P4ChangeSelect } from "@/components/p4/p4-change-select";
@@ -10,22 +11,19 @@ import { PathLabel } from "@/components/path-label";
 import { Label } from "@/components/ui/label";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { P4IntegrationFiles } from "@/components/p4/p4-integration-files";
-import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { useP4Pick } from "@/state/p4-context";
-import type { P4StreamOption, P4StreamRequest } from "@/types/p4";
+import type { P4StreamRequest } from "@/types/p4";
 
 export function P4StreamDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  const p4 = useP4Pick(["listStreams", "selectedChange", "connection", "busy", "previewStream", "applyStream"]);
-  const listStreams = p4.listStreams;
-  const [streams, setStreams] = useState<P4StreamOption[] | null>(null);
-  const [mode, setMode] = useState<P4StreamRequest["mode"]>("merge");
+  const p4 = useP4Pick(["selectedChange", "connection", "busy", "previewStream", "applyStream"]);
+  const { streams, loadError, retry } = useP4Streams();
+  const [selectedMode, setMode] = useState<P4StreamRequest["mode"] | null>(null);
   const [child, setChild] = useState("");
   const [changeId, setChangeId] = useState(p4.selectedChange);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
   const target = p4.connection?.stream ?? "";
   const current = streams?.find((stream) => stream.path === target);
+  const mode = selectedMode ?? (!streams || current?.parent?.startsWith("//") ? "merge" : "copy");
   const children = streams?.filter((stream) => stream.parent === target) ?? [];
   const source = mode === "merge" ? current?.parent?.startsWith("//") ? current.parent : "" : child || children[0]?.path || "";
   const request: P4StreamRequest = { mode, source, changeId };
@@ -35,16 +33,6 @@ export function P4StreamDialog({ onClose }: { onClose: () => void }) {
     apply: value => p4.applyStream(request, value),
   });
   const error = loadError ?? actionError;
-
-  useEffect(() => {
-    let live = true;
-    void listStreams().then(next => {
-      if (!live) return;
-      setStreams(next);
-      setMode(next.find(stream => stream.path === target)?.parent?.startsWith("//") ? "merge" : "copy");
-    }).catch((caught: unknown) => { if (live) setLoadError(p4DisplayError(caught)); });
-    return () => { live = false; };
-  }, [listStreams, target, attempt]);
 
   return <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
     <DialogContent className="flex max-h-[88vh] flex-col sm:max-w-2xl" showCloseButton={busy !== "apply"}>
@@ -62,7 +50,7 @@ export function P4StreamDialog({ onClose }: { onClose: () => void }) {
       <p className="text-xs text-muted-foreground">{t(mode === "merge" ? "p4.streams.mergeHint" : "p4.streams.copyHint")}</p>
       {error ? <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{error}</p> : null}
       <DialogFooter>
-        {!streams && error ? <Button variant="ghost" className="mr-auto" onClick={() => { setLoadError(null); setAttempt((value) => value + 1); }}>{t("common.retry")}</Button> : null}
+        {!streams && error ? <Button variant="ghost" className="mr-auto" onClick={retry}>{t("common.retry")}</Button> : null}
         <Button variant="outline" disabled={busy === "apply"} onClick={close}>{t("common.cancel")}</Button>
         <Button variant="outline" disabled={blocked || !source} onClick={() => void inspect()}>{busy === "preview" ? <LoaderCircleIcon className="animate-spin" /> : null}{t("p4-operations.preview")}</Button>
         <Button disabled={blocked || !approved} onClick={() => void apply()}>{busy === "apply" ? <LoaderCircleIcon className="animate-spin" /> : <GitMergeIcon />}{t(mode === "merge" ? "p4.streams.merge" : "p4.streams.copy")}</Button>

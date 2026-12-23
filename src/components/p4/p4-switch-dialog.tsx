@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useDialogAction } from "./use-operation-preview";
+import { useP4Streams } from "./use-p4-streams";
+import { useState } from "react";
 import { ArrowDownIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { Button } from "@/components/ui/button";
@@ -8,35 +10,20 @@ import { P4StreamSelect } from "@/components/p4/p4-stream-select";
 import { PathLabel } from "@/components/path-label";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { useP4Pick } from "@/state/p4-context";
-import type { P4StreamOption } from "@/types/p4";
 
 export function P4SwitchDialog({ initialTarget, onClose }: { initialTarget: string; onClose: () => void }) {
   const { t } = useTranslation();
-  const { connection, busy: workspaceBusy, listStreams, applySwitch } = useP4Pick(["connection", "busy", "listStreams", "applySwitch"]);
-  const [streams, setStreams] = useState<P4StreamOption[] | null>(null);
+  const { connection, busy: workspaceBusy, applySwitch } = useP4Pick(["connection", "busy", "applySwitch"]);
+  const { streams, loadError, retry } = useP4Streams();
   const [target, setTarget] = useState(initialTarget);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const running = useRef(false);
-  const live = useRef(false);
-  useEffect(() => {
-    live.current = true;
-    return () => { live.current = false; };
-  }, []);
-  useEffect(() => {
-    let active = true;
-    void listStreams().then(value => { if (active) setStreams(value); })
-      .catch(caught => { if (active) setError(p4DisplayError(caught)); });
-    return () => { active = false; };
-  }, [listStreams, attempt]);
-  const blocked = busy || workspaceBusy;
-  async function apply() {
-    if (blocked || running.current || !target || target === connection?.stream) return;
-    running.current = true; setBusy(true); setError(null);
-    try { await applySwitch({ target }); }
-    catch (caught) { if (live.current) setError(p4DisplayError(caught)); }
-    finally { running.current = false; if (live.current) setBusy(false); }
+  const [applyError, setError] = useState<string | null>(null);
+  const error = loadError ?? applyError;
+  const { busy: action, blocked, run } = useDialogAction<"switch">(JSON.stringify(connection), workspaceBusy);
+  const busy = action !== null;
+  function apply() {
+    if (blocked || !target || target === connection?.stream) return;
+    setError(null);
+    return run("switch", () => applySwitch({ target }), () => {}, caught => setError(p4DisplayError(caught)));
   }
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
     <DialogContent className="sm:max-w-lg" showCloseButton={!busy}>
@@ -50,7 +37,7 @@ export function P4SwitchDialog({ initialTarget, onClose }: { initialTarget: stri
       </div>
       {error ? <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{error}</p> : null}
       <DialogFooter>
-        {!streams && error ? <Button variant="ghost" className="mr-auto" onClick={() => { setError(null); setAttempt(value => value + 1); }}>{t("common.retry")}</Button> : null}
+        {!streams && error ? <Button variant="ghost" className="mr-auto" onClick={retry}>{t("common.retry")}</Button> : null}
         <Button variant="outline" disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>
         <Button disabled={blocked || !target || target === connection?.stream} onClick={() => void apply()}>{busy ? <LoaderCircleIcon className="animate-spin" /> : null}{t("p4.switchStream.apply")}</Button>
       </DialogFooter>

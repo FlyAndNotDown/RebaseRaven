@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useDialogAction } from "./use-operation-preview";
+import { useEffect, useState } from "react";
 import { ArchiveRestoreIcon, ChevronRightIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { P4ChangeSelect } from "@/components/p4/p4-change-select";
@@ -50,34 +51,20 @@ export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClos
   });
   const [target, setTarget] = useState(initialTarget ?? selectedChange);
   const [stream, setStream] = useState("");
-  const [busy, setBusy] = useState<"preview" | "restore" | null>(null);
+  const { busy, blocked, run } = useDialogAction<"preview" | "restore">(JSON.stringify([connection, detail.id]), workspaceBusy);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<P4OperationPreview | null>(null);
-  const running = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const blocked = busy !== null || workspaceBusy;
   const override = stream.trim();
   function edit(update: () => void) { setPreview(null); setError(null); update(); }
 
-  async function run(action: "preview" | "restore") {
-    if (!picked.size || blocked || running.current) return;
-    running.current = true; setBusy(action); setError(null);
+  function submit(action: "preview" | "restore") {
+    if (!picked.size || blocked) return;
+    setError(null);
     const request: P4UnshelveRequest = { changeId: detail.id, target, files: [...picked], stream: override };
-    try {
-      if (action === "preview") {
-        const value = await previewUnshelve(request);
-        if (mounted.current) setPreview(value);
-      } else {
-        await restoreShelf(request, preview ?? undefined);
-        if (mounted.current) onClose();
-      }
-    } catch (caught) {
-      if (mounted.current) setError(p4DisplayError(caught));
-    } finally {
-      running.current = false;
-      if (mounted.current) setBusy(null);
-    }
+    const fail = (caught: unknown) => setError(p4DisplayError(caught));
+    return action === "preview"
+      ? run(action, () => previewUnshelve(request), setPreview, fail)
+      : run(action, () => restoreShelf(request, preview ?? undefined), onClose, fail);
   }
 
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}><DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl" showCloseButton={!busy}>
@@ -114,11 +101,11 @@ export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClos
     </div>
     {error ? <p role="alert" className="max-h-24 overflow-auto whitespace-pre-wrap text-xs text-destructive">{error}</p> : null}
     <DialogFooter>
-      <Button variant="ghost" className="sm:mr-auto" disabled={blocked || !picked.size} onClick={() => void run("preview")}>
+      <Button variant="ghost" className="sm:mr-auto" disabled={blocked || !picked.size} onClick={() => void submit("preview")}>
         {busy === "preview" && <LoaderCircleIcon className="animate-spin" />}{t("p4-operations.preview")}
       </Button>
       <Button variant="outline" disabled={Boolean(busy)} onClick={onClose}>{t("common.cancel")}</Button>
-      <Button disabled={blocked || !picked.size} onClick={() => void run("restore")}>
+      <Button disabled={blocked || !picked.size} onClick={() => void submit("restore")}>
         {busy === "restore" ? <LoaderCircleIcon className="animate-spin" /> : <ArchiveRestoreIcon />}{t("p4.shelves.restore", { count: picked.size })}
       </Button>
     </DialogFooter>
