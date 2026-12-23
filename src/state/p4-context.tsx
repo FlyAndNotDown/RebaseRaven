@@ -263,7 +263,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     if (view === "pending" && current) requestDiff(current);
   }, [patch, requestDiff, sessionRef]);
 
-  const { submitChange, submitShelf, saveChange, createChange, deleteChange } = useP4Changelists(workspace);
+  const changelists = useP4Changelists(workspace);
 
   const renameFile = useCallback(async (source: string, destination: string) => {
     const current = sessionRef.current;
@@ -517,34 +517,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
     },
     [sessionRef, mutate, guard, refreshAfterMutation, runFileGroups, report],
   );
-
-  const shelveSelected = useCallback(async () => {
-    const current = sessionRef.current;
-    if (!current) return;
-    return mutate(current, t("p4.shelving"), current.selectedChange, async () => {
-      try {
-        await guard(current.connection, () => p4Api.shelve(current.connection, current.selectedChange));
-        toast.success(t("p4.shelved"));
-        await refreshAfterMutation(current, current.selectedChange);
-      } catch (caught) {
-        report(caught);
-      }
-    }, () => undefined);
-  }, [sessionRef, mutate, guard, refreshAfterMutation, report]);
-
-  const deleteSelectedShelf = useCallback(async () => {
-    const current = sessionRef.current;
-    if (!current) return;
-    return mutate(current, t("p4.deletingShelf"), current.selectedChange, async () => {
-      try {
-        await guard(current.connection, () => p4Api.deleteShelf(current.connection, current.selectedChange));
-        toast.success(t("p4.shelfDeleted"));
-        await refreshAfterMutation(current, current.selectedChange);
-      } catch (caught) {
-        report(caught);
-      }
-    }, () => undefined);
-  }, [sessionRef, mutate, guard, refreshAfterMutation, report]);
 
   const resolveAccept = useCallback(
     async (path: string, mode: "yours" | "theirs" | "merge") => {
@@ -820,11 +792,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     refresh,
     selectChange,
     selectFile,
-    submitChange,
-    submitShelf,
-    saveChange,
-    createChange,
-    deleteChange,
+    ...changelists,
     renameFile,
     restoreShelf,
     setStreamOpen,
@@ -834,8 +802,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
     placeFiles,
     revertPaths,
     shelveFiles,
-    shelveSelected,
-    deleteSelectedShelf,
     manualResolveApply,
     manualResolveExternal,
     resolveAccept,

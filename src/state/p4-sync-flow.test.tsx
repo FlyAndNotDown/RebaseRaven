@@ -334,3 +334,19 @@ it("invalidates only the workspace that started a background sync", async () => 
     model.tabs = [tab];
   }
 });
+
+it.each([
+  ["shelveSelected", "shelve"],
+  ["deleteSelectedShelf", "deleteShelf"],
+] as const)("keeps %s on the original changelist during a selection change", async (action, command) => {
+  let finish!: () => void;
+  const run = vi.spyOn(p4Api, command).mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  await act(async () => state.selectChange("42"));
+  let pending!: Promise<void>;
+  await act(async () => { pending = state[action](); });
+  await act(async () => state.selectChange("43"));
+  expect(run).toHaveBeenCalledExactlyOnceWith(state.connection, "42");
+  await act(async () => { finish(); await pending; });
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+  expect(state.busy).toBe(false);
+});
