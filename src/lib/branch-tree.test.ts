@@ -17,3 +17,18 @@ it("follows display order for ranges and keeps same-name branches independent ac
   expect(filtered.byRef.get(local.fullRef)).toBe(local);
   expect(indexBranchTree(tree.slice(0, 1), new Set(), false).byRef.get(local.fullRef)).toBe(local);
 });
+
+it("flattens expanded folders in display order without losing off-screen selection targets", () => {
+  const branches = Array.from({ length: 10000 }, (_, i) => {
+    const name = "team/review/" + String(i).padStart(4, "0");
+    return { name, fullRef: "refs/heads/" + name, isHead: false, isRemote: false, upstream: null };
+  });
+  const tree = buildBranchTree(branches, item => item.name.split("/"), "local");
+  const collapsed = indexBranchTree(tree, new Set(["local/team"]), false);
+  expect(collapsed.rows.map(row => row.node.label)).toEqual(["team", "review"]);
+  expect(collapsed.byRef.size).toBe(10000);
+  const expanded = indexBranchTree(tree, new Set(["local/team", "local/team/review"]), false);
+  expect(expanded.rows).toHaveLength(10002);
+  expect(expanded.rows.at(-1)).toMatchObject({ depth: 2, node: { label: "9999" } });
+  expect(expanded.visibleRefs[9999]).toBe(branches[9999].fullRef);
+});

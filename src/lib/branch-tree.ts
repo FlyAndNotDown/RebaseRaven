@@ -8,23 +8,27 @@ export type BranchTreeNode = {
   children: BranchTreeNode[];
 };
 
+export type BranchTreeRow = { node: BranchTreeNode; depth: number };
+
 /** Index even collapsed branches by full ref and keep visible order for range selection. */
 export function indexBranchTree(nodes: BranchTreeNode[], expanded: ReadonlySet<string>, forceOpen: boolean) {
+  const rows: BranchTreeRow[] = [];
   const visibleRefs: string[] = [];
   const byRef = new Map<string, BranchInfo>();
-  function visit(items: BranchTreeNode[], shown: boolean) {
+  function visit(items: BranchTreeNode[], shown: boolean, depth: number) {
     for (const node of items) {
+      if (shown) rows.push({ node, depth });
       if (node.branch) {
         byRef.set(node.branch.fullRef, node.branch);
         if (shown) visibleRefs.push(node.branch.fullRef);
       }
       if (node.children.length) {
-        visit(node.children, shown && (forceOpen || !!node.branch || !!node.tag || expanded.has(node.id)));
+        visit(node.children, shown && (forceOpen || !!node.branch || !!node.tag || expanded.has(node.id)), depth + 1);
       }
     }
   }
-  visit(nodes, true);
-  return { visibleRefs, byRef };
+  visit(nodes, true, 0);
+  return { rows, visibleRefs, byRef };
 }
 
 export function markTagNodes(nodes: BranchTreeNode[]): BranchTreeNode[] {

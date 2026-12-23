@@ -1,4 +1,5 @@
-import { buildBranchTree, folderIdsForPath, indexBranchTree, markTagNodes, remoteFolderName, type BranchTreeNode } from "@/lib/branch-tree";
+import { useWindowedRows } from "@/lib/use-windowed-rows";
+import { buildBranchTree, folderIdsForPath, indexBranchTree, markTagNodes, remoteFolderName, type BranchTreeNode, type BranchTreeRow } from "@/lib/branch-tree";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLineIcon,
@@ -290,7 +291,8 @@ export function HistoryBranches() {
         : []),
     ];
   }, [localTree, needle, remotes, t, tagTree]);
-  const { visibleRefs, byRef } = useMemo(() => indexBranchTree(root, expanded, forceOpen), [root, expanded, forceOpen]);
+  const { rows, visibleRefs, byRef } = useMemo(() => indexBranchTree(root, expanded, forceOpen), [root, expanded, forceOpen]);
+  const { viewportRef, start, end, before, after } = useWindowedRows(rows.length, 28, 12, 640);
   const selectedSet = useMemo(() => new Set(selectedRefs), [selectedRefs]);
 
   return (
@@ -320,15 +322,16 @@ export function HistoryBranches() {
           />
         </div>
       </div>
-      <ScrollArea className="min-h-0 flex-1 py-1">
+      <ScrollArea viewportRef={viewportRef} className="min-h-0 flex-1 py-1">
         {sidebarReady ? null : <BranchSidebarSkeleton />}
         {sidebarReady && root.length === 0 && needle ? (
           <div className="px-3 py-6 text-center text-xs text-muted-foreground">{t("git.sidebar.noMatching")}</div>
         ) : null}
         {sidebarReady && (root.length > 0 || !needle) ? (
           <TreeRows
-            nodes={root}
-            depth={0}
+            rows={rows.slice(start, end)}
+            before={before}
+            after={after}
             expanded={expanded}
             forceOpen={forceOpen}
             watched={watched}
@@ -653,8 +656,9 @@ export function HistoryBranches() {
 }
 
 function TreeRows({
-  nodes,
-  depth,
+  rows,
+  before,
+  after,
   expanded,
   forceOpen,
   watched,
@@ -685,8 +689,9 @@ function TreeRows({
   onHideBranches,
   onDeleteBranches,
 }: {
-  nodes: BranchTreeNode[];
-  depth: number;
+  rows: BranchTreeRow[];
+  before: number;
+  after: number;
   expanded: Set<string>;
   forceOpen: boolean;
   watched: Set<string>;
@@ -720,7 +725,8 @@ function TreeRows({
   const { t } = useTranslation();
   return (
     <>
-      {nodes.map((node) => {
+      <div style={{ height: before }} />
+      {rows.map(({ node, depth }) => {
         if (node.tag) {
           const name = node.tag;
           const active = watched.has(name);
@@ -967,44 +973,10 @@ function TreeRows({
             ) : (
               folderRow
             )}
-            {open ? (
-              <TreeRows
-                nodes={node.children}
-                depth={depth + 1}
-                expanded={expanded}
-                forceOpen={forceOpen}
-                watched={watched}
-                onToggleFolder={onToggleFolder}
-                onToggleWatch={onToggleWatch}
-                onCheckout={onCheckout}
-                onDelete={onDelete}
-                onRename={onRename}
-                onSetUpstream={onSetUpstream}
-                onRebase={onRebase}
-                onMerge={onMerge}
-                onDeleteRemote={onDeleteRemote}
-                onEditRemote={onEditRemote}
-                onRenameRemote={onRenameRemote}
-                onEditPushUrls={onEditPushUrls}
-                onFetchRemote={onFetchRemote}
-                onAddRemote={onAddRemote}
-                onCreateTag={onCreateTag}
-                createTagDisabled={createTagDisabled}
-                onDeleteTag={onDeleteTag}
-                onPushTag={onPushTag}
-                remotes={remotes}
-                selectedRefs={selectedRefs}
-                selectedBranches={selectedBranches}
-                onSelectBranch={onSelectBranch}
-                onCompareBranches={onCompareBranches}
-                onShowBranches={onShowBranches}
-                onHideBranches={onHideBranches}
-                onDeleteBranches={onDeleteBranches}
-              />
-            ) : null}
           </div>
         );
       })}
+      <div style={{ height: after }} />
     </>
   );
 }
