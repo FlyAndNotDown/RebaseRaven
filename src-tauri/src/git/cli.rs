@@ -472,8 +472,10 @@ fn run_git_progress_io(
         &command,
     );
     let mut capture = ProgressCapture::default();
+    let lfs_transfer = matches!(args, ["lfs", "fetch" | "pull" | "push" | "checkout", ..]);
     let result = run_progress_command(
         &mut command,
+        lfs_transfer,
         scope.map(|(_, token)| token),
         background.then_some(ProgressLimits::BACKGROUND),
         &mut on_progress,
@@ -569,6 +571,7 @@ impl<R: Read> Read for ProgressReader<R> {
 
 enum ProgressEvent {
     Line(String),
+    LfsProgress(String),
     StderrDone,
     StdoutDone(Vec<u8>),
 }
@@ -589,6 +592,7 @@ struct ProgressCapture {
 
 fn run_progress_command(
     command: &mut Command,
+    lfs_transfer: bool,
     cancel: Option<Arc<AtomicBool>>,
     limits: Option<ProgressLimits>,
     on_progress: &mut (impl FnMut(&str) + Send),
@@ -599,6 +603,9 @@ fn run_progress_command(
         .is_some_and(|token| token.load(Ordering::Relaxed))
     {
         return Err(AppError::cancelled());
+    }
+    if lfs_transfer {
+        command.env("GIT_LFS_FORCE_PROGRESS", "1");
     }
     let (child, tree) = if limits.is_some() {
         let (child, tree) = crate::platform::spawn_probe_command(command)
@@ -644,7 +651,13 @@ fn run_progress_command(
         let tx = tx.clone();
         let activity = activity.clone();
         thread::spawn(move || {
-            let bytes = diagnostic_tail(&mut ProgressReader { pipe, activity }).unwrap_or_default();
+            let mut reader = ProgressReader { pipe, activity };
+            let bytes = if lfs_transfer {
+                lfs_stdout(&mut reader, &tx)
+            } else {
+                diagnostic_tail(&mut reader)
+            }
+            .unwrap_or_default();
             let _ = tx.send(ProgressEvent::StdoutDone(bytes));
         })
     });
@@ -709,6 +722,9 @@ fn run_progress_command(
                 diagnostic_stderr.append(line.as_bytes());
                 diagnostic_stderr.append(b"\n");
                 remember_progress(&mut logs, &line);
+                on_progress(&crate::error::redact_credentials(line.trim()));
+            }
+            Ok(ProgressEvent::LfsProgress(line)) => {
                 on_progress(&crate::error::redact_credentials(line.trim()));
             }
             Ok(ProgressEvent::StderrDone) => stderr_done = true,
@@ -781,6 +797,28 @@ fn remember_progress(logs: &mut VecDeque<String>, line: &str) {
     logs.push_back(line.to_string());
 }
 
+// Git LFS writes its meter to stdout. Keep diagnostics bounded and never
+// forward arbitrary stdout (e.g. file names or lock data) to the activity.
+fn lfs_stdout(
+    reader: &mut impl Read,
+    tx: &mpsc::SyncSender<ProgressEvent>,
+) -> std::io::Result<Vec<u8>> {
+    let mut reader = BufReader::new(reader);
+    let mut capture = Capture::default();
+    let mut buf = Vec::new();
+    while read_progress_line(&mut reader, &mut buf)? > 0 {
+        capture.append(&buf);
+        capture.append(b"\n");
+        if buf.windows(3).any(|part| part == b"% (") {
+            let line = String::from_utf8_lossy(&buf).into_owned();
+            if tx.send(ProgressEvent::LfsProgress(line)).is_err() {
+                break;
+            }
+        }
+    }
+    Ok(capture.take())
+}
+
 fn diagnostic_tail(reader: &mut impl Read) -> std::io::Result<Vec<u8>> {
     let mut capture = Capture::default();
     let mut chunk = [0; 8192];
@@ -800,7 +838,7 @@ pub(super) fn read_progress_line(
 ) -> std::io::Result<usize> {
     buf.clear();
     loop {
-        let consumed = {
+        let (consumed, complete) = {
             let available = match reader.fill_buf() {
                 Ok(bytes) => bytes,
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -819,10 +857,10 @@ pub(super) fn read_progress_line(
                     buf.push(*byte);
                 }
             }
-            take
+            (take, matches!(available[take - 1], b'\n' | b'\r'))
         };
         reader.consume(consumed);
-        if buf.is_empty() {
+        if !complete || buf.is_empty() {
             continue;
         }
         return Ok(buf.len());
@@ -1319,6 +1357,30 @@ mod stream_tests {
     }
 
     #[test]
+    fn progress_lines_span_pipe_reads_and_stop_at_carriage_returns() {
+        let mut input =
+            BufReader::with_capacity(3, &b"Receiving objects:  42% (42/100)\r\ndone"[..]);
+        let mut line = Vec::new();
+        read_progress_line(&mut input, &mut line).unwrap();
+        assert_eq!(line, b"Receiving objects:  42% (42/100)");
+        read_progress_line(&mut input, &mut line).unwrap();
+        assert_eq!(line, b"done");
+    }
+
+    #[test]
+    fn lfs_stdout_forwards_only_meter_updates_and_keeps_diagnostics() {
+        let mut input =
+            &b"fetch: main\nDownloading LFS objects:  25% (1/4), 1 MB\rFetching failed"[..];
+        let (tx, rx) = mpsc::sync_channel(4);
+        let diagnostics = lfs_stdout(&mut input, &tx).unwrap();
+        assert!(
+            matches!(rx.try_recv(), Ok(ProgressEvent::LfsProgress(line)) if line.contains("25%"))
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(diagnostics.ends_with(b"Fetching failed\n"));
+    }
+
+    #[test]
     fn consumes_oversized_progress_records_without_growing_the_buffer() {
         let mut bytes = vec![b'x'; MAX_DIAGNOSTIC_BYTES * 2];
         bytes.extend_from_slice(b"\nnext\n");
@@ -1424,6 +1486,7 @@ mod progress_tests {
         let started = Instant::now();
         let error = run_progress_command(
             &mut fixture("silent"),
+            false,
             None,
             Some(short_limits()),
             &mut |_| {},
@@ -1439,9 +1502,15 @@ mod progress_tests {
         let mut command = fixture("silent");
         command.stdout(Stdio::null()).stderr(Stdio::null());
         let started = Instant::now();
-        let error =
-            run_progress_command(&mut command, None, Some(short_limits()), &mut |_| {}, None)
-                .unwrap_err();
+        let error = run_progress_command(
+            &mut command,
+            false,
+            None,
+            Some(short_limits()),
+            &mut |_| {},
+            None,
+        )
+        .unwrap_err();
         assert_eq!(error.to_string(), BACKGROUND_TIMEOUT);
         assert!(started.elapsed() < Duration::from_secs(3));
     }
@@ -1459,6 +1528,7 @@ mod progress_tests {
             let started = Instant::now();
             let result = run_progress_command(
                 fixture(mode).env("REBASERAVEN_GIT_PROGRESS_HELPER_PID", &helper_pid),
+                false,
                 None,
                 Some(active_limits()),
                 &mut |_| {},
@@ -1481,6 +1551,7 @@ mod progress_tests {
         for mode in ["stdout", "stderr"] {
             run_progress_command(
                 &mut fixture(mode),
+                false,
                 None,
                 Some(active_limits()),
                 &mut |_| {},
@@ -1494,6 +1565,7 @@ mod progress_tests {
     fn background_fetch_has_a_total_limit_even_while_output_continues() {
         let error = run_progress_command(
             &mut fixture("stdout"),
+            false,
             None,
             Some(ProgressLimits {
                 idle: Duration::from_secs(2),
@@ -1508,7 +1580,7 @@ mod progress_tests {
 
     #[test]
     fn a_manual_operation_has_no_background_deadline() {
-        run_progress_command(&mut fixture("manual"), None, None, &mut |_| {}, None).unwrap();
+        run_progress_command(&mut fixture("manual"), false, None, None, &mut |_| {}, None).unwrap();
     }
 
     #[test]
@@ -1526,7 +1598,8 @@ mod progress_tests {
                 command.stdout(Stdio::null());
             }
             let started = Instant::now();
-            let result = run_progress_command(&mut command, Some(cancel), None, &mut |_| {}, None);
+            let result =
+                run_progress_command(&mut command, false, Some(cancel), None, &mut |_| {}, None);
             cancellation.join().unwrap();
             assert!(result.unwrap_err().is_cancelled());
             assert!(started.elapsed() < Duration::from_secs(3));
@@ -1540,6 +1613,7 @@ mod progress_tests {
         let mut received = 0;
         let result = run_progress_command(
             &mut fixture("flood"),
+            false,
             Some(cancel),
             Some(active_limits()),
             &mut |_| {

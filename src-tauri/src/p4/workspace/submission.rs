@@ -1,0 +1,241 @@
+use super::{
+    change_spec, env_for, load_pending_summary, require_description, require_numbered, run_ok,
+    save_change, validate_shelf_submission, P4Connection,
+};
+use crate::error::{AppError, AppResult};
+use crate::p4::parse::{
+    blank_change_spec, created_change_id, set_description, set_spec_field, spec_field,
+    valid_depot_path,
+};
+use crate::p4::{cli, shelf_detail};
+use serde::Deserialize;
+use std::collections::HashSet;
+
+#[derive(Deserialize)]
+pub struct P4SubmitSelection {
+    paths: Vec<String>,
+    total: usize,
+    stream: bool,
+}
+
+fn changed() -> AppError {
+    AppError::StaleReview("The changelist has changed. Refresh and review the files again.")
+}
+
+impl P4SubmitSelection {
+    fn selected(&self) -> AppResult<HashSet<&str>> {
+        let paths: HashSet<_> = self.paths.iter().map(String::as_str).collect();
+        if paths.len() != self.paths.len()
+            || paths.len() > self.total
+            || (paths.is_empty() && (self.total != 0 || !self.stream))
+            || paths
+                .iter()
+                .any(|p| !valid_depot_path(p) || p.contains("...") || *p != p.trim())
+        {
+            return Err(AppError::msg(
+                "Choose individual files from the changelist.",
+            ));
+        }
+        Ok(paths)
+    }
+
+    // Edit only the Files section of the server-generated form. Keeping original
+    // lines preserves escaping, action comments and the separate Jobs section.
+    fn filter_form(&self, spec: &str) -> AppResult<String> {
+        let mut remaining = self.selected()?;
+        let mut output = String::with_capacity(spec.len());
+        let mut in_files = false;
+        let mut total = 0;
+        let mut stream = false;
+        for line in spec.lines() {
+            if !line.starts_with([' ', '\t']) && !line.is_empty() && !line.starts_with('#') {
+                in_files = line.trim_end() == "Files:";
+                stream |= line.starts_with("Stream:");
+            } else if in_files && line.trim_start().starts_with("//") {
+                let path = line.split('#').next().unwrap_or_default().trim();
+                total += 1;
+                if !remaining.remove(path) {
+                    continue;
+                }
+            } else if in_files && !line.trim().is_empty() && !line.trim_start().starts_with('#') {
+                return Err(changed());
+            }
+            output.push_str(line);
+            output.push('\n');
+        }
+        if !remaining.is_empty() || total != self.total || stream != self.stream {
+            return Err(changed());
+        }
+        Ok(output)
+    }
+
+    fn verify_shelf(&self, shelf: &super::P4Changelist, copy: bool) -> AppResult<()> {
+        let total = if copy { self.paths.len() } else { self.total };
+        let paths: HashSet<_> = shelf
+            .files
+            .iter()
+            .map(|file| file.depot_path.as_str())
+            .collect();
+        if paths.len() != total
+            || shelf.shelved_stream.is_some() != (!copy && self.stream)
+            || !self.selected()?.is_subset(&paths)
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+}
+
+pub fn submit(
+    connection: &P4Connection,
+    change_id: &str,
+    description: &str,
+    selection: &P4SubmitSelection,
+) -> AppResult<()> {
+    require_description(description)?;
+    let env = env_for(connection);
+    let (spec, fix_statuses) = change_spec(&env, change_id)?;
+    let spec = set_description(&selection.filter_form(&spec)?, description);
+    let args: &[&str] = if fix_statuses {
+        &["submit", "-s", "-i"]
+    } else {
+        &["submit", "-i"]
+    };
+    run_ok(&env, args, Some(&spec))?;
+    Ok(())
+}
+
+pub fn submit_shelf(
+    connection: &P4Connection,
+    change_id: &str,
+    description: &str,
+    selection: &P4SubmitSelection,
+) -> AppResult<()> {
+    require_description(description)?;
+    let id = require_numbered(change_id)?;
+    let pending = load_pending_summary(connection)?;
+    let change = pending
+        .iter()
+        .find(|change| change.id == id)
+        .ok_or_else(changed)?;
+    validate_shelf_submission(connection, change)?;
+    selection.verify_shelf(&shelf_detail(connection, &id)?, false)?;
+    let env = env_for(connection);
+    if selection.paths.len() == selection.total {
+        save_change(connection, &id, description)?;
+        run_ok(&env, &["submit", "-e", &id], None)?;
+        return Ok(());
+    }
+
+    // submit -e consumes a whole shelf. Copy only the reviewed files on the
+    // server, leaving the original shelf, stream spec and working tree intact.
+    let (source, _) = change_spec(&env, &id)?;
+    let mut spec = blank_change_spec(&connection.client, &connection.user, description);
+    if spec_field(&source, "Type") == "restricted" {
+        spec = set_spec_field(&spec, "Type", "restricted");
+    }
+    let output = run_ok(&env, &["change", "-i"], Some(&spec))?;
+    let target = created_change_id(&output)
+        .filter(|target| target != &id)
+        .ok_or_else(|| AppError::msg(output.trim()))?;
+    let submit_copy = || -> AppResult<()> {
+        for batch in cli::file_batches(&selection.paths) {
+            cli::run_p4_ok_files(&env, &["reshelve", "-Af", "-s", &id, "-c", &target], batch)?;
+        }
+        selection.verify_shelf(&shelf_detail(connection, &target)?, true)?;
+        run_ok(&env, &["submit", "-e", &target], None)?;
+        Ok(())
+    };
+    // Do not automatically replay a multi-command mutation after a login error.
+    submit_copy().map_err(|error| {
+        AppError::msg(format!(
+            "Check new changelist {target} before retrying. The original shelf is intact. {error}"
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::p4::parse::{indexed_groups, parse_ztag};
+    use crate::p4::workspace::{change_from_record, files_from_groups};
+
+    fn selection(paths: &[&str]) -> P4SubmitSelection {
+        P4SubmitSelection {
+            paths: paths.iter().map(|path| path.to_string()).collect(),
+            total: 2,
+            stream: false,
+        }
+    }
+
+    #[test]
+    fn keeps_only_selected_files_without_changing_descriptions_or_job_fixes() {
+        let form = "Change:\t42\nDescription:\n\t//depot/a\n\nFiles:\n\t//depot/a\t# edit\n\t//depot/a b%23.txt\t# add\n\nJobs:\n\tjob1 fixed\n";
+        let selected = selection(&["//depot/a b%23.txt"]);
+        assert_eq!(
+            selected.filter_form(form).unwrap(),
+            form.replace("\t//depot/a\t# edit\n", "")
+        );
+        let all = selection(&["//depot/a b%23.txt", "//depot/a"]);
+        assert_eq!(all.filter_form(form).unwrap(), form);
+    }
+
+    #[test]
+    fn refuses_empty_duplicate_stale_or_pattern_selections() {
+        let form = "Change:\tnew\nFiles:\n\t//depot/a\t# edit\n\t//depot/b\t# add\n";
+        for invalid in [
+            selection(&[]),
+            selection(&["//depot/a", "//depot/a"]),
+            selection(&["//depot/c"]),
+            selection(&["//depot/..."]),
+            selection(&["//depot/*"]),
+            selection(&["//depot/a\n"]),
+        ] {
+            assert!(invalid.filter_form(form).is_err());
+        }
+        let selected = selection(&["//depot/a"]);
+        assert!(selected
+            .filter_form(&format!("{form}\t//depot/new\n"))
+            .is_err());
+        assert!(selected
+            .filter_form(&format!("{form}Stream:\t//project/main\n"))
+            .is_err());
+    }
+
+    #[test]
+    fn allows_a_reviewed_stream_only_form() {
+        let selected = P4SubmitSelection {
+            paths: vec![],
+            total: 0,
+            stream: true,
+        };
+        let form = "Change:\t42\nStream:\t//project/main\n";
+        assert_eq!(selected.filter_form(form).unwrap(), form);
+        assert!(selected.filter_form("Change:\t42\n").is_err());
+    }
+
+    #[test]
+    fn requires_the_reshelved_copy_to_match_the_selection_exactly() {
+        let connection = P4Connection {
+            root: String::new(),
+            port: String::new(),
+            user: "alice".into(),
+            client: "main".into(),
+            charset: String::new(),
+            stream: None,
+            server: String::new(),
+        };
+        let record = &parse_ztag("... change 42\n... depotFile0 //depot/a\n... action0 add\n... depotFile1 //depot/b\n... action1 edit\n")[0];
+        let files = files_from_groups(&connection, &indexed_groups(record), true);
+        let mut shelf = change_from_record(record, files, true);
+        let selected = selection(&["//depot/a"]);
+        assert!(selected.verify_shelf(&shelf, false).is_ok());
+        assert!(selected.verify_shelf(&shelf, true).is_err());
+        shelf.files.retain(|file| file.depot_path == "//depot/a");
+        assert!(selected.verify_shelf(&shelf, true).is_ok());
+        assert!(selected.verify_shelf(&shelf, false).is_err());
+        assert!(selection(&["//depot/b"])
+            .verify_shelf(&shelf, true)
+            .is_err());
+    }
+}

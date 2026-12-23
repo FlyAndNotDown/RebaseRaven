@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useActivities, useGitPick } from "@/state/git-context";
-import type { Activity } from "@/types/git";
+import { ActivityBar, ActivityProgress } from "./activity-progress";
 
 export function ActivityMeter() {
   const { t } = useTranslation();
@@ -16,7 +16,10 @@ export function ActivityMeter() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   if (activities.length === 0) return null;
 
-  const latest = activities[activities.length - 1];
+  // A background refresh should not hide a transfer with measurable progress.
+  const featured = activities.reduce((previous, item) =>
+    item.progress != null || previous.progress == null ? item : previous,
+  );
 
   return (
     <Popover.Root
@@ -31,16 +34,11 @@ export function ActivityMeter() {
           className="ml-2 flex h-7 w-40 shrink-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted"
           aria-label={
             activities.length === 1
-              ? latest.label
+              ? featured.label
               : t("desktop.activityMeter.operations", { count: activities.length })
           }
         >
-          <ActivityBar activity={latest} />
-          {latest.progress != null ? (
-            <span className="w-7 shrink-0 text-right text-[10px] tabular-nums text-muted-foreground">
-              {Math.round(latest.progress)}%
-            </span>
-          ) : null}
+          <ActivityProgress activity={featured} />
         </button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -103,21 +101,5 @@ export function ActivityMeter() {
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
-  );
-}
-
-export function ActivityBar({ activity }: { activity: Activity }) {
-  const progress = activity.progress;
-  return (
-    <span className="relative block h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
-      {progress != null ? (
-        <span
-          className="absolute inset-y-0 left-0 rounded-full bg-foreground/75 transition-[width] duration-150"
-          style={{ width: `${progress}%` }}
-        />
-      ) : (
-        <span className="activity-indeterminate absolute inset-y-0 left-0 rounded-full bg-foreground/75" />
-      )}
-    </span>
   );
 }

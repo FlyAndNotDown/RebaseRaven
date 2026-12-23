@@ -23,6 +23,12 @@ export interface P4File {
   detail: string;
 }
 
+export interface P4SubmitSelection {
+  paths: string[];
+  total: number;
+  stream: boolean;
+}
+
 export interface P4StreamChange { path: string; baseChange: string }
 
 export interface P4Changelist {

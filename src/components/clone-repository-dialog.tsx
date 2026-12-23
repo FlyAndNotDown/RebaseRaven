@@ -8,7 +8,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { CheckIcon, ChevronDownIcon, FolderOpenIcon, FolderTreeIcon, Loader2Icon, PlugIcon, PlusIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
-import { ActivityBar } from "@/components/activity-meter";
+import { ActivityBar, ActivityProgress } from "@/components/activity-progress";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -373,6 +373,7 @@ function P4CloneForm({
   const [password, setPassword] = useState("");
   const [client, setClient] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
+  const [createActivityId, setCreateActivityId] = useState<string | null>(null);
   const credentials = useMemo(() => ({ port: port.trim(), user: user.trim(), password, charset: prefs.p4Charset }), [port, user, password, prefs.p4Charset]);
   const [checkResult, setCheckResult] = useState<{
     scope: P4Auth;
@@ -579,6 +580,7 @@ function P4CloneForm({
       </form>
       <CreateClientDialog
         open={createOpen}
+        activityId={createActivityId}
         auth={auth()}
         cloning={cloning}
         onOpenChange={setCreateOpen}
@@ -586,6 +588,7 @@ function P4CloneForm({
           await mutation.run(async () => {
             setCloning(true);
             const id = beginActivity(t("desktop.cloneRepositoryDialog.creating_workspace"), request.client);
+            setCreateActivityId(id);
             try {
               const connection = await p4Api.createWorkspace(request, id);
               await openPath(connection.root, "perforce");
@@ -596,6 +599,7 @@ function P4CloneForm({
               toast.error(errorCode(error) === "p4LoginRequired" ? t("desktop.cloneRepositoryDialog.enter_the_password_for_this_user_and_try") : message);
             } finally {
               endActivity(id);
+              setCreateActivityId(null);
               setCloning(false);
             }
           });
@@ -606,6 +610,7 @@ function P4CloneForm({
 }
 
 interface CreateClientDialogProps {
+  activityId: string | null;
   open: boolean;
   auth: P4Auth;
   cloning: boolean;
@@ -622,7 +627,8 @@ function CreateClientDialog(props: CreateClientDialogProps) {
   </Dialog>;
 }
 
-function CreateClientForm({ auth, cloning, onOpenChange, onCreate }: CreateClientDialogProps) {
+function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }: CreateClientDialogProps) {
+  const activity = useActivities().find(item => item.id === activityId);
   useTranslation();
   const [client, setClient] = useState("");
   const [mapping, setMapping] = useState<"stream" | "depot">("stream");
@@ -736,6 +742,7 @@ function CreateClientForm({ auth, cloning, onOpenChange, onCreate }: CreateClien
             </div>
           </div>
         </div>
+        {activity ? <ActivityProgress activity={activity} /> : null}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={cloning} onClick={() => onOpenChange(false)}>
             {t("common.cancel")}</Button>

@@ -67,5 +67,5 @@ pub use workspace::{
     P4Connection, P4CreateRequest, P4DepotEntry, P4Describe, P4DirEntry, P4EntryStatus,
     P4FileSearch, P4GetRevision, P4HistoryCursor, P4Location, P4ManualResolve, P4Open,
     P4OpenedDiff, P4PathHistoryRequest, P4ResolveView, P4RevisionPage, P4StreamOption,
-    P4SyncResult, RevisionOutput, WorkspaceSearch,
+    P4SubmitSelection, P4SyncResult, RevisionOutput, WorkspaceSearch,
 };

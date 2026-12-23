@@ -18,6 +18,7 @@ import type {
   P4WorkspaceSettings,
   P4ChangePage,
   P4Changelist,
+  P4SubmitSelection,
   P4CheckedConnection,
   P4Connection,
   P4CreateRequest,
@@ -95,8 +96,8 @@ export const p4Api = {
   open: (path: string, onPreview?: (partial: Extract<P4OpenResult, {status: "ready"}>) => void) =>
     readWithPreview<P4OpenResult, Extract<P4OpenResult, {status: "ready"}>>("p4_open", { path }, onPreview),
   pendingFiles: (connection: P4Connection, paths: string[]) => call<{ change: string; file: P4File }[]>("p4_pending_files", { connection, paths }),
-  refreshPending: (connection: P4Connection, onPreview?: (partial: P4Changelist[]) => void) =>
-    readWithPreview<P4Changelist[], P4Changelist[]>("p4_refresh_pending", { connection }, onPreview),
+  refreshPending: (connection: P4Connection, onPreview?: (partial: P4Changelist[]) => void, activityId?: string) =>
+    readWithPreview<P4Changelist[], P4Changelist[]>("p4_refresh_pending", { connection, activityId: activityId ?? null }, onPreview),
   submitted: (
     connection: P4Connection,
     user: string,
@@ -172,8 +173,8 @@ export const p4Api = {
   workspaceSettings: (connection: P4Connection) => call<P4WorkspaceSettings>("p4_workspace_settings", {connection}),
   saveWorkspace: (connection: P4Connection, edit: P4WorkspaceEdit, fingerprint: string) =>
     call<P4Connection>("p4_save_workspace", { connection, edit, fingerprint }),
-  submit: (connection: P4Connection, changeId: string, description: string) =>
-    call<void>("p4_submit", { connection, changeId, description }),
+  submit: (connection: P4Connection, changeId: string, description: string, selection: P4SubmitSelection) =>
+    call<void>("p4_submit", { connection, changeId, description, selection }),
   saveChange: (connection: P4Connection, changeId: string, description: string) =>
     call<string>("p4_save_change", { connection, changeId, description }),
   newChange: (connection: P4Connection, description: string) =>
@@ -187,7 +188,7 @@ export const p4Api = {
   revert: (connection: P4Connection, files: string[], wipe?: string[]) =>
     call<void>("p4_revert", { connection, files, wipe: wipe ?? null }),
   revertUnchanged: (connection: P4Connection, scope: {changeId?:string; paths?:string[]} = {}) => call<void>("p4_revert_unchanged", { connection, changeId:scope.changeId ?? null, paths:scope.paths ?? [] }),
-  submitShelf: (connection: P4Connection, changeId: string, description: string) => call<void>("p4_submit_shelf", {connection, changeId, description}),
+  submitShelf: (connection: P4Connection, changeId: string, description: string, selection: P4SubmitSelection) => call<void>("p4_submit_shelf", {connection, changeId, description, selection}),
   shelve: (connection: P4Connection, changeId: string, files?: string[]) =>
     call<void>("p4_shelve", { connection, changeId, files: files ?? null }),
   deleteShelf: (connection: P4Connection, changeId: string) =>

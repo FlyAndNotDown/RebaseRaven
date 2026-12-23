@@ -32,6 +32,7 @@ export function pendingRefreshRequest(
   quiet: boolean,
   interactive: (request: () => Promise<P4Changelist[]>) => Promise<P4Changelist[]>,
   preview?: (partial: P4Changelist[]) => void,
+  activityId?: string,
 ) {
-  return p4ReadRequest(() => p4Api.refreshPending(connection, preview), quiet, interactive);
+  return p4ReadRequest(() => p4Api.refreshPending(connection, preview, activityId), quiet, interactive);
 }

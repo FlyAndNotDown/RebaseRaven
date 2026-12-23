@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { P4Shelves } from "./p4-shelves";
+import { P4ChangeDialog } from "./p4-change-dialog";
 import { P4Pending } from "./p4-pending";
 import { PendingRestoreShelfDialog, RestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -35,11 +36,12 @@ async function field(selector:string,value:string,select=false) {
 }
 async function toggle(path:string) {await act(async () => (document.querySelector(`[role="checkbox"][aria-label="${path}"]`) as HTMLButtonElement).click());}
 beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();
   calls.listShelves.mockResolvedValue({changes:[shelf],hasMore:false,scannedThrough:null});calls.shelfDetail.mockResolvedValue(shelf);calls.shelfDiff.mockResolvedValue(null);calls.listUsers.mockResolvedValue(["alice"]);calls.listClients.mockResolvedValue(["main"]);calls.previewUnshelve.mockResolvedValue(preview);calls.restoreShelf.mockResolvedValue(undefined);
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
-afterEach(async () => {await act(async () => root.unmount());container.remove();});
+afterEach(async () => {await act(async () => root.unmount());container.remove();vi.unstubAllGlobals();});
 
 it("places a shelf selection at its drop target once and ignores cancelled drags", async () => {
   await act(async () => root.render(<TooltipProvider><P4Pending /></TooltipProvider>));
@@ -188,4 +190,42 @@ it("opens the pending shelf from its menu and restores only the selected files i
   expect(document.body.textContent).toContain("//project/dev");
   await click("Restore 1 file");
   expect(calls.restoreShelf).toHaveBeenCalledWith({changeId:"120",target:"default",files:["//project/main/app.ts"],stream:""}, undefined);
+});
+
+it.each(["submit", "submitShelf"] as const)("reviews all files by default and sends only the checked paths for %s", async mode => {
+  const submit = vi.fn(async () => false);
+  const shelved = mode === "submitShelf";
+  const label = shelved ? "Submit shelved" : "Submit changelist";
+  const files = shelf.files.map(file => ({ ...file, shelved }));
+  const renderSubmit = async (ready: boolean) => act(async () => root.render(
+    <TooltipProvider>
+      <P4ChangeDialog request={{ id: shelf.id, description: shelf.description, mode }}
+        source={ready ? { files, stream: false } : null}
+        openedCount={shelved ? 0 : files.length} shelved={shelved} available busy={false}
+        onConfirm={submit} onClose={calls.closed} />
+    </TooltipProvider>,
+  ));
+  if (shelved) {
+    await renderSubmit(false);
+    expect(button(label).disabled).toBe(true);
+  }
+  await renderSubmit(true);
+  const all = document.querySelector<HTMLButtonElement>('[role="checkbox"]')!;
+  expect(all.getAttribute("aria-checked")).toBe("true");
+  await act(async () => all.click());
+  expect(button(label).disabled).toBe(true);
+  await toggle("//depot/theme.ts");
+  expect(all.getAttribute("aria-checked")).toBe("mixed");
+  if (shelved) expect(document.body.textContent).toContain("keep the original shelf intact");
+  await click(label);
+  expect(submit).toHaveBeenCalledExactlyOnceWith(shelf.description, {
+    paths: ["//depot/theme.ts"], total: 2, stream: false,
+  });
+  expect(calls.closed).not.toHaveBeenCalled();
+  expect(all.getAttribute("aria-checked")).toBe("mixed");
+  await act(async () => all.click());
+  await click(label);
+  expect(submit).toHaveBeenLastCalledWith(shelf.description, {
+    paths: ["//depot/app.ts", "//depot/theme.ts"], total: 2, stream: false,
+  });
 });

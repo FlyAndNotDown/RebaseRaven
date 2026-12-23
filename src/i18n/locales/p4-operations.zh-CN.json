@@ -1,5 +1,8 @@
 {
   "errors": {
+    "submitStale": "变更列表已更改，请刷新后重新确认要提交的文件。",
+    "submitFiles": "请从变更列表中选择具体文件。",
+    "submitCopy": "重试前请检查新建的变更列表 {{id}}，原搁置保持不变。{{message}}",
     "cleanAction": "请至少选择一项清理操作。",
     "cleanPath": "清理路径不能包含通配符或控制字符。",
     "cleanRegular": "清理仅支持普通工作区文件。",

@@ -190,11 +190,3 @@ export function sameRevs(left: string[], right: string[]) {
   const b = [...right].sort();
   return a.every((value, index) => value === b[index]);
 }
-
-export function progressFromGitLine(line: string): number | undefined {
-  const match = line.match(/(\d+(?:\.\d+)?)%/);
-  if (!match) return undefined;
-  const value = Number(match[1]);
-  if (!Number.isFinite(value)) return undefined;
-  return Math.min(100, Math.max(0, value));
-}

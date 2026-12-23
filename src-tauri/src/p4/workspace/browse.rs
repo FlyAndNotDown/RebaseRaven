@@ -560,7 +560,7 @@ fn statuses_from(env: &P4Env, paths: &[String], depot: bool) -> Vec<P4EntryStatu
             detail,
         });
     }
-    let same = unchanged_opened(env, &edits);
+    let same = unchanged_opened(env, edits, &mut |_, _| {});
     if !same.is_empty() {
         for (row, (depot_path, local)) in rows.iter_mut().zip(depots.into_iter().zip(locals)) {
             if row.status == "edit" && path_is_unchanged(&same, &depot_path, &local) {
@@ -571,17 +571,36 @@ fn statuses_from(env: &P4Env, paths: &[String], depot: bool) -> Vec<P4EntryStatu
     rows
 }
 
+// The edit comparison scope is known only after fstat. Count each phase
+// separately, leaving a single command without intermediate results unmetered.
+fn status_batches<'a>(
+    paths: &'a [String],
+    phase: &'static str,
+    progress: &'a mut impl FnMut(&str, Option<u8>),
+) -> impl Iterator<Item = &'a [String]> + 'a {
+    let batches = cli::file_batches(paths);
+    let multiple = batches.len() > 1;
+    let mut done = 0;
+    batches.inspect(move |batch| {
+        progress(phase, multiple.then(|| (done * 100 / paths.len()) as u8));
+        done += batch.len();
+    })
+}
+
 /// Opened files whose workspace copy matches the have revision.
 /// `p4 diff -sr` exits 1 when any compared file differs, and still prints the identical ones.
-fn unchanged_opened(env: &P4Env, paths: &[String]) -> BTreeSet<String> {
-    let mut wanted = paths.to_vec();
+fn unchanged_opened(
+    env: &P4Env,
+    mut wanted: Vec<String>,
+    progress: &mut impl FnMut(&str, Option<u8>),
+) -> BTreeSet<String> {
     wanted.sort();
     wanted.dedup();
     let mut same = BTreeSet::new();
     if wanted.is_empty() {
         return same;
     }
-    for chunk in cli::file_batches(&wanted) {
+    for chunk in status_batches(&wanted, "comparing", progress) {
         let Ok(output) = cli::run_p4_files(env, &["diff", "-sr"], chunk) else {
             continue;
         };
@@ -713,7 +732,7 @@ pub(super) fn annotate_paths(connection: &P4Connection, files: &mut [P4DirEntry]
         return;
     }
     let edits = edits_in(&known, &depot_of, files);
-    let same = unchanged_opened(&env, &edits);
+    let same = unchanged_opened(&env, edits, &mut |_, _| {});
     for file in files {
         let key = local_path_key(&file.path);
         let Some((status, detail)) = known.get(&key) else {
@@ -765,17 +784,26 @@ pub(super) fn local_path_key(path: &str) -> String {
     }
 }
 
-pub(in crate::p4) fn annotate_pending(connection: &P4Connection, changes: &mut [P4Changelist]) {
+pub(in crate::p4) fn annotate_pending(
+    connection: &P4Connection,
+    changes: &mut [P4Changelist],
+    progress: impl FnMut(&str, Option<u8>),
+) {
     annotate_open_files(
         connection,
         changes
             .iter_mut()
             .flat_map(|change| &mut change.files)
             .collect(),
+        progress,
     );
 }
 
-pub(super) fn annotate_open_files(connection: &P4Connection, mut files: Vec<&mut P4File>) {
+pub(super) fn annotate_open_files(
+    connection: &P4Connection,
+    mut files: Vec<&mut P4File>,
+    mut progress: impl FnMut(&str, Option<u8>),
+) {
     let env = env_for(connection);
     let mut paths: Vec<_> = files
         .iter()
@@ -785,7 +813,7 @@ pub(super) fn annotate_open_files(connection: &P4Connection, mut files: Vec<&mut
     paths.sort();
     paths.dedup();
     let mut known = HashMap::new();
-    for chunk in cli::file_batches(&paths) {
+    for chunk in status_batches(&paths, "checking", &mut progress) {
         for record in fstat_records(&env, chunk, connection.stream.as_deref()) {
             let depot = field(&record, "depotFile");
             if depot.is_empty() {
@@ -810,7 +838,7 @@ pub(super) fn annotate_open_files(connection: &P4Connection, mut files: Vec<&mut
             edits.push(file.depot_path.clone());
         }
     }
-    let same = unchanged_opened(&env, &edits);
+    let same = unchanged_opened(&env, edits, &mut progress);
     if same.is_empty() {
         return;
     }
@@ -1083,6 +1111,21 @@ mod tests {
             .filter(|entry| entry.dir)
             .all(|entry| entry.ignored));
         assert!(!hits[0].ignored);
+    }
+
+    #[test]
+    fn status_progress_counts_files_not_batches_and_resets_for_single_commands() {
+        let paths = (0..513)
+            .map(|i| format!("//depot/file-{i}"))
+            .collect::<Vec<_>>();
+        let mut reported = Vec::new();
+        let mut report = |_: &str, value| reported.push(value);
+        assert_eq!(status_batches(&paths, "Status", &mut report).count(), 2);
+        assert_eq!(
+            status_batches(&paths[..1], "Comparison", &mut report).count(),
+            1
+        );
+        assert_eq!(reported, [Some(0), Some(99), None]);
     }
 
     #[test]

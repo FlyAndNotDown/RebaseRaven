@@ -102,7 +102,7 @@ pub fn pending_shelf_detail(connection: &P4Connection, change: &str) -> AppResul
     detail
         .files
         .sort_by_cached_key(|file| file.depot_path.to_lowercase());
-    annotate_pending(connection, std::slice::from_mut(&mut detail));
+    annotate_pending(connection, std::slice::from_mut(&mut detail), |_, _| {});
     Ok(detail)
 }
 

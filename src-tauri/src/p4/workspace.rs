@@ -11,6 +11,8 @@ use browse::{
     include_search_parents, local_path_key, plain_dir,
 };
 pub use browse::{cancel_depot_search, list_depot, list_dir, listing_status, search_depot};
+mod submission;
+pub use submission::{submit, submit_shelf, P4SubmitSelection};
 mod submitted;
 pub use submitted::{
     describe, filelog, path_history, revision_diff, search_submitted, submitted, P4HistoryCursor,
@@ -258,7 +260,11 @@ pub fn open_workspace(
             start.to_string_lossy()
         )));
     };
-    match refresh_pending(&connection, |pending| preview(&connection, pending)) {
+    match refresh_pending(
+        &connection,
+        |pending| preview(&connection, pending),
+        |_, _| {},
+    ) {
         Ok(pending) => Ok(P4Open::Ready {
             connection,
             pending,
@@ -271,10 +277,11 @@ pub fn open_workspace(
 pub fn refresh_pending(
     connection: &P4Connection,
     preview: impl FnOnce(&[P4Changelist]),
+    progress: impl FnMut(&str, Option<u8>),
 ) -> AppResult<Vec<P4Changelist>> {
     let mut changes = load_pending_summary(connection)?;
     preview(&changes);
-    annotate_pending(connection, &mut changes);
+    annotate_pending(connection, &mut changes, progress);
     Ok(changes)
 }
 
@@ -311,6 +318,7 @@ pub fn pending_files(connection: &P4Connection, paths: &[String]) -> AppResult<V
     browse::annotate_open_files(
         connection,
         rows.iter_mut().map(|row| &mut row.file).collect(),
+        |_, _| {},
     );
     Ok(rows)
 }
@@ -374,20 +382,6 @@ pub(super) fn workspace_directory_path(root: &Path, directory: PathBuf) -> AppRe
         return Err(AppError::msg("Path is outside the workspace."));
     }
     Ok(dir)
-}
-
-pub fn submit(connection: &P4Connection, change_id: &str, description: &str) -> AppResult<()> {
-    require_description(description)?;
-    let env = env_for(connection);
-    let (spec, fix_statuses) = change_spec(&env, change_id)?;
-    let spec = set_description(&spec, description);
-    let args: &[&str] = if fix_statuses {
-        &["submit", "-s", "-i"]
-    } else {
-        &["submit", "-i"]
-    };
-    run_ok(&env, args, Some(&spec))?;
-    Ok(())
 }
 
 pub fn save_change(
@@ -537,26 +531,6 @@ fn revert_unchanged_args(
         );
     }
     Ok(args)
-}
-
-pub fn submit_shelf(
-    connection: &P4Connection,
-    change_id: &str,
-    description: &str,
-) -> AppResult<()> {
-    require_description(description)?;
-    let id = require_numbered(change_id)?;
-    let pending = load_pending_summary(connection)?;
-    let change = pending
-        .iter()
-        .find(|change| change.id == id)
-        .ok_or_else(|| {
-            AppError::msg("Choose your own pending shelved changelist in this workspace.")
-        })?;
-    validate_shelf_submission(connection, change)?;
-    save_change(connection, &id, description)?;
-    run_ok(&env_for(connection), &["submit", "-e", &id], None)?;
-    Ok(())
 }
 
 fn validate_shelf_submission(connection: &P4Connection, change: &P4Changelist) -> AppResult<()> {
@@ -869,7 +843,7 @@ pub fn login(connection: &P4Connection, password: &str) -> AppResult<()> {
 
 pub fn create_workspace(
     request: P4CreateRequest,
-    mut progress: impl FnMut(&str),
+    mut progress: impl FnMut(&str, Option<u8>),
 ) -> AppResult<P4Connection> {
     let port = request.port.trim().to_string();
     let user = request.user.trim().to_string();

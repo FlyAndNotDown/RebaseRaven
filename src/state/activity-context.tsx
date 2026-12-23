@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import { activityApi } from "@/lib/activity";
-import { progressFromGitLine } from "./snapshot-compare";
+import { queueProgress, type ProgressEvent } from "./activity-progress";
 import type { Activity } from "@/types/git";
 
 const ActivityContext = createContext<Activity[]>([]);
@@ -75,22 +75,22 @@ function useActivityController(initialOwner: string) {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     let frame = 0;
-    const latest = new Map<string, string>();
+    const latest = new Map<string, ProgressEvent>();
     const flush = () => {
       frame = 0;
       const batch = new Map(latest);
       latest.clear();
       setActivities((current) =>
         current.map((item) => {
-          const line = batch.get(item.id);
-          if (line === undefined) return item;
-          const progress = progressFromGitLine(line);
-          return { ...item, detail: line, progress: progress ?? item.progress };
+          const update = batch.get(item.id);
+          if (!update) return item;
+          const progress = update.progress === undefined ? item.progress : update.progress ?? undefined;
+          return { ...item, detail: update.line, progress };
         }),
       );
     };
-    void listen<{ id: string; line: string }>("git-progress", (event) => {
-      latest.set(event.payload.id, event.payload.line);
+    void listen<ProgressEvent>("activity-progress", (event) => {
+      queueProgress(latest, event.payload);
       if (!frame) frame = requestAnimationFrame(flush);
     }).then((fn) => {
       if (disposed) {

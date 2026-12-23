@@ -68,16 +68,18 @@ it("cancels its own revision request while preserving the selected targets and r
   actions.getRevision.mockImplementationOnce((_request, onActivity: (id: string) => void) => {
     actions.activities = [
       { id: "other", tabId: "p4:/workspace", label: "Getting latest", cancellable: true },
-      { id: "revision", tabId: "p4:/workspace", label: "Getting revision", cancellable: true },
+      { id: "revision", tabId: "p4:/workspace", label: "Getting revision", progress: 38, cancellable: true },
     ];
     onActivity("revision");
     return pending;
   });
   await render({ path: "//depot/a.txt", recursive: false, revision: "4" });
   await click("Get revision");
+  expect(document.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("38");
   await click("Cancel");
   expect(actions.cancelActivity).toHaveBeenCalledExactlyOnceWith("revision");
   await act(async () => finish(null));
+  expect(document.querySelector('[role="progressbar"]')).toBeNull();
   expect(actions.closed).not.toHaveBeenCalled();
   expect((document.querySelector('input[aria-label="Revision"]') as HTMLInputElement).value).toBe("4");
   expect(button("Get revision").disabled).toBe(false);
