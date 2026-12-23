@@ -34,9 +34,12 @@ function shallowEqual<T extends object>(left: T, right: T) {
 }
 
 /** Keep context identity stable and publish only committed renders. */
-export function usePublishedStore<T>(value: T) {
+export function usePublishedStore<T extends object>(value: T) {
   const [store] = useState(() => createStore(value));
-  useLayoutEffect(() => { store.set(value); }, [store, value]);
+  useLayoutEffect(() => {
+    const previous = store.get();
+    if (previous !== value && !shallowEqual(previous, value)) store.set(value);
+  }, [store, value]);
   return store;
 }
 

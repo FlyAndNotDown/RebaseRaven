@@ -2,7 +2,7 @@
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
-import { createStore, useStorePick } from "./store";
+import { createStore, usePublishedStore, useStorePick } from "./store";
 
 it("tracks the selected fields even when switching between two unset fields", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -20,6 +20,25 @@ it("tracks the selected fields even when switching between two unset fields", as
     await act(() => store.set({ left: 1, right: undefined }));
     await act(() => store.set({ left: 1, right: 2 }));
     expect(renders).toStrictEqual([{ left: undefined }, { right: undefined }, { right: 2 }]);
+  } finally {
+    await act(() => root.unmount());
+  }
+});
+
+it("publishes one complete snapshot only when a field changes", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const updates: object[] = [];
+  function Provider({ active }: { active: string }) {
+    const store = usePublishedStore({ active, path: "/" + active });
+    useLayoutEffect(() => store.subscribe(() => updates.push(store.get())), [store]);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  try {
+    for (const active of ["one", "one", "two", "two"]) {
+      await act(() => root.render(<Provider active={active} />));
+    }
+    expect(updates).toEqual([{ active: "two", path: "/two" }]);
   } finally {
     await act(() => root.unmount());
   }
