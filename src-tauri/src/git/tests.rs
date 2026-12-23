@@ -3162,3 +3162,52 @@ fn snapshots_match_git_for_unborn_tracking_missing_and_detached_heads() {
     compare(&mut repo);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn deletion_never_falls_back_to_a_same_named_local_branch() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "file.txt", "base\n", "base");
+    branch_here(&repo, "origin/topic");
+    branch_here(&repo, "review");
+    run_git_stdout(
+        &root,
+        &["branch", "--set-upstream-to=origin/topic", "review"],
+    )
+    .unwrap();
+    let catalog = branches(&repo, true).unwrap();
+    let review = catalog.local.iter().find(|b| b.name == "review").unwrap();
+    assert_eq!(
+        review.upstream_ref.as_deref(),
+        Some("refs/heads/origin/topic")
+    );
+    for invalid in [
+        "origin/topic",
+        "refs/remotes/origin/topic",
+        "refs/tags/topic",
+    ] {
+        assert!(delete_branch(&mut repo, invalid, false, |_| {}).is_err());
+        assert!(ref_exists(&repo, "refs/heads/origin/topic"));
+    }
+    delete_branch(&mut repo, "refs/heads/review", false, |_| {}).unwrap();
+    assert!(ref_exists(&repo, "refs/heads/origin/topic"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn remote_deletion_targets_the_reviewed_ref_even_when_a_local_name_matches() {
+    let (root, mut repo) = temp_repo();
+    let (remote, upstream) = temp_repo();
+    commit_file(&repo, &root, "file.txt", "base\n", "base");
+    run_git_stdout(
+        &root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    )
+    .unwrap();
+    run_git_stdout(&root, &["push", "origin", "HEAD:refs/heads/topic"]).unwrap();
+    branch_here(&repo, "origin/topic");
+    delete_branch(&mut repo, "refs/remotes/origin/topic", false, |_| {}).unwrap();
+    assert!(ref_exists(&repo, "refs/heads/origin/topic"));
+    assert!(!ref_exists(&upstream, "refs/heads/topic"));
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(remote).unwrap();
+}

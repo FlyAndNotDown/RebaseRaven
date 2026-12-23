@@ -220,6 +220,7 @@ pub struct BranchInfo {
     pub is_head: bool,
     pub is_remote: bool,
     pub upstream: Option<String>,
+    pub upstream_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

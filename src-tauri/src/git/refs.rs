@@ -141,6 +141,7 @@ impl RefCatalog {
                 oid: entry.oid.clone(),
                 is_head: entry.head && !is_remote,
                 is_remote,
+                upstream_ref: (!entry.upstream.is_empty()).then(|| entry.upstream.clone()),
                 upstream: (!entry.upstream_short.is_empty()).then(|| entry.upstream_short.clone()),
             };
             if is_remote {
@@ -391,15 +392,15 @@ pub fn set_branch_upstream(repo: &Repository, name: &str, upstream: Option<&str>
 
 pub fn delete_branch(
     repo: &mut Repository,
-    name: &str,
+    full_ref: &str,
     force: bool,
     on_progress: impl FnMut(&str) + Send,
 ) -> AppResult<WorkspaceSnapshot> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(AppError::msg("Branch name cannot be empty"));
+    // Never fall back to a different namespace if the reviewed ref disappeared.
+    if !ref_exists(repo, full_ref) {
+        return Err(AppError::msg(format!("Branch not found: {full_ref}")));
     }
-    if ref_exists(repo, &format!("refs/heads/{name}")) {
+    if let Some(name) = full_ref.strip_prefix("refs/heads/") {
         if symbolic_branch(repo).as_deref() == Some(name) {
             return Err(AppError::msg("Cannot delete the current branch"));
         }
@@ -407,15 +408,22 @@ pub fn delete_branch(
         run_git_stdout(workdir(repo)?, &["branch", flag, "--", name])?;
         return snapshot(repo);
     }
-    if ref_exists(repo, &format!("refs/remotes/{name}")) {
+    if let Some(name) = full_ref.strip_prefix("refs/remotes/") {
         let (remote, branch) = split_remote_branch(repo, name)?;
         run_git_ok_progress(
             workdir(repo)?,
-            &["push", "--progress", "--delete", "--", &remote, &branch],
+            &[
+                "push",
+                "--progress",
+                "--delete",
+                "--",
+                &remote,
+                &format!("refs/heads/{branch}"),
+            ],
             on_progress,
         )?;
         let _ = run_git_stdout(workdir(repo)?, &["branch", "-dr", "--", name]);
         return snapshot(repo);
     }
-    Err(AppError::msg(format!("Branch not found: {name}")))
+    Err(AppError::msg(format!("Branch not found: {full_ref}")))
 }

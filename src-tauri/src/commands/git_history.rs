@@ -114,7 +114,7 @@ pub(crate) async fn set_branch_upstream(
 #[tauri::command]
 pub(crate) async fn delete_branch(
     repo_path: String,
-    name: String,
+    full_ref: String,
     force: Option<bool>,
     activity_id: Option<String>,
     app: AppHandle,
@@ -124,7 +124,7 @@ pub(crate) async fn delete_branch(
         activity::with_cancel(activity_id.as_deref(), || {
             git::delete_branch(
                 repo,
-                &name,
+                &full_ref,
                 force,
                 progress_sink(&app, activity_id.as_deref()),
             )

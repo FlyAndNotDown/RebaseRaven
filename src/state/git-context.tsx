@@ -211,7 +211,7 @@ interface GitContextValue {
   deleteTag: (name: string) => Promise<boolean>;
   pushTag: (remote: string, name: string) => Promise<boolean>;
   deleteRemoteTag: (remote: string, name: string) => Promise<boolean>;
-  deleteBranch: (name: string, force?: boolean, owner?: BranchDeletionOwner) => Promise<boolean | "unmerged">;
+  deleteBranch: (fullRef: string, force?: boolean, owner?: BranchDeletionOwner) => Promise<boolean | "unmerged">;
   revertCommit: (oid: string, tabId?: string) => Promise<boolean>;
   cherryPickCommit: (oid: string, tabId?: string) => Promise<boolean>;
   rebaseOnto: (onto: string, label: string, upstream?: string) => Promise<boolean>;
@@ -1563,21 +1563,22 @@ export function GitProvider({children}: {children: ReactNode}) {
   );
 
   const deleteBranch = useCallback(
-    async (name: string, force = false, owner?: BranchDeletionOwner) => {
+    async (fullRef: string, force = false, owner?: BranchDeletionOwner) => {
       const tabId = owner?.tabId ?? activeTabIdRef.current;
       const tab = tabsRef.current.find(item => item.id === tabId);
       const repoPath = tab?.kind === "repo" ? tab.path : null;
       if (!repoPath || (owner && !sameRepoPath(repoPath, owner.repoPath))) return false;
       return operations.write<boolean | "unmerged">(tabId, false, async (ownsSession) => {
         const current = sessionsRef.current[tabId];
-        const wasRemote = current?.snapshot?.branches.remote.some((branch) => branch.name === name) ?? false;
+        const wasRemote = fullRef.startsWith("refs/remotes/");
+        const name = fullRef.replace(/^refs\/(heads|remotes)\//, "");
         try {
           const snapshot = keepRemoteBranches(
             current?.snapshot,
             await runActivity(
               t("operations.deleting", { value: name }),
               current?.snapshot?.repo.name,
-              (activityId) => gitApi.deleteBranch(repoPath, name, activityId, force),
+              (activityId) => gitApi.deleteBranch(repoPath, fullRef, activityId, force),
               wasRemote,
               tabId,
             ),
@@ -1595,7 +1596,7 @@ export function GitProvider({children}: {children: ReactNode}) {
           return true;
         } catch (error) {
           const message = errorMessage(error);
-          if (!force && /not fully merged/i.test(message)) return "unmerged";
+          if (!wasRemote && !force && /not fully merged/i.test(message)) return "unmerged";
           if (isCancelled(error)) toast.info(t("operations.cancelled_deleting", { value: name }));
           else reportError(error);
           return false;

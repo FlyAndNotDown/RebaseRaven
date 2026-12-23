@@ -58,6 +58,14 @@ describe("sameSnapshot", () => {
     expect(sameSnapshot(snapshot(), snapshot())).toBe(true);
   });
 
+  it("detects an upstream namespace change even when the short label stays the same", () => {
+    const branch = { fullRef: "refs/heads/topic", name: "topic", isHead: false, isRemote: false, upstream: "origin/base" };
+    const before = snapshot(), after = snapshot();
+    before.branches.local.push({ ...branch, upstreamRef: "refs/heads/origin/base" });
+    after.branches.local.push({ ...branch, upstreamRef: "refs/remotes/origin/base" });
+    expect(sameSnapshot(before, after)).toBe(false);
+  });
+
   it("notices a new unstaged file, a moved HEAD, and a new stash", () => {
     const base = snapshot();
     const file = { path: "a.txt", oldPath: null, kind: "modified", staged: false };

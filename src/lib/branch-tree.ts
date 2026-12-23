@@ -8,20 +8,15 @@ export type BranchTreeNode = {
   children: BranchTreeNode[];
 };
 
-/** Keep hidden selections, preferring the first visible match for ambiguous short names. */
+/** Index even collapsed branches by full ref and keep visible order for range selection. */
 export function indexBranchTree(nodes: BranchTreeNode[], expanded: ReadonlySet<string>, forceOpen: boolean) {
-  const visibleNames: string[] = [];
-  const byName = new Map<string, BranchInfo>();
-  const visible = new Set<string>();
+  const visibleRefs: string[] = [];
+  const byRef = new Map<string, BranchInfo>();
   function visit(items: BranchTreeNode[], shown: boolean) {
     for (const node of items) {
       if (node.branch) {
-        const { name } = node.branch;
-        if (!byName.has(name) || (shown && !visible.has(name))) byName.set(name, node.branch);
-        if (shown) {
-          visible.add(name);
-          visibleNames.push(name);
-        }
+        byRef.set(node.branch.fullRef, node.branch);
+        if (shown) visibleRefs.push(node.branch.fullRef);
       }
       if (node.children.length) {
         visit(node.children, shown && (forceOpen || !!node.branch || !!node.tag || expanded.has(node.id)));
@@ -29,7 +24,7 @@ export function indexBranchTree(nodes: BranchTreeNode[], expanded: ReadonlySet<s
     }
   }
   visit(nodes, true);
-  return { visibleNames, byName };
+  return { visibleRefs, byRef };
 }
 
 export function markTagNodes(nodes: BranchTreeNode[]): BranchTreeNode[] {

@@ -289,10 +289,10 @@ export const gitApi = {
       switch: switchTo,
       start: start || null,
     }),
-  deleteBranch: (repoPath: string, name: string, activityId?: string, force = false) =>
+  deleteBranch: (repoPath: string, fullRef: string, activityId?: string, force = false) =>
     call<WorkspaceSnapshot>("delete_branch", {
       repoPath,
-      name,
+      fullRef,
       force,
       activityId: activityId || null,
     }),

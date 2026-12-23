@@ -120,7 +120,7 @@ export function HistoryBranches() {
   const [merging, setMerging] = useState<BranchInfo | null>(null);
   const [creatingTag, setCreatingTag] = useState(false);
   const [deletingTag, setDeletingTag] = useState<string | null>(null);
-  const [selectedNames, setSelectedNames] = useState<string[]>([]);
+  const [selectedRefs, setSelectedRefs] = useState<string[]>([]);
   const [deletingMany, setDeletingMany] = useState<{ branches: BranchInfo[]; owner: BranchDeletionOwner } | null>(null);
   const branchAnchor = useRef<string | null>(null);
   const canRebase =
@@ -192,26 +192,26 @@ export function HistoryBranches() {
     setHistoryExpanded([...next]);
   }
 
-  function selectBranches(name: string, mode: "single" | "toggle" | "range") {
+  function selectBranches(fullRef: string, mode: "single" | "toggle" | "range") {
     if (mode === "toggle") {
-      setSelectedNames((current) =>
-        current.includes(name) ? current.filter((item) => item !== name) : [...current, name],
+      setSelectedRefs((current) =>
+        current.includes(fullRef) ? current.filter((item) => item !== fullRef) : [...current, fullRef],
       );
-      branchAnchor.current = name;
+      branchAnchor.current = fullRef;
       return;
     }
     if (mode === "range" && branchAnchor.current) {
-      const names = visibleNames;
-      const start = names.indexOf(branchAnchor.current);
-      const end = names.indexOf(name);
+      const refs = visibleRefs;
+      const start = refs.indexOf(branchAnchor.current);
+      const end = refs.indexOf(fullRef);
       if (start >= 0 && end >= 0) {
         const [from, to] = start < end ? [start, end] : [end, start];
-        setSelectedNames(names.slice(from, to + 1));
+        setSelectedRefs(refs.slice(from, to + 1));
         return;
       }
     }
-    setSelectedNames([name]);
-    branchAnchor.current = name;
+    setSelectedRefs([fullRef]);
+    branchAnchor.current = fullRef;
   }
 
   function toggleWatch(name: string) {
@@ -227,12 +227,12 @@ export function HistoryBranches() {
     deletingRef.current = true;
     setDeletionBusy(true);
     try {
-      const result = await deleteBranchBatch(branches, (name, force) => deleteBranch(name, force, owner), forceFirst);
+      const result = await deleteBranchBatch(branches, (fullRef, force) => deleteBranch(fullRef, force, owner), forceFirst);
       if (result.kind === "unmerged") {
         setForceDeleting({ branches: result.remaining, owner, remote });
       } else if (result.kind === "complete") {
         if (remote) await deleteBranch(remote, false, owner);
-        setSelectedNames([]);
+        setSelectedRefs([]);
       }
     } finally {
       deletingRef.current = false;
@@ -250,7 +250,7 @@ export function HistoryBranches() {
       setDeleting(branch);
       return;
     }
-    if (branch.upstream) {
+    if (branch.upstreamRef?.startsWith("refs/remotes/")) {
       setDeleteRemoteToo(true);
       setTrackedDelete(branch);
       return;
@@ -290,8 +290,8 @@ export function HistoryBranches() {
         : []),
     ];
   }, [localTree, needle, remotes, t, tagTree]);
-  const { visibleNames, byName } = useMemo(() => indexBranchTree(root, expanded, forceOpen), [root, expanded, forceOpen]);
-  const selectedSet = useMemo(() => new Set(selectedNames), [selectedNames]);
+  const { visibleRefs, byRef } = useMemo(() => indexBranchTree(root, expanded, forceOpen), [root, expanded, forceOpen]);
+  const selectedSet = useMemo(() => new Set(selectedRefs), [selectedRefs]);
 
   return (
     <div
@@ -351,9 +351,9 @@ export function HistoryBranches() {
             onDeleteTag={setDeletingTag}
             onPushTag={(remote, name) => void pushTag(remote, name)}
             remotes={snapshot?.remotes.map((remote) => remote.name) ?? []}
-            selectedNames={selectedSet}
-            selectedBranches={selectedNames
-              .map((name) => byName.get(name))
+            selectedRefs={selectedSet}
+            selectedBranches={selectedRefs
+              .map((name) => byRef.get(name))
               .filter((branch): branch is BranchInfo => Boolean(branch))}
             onSelectBranch={selectBranches}
             onCompareBranches={(branches) => {
@@ -480,7 +480,7 @@ export function HistoryBranches() {
               onClick={() => {
                 const branch = trackedDelete;
                 if (!branch) return;
-                const remote = deleteRemoteToo ? branch.upstream : null;
+                const remote = deleteRemoteToo ? branch.upstreamRef ?? null : null;
                 setTrackedDelete(null);
                 void removeLocalBranch(branch, false, remote);
               }}
@@ -596,15 +596,15 @@ export function HistoryBranches() {
               {t("git.sidebar.deleteBranchesTitle", { count: deletingMany?.branches.length ?? 0 })}
             </DialogTitle>
             <DialogDescription>
-              {deletingMany?.branches.some((branch) => !branch.isRemote && branch.upstream)
+              {deletingMany?.branches.some((branch) => !branch.isRemote && branch.upstreamRef?.startsWith("refs/remotes/"))
                 ? t("git.sidebar.keepRemoteBranches")
                 : t("git.sidebar.cannotUndo")}
             </DialogDescription>
           </DialogHeader>
           <div className="max-h-56 min-w-0 space-y-1 overflow-y-auto">
             {deletingMany?.branches.map((branch) => (
-              <div key={branch.name} className="min-w-0 font-mono text-xs [overflow-wrap:anywhere]">
-                {branch.name}
+              <div key={branch.fullRef} className="min-w-0 font-mono text-xs [overflow-wrap:anywhere]">
+                {branch.fullRef}
               </div>
             ))}
           </div>
@@ -677,7 +677,7 @@ function TreeRows({
   onDeleteTag,
   onPushTag,
   remotes,
-  selectedNames,
+  selectedRefs,
   selectedBranches,
   onSelectBranch,
   onCompareBranches,
@@ -709,7 +709,7 @@ function TreeRows({
   onDeleteTag?: (name: string) => void;
   onPushTag?: (remote: string, name: string) => void;
   remotes?: string[];
-  selectedNames?: ReadonlySet<string>;
+  selectedRefs?: ReadonlySet<string>;
   selectedBranches?: BranchInfo[];
   onSelectBranch?: (name: string, mode: "single" | "toggle" | "range") => void;
   onCompareBranches?: (branches: BranchInfo[]) => void;
@@ -772,7 +772,7 @@ function TreeRows({
           const branch = node.branch;
           const active = watched.has(branch.name);
           const picked =
-            selectedNames?.has(branch.name) && (selectedBranches?.length ?? 0) > 1
+            selectedRefs?.has(branch.fullRef) && (selectedBranches?.length ?? 0) > 1
               ? selectedBranches ?? null
               : null;
           return (
@@ -781,16 +781,16 @@ function TreeRows({
                 <div
                   role="button"
                   tabIndex={0}
-                  aria-pressed={Boolean(selectedNames?.has(branch.name))}
+                  aria-pressed={Boolean(selectedRefs?.has(branch.fullRef))}
                   aria-label={t("git.sidebar.branchLabel", { name: branch.name })}
                   className={cn(
                     "flex h-7 items-center gap-1 pr-1 text-muted-foreground outline-none hover:bg-muted/70 focus-visible:ring-1 focus-visible:ring-ring",
-                    selectedNames?.has(branch.name) && "bg-muted text-foreground",
+                    selectedRefs?.has(branch.fullRef) && "bg-muted text-foreground",
                   )}
                   style={{ paddingLeft: 8 + depth * 12 }}
                   onClick={(event) =>
                     onSelectBranch?.(
-                      branch.name,
+                      branch.fullRef,
                       event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "single",
                     )
                   }
@@ -799,12 +799,12 @@ function TreeRows({
                     if (event.key !== "Enter" && event.key !== " ") return;
                     event.preventDefault();
                     onSelectBranch?.(
-                      branch.name,
+                      branch.fullRef,
                       event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "single",
                     );
                   }}
                   onContextMenu={() => {
-                    if (!selectedNames?.has(branch.name)) onSelectBranch?.(branch.name, "single");
+                    if (!selectedRefs?.has(branch.fullRef)) onSelectBranch?.(branch.fullRef, "single");
                   }}
                 >
                   <GitBranchIcon
@@ -993,7 +993,7 @@ function TreeRows({
                 onDeleteTag={onDeleteTag}
                 onPushTag={onPushTag}
                 remotes={remotes}
-                selectedNames={selectedNames}
+                selectedRefs={selectedRefs}
                 selectedBranches={selectedBranches}
                 onSelectBranch={onSelectBranch}
                 onCompareBranches={onCompareBranches}

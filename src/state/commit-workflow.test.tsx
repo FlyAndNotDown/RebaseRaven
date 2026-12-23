@@ -793,9 +793,9 @@ it("keeps reviewed branch deletions scoped to their repository after switching t
   const remove=vi.spyOn(gitApi,"deleteBranch").mockImplementation(async path=>snapshots[path]);
   const owner={tabId:model.activeTabId,repoPath:A};await open(B);
   let result:boolean|"unmerged"=false;
-  await act(async()=>{result=await model.deleteBranch("reviewed",false,owner);});
-  expect(result).toBe(true);expect(remove).toHaveBeenCalledWith(A,"reviewed",expect.any(String),false);expect(model.snapshot?.repo.path).toBe(B);
-  await act(async()=>{result=await model.deleteBranch("reviewed",false,{...owner,repoPath:B});});
+  await act(async()=>{result=await model.deleteBranch("refs/heads/reviewed",false,owner);});
+  expect(result).toBe(true);expect(remove).toHaveBeenCalledWith(A,"refs/heads/reviewed",expect.any(String),false);expect(model.snapshot?.repo.path).toBe(B);
+  await act(async()=>{result=await model.deleteBranch("refs/heads/reviewed",false,{...owner,repoPath:B});});
   expect(result).toBe(false);expect(remove).toHaveBeenCalledOnce();
 });
 
@@ -803,7 +803,7 @@ it("reloads visible history after deleting an unfiltered branch", async () => {
   vi.spyOn(gitApi,"deleteBranch").mockImplementation(async path=>snapshots[path]);
   await act(async () => {model.setView("history");});
   vi.mocked(gitApi.getCommits).mockClear();
-  await act(async () => {expect(await model.deleteBranch("reviewed")).toBe(true);});
+  await act(async () => {expect(await model.deleteBranch("refs/heads/reviewed")).toBe(true);});
   expect(gitApi.getCommits).toHaveBeenCalledWith(A,expect.any(Number),0,undefined,[],expect.any(Function),expect.any(Function));
 });
 
