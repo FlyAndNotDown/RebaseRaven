@@ -11,6 +11,10 @@ use browse::{
     include_search_parents, local_path_key, plain_dir,
 };
 pub use browse::{cancel_depot_search, list_depot, list_dir, listing_status, search_depot};
+mod changelists;
+pub use changelists::{
+    delete_change, delete_shelf, new_change, reopen, revert, revert_unchanged, save_change, shelve,
+};
 mod submission;
 pub use submission::{submit, submit_shelf, P4SubmitSelection};
 mod submitted;
@@ -44,10 +48,9 @@ use crate::error::{AppError, AppResult};
 use crate::fsutil::{existing_dir, strip_verbatim_prefix};
 use crate::p4::cli::{self, P4Env};
 use crate::p4::parse::{
-    blank_change_spec, classic_client_spec, created_change_id, file_type_is_binary, indexed_groups,
-    known_p4_value, normalize_charset, parse_p4_set, parse_p4config, parse_ztag, path_is_within,
-    read_description, set_description, set_spec_field, spec_field, valid_client_name,
-    valid_depot_path, ZtagRecord,
+    classic_client_spec, file_type_is_binary, indexed_groups, known_p4_value, normalize_charset,
+    parse_p4_set, parse_p4config, parse_ztag, path_is_within, read_description, set_spec_field,
+    valid_client_name, valid_depot_path, ZtagRecord,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -382,193 +385,6 @@ pub(super) fn workspace_directory_path(root: &Path, directory: PathBuf) -> AppRe
         return Err(AppError::msg("Path is outside the workspace."));
     }
     Ok(dir)
-}
-
-pub fn save_change(
-    connection: &P4Connection,
-    change_id: &str,
-    description: &str,
-) -> AppResult<String> {
-    require_description(description)?;
-    let env = env_for(connection);
-    let (spec, fix_statuses) = change_spec(&env, change_id)?;
-    let spec = set_description(&spec, description);
-    let args: &[&str] = if fix_statuses {
-        &["change", "-s", "-i"]
-    } else {
-        &["change", "-i"]
-    };
-    let output = run_ok(&env, args, Some(&spec))?;
-    Ok(created_change_id(&output).unwrap_or_else(|| change_id.to_string()))
-}
-
-pub fn new_change(connection: &P4Connection, description: &str) -> AppResult<String> {
-    require_description(description)?;
-    let env = env_for(connection);
-    let spec = blank_change_spec(&connection.client, &connection.user, description);
-    let output = run_ok(&env, &["change", "-i"], Some(&spec))?;
-    created_change_id(&output).ok_or_else(|| AppError::msg(output.trim().to_string()))
-}
-
-pub fn delete_change(connection: &P4Connection, change_id: &str) -> AppResult<()> {
-    let env = env_for(connection);
-    delete_change_with(connection, change_id, |args| run_ok(&env, args, None))
-}
-
-fn delete_change_with(
-    connection: &P4Connection,
-    change_id: &str,
-    mut run: impl FnMut(&[&str]) -> AppResult<String>,
-) -> AppResult<()> {
-    let id = require_numbered(change_id)?;
-    if id.parse::<i64>().unwrap_or(0) <= 0 {
-        return Err(AppError::msg("Choose a numbered changelist."));
-    }
-    let spec = run(&["change", "-o", &id])?;
-    if spec_field(&spec, "Status") != "pending"
-        || spec_field(&spec, "Client") != connection.client
-        || spec_field(&spec, "User") != connection.user
-    {
-        return Err(AppError::msg(
-            "Choose your own pending changelist in this workspace.",
-        ));
-    }
-    if !spec_field(&spec, "Stream").is_empty() {
-        return Err(AppError::msg(
-            "Submit or revert the opened stream definition first.",
-        ));
-    }
-    // The server atomically refuses a changelist with opened files or a shelf.
-    run(&["change", "-d", &id])?;
-    Ok(())
-}
-
-pub fn reopen(connection: &P4Connection, change_id: &str, files: &[String]) -> AppResult<()> {
-    if files.is_empty() {
-        return Ok(());
-    }
-    let target = if change_id == "default" {
-        "default"
-    } else {
-        change_id
-    };
-    let env = env_for(connection);
-    let mut args = vec!["reopen".to_string(), "-c".into(), target.into()];
-    args.extend(
-        files
-            .iter()
-            .map(|path| workspace_file_spec(&connection.root, path)),
-    );
-    run_owned(&env, &args, None)?;
-    Ok(())
-}
-
-pub fn revert(connection: &P4Connection, files: &[String], wipe: &[String]) -> AppResult<()> {
-    if files.is_empty() && wipe.is_empty() {
-        return Err(AppError::msg("Choose a file to revert."));
-    }
-    let env = env_for(connection);
-    revert_with(&env, files, false)?;
-    revert_with(&env, wipe, true)?;
-    Ok(())
-}
-
-fn revert_with(env: &P4Env, files: &[String], wipe: bool) -> AppResult<()> {
-    if files.is_empty() {
-        return Ok(());
-    }
-    let mut args = vec!["revert".to_string()];
-    if wipe {
-        args.push("-w".into());
-    }
-    args.extend(
-        files
-            .iter()
-            .map(|path| workspace_file_spec(&env.cwd.to_string_lossy(), path)),
-    );
-    run_owned(env, &args, None)?;
-    Ok(())
-}
-
-pub fn revert_unchanged(
-    connection: &P4Connection,
-    change_id: Option<&str>,
-    paths: &[String],
-) -> AppResult<()> {
-    let env = env_for(connection);
-    let args = revert_unchanged_args(connection, change_id, paths)?;
-    run_owned(&env, &args, None)?;
-    Ok(())
-}
-
-fn revert_unchanged_args(
-    connection: &P4Connection,
-    change_id: Option<&str>,
-    paths: &[String],
-) -> AppResult<Vec<String>> {
-    let mut args = vec!["revert".into(), "-a".into()];
-    if let Some(change) = change_id {
-        let id = if change == "default" {
-            change.to_string()
-        } else {
-            require_numbered(change)?
-        };
-        args.extend(["-c".into(), id]);
-    }
-    if paths.is_empty() {
-        if !valid_client_name(&connection.client) {
-            return Err(AppError::msg("Choose a workspace."));
-        }
-        args.push(format!("//{}/...", connection.client));
-    } else {
-        if paths.iter().any(|path| path.trim().is_empty()) {
-            return Err(AppError::msg("Choose files to revert."));
-        }
-        args.extend(
-            paths
-                .iter()
-                .map(|path| workspace_file_spec(&connection.root, path)),
-        );
-    }
-    Ok(args)
-}
-
-fn validate_shelf_submission(connection: &P4Connection, change: &P4Changelist) -> AppResult<()> {
-    if change.user != connection.user
-        || change.client != connection.client
-        || change.status != "pending"
-        || !change.shelved
-    {
-        return Err(AppError::msg(
-            "Choose your own pending shelved changelist in this workspace.",
-        ));
-    }
-    if change.files.iter().any(|file| !file.shelved) || change.stream.is_some() {
-        return Err(AppError::msg(
-            "Move or revert the opened changes in this changelist before submitting its shelf.",
-        ));
-    }
-    Ok(())
-}
-
-pub fn shelve(connection: &P4Connection, change_id: &str, files: &[String]) -> AppResult<()> {
-    let id = require_numbered(change_id)?;
-    let env = env_for(connection);
-    let mut args = vec!["shelve".to_string(), "-f".into(), "-c".into(), id];
-    args.extend(
-        files
-            .iter()
-            .map(|path| workspace_file_spec(&connection.root, path)),
-    );
-    run_owned(&env, &args, None)?;
-    Ok(())
-}
-
-pub fn delete_shelf(connection: &P4Connection, change_id: &str) -> AppResult<()> {
-    let id = require_numbered(change_id)?;
-    let env = env_for(connection);
-    run_ok(&env, &["shelve", "-d", "-c", &id], None)?;
-    Ok(())
 }
 
 fn empty_diff(path: &str) -> FileDiff {

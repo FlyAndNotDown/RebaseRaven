@@ -1,4 +1,5 @@
 use super::browse::{fold_path, path_is_unchanged};
+use super::changelists::delete_change_with;
 use super::*;
 use crate::repository_detection::{pick_closer, RepoDetection};
 use std::collections::BTreeSet;
