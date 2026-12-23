@@ -12,7 +12,7 @@ import { relativeToRoot } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { addScanFolders } from "@/lib/p4-workspace-scan";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4CleanRequest, P4FileApproval } from "@/types/p4";
 
 type Operation = "clean" | "reconcile";
@@ -59,7 +59,7 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
   operation: Operation; scope?: string; onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const p4 = useP4();
+  const p4 = useP4Pick(["connection", "selectedChange", "busy", "previewClean", "previewReconcile", "applyClean", "applyReconcile"]);
   const root = p4.connection?.root ?? "";
   const clean = operation === "clean";
   const [request, setRequest] = useState<P4CleanRequest>(() => ({

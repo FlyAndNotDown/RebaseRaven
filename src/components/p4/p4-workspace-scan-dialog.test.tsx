@@ -11,7 +11,7 @@ const api = vi.hoisted(() => ({
 }));
 let busy = false;
 vi.mock("@tauri-apps/plugin-dialog", () => ({open: api.open}));
-vi.mock("@/state/p4-context", () => ({useP4: () => ({
+vi.mock("@/state/p4-context", () => ({useP4Pick: () => ({
   ...api, busy, pending: [], selectedChange: "default", connection: { root: "/work", client: "example" },
 })}));
 const clean = {scopes: ["/work/art"], restoreModified: true, restoreMissing: true, removeUntracked: true, includeIgnored: false};

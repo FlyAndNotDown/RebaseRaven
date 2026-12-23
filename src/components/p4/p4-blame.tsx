@@ -11,12 +11,12 @@ import { errorMessage } from "@/lib/git";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { textColumns } from "@/lib/diff-text";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4BlameLine, P4Revision } from "@/types/p4";
 
 export function P4Blame({ revision, openChange }: { revision: P4Revision; openChange: (change: string) => void }) {
   const { t } = useTranslation();
-  const { annotate } = useP4();
+  const { annotate } = useP4Pick(["annotate"]);
   const [attempt, setAttempt] = useState(0);
   const key = `${revision.depotPath}#${revision.rev}:${attempt}`;
   const [result, setResult] = useState<{ key: string; lines?: P4BlameLine[]; error?: string; unavailable?: boolean } | null>(null);

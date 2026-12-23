@@ -8,7 +8,7 @@ import { setLanguagePreference } from "@/i18n";
 import type { P4WorkspaceSettings } from "@/types/p4";
 
 const api = vi.hoisted(() => ({workspaceSettings:vi.fn(), saveWorkspace:vi.fn(), setWorkspaceOpen:vi.fn(), switchStream:vi.fn()}));
-vi.mock("@/state/p4-context", () => ({useP4:() => ({...api, connection:{client:"example"}, busy:false})}));
+vi.mock("@/state/p4-context", () => ({useP4Pick:() => ({...api, connection:{client:"example"}, busy:false})}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({open:vi.fn()}));
 let root: Root, host: HTMLDivElement;
 const settings = (stream = ""): P4WorkspaceSettings => ({root:"/workspace", lineEnd:"local", view:["//depot/... //example/..."], limitView:[], limitViewSupported:true, stream, fingerprint:"reviewed"});

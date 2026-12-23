@@ -3,7 +3,7 @@ import { useGitAutoFetch } from "./use-git-auto-fetch";
 import { useWorkspaceSelect, type Panel } from "./workspace-context";
 import { reportError } from "./repository-error";
 import { useActivityActions } from "./activity-context";
-import { createStore, shallowEqual, type Store } from "./store";
+import { usePublishedStore, useStorePick, useStoreSelector, type Store } from "./store";
 import { RepositoryOperations } from "./repository-operations";
 import {
   createContext,
@@ -17,7 +17,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { joinRoot } from "@/lib/file-search";
@@ -262,7 +261,7 @@ const NO_REVS: string[] = [];
 const NO_STASHES: StashInfo[] = [];
 // The value never changes after mount; components subscribe to the store for
 // the fields they read, so an unrelated update does not re-render them.
-const GitContext = createContext<{ store: Store<GitState>; actions: GitActions } | null>(null);
+const GitContext = createContext<Store<GitContextValue> | null>(null);
 export { useActivities } from "./activity-context";
 
 export function GitProvider({children}: {children: ReactNode}) {
@@ -2533,58 +2532,25 @@ export function GitProvider({children}: {children: ReactNode}) {
     ],
   );
 
-  const [store] = useState(() => createStore(state));
-  useLayoutEffect(() => {
-    store.set(state);
-  }, [state, store]);
-  const context = useMemo(() => ({ store, actions }), [actions, store]);
-
-  return (
-    <GitContext.Provider value={context}>
-      {children}
-    </GitContext.Provider>
-  );
+  const value = useMemo(() => ({ ...state, ...actions }), [state, actions]);
+  const store = usePublishedStore(value);
+  return <GitContext.Provider value={store}>{children}</GitContext.Provider>;
 }
 
-/**
- * Reads the named state fields and actions. The component re-renders only
- * when one of the named state fields changes identity; actions never change.
- */
-export function useGitPick<K extends keyof GitContextValue>(keys: readonly K[]): Pick<GitContextValue, K> {
-  const context = useContext(GitContext);
-  if (!context) {
-    throw new Error("useGitPick must be used within GitProvider");
-  }
-  const { store, actions } = context;
-  const keyText = keys.join(",");
-  const select = useCallback(
-    (current: GitState) => {
-      const picked = {} as Pick<GitContextValue, K>;
-      for (const name of keyText.split(",") as K[]) {
-        picked[name] = (
-          name in actions ? actions[name as keyof GitActions] : current[name as keyof GitState]
-        ) as GitContextValue[K];
-      }
-      return picked;
-    },
-    [actions, keyText],
-  );
-  return useSyncExternalStoreWithSelector(store.subscribe, store.get, store.get, select, shallowEqual);
+function useGitStore() {
+  const store = useContext(GitContext);
+  if (!store) throw new Error("GitProvider is required");
+  return store;
 }
 
-/**
- * Subscribes to one value derived from state. The selector must return a
- * primitive or an existing reference, since results are compared with Object.is.
- */
+export function useGitPick<K extends keyof GitContextValue>(keys: readonly K[]) {
+  return useStorePick(useGitStore(), keys);
+}
+
+/** Select a primitive or a stable reference. Results are compared with Object.is. */
 export function useGitSelect<T>(selector: (state: GitState) => T): T {
-  const context = useContext(GitContext);
-  if (!context) {
-    throw new Error("useGitSelect must be used within GitProvider");
-  }
-  const { store } = context;
-  return useSyncExternalStoreWithSelector(store.subscribe, store.get, store.get, selector);
+  return useStoreSelector(useGitStore(), selector);
 }
-
 
 function patchFileName(commit: CommitSummary) {
   const slug = (commit.summary || commit.shortId)

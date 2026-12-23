@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import { PathLabel } from "@/components/path-label";
 
 
@@ -35,7 +35,7 @@ const charsets = [
   { id: "utf32le", label: "utf32le" },
   { id: "utf32be", label: "utf32be" },
 ];
-  const { connection, connectionOpen, setConnectionOpen, saveConnection } = useP4();
+  const { connection, connectionOpen, setConnectionOpen, saveConnection } = useP4Pick(["connection", "connectionOpen", "setConnectionOpen", "saveConnection"]);
   const [port, setPort] = useState("");
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");

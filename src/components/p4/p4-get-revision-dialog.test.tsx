@@ -12,7 +12,7 @@ const actions = vi.hoisted(() => ({
   getRevision: vi.fn(), revisionTargets: vi.fn(), cancelActivity: vi.fn(), closed: vi.fn(),
   connection: { root: "/workspace" }, activities: [] as Activity[],
 }));
-vi.mock("@/state/p4-context", () => ({useP4:() => ({connection:actions.connection,busy:false,getRevision:actions.getRevision})}));
+vi.mock("@/state/p4-context", () => ({useP4Pick:() => ({connection:actions.connection,busy:false,getRevision:actions.getRevision})}));
 vi.mock("@/state/activity-context", () => ({useActivityActions:() => ({cancelActivity:actions.cancelActivity}),useActivities:() => actions.activities}));
 vi.mock("@/lib/p4", () => ({p4Api:{revisionTargets:actions.revisionTargets},relativeToRoot:(_root:string,path:string) => path}));
 vi.mock("@/components/p4/p4-revision-picker", () => ({P4RevisionPicker:() => null}));

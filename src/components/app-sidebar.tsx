@@ -7,7 +7,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { normalizeP4SidebarOrder, normalizeSidebarOrder } from "@/lib/prefs";
 import { cn } from "@/lib/utils";
 import { useGitPick, type View } from "@/state/git-context";
-import { useP4, type P4View } from "@/state/p4-context";
+import { useP4Pick, type P4View } from "@/state/p4-context";
 
 const itemMeta: Record<View, SidebarItemMeta> = {
   changes: { get label() { return t("desktop.appSidebar.changes"); }, icon: CircleDotIcon },
@@ -36,7 +36,7 @@ export function AppSidebar() {
   ]);
   const settingsOpen = openPanel === "settings" || openPanel === "settings-about";
   const setSettingsOpen = (open: boolean) => setOpenPanel(open ? "settings" : null);
-  const p4 = useP4();
+  const p4 = useP4Pick(["view", "setView"]);
   const perforce = activeTab.kind === "repo" && activeTab.vcs === "perforce";
   const repoOpen = activeTab.kind === "repo";
   const gitOrder = useMemo(() => normalizeSidebarOrder(prefs.sidebarOrder), [prefs.sidebarOrder]);

@@ -5,11 +5,11 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { relativeToRoot } from "@/lib/p4";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 
 export function P4MoveDialog({ source, onMoved, onClose }: { source: string; onMoved: (destination: string) => void; onClose: () => void }) {
   const { t } = useTranslation();
-  const p4 = useP4();
+  const p4 = useP4Pick(["connection", "busy", "renameFile"]);
   const relative = relativeToRoot(p4.connection?.root ?? "", source);
   const [destination, setDestination] = useState(relative);
   const [busy, setBusy] = useState(false);

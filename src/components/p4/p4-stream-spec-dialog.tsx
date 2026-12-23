@@ -13,7 +13,7 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { PathLabel } from "@/components/path-label";
 import { errorMessage } from "@/lib/git";
 import { p4DisplayError, P4_STREAM_SPEC_STALE } from "@/lib/p4-operation-preview";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4StreamKind, P4StreamSetup, P4StreamSpec, P4StreamSpecEdit } from "@/types/p4-stream-specs";
 
 export type StreamSpecTarget = {mode:"new"; parent:string} | {mode:"edit" | "delete"; path:string};
@@ -26,7 +26,7 @@ export function P4StreamSpecDialog({target, onClose, onChanged}: {
   onChanged: (spec: P4StreamSpec | null) => void;
 }) {
   const {t} = useTranslation();
-  const {streamSpecs, busy: workspaceBusy} = useP4();
+  const {streamSpecs, busy: workspaceBusy} = useP4Pick(["streamSpecs", "busy"]);
   const creating = target.mode === "new";
   const deleting = target.mode === "delete";
   const path = target.mode === "new" ? null : target.path;

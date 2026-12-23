@@ -7,12 +7,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { P4StreamSelect } from "@/components/p4/p4-stream-select";
 import { PathLabel } from "@/components/path-label";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4StreamOption } from "@/types/p4";
 
 export function P4SwitchDialog({ initialTarget, onClose }: { initialTarget: string; onClose: () => void }) {
   const { t } = useTranslation();
-  const { connection, busy: workspaceBusy, listStreams, applySwitch } = useP4();
+  const { connection, busy: workspaceBusy, listStreams, applySwitch } = useP4Pick(["connection", "busy", "listStreams", "applySwitch"]);
   const [streams, setStreams] = useState<P4StreamOption[] | null>(null);
   const [target, setTarget] = useState(initialTarget);
   const [busy, setBusy] = useState(false);

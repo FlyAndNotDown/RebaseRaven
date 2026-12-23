@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4Changelist, P4OperationPreview, P4UnshelveRequest } from "@/types/p4";
 
 interface RestoreDestination {
@@ -20,7 +20,7 @@ interface RestoreDestination {
 
 export function PendingRestoreShelfDialog({ id, cached, ...destination }: RestoreDestination & { id: string; cached?: P4Changelist }) {
   const { t } = useTranslation();
-  const { shelfDetail } = useP4();
+  const { shelfDetail } = useP4Pick(["shelfDetail"]);
   const [detail, setDetail] = useState(cached);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -43,7 +43,7 @@ export function PendingRestoreShelfDialog({ id, cached, ...destination }: Restor
 
 export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClose }: RestoreDestination & { detail: P4Changelist }) {
   const { t } = useTranslation();
-  const { connection, selectedChange, previewUnshelve, restoreShelf, busy: workspaceBusy } = useP4();
+  const { connection, selectedChange, previewUnshelve, restoreShelf, busy: workspaceBusy } = useP4Pick(["connection", "selectedChange", "previewUnshelve", "restoreShelf", "busy"]);
   const [picked, setPicked] = useState(() => {
     const initial = initialFiles && new Set(initialFiles);
     return new Set(detail.files.map(entry => entry.depotPath).filter(path => !initial || initial.has(path)));

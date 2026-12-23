@@ -13,14 +13,14 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { useP4Comparison } from "@/lib/use-p4-comparison";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { useWorkspaceSelect } from "@/state/workspace-context";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { FileDiff } from "@/types/diff";
 import type { P4StreamDiffRequest, P4StreamWork, P4StreamWorkPreview, P4StreamWorkRequest } from "@/types/p4-stream-specs";
 
 
 export function P4StreamWorkDialog({ onClose, restore, removeShelf, onNavigate }: {onClose: () => void; restore?: string; removeShelf?: string; onNavigate?: () => void}) {
   const { t } = useTranslation();
-  const p4 = useP4();
+  const p4 = useP4Pick(["streamSpecs", "busy", "connection", "pending", "selectChange", "setView"]);
   const { streamSpecs } = p4;
   const [work, setWork] = useState<P4StreamWork | null>(null);
   const [preview, setPreview] = useState<P4StreamWorkPreview | null>(null);
@@ -113,13 +113,13 @@ export function P4StreamWorkDialog({ onClose, restore, removeShelf, onNavigate }
 
 export function P4StreamDiffDialog({ target, onClose }: {target: P4StreamDiffRequest; onClose: () => void}) {
   const { t } = useTranslation();
-  const { streamSpecs } = useP4();
+  const { streamSpecs } = useP4Pick(["streamSpecs"]);
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [restoring, setRestoring] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const p4 = useP4();
+  const p4 = useP4Pick(["connection", "busy"]);
   useEffect(() => {
     let live = true;
     void streamSpecs.changeDiff(target).then(value => {if (live) setDiff(value);}).catch((caught: unknown) => {if (live) setError(p4DisplayError(caught));});

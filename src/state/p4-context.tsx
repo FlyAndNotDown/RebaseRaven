@@ -1,8 +1,7 @@
 import { useP4Submitted } from "./use-p4-submitted";
 import { errorCode } from "@/lib/native-error";
 import { useActivityActions } from "./activity-context";
-import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
-import { createStore, shallowEqual, type Store } from "./store";
+import { usePublishedStore, useStorePick, type Store } from "./store";
 import { P4DialogContext, type P4Dialogs } from "./p4-dialogs";
 import { t, useTranslation } from "@/i18n";
 import {
@@ -1844,8 +1843,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
 }
 
 function P4StateProvider({value, children}: {value: P4ContextValue; children: ReactNode}) {
-  const [store] = useState(() => createStore(value));
-  useLayoutEffect(() => { store.set(value); }, [store, value]);
+  const store = usePublishedStore(value);
   return <P4Context.Provider value={store}>{children}</P4Context.Provider>;
 }
 
@@ -1861,12 +1859,7 @@ export function useP4() {
 }
 
 export function useP4Pick<K extends keyof P4ContextValue>(keys: readonly K[]): Pick<P4ContextValue, K> {
-  const store = useP4Store();
-  return useSyncExternalStoreWithSelector(store.subscribe, store.get, store.get, value => {
-    const picked = {} as Pick<P4ContextValue, K>;
-    for (const key of keys) picked[key] = value[key];
-    return picked;
-  }, shallowEqual);
+  return useStorePick(useP4Store(), keys);
 }
 
 export function useP4View() {

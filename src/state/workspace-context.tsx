@@ -1,13 +1,12 @@
 import { workspaceApi } from "@/lib/workspace";
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { gitApi, GIT_MISSING, subscribeGitMissing } from "@/lib/git";
 import { defaultPrefs, normalizePrefs, sameLayout } from "@/lib/prefs";
 import { sameRepoPath } from "@/lib/format";
 import type { AppPrefs, AppSession, PanelLayout, PanelLayoutId, RecentRepo } from "@/types/git";
 import { asVcs, lookupPathList, tabFromPath, WELCOME_TAB_ID, type AppTab, type RepoTab } from "./session";
 import { ActivityProvider, useActivityActions } from "./activity-context";
-import { createStore, shallowEqual, type Store } from "./store";
+import { usePublishedStore, useStorePick, useStoreSelector, type Store } from "./store";
 import { OPEN_SETTINGS_EVENT, reportError } from "./repository-error";
 
 export type Panel = "lfs" | "sparse-checkout" | "reflog" | "add-submodule" | "palette" | "settings" | "settings-about" | "new-branch";
@@ -299,22 +298,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 }
 
 function WorkspaceStateProvider({ children }: { children: ReactNode }) {
-  const state = useWorkspaceState();
-  const [store] = useState(() => createStore(state));
-  useLayoutEffect(() => { store.set(state); }, [store, state]);
+  const store = usePublishedStore(useWorkspaceState());
   return <WorkspaceContext.Provider value={store}>{children}</WorkspaceContext.Provider>;
 }
 
-export function useWorkspaceSelect<T>(select: (state: WorkspaceState) => T, equal?: (a: T, b: T) => boolean) {
+function useWorkspaceStore() {
   const store = useContext(WorkspaceContext);
   if (!store) throw new Error("WorkspaceProvider is required");
-  return useSyncExternalStoreWithSelector(store.subscribe, store.get, store.get, select, equal);
+  return store;
+}
+
+export function useWorkspaceSelect<T>(select: (state: WorkspaceState) => T, equal?: (a: T, b: T) => boolean) {
+  return useStoreSelector(useWorkspaceStore(), select, equal);
 }
 
 export function useWorkspacePick<K extends keyof WorkspaceState>(keys: readonly K[]) {
-  return useWorkspaceSelect(state => {
-    const picked = {} as Pick<WorkspaceState, K>;
-    for (const key of keys) picked[key] = state[key];
-    return picked;
-  }, shallowEqual);
+  return useStorePick(useWorkspaceStore(), keys);
 }

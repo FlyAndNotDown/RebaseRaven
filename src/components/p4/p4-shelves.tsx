@@ -18,19 +18,19 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { changeSummary, p4ActionStatus, sharedDepotDirectory } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { cn } from "@/lib/utils";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { FileDiff } from "@/types/diff";
 import type { P4ChangePage, P4Changelist } from "@/types/p4";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 
 export function P4Shelves() {
-  const { connection } = useP4();
+  const { connection } = useP4Pick(["connection"]);
   return <ShelfBrowser key={JSON.stringify(connection)} />;
 }
 
 function ShelfBrowser() {
   const { t } = useTranslation();
-  const { connection, listShelves, listUsers, listClients, shelfDetail, shelfDiff } = useP4();
+  const { connection, listShelves, listUsers, listClients, shelfDetail, shelfDiff } = useP4Pick(["connection", "listShelves", "listUsers", "listClients", "shelfDetail", "shelfDiff"]);
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [user, setUser] = useState("");

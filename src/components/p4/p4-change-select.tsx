@@ -2,11 +2,11 @@ import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 
 export function P4ChangeSelect({ value, onChange, disabled }: { value: string; onChange: (value: string) => void; disabled?: boolean }) {
   const { t } = useTranslation();
-  const { pending, connection } = useP4();
+  const { pending, connection } = useP4Pick(["pending", "connection"]);
   const choices = ["default", ...pending.filter((change) => change.id !== "default" && change.user === connection?.user && change.client === connection.client).map((change) => change.id)];
   return <DropdownMenu>
     <DropdownMenuTrigger asChild><Button variant="outline" disabled={disabled} aria-label={t("p4-operations.pendingChange")} className="justify-between font-mono text-xs"><span>{value === "default" ? t("p4-operations.defaultChange") : value}</span><ChevronDownIcon /></Button></DropdownMenuTrigger>

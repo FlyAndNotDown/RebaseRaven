@@ -14,7 +14,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { errorMessage } from "@/lib/git";
 import { errorCode } from "@/lib/native-error";
 import { createP4PreviewGate, p4OperationErrorKey, p4OperationKey, type P4OperationKind } from "@/lib/p4-operation-preview";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4IntegrateRequest, P4OperationPreview, P4UndoRequest, P4UndoSelector } from "@/types/p4";
 
 export function P4OperationDialog({ operation, path, depot, onClose }: {
@@ -24,7 +24,7 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const p4 = useP4();
+  const p4 = useP4Pick(["selectedChange", "connection", "busy", "pending", "previewIntegrate", "previewUndo", "applyIntegrate", "applyUndo"]);
   const id = useId();
   const [source, setSource] = useState(depot ? path : "");
   const [target, setTarget] = useState(depot ? "" : path);

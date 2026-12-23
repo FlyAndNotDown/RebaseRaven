@@ -10,7 +10,7 @@ import { SHORTCUTS, formatCombo, isComposingKey, isEditableTarget, matchesCombo,
 import { cn } from "@/lib/utils";
 import { WELCOME_TAB_ID, useGitPick } from "@/state/git-context";
 import { asVcs } from "@/state/session";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 
 interface Command {
   id: string;
@@ -55,7 +55,7 @@ export function CommandCenter() {
     "setDiffOptions",
     "updatePrefs",
   ]);
-  const p4 = useP4();
+  const p4 = useP4Pick(["setView", "sync", "openIntegration", "connection", "setWorkspaceOpen", "setStreamOpen", "reconcile", "openClean", "refresh"]);
   const {
     snapshot,
     recents,

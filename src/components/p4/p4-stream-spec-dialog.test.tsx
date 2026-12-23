@@ -9,7 +9,7 @@ import { P4_STREAM_SPEC_STALE } from "@/lib/p4-operation-preview";
 import type { P4StreamSpec } from "@/types/p4-stream-specs";
 
 const actions = vi.hoisted(() => ({read: vi.fn(), template: vi.fn(), save: vi.fn(), remove: vi.fn()}));
-vi.mock("@/state/p4-context", () => ({useP4: () => ({streamSpecs: actions, busy: false})}));
+vi.mock("@/state/p4-context", () => ({useP4Pick: () => ({streamSpecs: actions, busy: false})}));
 let root: Root, container: HTMLDivElement;
 const changed = vi.fn(), closed = vi.fn();
 function spec(): P4StreamSpec {

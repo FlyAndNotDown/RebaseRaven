@@ -10,7 +10,7 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/git";
 import { depotBase } from "@/lib/p4";
 import { p4DisplayText } from "@/lib/p4-display";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4ResolveView } from "@/types/p4";
 
 type ResolveMode = "yours" | "theirs" | "merge";
@@ -23,7 +23,7 @@ const choices = [
 
 export function P4Resolve({ path, onClose }: { path: string; onClose: () => void }) {
   useTranslation();
-  const { resolveView, resolveAccept, busy: workspaceBusy } = useP4();
+  const { resolveView, resolveAccept, busy: workspaceBusy } = useP4Pick(["resolveView", "resolveAccept", "busy"]);
   const [external, setExternal] = useState(false);
   const [manual, setManual] = useState(false);
   const [view, setView] = useState<P4ResolveView | null>(null);

@@ -9,14 +9,14 @@ import { depotBase } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { runWorkerTask } from "@/lib/worker-task";
 import { hasConflictMarkers, threeWayText } from "@/lib/three-way-text";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4ManualResolve } from "@/types/p4";
 
 const displayError = (error: unknown) => p4DisplayError(error);
 
 export function P4ManualResolve({ path, onClose, onBack, external = false }: { path: string; onClose: () => void; onBack: () => void; external?: boolean }) {
   const { t } = useTranslation();
-  const { manualResolveView, manualResolveApply, manualResolveExternal, busy: workspaceBusy } = useP4();
+  const { manualResolveView, manualResolveApply, manualResolveExternal, busy: workspaceBusy } = useP4Pick(["manualResolveView", "manualResolveApply", "manualResolveExternal", "busy"]);
   const [prepared, setPrepared] = useState<{ view: P4ManualResolve; initial: string } | null>(null);
   const { view, initial = "" } = prepared ?? {};
   const [externalResult, setExternalResult] = useState<string | null>(null);

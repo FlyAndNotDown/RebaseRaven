@@ -6,13 +6,13 @@ import { isImagePath } from "@/components/image-diff";
 import { Button } from "@/components/ui/button";
 import { DiffSkeleton } from "@/components/skeletons";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4Revision } from "@/types/p4";
 
 /** Browse the latest submitted content independently of the selected history revision. */
 export function P4FileView({ path }: { path: string }) {
   const { t } = useTranslation();
-  const { filelog, selectSubmitted, setView } = useP4();
+  const { filelog, selectSubmitted, setView } = useP4Pick(["filelog", "selectSubmitted", "setView"]);
   const [result, setResult] = useState<{ path: string; attempt: number; revision?: P4Revision; error?: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {

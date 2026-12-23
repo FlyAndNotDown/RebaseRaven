@@ -12,13 +12,13 @@ import { Label } from "@/components/ui/label";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { HoverTip } from "@/components/ui/tooltip";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4IntegrationInitial, P4IntegrationPreview, P4IntegrationRequest } from "@/types/p4-integration";
 import type { P4SpecPage } from "@/types/p4-specs";
 
 export function P4IntegrationDialog({initial,onClose}: {initial:P4IntegrationInitial;onClose:()=>void}) {
   const {t} = useTranslation();
-  const p4 = useP4();
+  const p4 = useP4Pick(["connection", "selectedChange", "specs", "busy", "applyIntegration", "previewIntegration", "setView"]);
   const [method,setMethod] = useState<P4IntegrationRequest["method"]>(initial.branch ? "branch" : "paths");
   const [source,setSource] = useState(initial.source ?? "");
   const [target,setTarget] = useState(initial.target ?? `//${p4.connection?.client ?? ""}/...`);

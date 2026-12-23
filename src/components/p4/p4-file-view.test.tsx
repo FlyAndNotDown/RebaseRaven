@@ -8,7 +8,7 @@ import { setLanguagePreference } from "@/i18n";
 import type { P4FileSource, P4RevisionPage } from "@/types/p4";
 
 const calls = vi.hoisted(() => ({ filelog: vi.fn(), annotate: vi.fn(), describeSubmitted: vi.fn(), revisionDiff: vi.fn(), selectSubmitted: vi.fn(), setView: vi.fn() }));
-vi.mock("@/state/p4-context", () => ({ useP4: () => calls }));
+vi.mock("@/state/p4-context", () => ({ useP4Pick: () => calls }));
 vi.mock("@/components/author-avatar", () => ({ AuthorAvatar: () => null }));
 vi.mock("@/lib/use-file-syntax", () => ({ useFileSyntax: () => null }));
 vi.mock("@/components/p4/p4-image-diff", () => ({ P4ImageDiff: ({ source, single }: { source: P4FileSource; single: boolean }) => <div data-image-source={JSON.stringify(source)} data-single={single} /> }));

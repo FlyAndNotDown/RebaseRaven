@@ -10,12 +10,12 @@ import { Label } from "@/components/ui/label";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { P4IntegrationFiles } from "@/components/p4/p4-integration-files";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4StreamOption, P4StreamPreview, P4StreamRequest } from "@/types/p4";
 
 export function P4StreamDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  const p4 = useP4();
+  const p4 = useP4Pick(["listStreams", "selectedChange", "connection", "busy", "previewStream", "applyStream"]);
   const listStreams = p4.listStreams;
   const [streams, setStreams] = useState<P4StreamOption[] | null>(null);
   const [mode, setMode] = useState<P4StreamRequest["mode"]>("merge");
