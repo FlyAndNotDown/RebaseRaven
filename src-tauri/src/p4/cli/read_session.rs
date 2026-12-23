@@ -87,11 +87,7 @@ impl Session {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let (child, tree) = crate::platform::spawn_probe_command(&mut command).ok()?;
-        let mut process = OwnedChild {
-            child,
-            tree,
-            reaped: false,
-        };
+        let mut process = OwnedChild::new(child, Some(tree));
         let input = process.child.stdin.take()?;
         let stdout = process.child.stdout.take()?;
         let (send, rows) = mpsc::sync_channel(32);
@@ -99,12 +95,7 @@ impl Session {
             let mut reader = BufReader::new(stdout);
             let mut line = Vec::new();
             loop {
-                line.clear();
-                if reader
-                    .by_ref()
-                    .take(2 * 1024 * 1024)
-                    .read_until(b'\n', &mut line)
-                    .is_err()
+                if read_record(&mut reader, &mut line, Record::Line, 2 * 1024 * 1024).is_err()
                     || !line.ends_with(b"\n")
                 {
                     break;

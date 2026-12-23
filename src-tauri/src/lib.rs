@@ -1,6 +1,7 @@
 mod activity;
 mod askpass;
 mod avatars;
+mod command_io;
 mod commands;
 mod diagnostics;
 mod diff;

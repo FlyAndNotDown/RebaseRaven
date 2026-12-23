@@ -1,4 +1,5 @@
 use super::*;
+use crate::command_io::{read_record, OwnedChild, Record};
 use crate::locate::Tool::Git;
 
 use crate::activity::current_cancel;
@@ -515,46 +516,6 @@ impl ProgressLimits {
 const PROGRESS_POLL: Duration = Duration::from_millis(30);
 const STOP_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
-struct ProgressProcess {
-    child: std::process::Child,
-    tree: Option<crate::platform::ProbeProcessTreeGuard>,
-    reaped: bool,
-}
-
-impl ProgressProcess {
-    fn terminate(&mut self) {
-        if !self
-            .tree
-            .as_ref()
-            .is_some_and(|tree| tree.terminate(self.child.id()))
-        {
-            kill_tree(&mut self.child);
-        }
-        let _ = self.child.kill();
-    }
-
-    fn reap_later(mut self) {
-        self.terminate();
-        // Retain the child handle and owned tree even if the OS cannot reap a
-        // terminated process promptly. The unattended request can still end.
-        thread::spawn(move || self.finish_reaping());
-    }
-
-    fn finish_reaping(mut self) {
-        let _ = self.child.wait();
-        self.reaped = true;
-    }
-}
-
-impl Drop for ProgressProcess {
-    fn drop(&mut self) {
-        if !self.reaped {
-            self.terminate();
-            let _ = self.child.wait();
-        }
-    }
-}
-
 struct ProgressReader<R> {
     pipe: R,
     activity: Arc<AtomicU64>,
@@ -618,11 +579,7 @@ fn run_progress_command(
             .map_err(|err| git_start_error(command.get_program(), err))?;
         (child, None)
     };
-    let mut process = ProgressProcess {
-        child,
-        tree,
-        reaped: false,
-    };
+    let mut process = OwnedChild::new(child, tree);
     let started = Instant::now();
     let activity = Arc::new(AtomicU64::new(0));
     let stdout = process.child.stdout.take();
@@ -701,11 +658,8 @@ fn run_progress_command(
         // Keep the launcher unreaped while helpers can still own its pipes.
         // The owned process tree can then stop them without a recycled PID.
         if stdout_done && stderr_done {
-            match process.child.try_wait() {
-                Ok(Some(status)) => {
-                    process.reaped = true;
-                    break Some(status);
-                }
+            match process.try_wait() {
+                Ok(Some(status)) => break Some(status),
                 Ok(None) => {}
                 Err(error) => {
                     if limits.is_some() {
@@ -757,7 +711,7 @@ fn run_progress_command(
         capture.stderr = String::from_utf8_lossy(&diagnostic_stderr.take()).into_owned();
     }
     if let Some(reason) = stopped {
-        if limits.is_some() && !process.reaped {
+        if limits.is_some() {
             process.reap_later();
         }
         return Err(match reason {
@@ -765,11 +719,9 @@ fn run_progress_command(
             ProgressStop::TimedOut => AppError::msg(BACKGROUND_TIMEOUT),
         });
     }
-    if let Some(tree) = process.tree.as_ref() {
-        tree.disarm().map_err(|error| {
-            AppError::msg(format!("Could not release Git process helpers: {error}"))
-        })?;
-    }
+    process.disarm().map_err(|error| {
+        AppError::msg(format!("Could not release Git process helpers: {error}"))
+    })?;
     if status.is_some_and(|status| status.success()) {
         return Ok(());
     }
@@ -837,35 +789,7 @@ pub(super) fn read_progress_line(
     reader: &mut impl BufRead,
     buf: &mut Vec<u8>,
 ) -> std::io::Result<usize> {
-    buf.clear();
-    loop {
-        let (consumed, complete) = {
-            let available = match reader.fill_buf() {
-                Ok(bytes) => bytes,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(err) => return Err(err),
-            };
-            if available.is_empty() {
-                return Ok(buf.len());
-            }
-            let mut take = 0;
-            for byte in available {
-                take += 1;
-                if *byte == b'\n' || *byte == b'\r' {
-                    break;
-                }
-                if buf.len() < MAX_DIAGNOSTIC_BYTES {
-                    buf.push(*byte);
-                }
-            }
-            (take, matches!(available[take - 1], b'\n' | b'\r'))
-        };
-        reader.consume(consumed);
-        if !complete || buf.is_empty() {
-            continue;
-        }
-        return Ok(buf.len());
-    }
+    read_record(reader, buf, Record::Progress, MAX_DIAGNOSTIC_BYTES)
 }
 
 pub(super) fn run_git_stdout(root: &Path, args: &[&str]) -> AppResult<Vec<u8>> {

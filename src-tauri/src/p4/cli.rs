@@ -5,6 +5,7 @@
 
 pub(in crate::p4) mod read_session;
 
+use crate::command_io::{read_record, OwnedChild, Record};
 use crate::locate::Tool::Perforce;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -425,24 +426,6 @@ pub(super) fn run_p4_probe(env: &P4Env, args: &[&str], deadline: Instant) -> App
     output.and_then(finish)
 }
 
-/// Own the child until its result is collected, so a stop never targets a
-/// recycled PID after an exited parent leaves its helpers holding the pipes.
-struct OwnedChild {
-    child: Child,
-    tree: crate::platform::ProbeProcessTreeGuard,
-    reaped: bool,
-}
-
-impl Drop for OwnedChild {
-    fn drop(&mut self) {
-        if !self.reaped {
-            self.tree.terminate(self.child.id());
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-}
-
 fn probe_output(command: &mut Command, deadline: Instant) -> AppResult<std::process::Output> {
     if Instant::now() >= deadline {
         return Err(AppError::msg(PROBE_TIMEOUT));
@@ -486,22 +469,9 @@ fn capture_child(
     deadline: Instant,
     limits: CaptureLimits,
 ) -> AppResult<std::process::Output> {
-    let mut process = OwnedChild {
-        child,
-        tree,
-        reaped: false,
-    };
+    let mut process = OwnedChild::new(child, Some(tree));
     let (sender, receiver) = mpsc::channel();
-    for (stdout, pipe) in [
-        (
-            true,
-            Box::new(process.child.stdout.take().expect("piped stdout")) as Box<dyn Read + Send>,
-        ),
-        (
-            false,
-            Box::new(process.child.stderr.take().expect("piped stderr")) as Box<dyn Read + Send>,
-        ),
-    ] {
+    for (stdout, pipe) in process.pipes() {
         let sender = sender.clone();
         thread::spawn(move || {
             let mut bytes = Vec::with_capacity(limits.bytes + 1);
@@ -528,8 +498,7 @@ fn capture_child(
         }
     }
     let status = loop {
-        if let Some(status) = process.child.try_wait()? {
-            process.reaped = true;
+        if let Some(status) = process.try_wait()? {
             break status;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -873,23 +842,10 @@ fn collect_activity_output(
     activity::check_cancelled()?;
     let (child, tree) = crate::platform::spawn_probe_command(command)
         .map_err(|err| p4_start_error(command.get_program(), err))?;
-    let mut process = OwnedChild {
-        child,
-        tree,
-        reaped: false,
-    };
+    let mut process = OwnedChild::new(child, Some(tree));
     let (sender, receiver) = mpsc::sync_channel(32);
     // Read both pipes without blocking the loop that checks cancellation.
-    for (stdout, pipe) in [
-        (
-            true,
-            Box::new(process.child.stdout.take().expect("piped stdout")) as Box<dyn Read + Send>,
-        ),
-        (
-            false,
-            Box::new(process.child.stderr.take().expect("piped stderr")) as Box<dyn Read + Send>,
-        ),
-    ] {
+    for (stdout, pipe) in process.pipes() {
         let sender = sender.clone();
         let lines = on_line.is_some();
         thread::spawn(move || {
@@ -898,7 +854,7 @@ fn collect_activity_output(
                 loop {
                     let bytes = if lines {
                         let mut line = Vec::new();
-                        reader.read_until(b'\n', &mut line)?;
+                        read_record(&mut reader, &mut line, Record::Line, 1024 * 1024)?;
                         line
                     } else {
                         let chunk = reader.fill_buf()?.to_vec();
@@ -957,14 +913,13 @@ fn collect_activity_output(
     }
     // Keep the launcher unreaped while a helper can still own either pipe.
     let status = loop {
-        if let Some(status) = process.child.try_wait()? {
-            process.reaped = true;
+        if let Some(status) = process.try_wait()? {
             break status;
         }
         activity::check_cancelled()?;
         thread::sleep(poll);
     };
-    process.tree.disarm()?;
+    process.disarm()?;
     if on_line.is_some() {
         stdout = stdout_excerpt.take();
         stderr = stderr_excerpt.take();
@@ -1266,6 +1221,22 @@ mod tests {
             !marker.exists(),
             "the probe left its pipe-holding helper running"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oversized_sync_output_never_delivers_a_partial_file_record() {
+        let mut command = crate::platform::background_command("/bin/sh");
+        command
+            .args(["-c", "printf '%1100000s' file"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut lines = Vec::new();
+        let result =
+            collect_activity_output(&mut command, Some(&mut |line| lines.push(line.len())));
+        assert!(result.is_err());
+        assert!(lines.is_empty());
     }
 
     #[cfg(unix)]
