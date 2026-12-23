@@ -283,3 +283,23 @@ it("tracks completed files across changelists and clears the percentage before r
   expect(progress).toEqual([0, 66]);
   expect(model.patchActivity).toHaveBeenLastCalledWith("activity", { progress: undefined });
 });
+
+it("blocks overlapping undo and releases the owner even if recovery fails", async () => {
+  const request = { path: "//depot/main/scene", selector: { mode: "revision" as const, revision: "2" }, changeId: "42" };
+  const preview = { target: request.path, fingerprint: "approved", output: "" };
+  const undo = vi.spyOn(p4Api, "applyUndo").mockRejectedValueOnce(new Error("Undo failed")).mockResolvedValue("done");
+  vi.mocked(p4Api.refreshPending).mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => {
+    const first = state.applyUndo(request, preview);
+    const second = state.applyUndo(request, preview);
+    await Promise.all([
+      expect(first).rejects.toThrow("Undo failed"),
+      expect(second).rejects.toThrow(/current workspace operation/i),
+    ]);
+  });
+  expect(undo).toHaveBeenCalledExactlyOnceWith(state.connection, request, preview.fingerprint);
+  expect(state.busy).toBe(false);
+  await act(async () => { expect(await state.applyUndo(request, preview)).toBe("done"); });
+  expect(undo).toHaveBeenCalledTimes(2);
+  expect(state.busy).toBe(false);
+});
