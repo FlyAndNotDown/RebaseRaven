@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useOperationPreview } from "./use-operation-preview";
+import { useId, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { CheckIcon, ChevronDownIcon, FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { useTranslation } from "@/i18n";
@@ -13,9 +14,9 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { errorMessage } from "@/lib/git";
 import { errorCode } from "@/lib/native-error";
-import { createP4PreviewGate, p4OperationErrorKey, p4OperationKey, type P4OperationKind } from "@/lib/p4-operation-preview";
+import { p4OperationErrorKey, p4OperationKey, type P4OperationKind } from "@/lib/p4-operation-preview";
 import { useP4Pick } from "@/state/p4-context";
-import type { P4IntegrateRequest, P4OperationPreview, P4UndoRequest, P4UndoSelector } from "@/types/p4";
+import type { P4IntegrateRequest, P4UndoRequest, P4UndoSelector } from "@/types/p4";
 
 export function P4OperationDialog({ operation, path, depot, onClose }: {
   operation: P4OperationKind;
@@ -35,17 +36,6 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
   const [revision, setRevision] = useState("");
   const [submittedChange, setSubmittedChange] = useState("");
   const [changeId, setChangeId] = useState(p4.selectedChange);
-  const [preview, setPreview] = useState<{ key: string; value: P4OperationPreview } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"browse" | "preview" | "apply" | null>(null);
-  const running = useRef(false);
-  const mounted = useRef(false);
-  const [gate] = useState(createP4PreviewGate);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; gate.invalidate(); };
-  }, [gate]);
-
   const selector: P4UndoSelector = mode === "revision" ? { mode, revision: revision.trim() }
     : mode === "range" ? { mode, from: from.trim(), to: to.trim() }
       : { mode, change: submittedChange.trim() };
@@ -58,68 +48,24 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
   const valid = Boolean(connection && target.trim()) && (operation === "integrate"
     ? source.startsWith("//") && (!limited || validRange)
     : mode === "revision" ? positive(revision) : mode === "range" ? validRange : positive(submittedChange));
-  const blocked = busy !== null || p4.busy;
-  const approved = preview?.key === key && gate.accepts(key, preview.value.fingerprint);
   const choices = [...new Set(["default", ...p4.pending.filter((change) => change.id !== "default" && change.user === connection?.user && change.client === connection.client).map((change) => change.id)])];
   const availableChange = choices.includes(changeId);
   const changeLabel = changeId === "default" ? t("p4-operations.defaultChange") : changeId;
 
-  function edit(update: () => void) {
-    gate.invalidate();
-    setPreview(null);
-    setError(null);
-    update();
-  }
+  const { preview, error, busy, blocked, approved, edit, close, browse, inspect, apply } = useOperationPreview({
+    key, disabled: p4.busy, valid: valid && availableChange, close: onClose,
+    preview: () => operation === "integrate" ? p4.previewIntegrate(integrateRequest) : p4.previewUndo(undoRequest),
+    apply: value => operation === "integrate" ? p4.applyIntegrate(integrateRequest, value) : p4.applyUndo(undoRequest, value),
+    formatError(caught) {
+      const message = errorMessage(caught);
+      const errorKey = p4OperationErrorKey(caught);
+      return errorKey ? t(errorKey) : errorCode(caught) === "p4Missing" ? t("desktop.dependencies.p4Missing")
+        : message === "Login cancelled" ? t("p4-operations.cancelled") : message;
+    },
+  });
 
-  function close() {
-    if (busy === "apply") return;
-    gate.invalidate();
-    onClose();
-  }
-
-  function fail(caught: unknown) {
-    const message = errorMessage(caught);
-    const errorKey = p4OperationErrorKey(caught);
-    setError(errorKey ? t(errorKey) : errorCode(caught) === "p4Missing" ? t("desktop.dependencies.p4Missing") : message === "Login cancelled" ? t("p4-operations.cancelled") : message);
-  }
-
-  async function browse() {
-    if (running.current || blocked) return;
-    running.current = true;
-    setBusy("browse");
-    try {
-      const selected = await save({ title: t("p4-operations.chooseTarget"), defaultPath: target || connection?.root });
-      if (selected && mounted.current) edit(() => setTarget(selected));
-    } catch (caught) { if (mounted.current) fail(caught); }
-    finally { running.current = false; if (mounted.current) setBusy(null); }
-  }
-
-  async function showPreview() {
-    if (running.current || blocked || !valid || !availableChange) return;
-    running.current = true;
-    setBusy("preview");
-    setError(null);
-    setPreview(null);
-    const request = gate.begin(key);
-    try {
-      const value = operation === "integrate" ? await p4.previewIntegrate(integrateRequest) : await p4.previewUndo(undoRequest);
-      if (gate.complete(request, value.fingerprint) && mounted.current) setPreview({ key, value });
-    } catch (caught) { if (mounted.current) fail(caught); }
-    finally { running.current = false; if (mounted.current) setBusy(null); }
-  }
-
-  async function apply() {
-    if (running.current || blocked || !valid || !approved || !preview || !availableChange) return;
-    running.current = true;
-    setBusy("apply");
-    setError(null);
-    gate.invalidate();
-    try {
-      if (operation === "integrate") await p4.applyIntegrate(integrateRequest, preview.value);
-      else await p4.applyUndo(undoRequest, preview.value);
-      onClose();
-    } catch (caught) { if (mounted.current) fail(caught); }
-    finally { running.current = false; if (mounted.current) setBusy(null); }
+  function chooseTarget() {
+    return browse(() => save({ title: t("p4-operations.chooseTarget"), defaultPath: target || connection?.root }), setTarget);
   }
 
   const undoScope = mode === "revision" ? t("p4-operations.undo.revisionScope", { revision })
@@ -149,7 +95,7 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
               <Label htmlFor={`${id}-target`}>{t(operation === "integrate" ? "p4-operations.integrate.target" : "p4-operations.undo.target")}</Label>
               <div className="flex gap-2">
                 <Input id={`${id}-target`} value={target} readOnly={operation === "undo"} disabled={blocked} onChange={(event) => edit(() => setTarget(event.target.value))} className="min-w-0 font-mono text-xs" placeholder={t("p4-operations.absoluteTarget")} spellCheck={false} />
-                {operation === "integrate" ? <Button variant="outline" disabled={blocked} onClick={() => void browse()}><FolderOpenIcon />{t("p4-operations.browse")}</Button> : null}
+                {operation === "integrate" ? <Button variant="outline" disabled={blocked} onClick={() => void chooseTarget()}><FolderOpenIcon />{t("p4-operations.browse")}</Button> : null}
               </div>
             </div>
             {operation === "integrate" ? <label className="flex items-center gap-2 text-sm">
@@ -178,7 +124,7 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
             </div>
             <div className="grid gap-2 rounded-md border p-3">
               <p className="text-sm font-medium">{t("p4-operations.previewTitle")}</p>
-              {preview ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-xs">{preview.value.output || t("p4-operations.noChanges")}</pre> : <p role="status" className="text-xs text-muted-foreground">{t(busy === "preview" ? "p4-operations.previewing" : "p4-operations.previewRequired")}</p>}
+              {preview ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-xs">{preview.output || t("p4-operations.noChanges")}</pre> : <p role="status" className="text-xs text-muted-foreground">{t(busy === "preview" ? "p4-operations.previewing" : "p4-operations.previewRequired")}</p>}
               {preview && !approved && busy !== "apply" ? <p role="status" className="text-xs text-muted-foreground">{t("p4-operations.previewAgain")}</p> : null}
             </div>
             {error ? <div role="alert" className="grid gap-1 rounded-md border border-destructive/30 p-3 text-xs text-destructive"><p>{t("p4-operations.failed")}</p><p className="whitespace-pre-wrap break-all">{error}</p></div> : null}
@@ -187,7 +133,7 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
         <DialogFooter className="mt-2">
           <p className="mr-auto min-w-0 flex-1 self-center break-all text-xs text-muted-foreground">{operation === "undo" ? t("p4-operations.undo.confirm", { target, scope: undoScope, change: changeLabel }) : t("p4-operations.integrate.confirm", { target, change: changeLabel })}</p>
           <Button variant="outline" disabled={busy === "apply"} onClick={close}>{t("common.cancel")}</Button>
-          <Button variant="outline" disabled={blocked || !valid || !availableChange} onClick={() => void showPreview()}>{busy === "preview" ? <Loader2Icon className="animate-spin motion-reduce:animate-none" /> : null}{t("p4-operations.preview")}</Button>
+          <Button variant="outline" disabled={blocked || !valid || !availableChange} onClick={() => void inspect()}>{busy === "preview" ? <Loader2Icon className="animate-spin motion-reduce:animate-none" /> : null}{t("p4-operations.preview")}</Button>
           <Button variant={operation === "undo" ? "destructive" : "default"} disabled={blocked || !valid || !approved || !availableChange} onClick={() => void apply()}>{busy === "apply" ? <Loader2Icon className="animate-spin motion-reduce:animate-none" /> : null}{t(operation === "integrate" ? "p4-operations.integrate.action" : "p4-operations.undo.action")}</Button>
         </DialogFooter>
       </DialogContent>
