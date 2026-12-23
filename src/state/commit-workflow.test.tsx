@@ -370,6 +370,21 @@ it("reuses a Perforce tab at the same root without loading a Git snapshot", asyn
   expect(gitApi.openRepository).not.toHaveBeenCalled();
 });
 
+it("refreshes the original repository after a failed rebase finishes in the background", async () => {
+  let fail!: (error: Error) => void;
+  vi.spyOn(gitApi, "rebaseOnto").mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+  let rebasing!: Promise<boolean>;
+  await act(async () => { rebasing = model.rebaseOnto("refs/heads/target", "target"); });
+  await open(B);
+  vi.mocked(gitApi.refreshWorkspace).mockClear();
+  await act(async () => {
+    fail(new Error("Conflict"));
+    expect(await rebasing).toBe(false);
+  });
+  expect(gitApi.refreshWorkspace).toHaveBeenCalledExactlyOnceWith(A);
+  expect(model.activeTabId).toBe("repo:" + B);
+});
+
 it("coalesces watcher events until the rebase has finished", async () => {
   let finish!: (value: WorkspaceSnapshot) => void;
   vi.spyOn(gitApi, "rebaseOnto").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
