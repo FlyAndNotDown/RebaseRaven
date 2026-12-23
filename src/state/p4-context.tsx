@@ -46,6 +46,7 @@ import type {
   P4WorkspaceSettings,
   P4ChangePage,
   P4Changelist,
+  P4SubmitSelection,
   P4Connection,
   P4DirEntry,
   P4FileSearch,
@@ -113,10 +114,9 @@ interface P4ContextValue {
   refresh: (quiet?: boolean) => Promise<void>;
   selectChange: (id: string) => void;
   selectFile: (depotPath: string | null, shelved?: boolean, changeId?: string) => void;
-  submitSelected: () => Promise<void>;
   saveSelected: () => Promise<void>;
-  submitChange: (changeId: string, description: string) => Promise<boolean>;
-  submitShelf: (changeId: string, description: string) => Promise<boolean>;
+  submitChange: (changeId: string, description: string, selection: P4SubmitSelection) => Promise<boolean>;
+  submitShelf: (changeId: string, description: string, selection: P4SubmitSelection) => Promise<boolean>;
   saveChange: (changeId: string, description: string) => Promise<boolean>;
   createChange: (description: string) => Promise<boolean>;
   deleteChange: (changeId: string) => Promise<boolean>;
@@ -660,7 +660,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
   }, [reloadPending]);
 
-  const submit = useCallback(async (command: typeof p4Api.submit, changeId: string, description: string) => {
+  const submit = useCallback(async (command: typeof p4Api.submit, changeId: string, description: string, selection: P4SubmitSelection) => {
     const current = sessionRef.current;
     if (!current || !description.trim()) return false;
     const release = lockMutation(current, t("p4.submittingChangelist"), "submit");
@@ -668,7 +668,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     const id = beginActivity(t("p4.submitting"), changeId);
     let submitted = false;
     try {
-      await guard(current.connection, () => command(current.connection, changeId, description));
+      await guard(current.connection, () => command(current.connection, changeId, description, selection));
       submitted = true;
       await reloadPending(current, { selectId: current.selectedChange === changeId ? "default" : undefined, activityId: id });
       toast.success(t("p4.submitted"));
@@ -690,10 +690,10 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
   }, [lockMutation, beginActivity, endActivity, guard, reloadPending, report]);
 
-  const submitChange = useCallback((changeId: string, description: string) =>
-    submit(p4Api.submit, changeId, description), [submit]);
-  const submitShelf = useCallback((changeId: string, description: string) =>
-    submit(p4Api.submitShelf, changeId, description), [submit]);
+  const submitChange = useCallback((changeId: string, description: string, selection: P4SubmitSelection) =>
+    submit(p4Api.submit, changeId, description, selection), [submit]);
+  const submitShelf = useCallback((changeId: string, description: string, selection: P4SubmitSelection) =>
+    submit(p4Api.submitShelf, changeId, description, selection), [submit]);
 
   const saveChange = useCallback(async (changeId: string, description: string) => {
     const current = sessionRef.current;
@@ -720,11 +720,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       release();
     }
   }, [lockMutation, beginActivity, endActivity, guard, updateSession, refreshAfterMutation, report]);
-
-  const submitSelected = useCallback(async () => {
-    const current = sessionRef.current;
-    if (current) await submitChange(current.selectedChange, current.description);
-  }, [submitChange]);
 
   const saveSelected = useCallback(async () => {
     const current = sessionRef.current;
@@ -1707,7 +1702,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       refresh,
       selectChange,
       selectFile,
-      submitSelected,
       saveSelected,
       submitChange,
       submitShelf,
@@ -1872,7 +1866,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       setSubmittedFilter,
       setView,
       shelveSelected,
-      submitSelected,
       submitChange,
       submitShelf,
       submittedLoading,

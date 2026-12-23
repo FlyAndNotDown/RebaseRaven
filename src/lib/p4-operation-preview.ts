@@ -9,6 +9,8 @@ export const P4_STREAM_SPEC_STALE = "The stream definition changed. Reload it be
 export type P4OperationKind = "integrate" | "undo";
 
 const operationErrors: Record<string, string> = {
+  "The changelist has changed. Refresh and review the files again.": "submitStale",
+  "Choose individual files from the changelist.": "submitFiles",
   "Choose at least one cleanup action.": "cleanAction",
   "Cleanup requires file and folder names without wildcards or control characters.": "cleanPath",
   "Cleanup supports regular workspace files only.": "cleanRegular",
@@ -164,6 +166,8 @@ export function p4OperationErrorKey(error: unknown): string | null {
 /** Localize only exact application messages; native command diagnostics stay intact. */
 export function p4DisplayError(error: unknown, language?: string): string {
   const message = errorMessage(error);
+  const copy = /^Check new changelist (\d+) before retrying\. The original shelf is intact\. ([\s\S]+)$/.exec(message);
+  if (copy) return t("p4-operations.errors.submitCopy", {id: copy[1], message: copy[2], lng: language});
   const field = /^Enter a valid value for (.+)\.$/.exec(message)?.[1];
   if (field) return t("p4-operations.errors.jobFieldValue", {field, lng: language});
   const key = p4OperationErrorKey(error);

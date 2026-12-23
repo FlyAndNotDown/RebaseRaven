@@ -67,8 +67,9 @@ pub(crate) async fn p4_submit_shelf(
     connection: p4::P4Connection,
     change_id: String,
     description: String,
+    selection: p4::P4SubmitSelection,
 ) -> AppResult<()> {
-    blocking(move || p4::submit_shelf(&connection, &change_id, &description)).await
+    blocking(move || p4::submit_shelf(&connection, &change_id, &description, &selection)).await
 }
 
 #[tauri::command]

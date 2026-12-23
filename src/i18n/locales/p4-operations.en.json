@@ -1,5 +1,8 @@
 {
   "errors": {
+    "submitStale": "The changelist has changed. Refresh and review the files again.",
+    "submitFiles": "Choose individual files from the changelist.",
+    "submitCopy": "Check new changelist {{id}} before retrying. The original shelf is intact. {{message}}",
     "cleanAction": "Choose at least one cleanup action.",
     "cleanPath": "Cleanup requires file and folder names without wildcards or control characters.",
     "cleanRegular": "Cleanup supports regular workspace files only.",

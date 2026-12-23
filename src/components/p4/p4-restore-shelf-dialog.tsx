@@ -1,17 +1,13 @@
-import { useFileWindow } from "@/lib/use-file-window";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArchiveRestoreIcon, ChevronRightIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { P4ChangeSelect } from "@/components/p4/p4-change-select";
-import { FileStatusIcon } from "@/components/p4/file-status-icon";
+import { P4FilePicker } from "@/components/p4/p4-file-picker";
 import { PathLabel } from "@/components/path-label";
-import { ShelfFilePath } from "./p4-path-labels";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { p4ActionStatus, sharedDepotDirectory } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { useP4 } from "@/state/p4-context";
 import type { P4Changelist, P4OperationPreview, P4UnshelveRequest } from "@/types/p4";
@@ -48,8 +44,6 @@ export function PendingRestoreShelfDialog({ id, cached, ...destination }: Restor
 export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClose }: RestoreDestination & { detail: P4Changelist }) {
   const { t } = useTranslation();
   const { connection, selectedChange, previewUnshelve, restoreShelf, busy: workspaceBusy } = useP4();
-  const { viewportRef, visible, padding } = useFileWindow(detail.files, 32);
-  const directory = useMemo(() => sharedDepotDirectory(detail.files), [detail.files]);
   const [picked, setPicked] = useState(() => {
     const initial = initialFiles && new Set(initialFiles);
     return new Set(detail.files.map(entry => entry.depotPath).filter(path => !initial || initial.has(path)));
@@ -114,31 +108,8 @@ export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClos
             if (event.target.value.trim()) setPicked(new Set(detail.files.map(entry => entry.depotPath)));
           })} className="h-8 font-mono text-xs" />
       </details>
-      <div className="overflow-hidden rounded-md border">
-        <div className="flex min-h-8 items-center gap-3 border-b bg-muted/20 px-3">
-          <Label className="shrink-0 text-xs">
-            <Checkbox checked={picked.size > 0 && (picked.size === detail.files.length || "indeterminate")} disabled={blocked || !!override}
-              onCheckedChange={checked => edit(() => setPicked(new Set(checked === true ? detail.files.map(entry => entry.depotPath) : [])))} />
-            {t("p4.shelves.selected", { count: picked.size, total: detail.files.length })}
-          </Label>
-          {directory && <PathLabel path={directory} className="ml-auto text-[11px] text-muted-foreground" />}
-        </div>
-        <div ref={viewportRef} className="max-h-[30vh] overflow-y-auto">
-          <div style={padding}>
-            {visible.map(entry => <Label key={entry.depotPath} className="h-8 px-3 py-1 font-normal hover:bg-muted/50">
-              <Checkbox aria-label={entry.depotPath} checked={picked.has(entry.depotPath)} disabled={blocked || !!override}
-                onCheckedChange={checked => edit(() => setPicked(current => {
-                  const next = new Set(current);
-                  if (checked === true) next.add(entry.depotPath);
-                  else next.delete(entry.depotPath);
-                  return next;
-                }))} />
-              <FileStatusIcon status={p4ActionStatus(entry.action)} />
-              <ShelfFilePath path={entry.depotPath} directory={directory} />
-            </Label>)}
-          </div>
-        </div>
-      </div>
+      <P4FilePicker files={detail.files} picked={picked} disabled={blocked || !!override}
+        onChange={paths => edit(() => setPicked(paths))} />
       {preview && !error ? <pre className="max-h-[20vh] overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/20 p-2 font-mono text-[11px]">{preview.output}</pre> : null}
     </div>
     {error ? <p role="alert" className="max-h-24 overflow-auto whitespace-pre-wrap text-xs text-destructive">{error}</p> : null}

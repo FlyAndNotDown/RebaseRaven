@@ -52,6 +52,8 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 
+const selection = { paths: ["//depot/main/scene"], total: 2, stream: false };
+
 it.each([
   ["submitChange", "submit"],
   ["submitShelf", "submitShelf"],
@@ -64,8 +66,8 @@ it.each([
     return [];
   });
   let result!: Promise<boolean>;
-  await act(async () => { result = state[action]("42", "Update scene"); });
-  expect(submit).toHaveBeenCalledOnce();
+  await act(async () => { result = state[action]("42", "Update scene", selection); });
+  expect(submit).toHaveBeenCalledExactlyOnceWith(expect.anything(), "42", "Update scene", selection);
   expect(state.busy).toBe(true);
   expect(toast.success).not.toHaveBeenCalled();
   await act(async () => { finish(); expect(await result).toBe(true); });
@@ -76,7 +78,7 @@ it.each([
 it("reports a refresh failure as a warning without asking to resubmit", async () => {
   const submit = vi.spyOn(p4Api, "submit").mockResolvedValue(undefined);
   vi.mocked(p4Api.refreshPending).mockRejectedValueOnce(new Error("Offline"));
-  await act(async () => { expect(await state.submitChange("42", "Update scene")).toBe(true); });
+  await act(async () => { expect(await state.submitChange("42", "Update scene", selection)).toBe(true); });
   expect(submit).toHaveBeenCalledOnce();
   expect(toast.warning).toHaveBeenCalledExactlyOnceWith("Submitted", {
     description: "Could not refresh pending changes: Offline",
@@ -88,7 +90,7 @@ it("reports a refresh failure as a warning without asking to resubmit", async ()
 
 it("refreshes after a rejected default submit without announcing success", async () => {
   vi.spyOn(p4Api, "submit").mockRejectedValueOnce(new Error("Submit rejected"));
-  await act(async () => { expect(await state.submitChange("default", "Update scene")).toBe(false); });
+  await act(async () => { expect(await state.submitChange("default", "Update scene", selection)).toBe(false); });
   expect(p4Api.refreshPending).toHaveBeenCalledOnce();
   expect(toast.success).not.toHaveBeenCalled();
   expect(toast.error).toHaveBeenCalledOnce();

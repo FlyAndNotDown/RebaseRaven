@@ -4,7 +4,7 @@ import { P4StreamName } from "./p4-path-labels";
 import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import { PendingShelfGroup, ShelfReadError } from "@/components/p4/p4-pending-shelf";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
@@ -51,7 +51,7 @@ export function P4Pending() {
   const [streamWorkOpen, setStreamWorkOpen] = useState(false);
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [creating, setCreating] = useState(false);
-  const [changeDialog, setChangeDialog] = useState<ChangeDialogRequest | null>(null);
+  const [changeDialog, setChangeDialog] = useState<(ChangeDialogRequest & { connection: string }) | null>(null);
   const [deletingChange, setDeletingChange] = useState<string | null>(null);
   const [deleteFailed, setDeleteFailed] = useState(false);
   const {openChanges, shelvedOpen, setExpanded, setShelvedOpen} = useP4PendingExpansion(p4.connection?.root ?? "", p4.selectedChange);
@@ -73,7 +73,11 @@ export function P4Pending() {
   const resolvingPath = currentResolve?.change === p4.selectedChange ? currentResolve.path : null;
   const changeToDelete = p4.pending.find((change) => change.id === deletingChange);
   const canDeleteChange = changeToDelete != null && !changeToDelete.shelved && !changeToDelete.stream && !changeToDelete.shelvedStream && changeToDelete.files.length === 0;
-  const dialogChange = changeDialog ? p4.pending.find((change) => change.id === changeDialog.id) : null;
+  const dialogChange = changeDialog?.connection === connectionKey ? p4.pending.find((change) => change.id === changeDialog.id) : null;
+
+  const openedFiles = useMemo(() => dialogChange?.files.filter(file => !file.shelved) ?? [], [dialogChange]);
+  const shelfId = changeDialog?.mode === "submitShelf" && dialogChange?.shelved ? changeDialog.id : undefined;
+  const dialogShelf = shelfId ? p4.pendingShelves[shelfId] : undefined;
 
   const selected = p4.pending.find(change => change.id === p4.selectedChange);
   const selectedShelf = p4.pendingShelves[p4.selectedChange];
@@ -83,6 +87,10 @@ export function P4Pending() {
     if (selected && needsShelf && !selectedShelf) void loadPendingShelf(selected.id);
   }, [loadPendingShelf, needsShelf, selected, selectedShelf]);
 
+  useEffect(() => {
+    if (shelfId && !dialogShelf) void loadPendingShelf(shelfId);
+  }, [loadPendingShelf, shelfId, dialogShelf]);
+
   function openRestore(id: string, files?: string[]) {
     const shelf = p4.pendingShelves[id];
     setRestore({id, files, detail: shelf?.status === "ready" ? shelf.detail : undefined, connection: connectionKey});
@@ -90,6 +98,7 @@ export function P4Pending() {
 
   function openChangeDialog(change: P4Changelist, mode: ChangeDialogRequest["mode"]) {
     setChangeDialog({
+      connection: connectionKey,
       id: change.id,
       description: pendingChangeDescription(p4, change.id),
       mode,
@@ -539,17 +548,27 @@ export function P4Pending() {
         <P4ChangeDialog
           key={`${changeDialog.mode}:${changeDialog.id}`}
           request={changeDialog}
-          openedCount={dialogChange?.files.filter((file) => !file.shelved).length ?? 0}
+          openedCount={openedFiles.length}
+          source={changeDialog.mode === "edit" ? undefined : changeDialog.mode === "submit"
+            ? { files: openedFiles, stream: Boolean(dialogChange?.stream) }
+            : dialogShelf?.status === "ready"
+              ? { files: dialogShelf.detail.files, stream: Boolean(dialogShelf.detail.shelvedStream) }
+              : null}
+          loadFailure={dialogShelf?.status === "error"
+            ? <ShelfReadError message={dialogShelf.message} retry={() => void loadPendingShelf(changeDialog.id, true)} />
+            : undefined}
           openedStream={Boolean(dialogChange?.stream)}
           shelved={Boolean(dialogChange?.shelved)}
           conflict={dialogChange?.files.some(file => file.status === "conflict")}
           onManageShelf={() => {p4.selectChange(changeDialog.id); setChangeDialog(null); setDeletingShelf(true);}}
           available={!!dialogChange}
           busy={p4.busy}
-          onConfirm={(description) => changeDialog.mode === "submit"
-            ? p4.submitChange(changeDialog.id, description)
-            : changeDialog.mode === "submitShelf" ? p4.submitShelf(changeDialog.id, description)
-            : p4.saveChange(changeDialog.id, description)}
+          onConfirm={async (description, selection) => {
+            if (changeDialog.mode === "edit") return p4.saveChange(changeDialog.id, description);
+            if (!selection) return false;
+            const submit = changeDialog.mode === "submit" ? p4.submitChange : p4.submitShelf;
+            return submit(changeDialog.id, description, selection);
+          }}
           onClose={() => setChangeDialog(null)}
         />
       ) : null}
