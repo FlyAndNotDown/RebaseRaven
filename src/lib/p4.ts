@@ -1,3 +1,4 @@
+import { joinRoot } from "./file-search";
 import { compareP4Text } from "./compare-p4-text";
 import type { P4Comparison } from "@/lib/p4-comparison";
 import { Channel, Resource, invoke } from "@tauri-apps/api/core";
@@ -314,6 +315,10 @@ export function sharedDepotDirectory(files: readonly { depotPath: string }[]): s
     if (prefix.length <= 2) return "";
   }
   return prefix;
+}
+
+export function workspaceFilePath(root: string, relative: string) {
+  return joinRoot(root, pathsIgnoreCase() ? relative.replace(/\\/g, "/") : relative);
 }
 
 export function relativeToRoot(root: string, path: string, ignoreCase = pathsIgnoreCase()): string {

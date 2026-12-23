@@ -29,7 +29,7 @@ import { normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
 import { notifyP4Error } from "@/lib/p4-output-notice";
 import { errorMessage, gitApi, isCancelled } from "@/lib/git";
 import { joinRoot, type SearchNode } from "@/lib/file-search";
-import { p4Api, relativeToRoot } from "@/lib/p4";
+import { p4Api, relativeToRoot, workspaceFilePath } from "@/lib/p4";
 import { p4DisplayText } from "@/lib/p4-display";
 import { useWorkspaceSearch } from "./use-workspace-search";
 import { Button } from "@/components/ui/button";
@@ -205,7 +205,7 @@ export function P4Files() {
   return (
     <>
       {moving ? <P4MoveDialog key={`${connectionKey}:${moving}`} source={moving} onClose={() => setMoving(null)} onMoved={(destination) => {
-        const path = joinRoot(root, pathsIgnoreCase() ? destination.replace(/\\/g, "/") : destination);
+        const path = workspaceFilePath(root, destination);
         setQuery("");
         setSelected(path);
         setSelectedIsFile(true);
@@ -556,13 +556,15 @@ function useRevealTree(
   onResolved: (path: string) => void,
   epoch: number,
 ) {
+  const completed = useRef<TreeReveal | null>(null);
   const resolvedRef = useRef(onResolved);
   useEffect(() => { resolvedRef.current = onResolved; }, [onResolved]);
   useEffect(() => {
-    if (!reveal) return;
+    if (!reveal || completed.current === reveal) return;
     let live = true;
     void expandTree(load, reveal.path, reveal.dir).then(result => {
       if (!live) return;
+      completed.current = reveal;
       setOpen(current => new Set([...current, ...result.open]));
       if (result.path !== reveal.path) resolvedRef.current(result.path);
     });

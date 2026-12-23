@@ -20,7 +20,7 @@ import { toast } from "sonner";
 import { abortableScan } from "@/lib/p4-workspace-scan";
 import type { P4IntegrationInitial, P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";
 import { errorMessage } from "@/lib/git";
-import { depotBase, p4Api } from "@/lib/p4";
+import { depotBase, p4Api, workspaceFilePath } from "@/lib/p4";
 import { sameRepoPath } from "@/lib/format";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { repoTabId } from "@/state/session";
@@ -272,7 +272,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       try {
         await guard(current.connection, () => p4Api.moveFile(current.connection, source, destination));
         await refreshAfterMutation(current);
-        bumpFiles(current, [source, destination]);
+        bumpFiles(current, [source, workspaceFilePath(current.connection.root, destination)]);
         toast.success(t("p4.fileMoved"));
         return true;
       } catch (caught) {

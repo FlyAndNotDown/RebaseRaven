@@ -12,6 +12,10 @@ import { analyticsP4FilesMode } from "@/state/analytics-screen";
 const actions=vi.hoisted(()=>({listDir:vi.fn(),listDepot:vi.fn(),status:vi.fn(),search:vi.fn(),closeSearch:vi.fn(),cancel:vi.fn(),reconcile:vi.fn(),openClean:vi.fn(),epoch:0,connection:{root:"/workspace",port:"server:1666",user:"alice",client:"client",stream:""}}));
 vi.mock("@/state/p4-context",()=>({useP4Pick:()=>({connection:actions.connection,listDir:actions.listDir,listDepot:actions.listDepot,reconcile:actions.reconcile,openClean:actions.openClean,filesEpoch:actions.epoch,busy:false})}));
 vi.mock("@/lib/p4",async importOriginal=>({...await importOriginal<typeof import("@/lib/p4")>(),p4Api:{listingStatus:actions.status,openWorkspaceSearch:async()=>({page:actions.search,close:actions.closeSearch}),cancelDepotSearch:actions.cancel}}));
+vi.mock("./p4-move-dialog", () => ({
+  P4MoveDialog: ({ onMoved, onClose }: { onMoved: (path: string) => void; onClose: () => void }) =>
+    <button data-move onClick={() => { onMoved("cache/child.txt"); onClose(); }}>Confirm move</button>,
+}));
 vi.mock("@/components/p4/p4-file-history",()=>({P4FileHistory:({path}:{path:string})=><div data-file-history={path}/> }));
 vi.mock("@/components/p4/p4-file-view",()=>({P4FileView:({path}:{path:string})=><div data-file-view={path}/> }));
 vi.mock("@/components/p4/p4-directory-history",()=>({P4DirectoryHistory:({path}:{path:string})=><div data-directory-history={path}/> }));
@@ -304,4 +308,19 @@ it("ignores an obsolete listing that finishes after a newer refresh", async () =
   await act(async () => { finish([entry("old.txt")]); });
   expect(container.textContent).toContain("new.txt");
   expect(container.textContent).not.toContain("old.txt");
+});
+
+it("does not replay a completed move reveal when refreshing a collapsed folder", async () => {
+  await render();
+  await act(async () => rows("/workspace/output.tmp")[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })));
+  const move = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    .find(item => item.textContent?.trim() === "Rename or move file");
+  await act(async () => move!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>("[data-move]")!.click());
+  expect(rows("/workspace/cache/child.txt")).toHaveLength(1);
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Collapse cache"]')!.click());
+  actions.epoch++;
+  await render();
+  expect(rows("/workspace/cache/child.txt")).toHaveLength(0);
+  expect(rows("/workspace/cache")[0].getAttribute("aria-expanded")).toBe("false");
 });
