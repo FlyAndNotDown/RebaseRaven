@@ -23,7 +23,7 @@ jobs:
       github.ref == 'refs/heads/master' &&
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -62,7 +62,7 @@ jobs:
     if: >-
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
@@ -110,7 +110,7 @@ jobs:
             platform: Windows x64
             config: >-
               --config '{"bundle":{"createUpdaterArtifacts":true}}'
-          - os: macos-15
+          - os: macos-latest
             target: aarch64-apple-darwin
             bundles: app,dmg
             asset: macos_arm64
@@ -193,7 +193,7 @@ jobs:
     if: >-
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
