@@ -1,60 +1,42 @@
+import { useGitWorktreeActions } from "./use-git-worktree-actions";
+import { useGitWorkspace } from "./use-git-workspace";
+import { useGitRefs } from "./use-git-refs";
 import { useGitRevisionDetails } from "./use-git-revision-details";
 import { useGitRefresh } from "./use-git-refresh";
 import { useGitRemotes } from "./use-git-remotes";
-import { createGitFileActions, createGitMutations, useGitReplay, type GitMutation } from "./git-mutations";
+import { createGitFileActions, useGitMutations, useGitReplay, type GitMutation } from "./git-mutations";
 import { useGitHistory } from "./use-git-history";
-import { useWorkspaceSelect, type Panel } from "./workspace-context";
+import { type Panel } from "./workspace-context";
 import { reportError } from "./repository-error";
 import { useActivityActions } from "./activity-context";
 import { usePublishedStore, useStorePick, useStoreSelector, type Store } from "./store";
-import { RepositoryOperations } from "./repository-operations";
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import { t } from "@/i18n";
-import { errorMessage, gitApi, isCancelled } from "@/lib/git";
-import type { SparseCheckoutRequest, SparseCheckoutOutcome, SparseCheckoutUpdate } from "@/types/sparse-checkout";
-import type { LfsAction, LfsOutcome, LfsUpdate } from "@/types/lfs";
-import { normalizeRepoPath, sameRepoPath } from "@/lib/format";
-import { DEFAULT_HISTORY_EXPANDED, renamedRemoteViews } from "@/lib/remote-refs";
+import { gitApi, isCancelled } from "@/lib/git";
+import type { SparseCheckoutRequest, SparseCheckoutUpdate } from "@/types/sparse-checkout";
+import type { LfsAction, LfsUpdate } from "@/types/lfs";
 import { repositoryUndoAction } from "@/state/repository-actions";
-import { canClearCommitEditor, commitEditorSubmission, editCommitEditor, type CommitEditorState } from "@/state/commit-editor";
+import { commitEditorSubmission, type CommitEditorState } from "@/state/commit-editor";
 import type { BranchDeletionOwner } from "@/lib/branch-deletion";
 import {
   COMMIT_PAGE,
   WELCOME_TAB_ID,
   defaultFetchRemote,
-  emptySession,
-  findRepoTab,
   primaryRemote,
-  reorderAppTabs,
-  relocatedSession,
-  repoNameFromPath,
-  tabFromSnapshot,
   type AppTab,
   type ChangeSelection,
   type CommitDraft,
   type FileFocus,
   type HistorySelection,
   type PublishPrompt,
-  type RepoSession,
   type RepoTab,
   type ResetMode,
   type StashSelection,
   type View,
 } from "@/state/session";
-import { keepRemoteBranches } from "@/state/snapshot-compare";
 import type { FileDiff } from "@/types/diff";
 import type {
   AppPrefs,
@@ -64,7 +46,6 @@ import type {
   CommitSummary,
   CompareRevision,
   RevisionComparison,
-
   FileSource,
   LineAction,
   LineRef,
@@ -78,7 +59,6 @@ import type {
   WorkspaceSnapshot,
   WorktreeRequest,
   WorktreePreview,
-  WorktreeChange,
 } from "@/types/git";
 
 export { COMMIT_PAGE, WELCOME_TAB_ID, defaultFetchRemote, primaryRemote };
@@ -240,239 +220,21 @@ export { useActivities } from "./activity-context";
 
 export function GitProvider({children}: {children: ReactNode}) {
   const {
-    activeTab, activeTabId, activeTabIdRef, tabs, tabsRef, commitTabs, commitActiveTabId,
-    prefs, prefsRef, prefsReady, updatePrefs, updatePanelLayout, setDiffOptions, openPanel, setOpenPanel, gitMissing,
-    loading, recents, refreshRecents, forgetRecent, setTabMeta, retargetRepoTab: retargetTab,
-    savedHistory,
-  } = useWorkspaceSelect(state => state);
-  const {runActivity, beginActivity, cancelActivity, endActivity} = useActivityActions();
-  const [sessions, setSessions] = useState<Record<string, RepoSession>>({});
-  const sessionsRef = useRef(sessions);
-  const [operations] = useState(() => new RepositoryOperations());
-  const openingPathsRef = useRef(new Set<string>());
-  const [publishPrompt, setPublishPrompt] = useState<PublishPrompt | null>(null);
-  // The refs are the source of truth for callbacks. Every update is computed
-  // from them and handed to React as a plain value, so a render that skips a
-  // pending transition can never roll them back.
-  const commitSessions = useCallback((next: Record<string, RepoSession>) => {
-    sessionsRef.current = next;
-    setSessions(next);
-  }, []);
-  const session = activeTab.kind === "repo" ? sessions[activeTab.id] : undefined;
-
-  const syncTabMeta = useCallback(
-    (tabId: string, snapshot: WorkspaceSnapshot) => {
-      const current = tabsRef.current;
-      const { path, name, currentBranch: branch, isDetached } = snapshot.repo;
-      const index = current.findIndex((tab) => tab.id === tabId);
-      const tab = current[index];
-      if (!tab || tab.kind !== "repo") return;
-      if (
-        tab.path === path &&
-        tab.name === name &&
-        tab.branch === branch &&
-        tab.isDetached === isDetached
-      ) {
-        return;
-      }
-      const next = [...current];
-      next[index] = { ...tab, path, name, branch, isDetached };
-      commitTabs(next);
-    },
-    [commitTabs, tabsRef],
-  );
-
-  const retargetRepoTab = useCallback((id: string, path: string, name: string, preserveSession = false) => {
-    const moved = retargetTab(id, path, name, preserveSession);
-    if (!moved || id === moved.replacement.id) return;
-    operations.close(id);
-    setPublishPrompt(prompt => prompt?.tabId === id ? null : prompt);
-    const { [id]: previous, ...rest } = sessionsRef.current;
-    if (!previous) return;
-    if (preserveSession && !moved.duplicate) rest[moved.replacement.id] = relocatedSession(previous, path, name);
-    commitSessions(rest);
-  }, [commitSessions, operations, retargetTab]);
-
-  const newSession = useCallback((path: string) => {
-    const { revs, expanded } = savedHistory(path);
-    return emptySession(path, revs, expanded);
-  }, [savedHistory]);
-
-  // Restored Git tabs can receive watcher events before they are first activated.
-  useLayoutEffect(() => {
-    const missing = tabs.filter((tab): tab is RepoTab => tab.kind === "repo" && tab.vcs === "git" && !sessionsRef.current[tab.id]);
-    if (!missing.length) return;
-    const next = { ...sessionsRef.current };
-    for (const tab of missing) {
-      next[tab.id] = newSession(tab.path);
-    }
-    commitSessions(next);
-  }, [tabs, commitSessions, newSession]);
-
-  const patchSession = useCallback(
-    (
-      tabId: string,
-      patch: Partial<RepoSession>,
-      isCurrent?: () => boolean,
-    ) => {
-      if (isCurrent && !isCurrent()) return;
-      const current = sessionsRef.current;
-      const existing = current[tabId];
-      if (!existing) return;
-      commitSessions({ ...current, [tabId]: { ...existing, ...patch } });
-      if (patch.snapshot) syncTabMeta(tabId, patch.snapshot);
-    },
-    [commitSessions, syncTabMeta],
-  );
-
-  const setCommitEditor = useCallback((tabId: string, edit: CommitEditorState) => {
-    const session = sessionsRef.current[tabId];
-    if (session) patchSession(tabId, { commitEditor: editCommitEditor(session, edit) });
-  }, [patchSession]);
-
-  const clearSubmittedEditor = useCallback((tabId: string, submission: ReturnType<typeof commitEditorSubmission>) => {
-    if (canClearCommitEditor(sessionsRef.current[tabId], submission)) {
-      patchSession(tabId, { commitEditor: null, commitDraft: null });
-    }
-  }, [patchSession]);
-
-  const activeRepoPath = useCallback(() => {
-    const tab = tabsRef.current.find((item) => item.id === activeTabIdRef.current);
-    return tab?.kind === "repo" ? tab.path : null;
-  }, [activeTabIdRef, tabsRef]);
-
-  const hydrateRepo = useCallback(
-    async (tabId: string) => {
-      const tab = tabsRef.current.find((item) => item.id === tabId);
-      if (!tab || tab.kind !== "repo" || tab.vcs === "perforce") return;
-      if (sessionsRef.current[tabId]?.snapshot) return;
-
-      const pendingKey = normalizeRepoPath(tab.path);
-      if (openingPathsRef.current.has(pendingKey)) return;
-      openingPathsRef.current.add(pendingKey);
-      const valid = operations.read(tabId);
-      try {
-        const snapshot = await runActivity(
-          t("operations.opening_repository"),
-          tab.path,
-          () => gitApi.openRepository(tab.path),
-          false,
-          tabId,
-        );
-        if (!valid() || !tabsRef.current.some((item) => item.id === tabId)) return;
-        const current = sessionsRef.current;
-        commitSessions({
-          ...current,
-          [tabId]: {
-            ...(current[tabId] ??
-              newSession(snapshot.repo.path)),
-            snapshot,
-          },
-        });
-        syncTabMeta(tabId, snapshot);
-        await refreshRecents();
-      } catch (error) {
-        reportError(error);
-      } finally {
-        openingPathsRef.current.delete(pendingKey);
-      }
-    },
-    [commitSessions, newSession, operations, refreshRecents, runActivity, syncTabMeta, tabsRef],
-  );
-
-  const setActiveTab = useCallback(
-    (id: string) => {
-      commitActiveTabId(id);
-      void hydrateRepo(id);
-    },
-    [commitActiveTabId, hydrateRepo],
-  );
-
-  useEffect(() => {
-    if (loading) return;
-    void hydrateRepo(activeTabId);
-  }, [activeTabId, hydrateRepo, loading]);
-
-  const loadGitTab = useCallback(async (path: string) => {
-    const snapshot = await runActivity(t("operations.opening_repository"), path, () =>
-      gitApi.openRepository(path),
-    );
-    const tab = findRepoTab(tabsRef.current, snapshot.repo.path, "git") ?? tabFromSnapshot(snapshot);
-    const current = sessionsRef.current;
-    commitSessions({
-      ...current,
-      [tab.id]: {
-        ...(current[tab.id] ??
-          newSession(snapshot.repo.path)),
-        snapshot,
-      },
-    });
-    return tab;
-  }, [commitSessions, newSession, runActivity, tabsRef]);
-
-  const reorderTabs = useCallback(
-    (fromId: string, toId: string, place: "before" | "after") => {
-      const next = reorderAppTabs(tabsRef.current, fromId, toId, place);
-      if (next !== tabsRef.current) commitTabs(next);
-    },
-    [commitTabs, tabsRef],
-  );
-
-  const openWelcomeTab = useCallback(() => {
-    const next = tabsRef.current.filter((tab) => tab.kind !== "welcome");
-    if (next.length !== tabsRef.current.length) commitTabs(next);
-    setActiveTab(WELCOME_TAB_ID);
-  }, [commitTabs, setActiveTab, tabsRef]);
-
-  const closeTab = useCallback(
-    (id: string) => {
-      setPublishPrompt((prompt) => prompt?.tabId === id ? null : prompt);
-      const current = tabsRef.current.filter((tab) => tab.kind !== "welcome");
-      const closing = current.find((tab) => tab.id === id);
-      if (!closing || closing.kind !== "repo") return;
-      operations.close(id);
-      const index = current.findIndex((tab) => tab.id === id);
-      const next = current.filter((tab) => tab.id !== id);
-      if (activeTabIdRef.current === id) {
-        commitActiveTabId(next[Math.max(0, index - 1)]?.id ?? WELCOME_TAB_ID);
-      }
-      commitTabs(next);
-      if (closing.kind === "repo") {
-        const { [id]: _dropped, ...rest } = sessionsRef.current;
-        commitSessions(rest);
-      }
-    },
-    [activeTabIdRef, commitActiveTabId, commitSessions, commitTabs, operations, tabsRef],
-  );
-
-  const closeRepo = useCallback(() => {
-    const tab = tabsRef.current.find((item) => item.id === activeTabIdRef.current);
-    if (tab?.kind === "repo") closeTab(tab.id);
-  }, [activeTabIdRef, closeTab, tabsRef]);
-
-  const revealRepo = useCallback(async () => {
-    const path = activeRepoPath();
-    if (!path) return;
-    try {
-      await gitApi.openInFileManager(path);
-    } catch (error) {
-      reportError(error);
-    }
-  }, [activeRepoPath]);
-
-  const openTerminal = useCallback(async () => {
-    const path = activeRepoPath();
-    if (!path) return;
-    try {
-      await gitApi.openInTerminal(path);
-    } catch (error) {
-      reportError(error);
-    }
-  }, [activeRepoPath]);
-
+    workspace,
+    sessions, sessionsRef, operations, publishPrompt, setPublishPrompt, session, retargetRepoTab, patchSession,
+    setCommitEditor, clearSubmittedEditor, activeRepoPath, setActiveTab, loadGitTab, reorderTabs, openWelcomeTab,
+    closeTab, closeRepo, revealRepo, openTerminal,
+  } = useGitWorkspace();
+  const {
+    activeTab, activeTabId, activeTabIdRef, tabs, tabsRef, prefs, prefsRef, prefsReady, updatePrefs,
+    updatePanelLayout, setDiffOptions, openPanel, setOpenPanel, gitMissing, loading, recents,
+    refreshRecents, forgetRecent, setTabMeta,
+  } = workspace;
+  const { runActivity, beginActivity, cancelActivity, endActivity } = useActivityActions();
+  const history = useGitHistory({ operations, sessionsRef, patchSession });
   const {
     ensureBranches, loadHistoryPage, ensureHistory, refetchStaleHistory, invalidateHistory, loadMoreCommits, setHistoryRevs, setHistoryExpanded,
-  } = useGitHistory({ operations, sessionsRef, patchSession });
+  } = history;
 
   const { refreshRepository, requestChangeDiff, refreshAfterReplay, applySnapshot } = useGitRefresh({
     sessions, operations, sessionsRef, patchSession, invalidateHistory, refetchStaleHistory,
@@ -487,7 +249,7 @@ export function GitProvider({children}: {children: ReactNode}) {
         void loadHistoryPage(tabId, true);
       }
     },
-    [activeTabIdRef, loadHistoryPage, patchSession],
+    [activeTabIdRef, loadHistoryPage, patchSession, sessionsRef],
   );
 
   const selectChange = useCallback(
@@ -505,7 +267,7 @@ export function GitProvider({children}: {children: ReactNode}) {
       });
       await requestChangeDiff(tabId, repoPath, selection);
     },
-    [activeRepoPath, activeTabIdRef, patchSession, requestChangeDiff],
+    [activeRepoPath, activeTabIdRef, patchSession, requestChangeDiff, sessionsRef],
   );
 
   const {
@@ -550,7 +312,7 @@ export function GitProvider({children}: {children: ReactNode}) {
         historyDiff: null,
       });
     },
-    [activeTabIdRef, operations, patchSession],
+    [activeTabIdRef, operations, patchSession, sessionsRef],
   );
 
   const closeStash = useCallback(() => {
@@ -595,7 +357,7 @@ export function GitProvider({children}: {children: ReactNode}) {
         }
       });
     },
-    [activeTabIdRef, applySnapshot, operations, runActivity, tabsRef],
+    [activeTabIdRef, applySnapshot, operations, runActivity, sessionsRef, tabsRef],
   );
 
   const discard = useCallback(
@@ -614,10 +376,10 @@ export function GitProvider({children}: {children: ReactNode}) {
         patchSession(tabId, { changeSelection: null, changeDiff: null });
       }
     },
-    [activeTabIdRef, operations, patchSession, runMutation],
+    [activeTabIdRef, operations, patchSession, runMutation, sessionsRef],
   );
 
-  const mutations = useMemo(() => createGitMutations(runMutation), [runMutation]);
+  const mutations = useGitMutations(runMutation);
 
   const commitDraftNonce = useRef(0);
   const undoLastCommit = useCallback(async (tabId = activeTabIdRef.current) => {
@@ -661,7 +423,7 @@ export function GitProvider({children}: {children: ReactNode}) {
       }
       return ok;
     },
-    [activeTabIdRef, clearSubmittedEditor, operations, runMutation, undoLastCommit],
+    [activeTabIdRef, clearSubmittedEditor, operations, runMutation, sessionsRef, undoLastCommit],
   );
 
   const updateSubmodules = useCallback(
@@ -680,45 +442,7 @@ export function GitProvider({children}: {children: ReactNode}) {
     [activeTabIdRef, refreshAfterReplay, runMutation],
   );
 
-  const checkoutDetached = useCallback(
-    async (oid: string) => {
-      const tabId = activeTabIdRef.current;
-      const ownsSession = operations.owner(tabId);
-      const ok = await runMutation(
-        t("operations.checking_out", { value: oid.slice(0, 7) }),
-        (repoPath) => gitApi.checkoutDetached(repoPath, oid),
-        t("operations.checked_out_without_a_branch", { value: oid.slice(0, 7) }),
-      );
-      if (ok && ownsSession()) {
-        patchSession(tabId, { changeSelection: null, changeDiff: null });
-      }
-      return ok;
-    },
-    [activeTabIdRef, operations, patchSession, runMutation],
-  );
-
-  const checkoutBranch = useCallback(
-    async (fullRef: string) => {
-      const name = fullRef.replace(/^refs\/(heads|tags|remotes)\//, "");
-      const tabId = activeTabIdRef.current;
-      const ownsSession = operations.owner(tabId);
-      const ok = await runMutation(
-        t("operations.checking_out", { value: name }),
-        (repoPath) => gitApi.checkoutBranch(repoPath, fullRef),
-        t("operations.checked_out", { value: name }),
-      );
-      if (!ok || !ownsSession()) return;
-      patchSession(tabId, {
-        changeSelection: null,
-        changeDiff: null,
-        commitsLoaded: false,
-        commitsHasMore: true,
-      });
-      refetchStaleHistory(tabId);
-    },
-    [activeTabIdRef, operations, patchSession, refetchStaleHistory, runMutation],
-  );
-
+  const refs = useGitRefs({ operations, sessionsRef, patchSession, runMutation, history, loadComparison });
   const { fetchRemote, fetchAllRemotes, pullRemote, pushRemote } = useGitRemotes({
     operations, sessionsRef, activeRepoPath, patchSession, invalidateHistory,
     runMutation, setPublishPrompt, ensureBranches, refreshAfterReplay,
@@ -740,9 +464,9 @@ export function GitProvider({children}: {children: ReactNode}) {
     }
     if (!await commit(message, amend) || !ownsSession()) return false;
     return pushRemote({ remote, expectedBranch: branch }, tabId);
-  }, [activeTabIdRef, commit, operations, pushRemote]);
+  }, [activeTabIdRef, commit, operations, pushRemote, sessionsRef]);
 
-  const dismissPublish = useCallback(() => setPublishPrompt(null), []);
+  const dismissPublish = useCallback(() => setPublishPrompt(null), [setPublishPrompt]);
 
   const publishPromptRef = useRef(publishPrompt);
   useLayoutEffect(() => {
@@ -754,200 +478,11 @@ export function GitProvider({children}: {children: ReactNode}) {
     if (!prompt) return;
     setPublishPrompt(null);
     await pushRemote({ remote: prompt.remote, setUpstream: true, expectedBranch: prompt.branch }, prompt.tabId);
-  }, [pushRemote]);
-
-  const createBranch = useCallback(
-    async (name: string, switchTo: boolean, start?: string) => {
-      const tabId = activeTabIdRef.current;
-      const ok = await runMutation(
-        switchTo ? t("operations.creating_and_checking_out", { value: name }) : t("operations.creating", { value: name }),
-        (repoPath) => gitApi.createBranch(repoPath, name, switchTo, start),
-        switchTo ? t("operations.created_and_checked_out", { value: name }) : t("operations.created", { value: name }),
-        { tabId },
-      );
-      if (!ok) return false;
-      patchSession(tabId, {
-        ...(switchTo
-          ? {
-              changeSelection: null,
-              changeDiff: null,
-            }
-          : {}),
-        commitsLoaded: false,
-        commitsHasMore: true,
-      });
-      refetchStaleHistory(tabId);
-      return true;
-    },
-    [activeTabIdRef, patchSession, refetchStaleHistory, runMutation],
-  );
-
-  const renameBranch = useCallback(
-    async (name: string, newName: string) => {
-      const tabId = activeTabIdRef.current;
-      const ok = await runMutation(
-        t("git.branch.renaming", { name }),
-        (repoPath) => gitApi.renameBranch(repoPath, name, newName),
-        t("git.branch.renamed", { name: newName }),
-        { tabId },
-      );
-      if (!ok) return false;
-      const current = sessionsRef.current[tabId];
-      if (current?.historyRevs.includes(name)) {
-        setHistoryRevs([...new Set(current.historyRevs.map((rev) => rev === name ? newName : rev))], tabId);
-      } else {
-        patchSession(tabId, { commitsLoaded: false, commitsHasMore: true });
-        refetchStaleHistory(tabId);
-      }
-      await ensureBranches(true, tabId);
-      return true;
-    },
-    [activeTabIdRef, ensureBranches, patchSession, refetchStaleHistory, runMutation, setHistoryRevs],
-  );
-
-  const setBranchUpstream = useCallback(
-    async (name: string, upstream: string | null) => {
-      const tabId = activeTabIdRef.current;
-      const ok = await runMutation(
-        t("git.branch.settingUpstream", { name }),
-        (repoPath) => gitApi.setBranchUpstream(repoPath, name, upstream),
-        t("git.branch.upstreamUpdated", { name }),
-        { tabId },
-      );
-      if (!ok) return false;
-      patchSession(tabId, { commitsLoaded: false, commitsHasMore: true });
-      refetchStaleHistory(tabId);
-      await ensureBranches(true, tabId);
-      return true;
-    },
-    [activeTabIdRef, ensureBranches, patchSession, refetchStaleHistory, runMutation],
-  );
-
-  const deleteTag = useCallback(
-    async (name: string) => {
-      const tabId = activeTabIdRef.current;
-      const ok = await runMutation(
-        t("operations.deleting_tag", { value: name }),
-        (repoPath) => gitApi.deleteTag(repoPath, name),
-        t("operations.deleted_tag", { value: name }),
-        { tabId },
-      );
-      if (!ok) return false;
-      const revs = sessionsRef.current[tabId]?.historyRevs ?? [];
-      if (revs.includes(name)) setHistoryRevs(revs.filter((rev) => rev !== name), tabId);
-      return true;
-    },
-    [activeTabIdRef, runMutation, setHistoryRevs],
-  );
-
-  const deleteBranch = useCallback(
-    async (fullRef: string, force = false, owner?: BranchDeletionOwner) => {
-      const tabId = owner?.tabId ?? activeTabIdRef.current;
-      const tab = tabsRef.current.find(item => item.id === tabId);
-      const repoPath = tab?.kind === "repo" ? tab.path : null;
-      if (!repoPath || (owner && !sameRepoPath(repoPath, owner.repoPath))) return false;
-      return operations.write<boolean | "unmerged">(tabId, false, async (ownsSession) => {
-        const current = sessionsRef.current[tabId];
-        const wasRemote = fullRef.startsWith("refs/remotes/");
-        const name = fullRef.replace(/^refs\/(heads|remotes)\//, "");
-        try {
-          const snapshot = keepRemoteBranches(
-            current?.snapshot,
-            await runActivity(
-              t("operations.deleting", { value: name }),
-              current?.snapshot?.repo.name,
-              (activityId) => gitApi.deleteBranch(repoPath, fullRef, activityId, force),
-              wasRemote,
-              tabId,
-            ),
-          );
-          if (!ownsSession()) return true;
-          patchSession(tabId, { snapshot });
-          const next = sessionsRef.current[tabId];
-          if (next?.historyRevs.includes(name)) {
-            setHistoryRevs(next.historyRevs.filter((rev) => rev !== name), tabId);
-          } else {
-            invalidateHistory(tabId, next?.view === "history");
-          }
-          if (wasRemote) await ensureBranches(true, tabId);
-          toast.success(t("operations.deleted", { value: name }));
-          return true;
-        } catch (error) {
-          const message = errorMessage(error);
-          if (!wasRemote && !force && /not fully merged/i.test(message)) return "unmerged";
-          if (isCancelled(error)) toast.info(t("operations.cancelled_deleting", { value: name }));
-          else reportError(error);
-          return false;
-        }
-      });
-    },
-    [activeTabIdRef, ensureBranches, invalidateHistory, operations, patchSession, runActivity, setHistoryRevs, tabsRef],
-  );
-
-  const changeWorktree = useCallback(async (request: WorktreeRequest, preview: WorktreePreview) => {
-    const tabId = activeTabIdRef.current;
-    const received: { value?: WorktreeChange } = {};
-    const ok = await runMutation(t(`git.worktree.${request.kind}Activity`), async repoPath => {
-      if (preview.tree && preview.destination && !sameRepoPath(preview.tree.path, preview.destination)) {
-        const source = findRepoTab(tabsRef.current, preview.tree.path, "git");
-        const destination = findRepoTab(tabsRef.current, preview.destination, "git");
-        if (source && destination && source.id !== destination.id) throw new Error(t("git.worktree.duplicateTabs"));
-      }
-      received.value = await gitApi.changeWorktree(repoPath, request, preview.fingerprint);
-      return received.value.snapshot;
-    }, undefined, { tabId });
-    const result = received.value;
-    if (result?.previousPath && result.path && !sameRepoPath(result.previousPath, result.path)) {
-      for (const tab of tabsRef.current) {
-        if (tab.kind === "repo" && tab.vcs === "git" && sameRepoPath(tab.path, result.previousPath)) {
-          retargetRepoTab(tab.id, result.path, repoNameFromPath(result.path), true);
-        }
-      }
-      await refreshRecents();
-    }
-    if (!ok) await refreshAfterReplay(tabId);
-    return ok;
-  }, [activeTabIdRef, refreshAfterReplay, refreshRecents, retargetRepoTab, runMutation, tabsRef]);
-
-  const changeSubmodule = useCallback(async (change: SubmoduleChange) => {
-    const tabId = activeTabIdRef.current;
-    const ok = await runMutation(t(`git.submodule.${change.kind}Activity`), (repoPath, activityId) => {
-      switch (change.kind) {
-        case "add": return gitApi.addSubmodule(repoPath, change.request, change.fingerprint, activityId);
-        case "edit": return gitApi.editSubmodule(repoPath, change.path, change.url, change.branch, change.fingerprint);
-        case "sync": return gitApi.syncSubmodules(repoPath, change.paths, change.recursive);
-        case "remove": return gitApi.removeSubmodule(repoPath, change.path, change.mode, change.force, change.fingerprint);
-      }
-    }, undefined, { tabId, cancellable: change.kind === "add" });
-    if (!ok) await refreshAfterReplay(tabId);
-    return ok;
-  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
+  }, [pushRemote, setPublishPrompt]);
 
   const replay = useGitReplay(activeTabIdRef, sessionsRef, runMutation, refreshAfterReplay, clearSubmittedEditor);
 
-  const changeSparseCheckout = useCallback(async (expectedPath: string, request: SparseCheckoutRequest, fingerprint: string, allowIgnoredRemoval: boolean, onActivity?: (id: string) => void): Promise<SparseCheckoutUpdate | null> => {
-    const tabId = activeTabIdRef.current;
-    const received: {value: SparseCheckoutOutcome | null} = {value:null};
-    const ok = await runMutation(t("git.sparse.activity"), async (repoPath, activityId) => {
-      if (!sameRepoPath(expectedPath, repoPath)) throw new Error(t("git.sparse.ownerChanged"));
-      received.value = await gitApi.applySparseCheckout(repoPath, request, fingerprint, allowIgnoredRemoval, activityId);
-      return received.value.snapshot;
-    }, undefined, { tabId, cancellable: true, onActivity });
-    if (!ok) await refreshAfterReplay(tabId);
-    return ok && received.value ? {state:received.value.state, report:received.value.report} : null;
-  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
-
-  const changeLfs = useCallback(async (expectedPath: string, action: LfsAction, fingerprint: string, onActivity?: (id: string) => void): Promise<LfsUpdate | null> => {
-    const tabId = activeTabIdRef.current;
-    const received: {value:LfsOutcome | null} = {value:null};
-    const ok = await runMutation(t("git.lfs.activity"), async (repoPath, activityId) => {
-      if (!sameRepoPath(expectedPath, repoPath)) throw new Error(t("git.lfs.ownerChanged"));
-      received.value = await gitApi.lfsAction(repoPath, action, fingerprint, activityId);
-      return received.value.snapshot;
-    }, undefined, { tabId, cancellable: action.kind !== "untrack", onActivity });
-    if (!ok) await refreshAfterReplay(tabId);
-    return ok && received.value ? {state:received.value.state, report:received.value.report, locks:received.value.locks} : null;
-  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
+  const worktrees = useGitWorktreeActions({ runMutation, refreshAfterReplay, retargetRepoTab });
 
   const resetCommit = useCallback(
     async (oid: string, mode: ResetMode) => {
@@ -985,7 +520,7 @@ export function GitProvider({children}: {children: ReactNode}) {
         reportError(error);
       }
     },
-    [activeRepoPath, activeTabIdRef, runActivity],
+    [activeRepoPath, activeTabIdRef, runActivity, sessionsRef],
   );
 
   const applyPatch = useCallback(async () => {
@@ -1004,101 +539,6 @@ export function GitProvider({children}: {children: ReactNode}) {
     );
     if (!ok) await refreshAfterReplay(tabId);
   }, [activeTabIdRef, refreshAfterReplay, runMutation]);
-
-  const addRemote = useCallback(
-    async (name: string, url: string) => {
-      const tabId = activeTabIdRef.current;
-      const ownsSession = operations.owner(tabId);
-      const added = await runMutation(
-        t("operations.adding", { value: name }),
-        (repoPath) => gitApi.addRemote(repoPath, name, url),
-        t("operations.added", { value: name }),
-        { tabId },
-      );
-      if (!added || !ownsSession()) return false;
-      await runMutation(
-        t("operations.fetching_2", { value: name }),
-        (repoPath, activityId) => gitApi.fetchRemote(repoPath, activityId, name),
-        undefined,
-        { cancellable: true, tabId },
-      );
-      if (!ownsSession()) return true;
-      patchSession(tabId, {
-        commitsLoaded: false,
-        commitsHasMore: true,
-      });
-      refetchStaleHistory(tabId);
-      await ensureBranches(true, tabId);
-      return true;
-    },
-    [activeTabIdRef, ensureBranches, operations, patchSession, refetchStaleHistory, runMutation],
-  );
-
-  const renameRemote = useCallback(async (name: string, newName: string) => {
-    const tabId = activeTabIdRef.current;
-    const previous = sessionsRef.current[tabId]?.snapshot;
-    const ok = await runMutation(t("git.remote.renaming", {name}), path => gitApi.renameRemote(path,name,newName), t("git.remote.renamed", {name:newName}), {tabId});
-    if (!ok) return false;
-    const current = sessionsRef.current[tabId];
-    if (current) {
-      const next = renamedRemoteViews(current.historyRevs,current.historyExpanded ?? DEFAULT_HISTORY_EXPANDED,name,newName,previous?.branches.remote.map(branch => branch.name) ?? [],previous?.branches.local.map(branch => branch.name) ?? []);
-      if (current.comparison) {
-        const comparison = current.comparison;
-        const base = {rev:next.renameRef(comparison.base.rev),label:next.renameRef(comparison.base.label)};
-        const head = {rev:next.renameRef(comparison.head.rev),label:next.renameRef(comparison.head.label)};
-        if (base.rev !== comparison.base.rev || head.rev !== comparison.head.rev) void loadComparison(base,head,tabId);
-      }
-      setHistoryRevs(next.revs,tabId);
-      setHistoryExpanded(next.expanded,tabId);
-      patchSession(tabId,{commitsLoaded:false,commitsHasMore:true});
-      refetchStaleHistory(tabId);
-    }
-    await ensureBranches(true,tabId);
-    return true;
-  }, [activeTabIdRef, ensureBranches, loadComparison, patchSession, refetchStaleHistory, runMutation, setHistoryExpanded, setHistoryRevs]);
-
-  const deleteRemote = useCallback(
-    async (name: string) => {
-      const tabId = activeTabIdRef.current;
-      const removed = await runMutation(
-        t("operations.removing", { value: name }),
-        (repoPath) => gitApi.deleteRemote(repoPath, name),
-        t("operations.removed", { value: name }),
-        { tabId },
-      );
-      if (!removed) return false;
-      const prefix = `${name}/`;
-      const snapshot = sessionsRef.current[tabId]?.snapshot;
-      if (snapshot) {
-        patchSession(tabId, {
-          snapshot: {
-            ...snapshot,
-            remotes: snapshot.remotes.filter((remote) => remote.name !== name),
-            branches: {
-              ...snapshot.branches,
-              remote: snapshot.branches.remote.filter((branch) => !branch.name.startsWith(prefix)),
-            },
-          },
-        });
-      }
-      const next = sessionsRef.current[tabId];
-      if (next?.historyRevs.some((rev) => rev === name || rev.startsWith(prefix))) {
-        setHistoryRevs(
-          next.historyRevs.filter((rev) => rev !== name && !rev.startsWith(prefix)),
-          tabId,
-        );
-      }
-      const expanded = next?.historyExpanded;
-      if (expanded) {
-        const folder = `remote:${name}`;
-        const filtered = expanded.filter((id) => id !== folder && !id.startsWith(`${folder}/`));
-        if (filtered.length !== expanded.length) setHistoryExpanded(filtered, tabId);
-      }
-      await ensureBranches(true, tabId);
-      return true;
-    },
-    [activeTabIdRef, ensureBranches, patchSession, runMutation, setHistoryExpanded, setHistoryRevs],
-  );
 
   const fileFocusNonce = useRef(0);
   const showFile = useCallback(
@@ -1179,7 +619,7 @@ export function GitProvider({children}: {children: ReactNode}) {
       );
     }
     await Promise.all(jobs);
-  }, [activeRepoPath, activeTabIdRef, prefsRef, operations, patchSession]);
+  }, [activeRepoPath, activeTabIdRef, sessionsRef, prefsRef, operations, patchSession]);
 
   const previousWhitespace = useRef<boolean | undefined>(undefined);
   useEffect(() => {
@@ -1241,7 +681,6 @@ export function GitProvider({children}: {children: ReactNode}) {
     reorderTabs,
     setTabMeta,
     retargetRepoTab,
-    changeWorktree,
     revealRepo,
     openTerminal,
     refreshRepository,
@@ -1269,29 +708,18 @@ export function GitProvider({children}: {children: ReactNode}) {
     commit,
     commitAndPush,
     undoLastCommit,
-    checkoutDetached,
+    ...refs,
+    ...worktrees,
     updateSubmodules,
-    changeSubmodule,
-    checkoutBranch,
     fetchRemote,
     fetchAllRemotes,
     pullRemote,
     pushRemote,
     dismissPublish,
     confirmPublish,
-    createBranch,
-    renameBranch,
-    setBranchUpstream,
-    deleteTag,
-    deleteBranch,
-    changeSparseCheckout,
-    changeLfs,
     resetCommit,
     createPatch,
     applyPatch,
-    addRemote,
-    renameRemote,
-    deleteRemote,
     updatePrefs,
     setDiffOptions,
     updatePanelLayout,

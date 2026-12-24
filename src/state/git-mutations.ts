@@ -22,8 +22,8 @@ type Mutations = Pick<GitActions,
 >;
 
 /** Commands that need no session changes beyond the snapshot returned to the caller. */
-export function createGitMutations(run: GitMutation): Mutations {
-  return {
+export function useGitMutations(run: GitMutation): Mutations {
+  return useMemo<Mutations>(() => ({
     async stage(paths) {
       await run(t("operations.staging_files"), path => gitApi.stagePaths(path, paths), undefined, { paths });
     },
@@ -66,7 +66,7 @@ export function createGitMutations(run: GitMutation): Mutations {
     async stashDrop(id) {
       await run(t("operations.dropping_stash"), repo => gitApi.stashDrop(repo, id), t("operations.dropped_stash"));
     },
-  };
+  }), [run]);
 }
 
 const OPERATION_FINISHED: Record<string, string> = {
