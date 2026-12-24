@@ -103,6 +103,7 @@ export interface P4ContextValue {
   submittedLoading: boolean;
   submittedHasMore: boolean;
   selectedSubmitted: string | null;
+  submittedError: string | null;
   submittedDetail: P4Changelist | null;
   refresh: (quiet?: boolean) => Promise<void>;
   selectChange: (id: string) => void;
@@ -774,6 +775,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     submittedLoading,
     submittedHasMore: visibleSession?.submittedHasMore ?? true,
     selectedSubmitted: visibleSession?.selectedSubmitted ?? null,
+    submittedError: visibleSession?.submittedError ?? null,
     submittedDetail: visibleSession?.submittedDetail ?? null,
     refresh,
     selectChange,

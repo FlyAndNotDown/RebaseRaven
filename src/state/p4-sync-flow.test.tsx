@@ -366,3 +366,14 @@ it.each(["submitChange", "submitShelf", "revertPaths", "revertUnchanged"] as con
     expect(state.filesEpoch).toBe(epoch + 1);
   },
 );
+
+it("ends detail loading on failure and retries the selected change", async () => {
+  const change = { id: "42", user: "alice", client: "example", status: "submitted", description: "Review", time: 0, shelved: false, files: [] };
+  vi.spyOn(p4Api, "describe").mockRejectedValueOnce(new Error("Offline")).mockResolvedValue({ change, diffs: [] });
+  await act(async () => state.selectSubmitted("42"));
+  expect(state.submittedLoading).toBe(false);
+  expect(state.submittedError).toContain("Offline");
+  await act(async () => state.selectSubmitted("42"));
+  expect(state.submittedDetail?.id).toBe("42");
+  expect(state.submittedError).toBeNull();
+});

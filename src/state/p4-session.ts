@@ -33,6 +33,7 @@ export interface P4Session {
   submitted: P4Changelist[];
   submittedHasMore: boolean;
   selectedSubmitted: string | null;
+  submittedError?: string | null;
   submittedDetail: P4Changelist | null;
   submittedCursor: number | null;
   submittedUser: string;

@@ -5,7 +5,8 @@ import { expect, it, vi } from "vitest";
 import { P4Submitted } from "./p4-submitted";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-vi.mock("@/state/p4-context", () => ({ useP4Pick: () => ({}) }));
+const model = vi.hoisted(() => ({ useP4Pick: vi.fn((): object => ({})) }));
+vi.mock("@/state/p4-context", () => model);
 vi.mock("./p4-diff", () => ({ P4Diff: () => null }));
 vi.mock("@/components/author-avatar", () => ({ AuthorAvatar: () => null }));
 vi.mock("@/components/ui/resizable", () => ({
@@ -42,6 +43,29 @@ it("windows submitted rows and selects the right change after a deep scroll", as
     expect(selectSubmitted).toHaveBeenCalledWith("100");
   } finally {
     await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("offers a retry for the selected change when describe fails", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const rootNode = document.createElement("div");
+  const root = createRoot(rootNode);
+  const selectSubmitted = vi.fn();
+  model.useP4Pick.mockReturnValue({
+    submitted: [], selectedSubmitted: "42", submittedDetail: null, submittedError: "Offline",
+    submittedLoading: false, submittedUser: "", submittedClient: "", selectSubmitted, loadSubmitted: vi.fn(),
+  });
+  try {
+    await act(async () => root.render(<TooltipProvider><P4Submitted /></TooltipProvider>));
+    const alert = rootNode.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toContain("Offline");
+    await act(async () => alert.querySelector("button")!.click());
+    expect(selectSubmitted).toHaveBeenCalledWith("42");
+  } finally {
+    await act(async () => root.unmount());
+    model.useP4Pick.mockReset();
     vi.unstubAllGlobals();
   }
 });

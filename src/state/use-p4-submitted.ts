@@ -1,3 +1,4 @@
+import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { mergeChangePage } from "@/lib/p4-pages";
 import { useCallback, useRef, useState, type RefObject } from "react";
 import { p4Api } from "@/lib/p4";
@@ -92,7 +93,7 @@ export function useP4Submitted({ activePerforceId, sessionRef, cache, updateSess
         submittedHasMore: true,
         submittedCursor: null,
         selectedSubmitted: null,
-        submittedDetail: null,
+        submittedError: null, submittedDetail: null,
       });
       void loadSubmitted(false);
     },
@@ -104,28 +105,27 @@ export function useP4Submitted({ activePerforceId, sessionRef, cache, updateSess
       const current = sessionRef.current;
       if (!current) return;
       if (current.selectedSubmitted === id && current.submittedDetail?.id === id) return;
-      patch({ selectedSubmitted: id, submittedDetail: null });
+      patch({ selectedSubmitted: id, submittedError: null, submittedDetail: null });
       const key = `${current.tabId}:detail`;
       const token = begin(key);
+      const publish = (result: Partial<P4Session>) => {
+        if (requests.current.get(key) !== token) return;
+        updateSession(current.tabId, latest =>
+          sameP4Connection(latest.connection, current.connection) && latest.selectedSubmitted === id
+            ? { ...latest, ...result }
+            : latest,
+        );
+      };
       try {
-        const described = await guard(current.connection, () => p4Api.describe(current.connection, id));
-        if (requests.current.get(key) !== token) return;
-        const latest = cache.current.get(current.tabId);
-        if (!latest || !sameP4Connection(latest.connection, current.connection) || latest.selectedSubmitted !== id) return;
-        updateSession(current.tabId, (value) => ({ ...value,
-          selectedSubmitted: id,
-          submittedDetail: described.change,
-        }));
+        const { change } = await guard(current.connection, () => p4Api.describe(current.connection, id));
+        publish({ submittedDetail: change });
       } catch (caught) {
-        if (requests.current.get(key) !== token) return;
-        const latest = cache.current.get(current.tabId);
-        if (!latest || !sameP4Connection(latest.connection, current.connection) || latest.selectedSubmitted !== id) return;
-        report(caught);
+        publish({ submittedError: p4DisplayError(caught) });
       } finally {
         finish(key, token);
       }
     },
-    [begin, cache, finish, guard, patch, report, sessionRef, updateSession],
+    [begin, finish, guard, patch, sessionRef, updateSession],
   );
 
   return { loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, invalidateSubmitted };

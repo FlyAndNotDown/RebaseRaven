@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useP4FilterOptions } from "./use-p4-filter-options";
 import { useSubmittedSearch } from "./use-submitted-search";
 import { P4FilterMenu as FilterMenu, withCurrent } from "@/components/p4/p4-filter-menu";
@@ -37,7 +38,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   const context = useP4Pick([
     "busy", "connection", "getRevision",
     "loadSubmitted", "revisionDiff", "searchSubmitted", "selectSubmitted", "selectedSubmitted",
-    "setSubmittedFilter", "submitted", "submittedClient", "submittedDetail", "submittedHasMore",
+    "setSubmittedFilter", "submitted", "submittedClient", "submittedDetail", "submittedError", "submittedHasMore",
     "submittedLoading", "submittedUser",
   ]);
   const p4 = history ? {...context, ...history} : context;
@@ -149,7 +150,8 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     void loadMoreRef.current();
   }
 
-  const describing = Boolean(selectedSubmitted) && !detail && submittedLoading;
+  const detailError = history ? null : context.submittedError;
+  const describing = Boolean(selectedSubmitted) && !detail && !detailError && submittedLoading;
   const listBusy = needle ? searching : submittedLoading && !describing;
 
   return (
@@ -226,24 +228,33 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
       <ResizablePanel id="p4-submitted-main" defaultSize={stacked ? "52%" : "60%"} minSize={stacked ? "25%" : "36%"}>
         <ResizablePanelGroup orientation={stacked ? "horizontal" : "vertical"} className="min-h-0 min-w-0">
           <ResizablePanel id="p4-submitted-files" defaultSize={stacked ? "34%" : "32%"} minSize={stacked ? "20%" : "16%"} maxSize={stacked ? "55%" : undefined}>
-            <P4ChangeFiles detail={detail} summary={meta} file={file} loading={Boolean(p4.selectedSubmitted && !detail)} binaryPath={diff?.binary ? diff.path : undefined} onSelect={setPicked} onStream={detail?.stream ? () => setStreamDiff({kind:"submitted", path:detail.stream!.path, change:detail.id}) : undefined} />
+            <P4ChangeFiles detail={detail} summary={meta} file={file} loading={describing} binaryPath={diff?.binary ? diff.path : undefined} onSelect={setPicked} onStream={detail?.stream ? () => setStreamDiff({kind:"submitted", path:detail.stream!.path, change:detail.id}) : undefined} />
           </ResizablePanel>
           <ResizableHandle withHandle />
           <ResizablePanel id="p4-submitted-diff" defaultSize={stacked ? "66%" : "68%"} minSize={stacked ? "30%" : "24%"}>
-            <P4Diff
-              fileSource={file && detail?.files.find((entry) => entry.depotPath === file) ? {kind:"revision",path:file,revision:detail.files.find((entry) => entry.depotPath === file)!.rev} : undefined}
-              diff={diff}
-              loading={diffLoading || (Boolean(p4.selectedSubmitted) && !detail)}
-              empty={
-                !p4.selectedSubmitted
-                  ? t("p4.selectAChangelist")
-                  : detail && detail.files.length === 0
-                    ? t("p4.noFilesInThisChangelist")
-                    : file
-                      ? t("p4.noDifferencesInThisFile")
-                      : t("p4.selectAFileToSeeItsDiff")
-              }
-            />
+            {detailError && selectedSubmitted ? (
+              <div role="alert" className="flex h-full items-start gap-2 overflow-auto p-3 text-xs text-destructive">
+                <span className="min-w-0 flex-1 break-words">{detailError}</span>
+                <Button size="xs" variant="outline" onClick={() => void p4.selectSubmitted(selectedSubmitted)}>
+                  {t("common.retry")}
+                </Button>
+              </div>
+            ) : (
+              <P4Diff
+                fileSource={fileItem ? { kind: "revision", path: fileItem.depotPath, revision: fileItem.rev } : undefined}
+                diff={diff}
+                loading={diffLoading || describing}
+                empty={
+                  !p4.selectedSubmitted
+                    ? t("p4.selectAChangelist")
+                    : detail && detail.files.length === 0
+                      ? t("p4.noFilesInThisChangelist")
+                      : file
+                        ? t("p4.noDifferencesInThisFile")
+                        : t("p4.selectAFileToSeeItsDiff")
+                }
+              />
+            )}
           </ResizablePanel>
         </ResizablePanelGroup>
       </ResizablePanel>
