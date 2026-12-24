@@ -448,8 +448,7 @@ pub fn file_action(
     change_id: Option<&str>,
 ) -> AppResult<()> {
     let args = file_action_args(connection, action, paths, change_id)?;
-    run_owned(&env_for(connection), &args, None)?;
-    Ok(())
+    cli::run_file_action(&env_for(connection), &args, paths.len())
 }
 
 fn file_action_args(

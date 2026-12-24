@@ -8,7 +8,7 @@ pub(in crate::p4) mod read_session;
 use crate::command_io::{read_record, OwnedChild, Record};
 use crate::locate::Tool::Perforce;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -339,6 +339,10 @@ pub fn run_p4(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std:
 }
 
 fn diagnostic_code(args: &[&str]) -> Code {
+    let args = match args {
+        ["-b", _, "-x", _, rest @ ..] => rest,
+        _ => args,
+    };
     let verb = args.iter().copied().find(|arg| !arg.starts_with('-'));
     match verb {
         Some("info") => Code::PerforceInfo,
@@ -366,17 +370,61 @@ pub fn run_p4_ok(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<S
 
 const DIRECT_FILE_BATCH: usize = 40;
 
+fn list_safe(path: &str, utf8: bool) -> bool {
+    (utf8 || path.is_ascii())
+        && !path.is_empty()
+        && path.trim() == path
+        && !path.contains(['\r', '\n', '\0'])
+}
+
 pub(super) fn file_batches(paths: &[String]) -> std::slice::Chunks<'_, String> {
-    // Older clients decode argument files in the host code page. Keep native
-    // argument passing for Unicode and any whitespace significant to the path.
-    let argument_file = paths.iter().all(|path| {
-        path.is_ascii() && !path.contains(['\r', '\n']) && !path.ends_with(char::is_whitespace)
-    });
-    paths.chunks(if argument_file {
+    // Older clients decode argument files in the host code page. Bound both
+    // the count and the combined native argument length for these reads.
+    let size = if paths.iter().all(|path| list_safe(path, false)) {
         512
     } else {
-        DIRECT_FILE_BATCH
-    })
+        let longest = paths.iter().map(|path| path.len() + 3).max().unwrap_or(1);
+        (24_000 / longest).clamp(1, DIRECT_FILE_BATCH)
+    };
+    paths.chunks(size)
+}
+
+fn with_file_args<T>(
+    args: &[&str],
+    paths: &[String],
+    utf8: bool,
+    run: impl FnOnce(&[&str]) -> AppResult<T>,
+) -> AppResult<T> {
+    let small = paths.len() <= DIRECT_FILE_BATCH
+        && paths.iter().map(|path| path.len() + 3).sum::<usize>() <= 24_000;
+    if small || !paths.iter().all(|path| list_safe(path, utf8)) {
+        let argv: Vec<_> = args
+            .iter()
+            .copied()
+            .chain(paths.iter().map(String::as_str))
+            .collect();
+        return run(&argv);
+    }
+    let mut list = tempfile::NamedTempFile::new()?;
+    {
+        let mut writer = BufWriter::new(list.as_file_mut());
+        for path in paths {
+            writeln!(writer, "{path}")?;
+        }
+        writer.flush()?;
+    }
+    let file = list
+        .path()
+        .to_str()
+        .ok_or_else(|| AppError::msg("Could not read the Perforce file list."))?;
+    // Keep both halves of moves and all selected files in one invocation.
+    // Without -b, p4 can issue a separate write for every 128 arguments.
+    let count = paths.len().to_string();
+    let argv: Vec<_> = ["-b", count.as_str(), "-x", file]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    run(&argv)
 }
 
 pub(super) fn run_p4_files(
@@ -384,27 +432,18 @@ pub(super) fn run_p4_files(
     args: &[&str],
     paths: &[String],
 ) -> AppResult<std::process::Output> {
-    if paths.len() <= DIRECT_FILE_BATCH {
-        let argv: Vec<_> = args
-            .iter()
-            .copied()
-            .chain(paths.iter().map(String::as_str))
-            .collect();
-        return run_p4(env, &argv, None);
-    }
-    let mut list = tempfile::NamedTempFile::new()?;
-    for path in paths {
-        writeln!(list, "{path}")?;
-    }
-    let file = list
-        .path()
-        .to_str()
-        .ok_or_else(|| AppError::msg("Could not read the Perforce file list."))?;
-    let argv: Vec<_> = ["-x", file]
-        .into_iter()
-        .chain(args.iter().copied())
-        .collect();
-    run_p4(env, &argv, None)
+    with_file_args(
+        args,
+        paths,
+        env.charset.eq_ignore_ascii_case("utf8"),
+        |argv| run_p4(env, argv, None),
+    )
+}
+
+pub(super) fn run_file_action(env: &P4Env, args: &[String], file_count: usize) -> AppResult<()> {
+    let (flags, files) = args.split_at(args.len() - file_count);
+    let flags: Vec<_> = flags.iter().map(String::as_str).collect();
+    run_p4_ok_files(env, &flags, files).map(drop)
 }
 
 pub(super) fn run_p4_ok_files(env: &P4Env, args: &[&str], paths: &[String]) -> AppResult<String> {
@@ -1073,6 +1112,43 @@ fn looks_like_diff(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bulk_writes_preserve_flags_and_files_in_one_ephemeral_list() {
+        let files: Vec<_> = (0..4096).map(|i| format!("//depot/file {i}.txt")).collect();
+        let flags = ["shelve", "-f", "-c", "42"];
+        let file = super::with_file_args(&flags, &files, false, |argv| {
+            assert_eq!(&argv[..3], ["-b", "4096", "-x"]);
+            assert_eq!(&argv[4..], flags);
+            let text = std::fs::read_to_string(argv[3]).unwrap();
+            assert!(text.lines().eq(files.iter().map(String::as_str)));
+            Ok(std::path::PathBuf::from(argv[3]))
+        })
+        .unwrap();
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn file_lists_keep_ambiguous_paths_native_and_limit_long_arguments() {
+        let flags = ["revert", "-a"];
+        for path in ["//depot/line\nbreak", "//depot/trailing ", "//depot/é.txt"] {
+            let files = vec![path.to_string(); 128];
+            super::with_file_args(&flags, &files, false, |argv| {
+                assert_eq!(&argv[..2], flags);
+                assert_eq!(&argv[2..], files);
+                Ok(())
+            })
+            .unwrap();
+        }
+        let files = vec!["a".repeat(1500); 20];
+        super::with_file_args(&flags, &files, false, |argv| {
+            assert_eq!(&argv[..3], ["-b", "20", "-x"]);
+            Ok(())
+        })
+        .unwrap();
+        let unicode = vec!["é".repeat(500); 40];
+        assert!(super::file_batches(&unicode).all(|chunk| chunk.len() < 40));
+    }
+
     #[test]
     fn preview_prefix_distinguishes_an_exact_end_from_omitted_content() {
         use super::read_prefix;

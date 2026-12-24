@@ -1,8 +1,9 @@
 use super::{
-    change_spec, env_for, require_description, require_numbered, run_ok, run_owned,
-    workspace_file_spec, P4Changelist, P4Connection, P4Env,
+    change_spec, env_for, require_description, require_numbered, run_ok, workspace_file_spec,
+    P4Changelist, P4Connection, P4Env,
 };
 use crate::error::{AppError, AppResult};
+use crate::p4::cli::run_file_action;
 use crate::p4::parse::{
     blank_change_spec, created_change_id, set_description, spec_field, valid_client_name,
 };
@@ -70,8 +71,7 @@ pub fn reopen(connection: &P4Connection, change_id: &str, files: &[String]) -> A
             .iter()
             .map(|path| workspace_file_spec(&connection.root, path)),
     );
-    run_owned(&env, &args, None)?;
-    Ok(())
+    run_file_action(&env, &args, files.len())
 }
 
 pub fn revert(connection: &P4Connection, files: &[String], wipe: &[String]) -> AppResult<()> {
@@ -97,8 +97,7 @@ fn revert_with(env: &P4Env, files: &[String], wipe: bool) -> AppResult<()> {
             .iter()
             .map(|path| workspace_file_spec(&env.cwd.to_string_lossy(), path)),
     );
-    run_owned(env, &args, None)?;
-    Ok(())
+    run_file_action(env, &args, files.len())
 }
 
 pub fn revert_unchanged(
@@ -108,8 +107,7 @@ pub fn revert_unchanged(
 ) -> AppResult<()> {
     let env = env_for(connection);
     let args = revert_unchanged_args(connection, change_id, paths)?;
-    run_owned(&env, &args, None)?;
-    Ok(())
+    run_file_action(&env, &args, paths.len())
 }
 
 pub(super) fn revert_unchanged_args(
@@ -174,8 +172,7 @@ pub fn shelve(connection: &P4Connection, change_id: &str, files: &[String]) -> A
             .iter()
             .map(|path| workspace_file_spec(&connection.root, path)),
     );
-    run_owned(&env, &args, None)?;
-    Ok(())
+    run_file_action(&env, &args, files.len())
 }
 
 pub fn delete_shelf(connection: &P4Connection, change_id: &str) -> AppResult<()> {
