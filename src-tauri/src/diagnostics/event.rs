@@ -1,13 +1,14 @@
 use std::fmt;
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDateTime};
 
 use crate::error::AppResult;
 
 use super::command::{write_detail, CommandReport};
 use super::MAX_TIMESTAMP_MS;
 
-const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.3f %:z";
+const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.3f";
+const LEGACY_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.3f %:z";
 const MAX_LINE_BYTES: usize = 16 * 1024;
 
 /// Internal event identifiers for filtering and rate limits.
@@ -87,12 +88,12 @@ impl Status {
 
     fn message(self) -> &'static str {
         match self {
-            Self::Started => "Started",
-            Self::Running => "Streaming",
-            Self::Output => "Output",
-            Self::Success => "Completed",
-            Self::Failure => "Failed",
-            Self::Cancelled => "Cancelled",
+            Self::Started => "started",
+            Self::Running => "is still running",
+            Self::Output => "produced more output",
+            Self::Success => "completed",
+            Self::Failure => "failed",
+            Self::Cancelled => "was cancelled",
         }
     }
 }
@@ -136,52 +137,59 @@ impl Code {
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
-            Self::AppStarted => "Application started",
-            Self::UiReady => "Main window ready",
-            Self::SaveSession => "Save workspace session",
-            Self::SaveLayout => "Save panel layout",
-            Self::UpdateCheck => "Check for updates",
-            Self::UpdateDownload => "Download update",
-            Self::UpdateInstall => "Install update",
-            Self::UpdateRestart => "Restart after update",
-            Self::GitOpen => "Open repository",
-            Self::GitSnapshot => "Refresh workspace",
-            Self::GitSnapshotWait => "Wait for workspace refresh",
-            Self::GitHistory => "Load commit history",
-            Self::GitMetadata => "Repository metadata",
+    fn write_message(self, status: Status, log: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let operation = match self {
+            Self::AppStarted => return log.write_str("Application started"),
+            Self::UiReady => return log.write_str("Main window ready"),
+            Self::SaveSession => "Saving the workspace session",
+            Self::SaveLayout => "Saving the panel layout",
+            Self::UpdateCheck => "Update check",
+            Self::UpdateDownload => "Update download",
+            Self::UpdateInstall => "Update installation",
+            Self::UpdateRestart => return log.write_str("Restarting after the update"),
+            Self::GitOpen if status == Status::Started => {
+                return log.write_str("Opening the repository")
+            }
+            Self::GitOpen if status == Status::Success => {
+                return log.write_str("Repository opened")
+            }
+            Self::GitOpen => "Opening the repository",
+            Self::GitSnapshot => "Workspace refresh",
+            Self::GitSnapshotWait => "Waiting for the workspace refresh",
+            Self::GitHistory => "Commit history request",
+            Self::GitMetadata => "Repository metadata request",
             Self::GitOperation => "Repository operation",
-            Self::GitStatus => "Read working tree status",
-            Self::GitDiff | Self::PerforceDiff => "Read diff",
+            Self::GitStatus => "Working tree status check",
+            Self::GitDiff | Self::PerforceDiff => "Diff request",
             Self::GitFetch => "Fetch",
             Self::GitBackgroundFetch => "Background fetch",
             Self::GitPull => "Pull",
             Self::GitPush => "Push",
-            Self::GitClone => "Clone repository",
+            Self::GitClone => "Repository clone",
             Self::GitCommit => "Commit",
-            Self::GitStage => "Update index",
-            Self::GitWorkspace => "Update workspace",
-            Self::GitStash => "Update stash",
+            Self::GitStage => "Index update",
+            Self::GitWorkspace => "Workspace update",
+            Self::GitStash => "Stash update",
             Self::PerforceOperation => "Workspace command",
-            Self::PerforceInfo => "Read server information",
-            Self::PerforceLogin => "Log in",
-            Self::PerforceStatus => "Read file status",
-            Self::PerforceHistory => "Read file history",
-            Self::PerforceSync => "Sync workspace",
-            Self::PerforceSyncPreview => "Preview sync",
-            Self::PerforceSubmit => "Submit changelist",
-            Self::PerforceChange => "Update changelist",
-            Self::PerforceShelf => "Update shelf",
-            Self::PerforceRevert => "Revert files",
-            Self::PerforceOpen => "Open files",
-            Self::PerforceResolve => "Verify conflict resolution",
-            Self::PerforceSyncPlan => "Prepare sync targets",
-            Self::PerforceSyncFirstFile => "Receive first sync file update",
-            Self::PerforceGetLatest => "Get latest workspace revisions",
-            Self::DiagnosticsExport => "Export diagnostics",
-            Self::DiagnosticsDropped => "Diagnostic queue overflow",
-        }
+            Self::PerforceInfo => "Server information request",
+            Self::PerforceLogin => "Login",
+            Self::PerforceStatus => "File status request",
+            Self::PerforceHistory => "File history request",
+            Self::PerforceSync => "Workspace sync",
+            Self::PerforceSyncPreview => "Sync preview",
+            Self::PerforceSubmit => "Changelist submission",
+            Self::PerforceChange => "Changelist update",
+            Self::PerforceShelf => "Shelf update",
+            Self::PerforceRevert => "Reverting files",
+            Self::PerforceOpen => "Opening files",
+            Self::PerforceResolve => "Conflict resolution check",
+            Self::PerforceSyncPlan => "Sync preparation",
+            Self::PerforceSyncFirstFile => return log.write_str("Received the first sync update"),
+            Self::PerforceGetLatest => "Workspace update",
+            Self::DiagnosticsExport => "Diagnostics export",
+            Self::DiagnosticsDropped => return log.write_str("The diagnostic queue filled up"),
+        };
+        write!(log, "{operation} {}", status.message())
     }
 }
 
@@ -202,32 +210,31 @@ impl fmt::Display for Event {
             .with_timezone(&Local);
         write!(
             log,
-            "{}  {:<5}  [{:?}] {}",
+            "[{}][{}][{:?}] ",
             time.format(TIME_FORMAT),
-            self.status.level().as_str(),
+            self.status.level(),
             self.code.category(),
-            self.code.label()
         )?;
-        if !matches!(self.code, Code::AppStarted | Code::UiReady) {
-            write!(log, ": {}", self.status.message())?;
-        }
+        self.code.write_message(self.status, log)?;
         if let Some(ms) = self.duration_ms {
-            if ms < 1000 {
-                write!(log, " in {ms} ms")?;
+            let preposition = if self.status == Status::Success {
+                "in"
             } else {
-                write!(log, " in {}.{:03} s", ms / 1000, ms % 1000)?;
+                "after"
+            };
+            if ms < 1000 {
+                write!(log, " {preposition} {ms} ms")?;
+            } else {
+                write!(log, " {preposition} {} s", ms as f64 / 1000.0)?;
             }
         }
         if let Some(command) = &self.command {
             command.write_exit(log)?;
-            if let Some(id) = &command.id {
-                write!(log, "  #{id}")?;
-            }
         }
-        writeln!(log)?;
+        writeln!(log, ".")?;
         if let Some(command) = &self.command {
             // A trace records its invocation at start. Keep failures self-contained.
-            if command.id.is_none()
+            if !command.has_context()
                 || matches!(
                     self.status,
                     Status::Started | Status::Failure | Status::Cancelled
@@ -242,7 +249,7 @@ impl fmt::Display for Event {
                 .as_ref()
                 .and_then(|command| command.stderr.as_deref());
             if stderr.map(str::trim) != Some(reason.trim()) {
-                write_detail(log, "error", reason)?;
+                write_detail(log, "Error", reason)?;
             }
         }
         if let Some(command) = &self.command {
@@ -255,13 +262,75 @@ impl fmt::Display for Event {
 #[derive(Clone, Copy, PartialEq)]
 enum LineKind {
     Legacy,
+    PipedHeader,
+    PipedDetail,
     Header,
     Detail,
 }
 
-// A detail inherits the timestamp of its header. Invalid, expired and legacy
-// lines must never authorize a following indented block.
-fn retained_line(line: &[u8], cutoff: u64, previous: Option<LineKind>) -> Option<LineKind> {
+// Many consecutive timestamps share a second. Resolve local time once, then
+// apply each record's milliseconds so the retention boundary stays precise.
+#[derive(Default)]
+struct LocalSecond<'a> {
+    text: &'a str,
+    millis: i64,
+}
+
+impl<'a> LocalSecond<'a> {
+    fn parse(&mut self, time: &'a str) -> Option<i64> {
+        let (second, fraction) = time.split_once('.')?;
+        if second.len() != 19
+            || fraction.len() != 3
+            || !fraction.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        if self.text != second {
+            let local = NaiveDateTime::parse_from_str(second, "%Y-%m-%d %H:%M:%S").ok()?;
+            // Keep both occurrences of a repeated hour until the later one expires.
+            self.millis = local.and_local_timezone(Local).latest()?.timestamp_millis();
+            self.text = second;
+        }
+        Some(self.millis + fraction.parse::<i64>().ok()?)
+    }
+}
+
+fn detail_kind(detail: &str, previous: LineKind) -> Option<LineKind> {
+    use LineKind::*;
+    match previous {
+        Legacy => None,
+        Header | Detail => {
+            if previous == Detail && detail.starts_with("    ") {
+                return Some(Detail);
+            }
+            let (label, _) = detail.split_once(": ")?;
+            matches!(
+                label,
+                "Command" | "Working directory" | "Error" | "Standard error" | "Output"
+            )
+            .then_some(Detail)
+        }
+        PipedHeader | PipedDetail => {
+            let (label, _) = detail.split_once(" | ")?;
+            if label.len() != 7 {
+                return None;
+            }
+            let label = label.trim_end_matches(' ');
+            (matches!(label, "command" | "cwd" | "error" | "stderr" | "stdout")
+                || (previous == PipedDetail && label.is_empty()))
+            .then_some(PipedDetail)
+        }
+    }
+}
+
+// Details inherit the timestamp of their header. A damaged or expired line
+// breaks the block so its output cannot be attached to a different event.
+fn retained_line<'a>(
+    line: &'a [u8],
+    cutoff: u64,
+    previous: Option<LineKind>,
+    local: &mut LocalSecond<'a>,
+) -> Option<LineKind> {
     if line.len() > MAX_LINE_BYTES {
         return None;
     }
@@ -270,27 +339,21 @@ fn retained_line(line: &[u8], cutoff: u64, previous: Option<LineKind>) -> Option
         return None;
     }
     if let Some(detail) = line.strip_prefix("    ") {
-        let (label, _) = detail.split_once(" | ")?;
-        if label.len() != 7 {
-            return None;
-        }
-        return match (previous, label.trim_end_matches(' ')) {
-            (
-                Some(LineKind::Header | LineKind::Detail),
-                "command" | "cwd" | "error" | "stderr" | "stdout",
-            )
-            | (Some(LineKind::Detail), "") => Some(LineKind::Detail),
-            _ => None,
-        };
+        return detail_kind(detail, previous?);
     }
-    let (kind, time, level, rest) = if let Some(legacy) = line.strip_prefix('[') {
-        let (time, rest) = legacy.split_once("][")?;
+    let (kind, time, level, rest) = if let Some(header) = line.strip_prefix('[') {
+        let (time, rest) = header.split_once("][")?;
         let (level, rest) = rest.split_once("][")?;
-        (LineKind::Legacy, time, level, rest)
+        let kind = if time.len() == 23 {
+            LineKind::Header
+        } else {
+            LineKind::Legacy
+        };
+        (kind, time, level, rest)
     } else {
         let (time, rest) = line.split_once("  ")?;
         let (level, rest) = rest.split_once("  [")?;
-        (LineKind::Header, time, level.trim_end(), rest)
+        (LineKind::PipedHeader, time, level.trim_end(), rest)
     };
     let (category, message) = rest.split_once("] ")?;
     let valid = match level {
@@ -303,22 +366,34 @@ fn retained_line(line: &[u8], cutoff: u64, previous: Option<LineKind>) -> Option
     if !valid || message.is_empty() {
         return None;
     }
-    let time = DateTime::parse_from_str(time, TIME_FORMAT).ok()?;
-    let ms = u64::try_from(time.timestamp_millis()).ok()?;
-    (cutoff..=MAX_TIMESTAMP_MS).contains(&ms).then_some(kind)
+    let ms = if kind == LineKind::Header {
+        local.parse(time)?
+    } else {
+        DateTime::parse_from_str(time, LEGACY_TIME_FORMAT)
+            .ok()?
+            .timestamp_millis()
+    };
+    (cutoff..=MAX_TIMESTAMP_MS)
+        .contains(&u64::try_from(ms).ok()?)
+        .then_some(kind)
 }
 
-pub(super) fn sanitize(contents: &[u8], cutoff: u64) -> (Vec<u8>, usize) {
-    let mut output = Vec::new();
+pub(super) fn sanitize(contents: Vec<u8>, cutoff: u64) -> (Vec<u8>, usize) {
+    let mut local = LocalSecond::default();
+    let mut filtered = None;
     let mut skipped = 0;
     let mut previous = None;
+    let mut offset = 0;
     for line in contents.split_inclusive(|byte| *byte == b'\n') {
-        previous = retained_line(line, cutoff, previous);
-        if previous.is_some() {
-            output.extend_from_slice(line);
-        } else {
+        previous = retained_line(line, cutoff, previous, &mut local);
+        if previous.is_none() {
+            // Most files are intact and recent. Only copy when a line is removed.
+            filtered.get_or_insert_with(|| contents[..offset].to_vec());
             skipped += 1;
+        } else if let Some(output) = &mut filtered {
+            output.extend_from_slice(line);
         }
+        offset += line.len();
     }
-    (output, skipped)
+    (filtered.unwrap_or(contents), skipped)
 }

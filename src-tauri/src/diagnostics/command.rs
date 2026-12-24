@@ -22,6 +22,27 @@ impl<'a> From<&'a Output> for CommandOutput<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum OutputFormat {
+    Text,
+    NullTerminated,
+    Fields,
+}
+
+impl OutputFormat {
+    fn from_args(args: &[&str]) -> Self {
+        for arg in args.iter().take_while(|arg| **arg != "--") {
+            if arg.starts_with("--format=") || arg.starts_with("--pretty=") {
+                return Self::Fields;
+            }
+            if matches!(*arg, "-z" | "--null") {
+                return Self::NullTerminated;
+            }
+        }
+        Self::Text
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct CommandReport {
     invocation: String,
@@ -29,7 +50,7 @@ pub(super) struct CommandReport {
     stdout: Option<String>,
     pub(super) stderr: Option<String>,
     credentials: bool,
-    pub(super) id: Option<String>,
+    format: OutputFormat,
     cwd: Option<String>,
 }
 impl CommandReport {
@@ -39,6 +60,10 @@ impl CommandReport {
             Category::P4 => "p4",
             _ => unreachable!("VCS command category"),
         };
+        Self::with_program(program, args, output)
+    }
+
+    fn with_program(program: &str, args: &[&str], output: CommandOutput<'_>) -> Self {
         let credentials = args
             .iter()
             .any(|arg| matches!(*arg, "login" | "passwd" | "tickets" | "credential"));
@@ -48,21 +73,23 @@ impl CommandReport {
             stdout: None,
             stderr: None,
             credentials,
-            id: None,
+            format: OutputFormat::from_args(args),
             cwd: None,
         };
         report.set_output(output);
         report
     }
-    pub(super) fn for_command(category: Category, command: &Command, id: String) -> Self {
+    pub(super) fn for_command(command: &Command) -> Self {
         let arguments: Vec<_> = command
             .get_args()
             .map(|arg| arg.to_string_lossy())
             .collect();
         let args: Vec<_> = arguments.iter().map(|arg| arg.as_ref()).collect();
-        let mut report = Self::new(category, &args, CommandOutput::default());
-        report.invocation = invocation(&command.get_program().to_string_lossy(), &args);
-        report.id = Some(id);
+        let mut report = Self::with_program(
+            &command.get_program().to_string_lossy(),
+            &args,
+            CommandOutput::default(),
+        );
         report.cwd = command
             .get_current_dir()
             .map(|dir| dir.to_string_lossy().into_owned())
@@ -79,22 +106,28 @@ impl CommandReport {
             self.stdout = (!output.stdout.is_empty()).then(|| "[credential output omitted]".into());
             self.stderr = (!output.stderr.is_empty()).then(|| "[credential output omitted]".into());
         } else {
-            self.stdout = excerpt(output.stdout);
+            self.stdout = format_excerpt(output.stdout, self.format);
             self.stderr = excerpt(output.stderr);
         }
     }
+    pub(super) fn has_context(&self) -> bool {
+        self.cwd.is_some()
+    }
+
     pub(super) fn write_context(&self, log: &mut impl Write) -> fmt::Result {
-        write_detail(log, "command", &self.invocation)?;
+        write_detail(log, "Command", &self.invocation)?;
         if let Some(cwd) = &self.cwd {
             let path = redact(cwd).replace('\r', "\\r").replace('\n', "\\n");
-            write_detail(log, "cwd", &path)?;
+            write_detail(log, "Working directory", &path)?;
         }
         Ok(())
     }
     pub(super) fn write_exit(&self, line: &mut impl Write) -> fmt::Result {
         if let Some(status) = self.status {
             if let Some(code) = status.code() {
-                write!(line, " (exit {code})")?;
+                if code != 0 {
+                    write!(line, " (exit code {code})")?;
+                }
             } else {
                 write!(line, " ({status})")?;
             }
@@ -102,7 +135,7 @@ impl CommandReport {
         Ok(())
     }
     pub(super) fn write_output(&self, log: &mut impl Write) -> fmt::Result {
-        for (stream, output) in [("stderr", &self.stderr), ("stdout", &self.stdout)] {
+        for (stream, output) in [("Standard error", &self.stderr), ("Output", &self.stdout)] {
             if let Some(output) = output {
                 write_detail(log, stream, output)?;
             }
@@ -148,26 +181,29 @@ fn invocation(program: &str, args: &[&str]) -> String {
 pub(super) fn write_detail(log: &mut impl Write, label: &str, output: &str) -> fmt::Result {
     const MAX_LINES: usize = 4000;
     let count = output.lines().count();
-    let mut prefix = label;
+    let mut first = true;
     for (index, line) in output.lines().enumerate() {
         if count > MAX_LINES && index == MAX_LINES / 2 {
-            writeln!(
-                log,
-                "            | [{} output lines omitted]",
-                count - MAX_LINES
-            )?;
+            writeln!(log, "        [{} output lines omitted]", count - MAX_LINES)?;
         }
         if count > MAX_LINES && index >= MAX_LINES / 2 && index < count - MAX_LINES / 2 {
             continue;
         }
         let mut rest = line;
         loop {
-            let stop = rest
-                .char_indices()
-                .nth(2000)
-                .map_or(rest.len(), |(index, _)| index);
-            writeln!(log, "    {prefix:<7} | {}", &rest[..stop])?;
-            prefix = "";
+            let stop = if rest.len() <= 2000 {
+                rest.len()
+            } else {
+                rest.char_indices()
+                    .nth(2000)
+                    .map_or(rest.len(), |(index, _)| index)
+            };
+            if first {
+                writeln!(log, "    {label}: {}", &rest[..stop])?;
+                first = false;
+            } else {
+                writeln!(log, "        {}", &rest[..stop])?;
+            }
             rest = &rest[stop..];
             if rest.is_empty() {
                 break;
@@ -178,15 +214,23 @@ pub(super) fn write_detail(log: &mut impl Write, label: &str, output: &str) -> f
 }
 
 pub(super) fn excerpt(bytes: &[u8]) -> Option<String> {
+    format_excerpt(bytes, OutputFormat::Text)
+}
+
+fn format_excerpt(bytes: &[u8], format: OutputFormat) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
-    if bytes.contains(&0) && std::str::from_utf8(bytes).is_err() {
-        return Some(format!(
-            "[binary output: {} bytes; prefix {:02x?}]",
-            bytes.len(),
-            &bytes[..bytes.len().min(32)]
-        ));
+    let has_null = bytes.contains(&0);
+    if has_null && std::str::from_utf8(bytes).is_err() {
+        return Some(format!("Binary output omitted ({} bytes).", bytes.len()));
+    }
+    if bytes.len() <= OUTPUT_BYTES
+        && !has_null
+        && !bytes.contains(&b'\r')
+        && !matches!(format, OutputFormat::Fields)
+    {
+        return Some(redact(&String::from_utf8_lossy(bytes)));
     }
     let text = if bytes.len() > OUTPUT_BYTES {
         let half = OUTPUT_BYTES / 2;
@@ -199,12 +243,13 @@ pub(super) fn excerpt(bytes: &[u8]) -> Option<String> {
     } else {
         String::from_utf8_lossy(bytes).into_owned()
     };
-    Some(redact(
-        &text
-            .replace('\0', "\\0")
-            .replace("\r\n", "\n")
-            .replace('\r', "\n"),
-    ))
+    // Translate Git's record and field separators only in the diagnostic copy.
+    let text = match format {
+        OutputFormat::NullTerminated => text.replace('\0', "\n"),
+        OutputFormat::Fields => text.replace(['\0', '\x1f'], "\t").replace('\x1e', "\n"),
+        OutputFormat::Text => text.replace('\0', "\\0"),
+    };
+    Some(redact(&text.replace("\r\n", "\n").replace('\r', "\n")))
 }
 
 pub(super) fn redact(value: &str) -> String {
@@ -265,7 +310,7 @@ mod tests {
         command
             .current_dir("/work/project")
             .args(["remote", "get-url", "origin"]);
-        let report = CommandReport::for_command(Category::Git, &command, "1-2".into());
+        let report = CommandReport::for_command(&command);
         assert_eq!(report.cwd.as_deref(), Some("/work/project"));
         assert!(report.invocation.contains("get-url"));
         assert_eq!(
@@ -278,6 +323,38 @@ mod tests {
             r"commit\x1fauthor\x1ebody"
         );
     }
+    #[test]
+    fn structured_git_output_uses_readable_records_and_fields() {
+        let render = |args: &[&str], stdout: &[u8]| {
+            CommandReport::new(
+                Category::Git,
+                args,
+                CommandOutput {
+                    stdout,
+                    ..Default::default()
+                },
+            )
+            .stdout
+            .unwrap()
+        };
+        assert_eq!(
+            render(&["status", "-z"], b" M first\0?? second\0"),
+            " M first\n?? second\n"
+        );
+        assert_eq!(
+            render(
+                &["log", "--format=%h%x1f%s"],
+                b"abcd\x1fsubject\x1edetails\0token=sample"
+            ),
+            "abcd\tsubject\ndetails\ttoken=[redacted]"
+        );
+        assert_eq!(render(&["show", "--", "-z"], b"literal\0"), r"literal\0");
+        assert_eq!(
+            render(&["show"], b"\xff\0"),
+            "Binary output omitted (2 bytes)."
+        );
+    }
+
     #[test]
     fn only_credentials_are_masked_in_commands_and_output() {
         let report = CommandReport::new(
