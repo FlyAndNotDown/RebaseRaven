@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { gitApi } from "@/lib/git";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -76,4 +77,32 @@ it.each(["git", "perforce"] as const)("saves the selected %s executable independ
     gitPath: section === "git" ? "/custom/git" : "",
     p4Path: section === "perforce" ? "/custom/p4" : "",
   }));
+});
+
+it("serializes Git identity edits and does not duplicate a pending blur on close", async () => {
+  let finish!: () => void;
+  const save = vi.spyOn(gitApi, "setGitIdentity")
+    .mockImplementationOnce(value => new Promise(done => { finish = () => done(value); }))
+    .mockImplementation(async value => value);
+  try {
+    await render("git");
+    await act(async () => resolve(data()));
+    const input = document.querySelector<HTMLInputElement>("#git-name")!;
+    async function editName(name: string) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, name);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      });
+    }
+    await editName("First");
+    await editName("  Second  ");
+    await act(async () => root.render(null));
+    expect(save).toHaveBeenCalledExactlyOnceWith({ name: "First", email: "alice@example.com" });
+    await act(async () => finish());
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith({ name: "Second", email: "alice@example.com" });
+  } finally {
+    save.mockRestore();
+  }
 });

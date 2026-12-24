@@ -1,3 +1,4 @@
+import { useGitSetting } from "./use-git-setting";
 import { AppPicker, FieldGroup, ToolPicker, SelectField, type GuiTool } from "./settings-fields";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ExecutablePicker, useExecutableSetting } from "./executable-picker";
@@ -78,17 +79,16 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
   const [reload, setReload] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [incomplete, setIncomplete] = useState(false);
-  const [toolConfigReady, setToolConfigReady] = useState(false);
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const identity = useGitSetting({ name: "", email: "" }, gitApi.setGitIdentity);
+  const tools = useGitSetting({ diffTool: "", mergeTool: "" }, gitApi.setToolConfig);
+  const { beginRead: readIdentity } = identity;
+  const { beginRead: readTools } = tools;
   const [terminalId, setTerminalId] = useState(prefs.terminalId);
   const [terminals, setTerminals] = useState<TerminalOption[]>([]);
   const [editorId, setEditorId] = useState(prefs.editorId);
   const [editors, setEditors] = useState<TerminalOption[]>([]);
-  const [tools, setTools] = useState<ToolConfig>({ diffTool: "", mergeTool: "" });
   const [guiTools, setGuiTools] = useState<GuiTool[]>([]);
   const [guiToolsReady, setGuiToolsReady] = useState(false);
-  const [identityReady, setIdentityReady] = useState(false);
   const [autoFetch, setAutoFetch] = useState(String(prefs.autoFetchMinutes));
   const [prune, setPrune] = useState(prefs.fetchPrune);
   const gitExecutable = useExecutableSetting("git", prefs.gitPath, prefs.extraGitPaths, gitApi.checkGitExecutable,
@@ -102,21 +102,12 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
     theme === "light" || theme === "dark" || theme === "system" ? theme : "dark",
   );
   const prefsWriter = useRef(createSettingsWriter(prefs));
-  const identityReadyRef = useRef(false);
-  const savedIdentity = useRef({ name: "", email: "" });
-  const nameRef = useRef(name);
-  const emailRef = useRef(email);
-  const toolsRef = useRef(tools);
-  const toolTimer = useRef<number | null>(null);
-  nameRef.current = name;
-  emailRef.current = email;
-  toolsRef.current = tools;
 
   useEffect(() => {
     let live = true;
     const revision = prefsWriter.current.revision;
-    const identityAtStart = { name: nameRef.current, email: emailRef.current };
-    const toolsAtStart = toolsRef.current;
+    const applyIdentity = readIdentity();
+    const applyTools = readTools();
     void loadSettingsData()
       .then((data) => {
         if (!live) return;
@@ -125,22 +116,12 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
         const editorOptions = data.editors ?? [];
         const prefs = normalizePrefs(data.prefs ?? prefsWriter.current.value);
         const applyPrefs = data.prefs !== null && revision === prefsWriter.current.revision;
-        if (identity && nameRef.current === identityAtStart.name && emailRef.current === identityAtStart.email) {
-          setName(identity.name);
-          setEmail(identity.email);
-          savedIdentity.current = { name: identity.name, email: identity.email };
-        }
-        identityReadyRef.current = identity !== null;
-        setIdentityReady(identity !== null);
+        applyIdentity(identity);
+        applyTools(toolConfig);
         if (applyPrefs) setTerminalId(prefs.terminalId);
         setTerminals(options);
         if (applyPrefs) setEditorId(prefs.editorId);
         setEditors(editorOptions);
-        if (toolConfig && toolsRef.current === toolsAtStart) {
-          toolsRef.current = toolConfig;
-          setTools(toolConfig);
-        }
-        setToolConfigReady(toolConfig !== null);
         setGuiTools(data.guiTools ?? []);
         setGuiToolsReady(true);
         if (applyPrefs) setAutoFetch(String(prefs.autoFetchMinutes));
@@ -153,22 +134,11 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
       })
       .catch((error) => toast.error(errorMessage(error)));
     return () => { live = false; };
-  }, [reload, loadGitExecutable, loadP4Executable]);
+  }, [reload, loadGitExecutable, loadP4Executable, readIdentity, readTools]);
 
   useEffect(() => {
     prefsWriter.current.sync(prefs);
   }, [prefs]);
-
-  useEffect(() => {
-    return () => {
-      if (toolTimer.current !== null) {
-        window.clearTimeout(toolTimer.current);
-        toolTimer.current = null;
-        void gitApi.setToolConfig(toolsRef.current).catch((error: unknown) => toast.error(errorMessage(error)));
-      }
-      void commitIdentity();
-    };
-  }, []);
 
   async function persistPrefs(patch: Partial<AppPrefs>) {
     try {
@@ -181,37 +151,9 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
     }
   }
 
-  async function commitIdentity() {
-    if (!identityReadyRef.current) return;
-    const nextName = nameRef.current.trim();
-    const nextEmail = emailRef.current.trim();
-    if (nextName === savedIdentity.current.name && nextEmail === savedIdentity.current.email) return;
-    try {
-      const saved = await gitApi.setGitIdentity({ name: nextName, email: nextEmail });
-      savedIdentity.current = { name: saved.name, email: saved.email };
-    } catch (error) {
-      toast.error(errorMessage(error));
-    }
-  }
-
-  function queueTools(next: ToolConfig, immediate: boolean) {
-    toolsRef.current = next;
-    setTools(next);
-    if (toolTimer.current !== null) window.clearTimeout(toolTimer.current);
-    const write = () => {
-      toolTimer.current = null;
-      void gitApi
-        .setToolConfig({ diffTool: toolsRef.current.diffTool.trim(), mergeTool: toolsRef.current.mergeTool.trim() })
-        .catch((error: unknown) => toast.error(errorMessage(error)));
-    };
-    if (immediate) write();
-    else toolTimer.current = window.setTimeout(write, 400);
-  }
-
-  function changeTool(key: "diffTool" | "mergeTool", value: string) {
-    const next = { ...toolsRef.current, [key]: value };
-    const known = value.trim() === "" || guiTools.some((tool) => tool.id === value);
-    queueTools(next, known);
+  function changeTool(key: keyof ToolConfig, value: string) {
+    const known = value.trim() === "" || guiTools.some(tool => tool.id === value);
+    tools.change(key, value, known ? 0 : 400);
   }
 
   const sections: { id: SettingsSection; icon: ReactNode; label: string }[] = [
@@ -252,15 +194,15 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                   if (!await persistPrefs({gitAvatarProvider})) throw new Error("Could not save the avatar provider.");
                 }} />
                 <FieldGroup title={t("desktop.settingsDialog.identity")} hint={t("desktop.settingsDialog.saved_to_your_global_git_configuration_repository_settings")}>
-                  {identityReady ? (
+                  {identity.ready ? (
                     <>
                       <div className="grid gap-2">
                         <Label htmlFor="git-name">{t("desktop.settingsDialog.user_name")}</Label>
                         <Input
                           id="git-name"
-                          value={name}
-                          onChange={(event) => setName(event.target.value)}
-                          onBlur={() => void commitIdentity()}
+                          value={identity.value.name}
+                          onChange={(event) => identity.change("name", event.target.value)}
+                          onBlur={identity.flush}
                           placeholder={t("desktop.settingsDialog.your_name")}
                         />
                       </div>
@@ -269,9 +211,9 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                         <Input
                           id="git-email"
                           type="email"
-                          value={email}
-                          onChange={(event) => setEmail(event.target.value)}
-                          onBlur={() => void commitIdentity()}
+                          value={identity.value.email}
+                          onChange={(event) => identity.change("email", event.target.value)}
+                          onBlur={identity.flush}
                           placeholder="you@example.com"
                         />
                       </div>
@@ -322,13 +264,13 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                   </label>
                 </FieldGroup>
                 <FieldGroup title={t("desktop.settingsDialog.diff_and_merge")} hint={t("desktop.settingsDialog.saved_to_your_global_git_configuration_uses_git")}>
-                  {loaded && !toolConfigReady ? (
+                  {loaded && !tools.ready ? (
                     <p className="text-sm text-muted-foreground">{t("desktop.settingsDialog.choose_a_git_executable_above_to_configure_diff")}</p>
                   ) : <>
                   <ToolPicker
                     id="diff-tool"
                     label={t("desktop.settingsDialog.diff_tool")}
-                    value={tools.diffTool}
+                    value={tools.value.diffTool}
                     tools={guiTools}
                     ready={guiToolsReady}
                     onChange={(diffTool) => changeTool("diffTool", diffTool)}
@@ -336,7 +278,7 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                   <ToolPicker
                     id="merge-tool"
                     label={t("desktop.settingsDialog.merge_tool")}
-                    value={tools.mergeTool}
+                    value={tools.value.mergeTool}
                     tools={guiTools}
                     ready={guiToolsReady}
                     onChange={(mergeTool) => changeTool("mergeTool", mergeTool)}
@@ -380,7 +322,7 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
               </div>
             </>
           ) : section === "ssh" ? (
-            <SshKeysSettings email={email} />
+            <SshKeysSettings email={identity.value.email} />
           ) : section === "network" ? (
             <>
               <DialogHeader><DialogTitle>{t("desktop.settingsDialog.network")}</DialogTitle></DialogHeader>
