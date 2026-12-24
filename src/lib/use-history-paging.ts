@@ -8,33 +8,52 @@ export function useHistoryPaging(
   enabled: boolean,
   loadMore: () => void,
 ) {
-  const requested = useRef<object | null>(null);
+  const requested = useRef(new WeakSet<object>());
+  const fillAttempts = useRef(0);
   const load = useEffectEvent(loadMore);
   useEffect(() => {
-    if (!viewport || !enabled || !page) return;
+    if (!viewport || !page) {
+      fillAttempts.current = 0;
+      return;
+    }
+    if (!enabled) return;
     let timer: number | undefined;
     const atEnd = () => viewport.clientHeight > 0 &&
       viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1;
-    function scroll() {
+    const schedule = () => {
       window.clearTimeout(timer);
-      if (atEnd()) timer = window.setTimeout(() => {
+      if (!atEnd()) return;
+      timer = window.setTimeout(() => {
         if (!atEnd()) return;
-        requested.current = page;
+        if (viewport.scrollHeight <= viewport.clientHeight) fillAttempts.current++;
+        requested.current.add(page);
         load();
       }, 100);
+    };
+    function scroll() {
+      fillAttempts.current = 0;
+      schedule();
     }
-    // A short page cannot generate a scroll event. Only fill once per
-    // response so failed reads cannot trigger a retry loop.
+    function wheel(event: WheelEvent) {
+      // There may be no scroll event for a sparse search or a failed read.
+      if (event.deltaY > 0 && atEnd()) scroll();
+      else if (event.deltaY < 0) window.clearTimeout(timer);
+    }
+    // Bound automatic scans when a sparse filter keeps advancing its
+    // cursor without filling the viewport. A further scroll can resume it.
     const fill = () => {
-      if (page !== requested.current && viewport.scrollHeight <= viewport.clientHeight) scroll();
+      if (viewport.scrollHeight > viewport.clientHeight || !atEnd() || requested.current.has(page)) return;
+      if (fillAttempts.current < 4) schedule();
     };
     fill();
     const observer = new ResizeObserver(fill);
     observer.observe(viewport);
+    viewport.addEventListener("wheel", wheel, { passive: true });
     viewport.addEventListener("scroll", scroll, { passive: true });
     return () => {
       window.clearTimeout(timer);
       observer.disconnect();
+      viewport.removeEventListener("wheel", wheel);
       viewport.removeEventListener("scroll", scroll);
     };
   }, [viewport, page, enabled]);

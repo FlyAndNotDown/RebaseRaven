@@ -99,7 +99,8 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     }
   }
 
-  useHistoryPaging(viewport, search ?? changes, hasMore && !searching && !submittedLoading && (!!search || changes.length > 0), loadMore);
+  const page = needle ? search : changes.length ? changes : null;
+  useHistoryPaging(viewport, page, hasMore && !searching && !submittedLoading, loadMore);
 
   const detailError = history ? null : context.submittedError;
   const describing = p4.submittedDescribing && !detail && !detailError;
