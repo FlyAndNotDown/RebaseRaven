@@ -1,16 +1,18 @@
-import { filePlacement, type PendingDragFile } from "@/state/p4-mutations";
+import { usePendingSelection } from "./use-pending-selection";
+import { NewChangeDialog, DeleteShelfDialog, RevertDialog, type RevertRequest } from "./p4-pending-dialogs";
+import { type PendingDragFile } from "@/state/p4-mutations";
 import { DiffReadError } from "@/components/diff-read-error";
 import { PendingRestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { P4StreamName } from "./p4-path-labels";
 import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import { PendingShelfGroup, ShelfReadError } from "@/components/p4/p4-pending-shelf";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
 import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
-import { PendingFiles, openedSelection, rowKey, type PendingFile } from "@/components/p4/p4-pending-files";
+import { PendingFiles, openedSelection, type PendingFile } from "@/components/p4/p4-pending-files";
 import { P4Diff } from "@/components/p4/p4-diff";
 import { P4Resolve } from "@/components/p4/p4-resolve";
 import { Button } from "@/components/ui/button";
@@ -29,7 +31,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Textarea } from "@/components/ui/textarea";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { changeSummary, p4ActionStatus } from "@/lib/p4";
 import { cn } from "@/lib/utils";
@@ -37,7 +38,7 @@ import { useP4Pick } from "@/state/p4-context";
 import { useP4PendingExpansion } from "@/state/use-p4-pending-expansion";
 import { pendingChangeDescription } from "@/state/p4-session";
 import type { P4Changelist } from "@/types/p4";
-import { t, useTranslation } from "@/i18n";
+import { useTranslation } from "@/i18n";
 
 export function P4Pending() {
   const { t } = useTranslation();
@@ -55,21 +56,17 @@ export function P4Pending() {
   const [changeDialog, setChangeDialog] = useState<(ChangeDialogRequest & { connection: string }) | null>(null);
   const [deletingChange, setDeletingChange] = useState<string | null>(null);
   const [deleteFailed, setDeleteFailed] = useState(false);
-  const {openChanges, shelvedOpen, setExpanded, setShelvedOpen} = useP4PendingExpansion(p4.connection?.root ?? "", p4.selectedChange);
+  const expansion = useP4PendingExpansion(p4.connection?.root ?? "", p4.selectedChange);
+  const { openChanges, shelvedOpen, setExpanded, setShelvedOpen } = expansion;
   const [revertRequest, setRevertRequest] = useState<RevertRequest | null>(null);
   const [restore, setRestore] = useState<{id: string; files?: string[]; detail?: P4Changelist; connection: string} | null>(null);
   const connectionKey = JSON.stringify(p4.connection);
   const restoring = restore?.connection === connectionKey ? restore : null;
   const [deletingShelf, setDeletingShelf] = useState(false);
   const [resolving, setResolving] = useState<{ change: string; path: string } | null>(null);
-  const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [fileViewport, setFileViewport] = useState<HTMLDivElement | null>(null);
-  const [dragKind, setDragKind] = useState<"open" | "shelf" | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const dragFiles = useRef<PendingDragFile[] | null>(null);
-  const anchor = useRef<string | null>(null);
-  const didDrag = useRef(false);
-  const pointerDrag = useRef<(() => void) | null>(null);
+  const { picked, setPicked, didDrag, dragKind, dropTarget, pickFile, beginPointer, selectForMenu, selectedShelfPaths } =
+    usePendingSelection(p4, expansion, chooseFile);
   const currentResolve = resolving ?? p4.resolveRequest;
   const resolvingPath = currentResolve?.change === p4.selectedChange ? currentResolve.path : null;
   const changeToDelete = p4.pending.find((change) => change.id === deletingChange);
@@ -146,123 +143,6 @@ export function P4Pending() {
     p4.selectFile(path, shelved, id);
   }
 
-  function rowsInOrder() {
-    const rows: PendingDragFile[] = [];
-    for (const change of p4.pending) {
-      if (!openChanges.has(change.id)) continue;
-      for (const file of change.files) {
-        if (!file.shelved) rows.push({ change: change.id, path: file.depotPath, shelved: false });
-      }
-      if (shelvedOpen.has(change.id)) {
-        const shelf = p4.pendingShelves[change.id];
-        if (shelf?.status === "ready") {
-          for (const file of shelf.detail.files) rows.push({ change: change.id, path: file.depotPath, shelved: true });
-        }
-      }
-    }
-    return rows;
-  }
-
-  function pickFile(event: MouseEvent, file: PendingDragFile) {
-    if (didDrag.current) return;
-    const key = rowKey(file);
-    if (event.shiftKey && anchor.current) {
-      const ordered = rowsInOrder().map(rowKey);
-      const start = ordered.indexOf(anchor.current);
-      const end = ordered.indexOf(key);
-      if (start >= 0 && end >= 0) {
-        const [from, to] = start < end ? [start, end] : [end, start];
-        setPicked(new Set(ordered.slice(from, to + 1)));
-        chooseFile(file.change, file.path, file.shelved);
-        return;
-      }
-    }
-    if (event.metaKey || event.ctrlKey) {
-      setPicked(current => {
-        const next = new Set(current);
-        if (next.has(key)) next.delete(key);
-        else next.add(key);
-        return next;
-      });
-    } else {
-      setPicked(new Set([key]));
-    }
-    anchor.current = key;
-    chooseFile(file.change, file.path, file.shelved);
-  }
-
-  useEffect(() => {
-    return () => {
-      pointerDrag.current?.();
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-  }, []);
-
-  function beginPointer(event: ReactPointerEvent, file: PendingDragFile) {
-    if (event.button !== 0 || p4.busy) return;
-    pointerDrag.current?.();
-    const pointerId = event.pointerId;
-    const startX = event.clientX;
-    const startY = event.clientY;
-    let dragging = false;
-
-    const move = (ev: PointerEvent) => {
-      if (ev.pointerId !== pointerId) return;
-      if (!dragging) {
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        if (dx * dx + dy * dy < 16) return;
-        dragging = true;
-        didDrag.current = true;
-        const key = rowKey(file);
-        const chosen = picked.has(key)
-          ? rowsInOrder().filter((row) => row.shelved === file.shelved && picked.has(rowKey(row)))
-          : [file];
-        dragFiles.current = chosen.length > 0 ? chosen : [file];
-        setDragKind(file.shelved ? "shelf" : "open");
-        document.body.style.cursor = "grabbing";
-        document.body.style.userSelect = "none";
-      }
-      const next = highlightAt(ev.clientX, ev.clientY, dragFiles.current);
-      setDropTarget((current) => (current === next ? current : next));
-    };
-
-    const finish = (ev: PointerEvent) => {
-      if (ev.pointerId !== pointerId) return;
-      stop();
-      const files = dragFiles.current;
-      const target = dragging && ev.type === "pointerup" ? zoneAt(ev.clientX, ev.clientY) : null;
-      dragFiles.current = null;
-      setDragKind(null);
-      setDropTarget(null);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      window.setTimeout(() => {
-        didDrag.current = false;
-      }, 0);
-      if (!dragging || !files || !target || !filePlacement(files, target.change, target.shelf)) return;
-      if (target.shelf) {
-        setShelvedOpen((current) => new Set(current).add(target.change));
-        setExpanded((current) => new Set(current ?? openChanges).add(target.change));
-      }
-      setPicked(new Set());
-      void p4.placeFiles(files, target.change, target.shelf);
-    };
-
-    const stop = () => {
-      window.removeEventListener("pointermove", move, true);
-      window.removeEventListener("pointerup", finish, true);
-      window.removeEventListener("pointercancel", finish, true);
-      if (pointerDrag.current === stop) pointerDrag.current = null;
-    };
-
-    pointerDrag.current = stop;
-    window.addEventListener("pointermove", move, true);
-    window.addEventListener("pointerup", finish, true);
-    window.addEventListener("pointercancel", finish, true);
-  }
-
   function openedMenu(entry: PendingFile, file: PendingDragFile) {
     const targets = openedSelection(p4.pending, picked, file, entry.action);
     const canShelve = targets.some((item) => item.change !== "default");
@@ -311,20 +191,13 @@ export function P4Pending() {
   async function shelveOpened(files: { change: string; path: string }[]) {
     const ok = await p4.shelveFiles(files);
     if (!ok) return;
-    setShelvedOpen((current) => {
+    const expand = (current: Set<string>) => {
       const next = new Set(current);
-      for (const file of files) {
-        if (file.change !== "default") next.add(file.change);
-      }
+      for (const file of files) if (file.change !== "default") next.add(file.change);
       return next;
-    });
-    setExpanded((current) => {
-      const next = new Set(current ?? openChanges);
-      for (const file of files) {
-        if (file.change !== "default") next.add(file.change);
-      }
-      return next;
-    });
+    };
+    setShelvedOpen(expand);
+    setExpanded(expand);
     setPicked(new Set());
   }
 
@@ -477,13 +350,7 @@ export function P4Pending() {
                             className="pl-7"
                             onSelect={(event, path) => pickFile(event, { change: change.id, path, shelved: false })}
                             onPointerDown={beginPointer}
-                            onContextMenu={(file) => {
-                              const key = rowKey(file);
-                              if (picked.has(key)) return;
-                              setPicked(new Set([key]));
-                              anchor.current = key;
-                              chooseFile(file.change, file.path, false);
-                            }}
+                            onContextMenu={selectForMenu}
                             menu={openedMenu}
                           />
                         </div>
@@ -510,8 +377,7 @@ export function P4Pending() {
                                 className="pl-12" onPointerDown={beginPointer}
                                 onSelect={(event, path) => pickFile(event, { change: change.id, path, shelved: true })}
                                 menu={(_, file) => <ContextMenuContent><ContextMenuItem disabled={p4.busy} onSelect={() => {
-                                  const paths = picked.has(rowKey(file)) ? rowsInOrder().filter(row => row.shelved && row.change === change.id && picked.has(rowKey(row))).map(row => row.path) : [file.path];
-                                  openRestore(change.id, paths);
+                                  openRestore(change.id, selectedShelfPaths(file));
                                 }}><ArchiveRestoreIcon />{t("p4.unshelve")}</ContextMenuItem></ContextMenuContent>}
                               />
                             </PendingShelfGroup>
@@ -626,161 +492,5 @@ export function P4Pending() {
         }}
       />
     </>
-  );
-}
-
-type RevertRequest = { paths: string[]; wipe: string[]; changeId?: string };
-
-function zoneAt(x: number, y: number) {
-  const hit = document.elementFromPoint(x, y);
-  const zone = hit instanceof Element ? hit.closest("[data-drop]") : null;
-  if (!(zone instanceof HTMLElement)) return null;
-  const kind = zone.dataset.drop;
-  const change = zone.dataset.change;
-  if ((kind !== "open" && kind !== "shelf") || !change) return null;
-  return { change, shelf: kind === "shelf" };
-}
-
-function highlightAt(x: number, y: number, files: PendingDragFile[] | null) {
-  const target = zoneAt(x, y);
-  if (!target || !filePlacement(files, target.change, target.shelf)) return null;
-  return `${target.shelf ? "shelf" : "open"}:${target.change}`;
-}
-
-function NewChangeDialog({
-  open,
-  busy,
-  onOpenChange,
-  onCreate,
-}: {
-  open: boolean;
-  busy: boolean;
-  onOpenChange: (open: boolean) => void;
-  onCreate: (description: string) => Promise<boolean>;
-}) {
-  useTranslation();
-  const [description, setDescription] = useState("");
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (busy) return;
-        if (!next) setDescription("");
-        onOpenChange(next);
-      }}
-    >
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t("p4.newChangelist")}</DialogTitle>
-          <DialogDescription>{t("p4.createsAnEmptyNumberedChangelistOnThisClient")}</DialogDescription>
-        </DialogHeader>
-        <Textarea
-          value={description}
-          disabled={busy}
-          autoFocus
-          placeholder={t("p4.description")}
-          onChange={(event) => setDescription(event.target.value)}
-        />
-        <DialogFooter>
-          <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t("p4.cancel")}</Button>
-          <Button
-            type="button"
-            disabled={busy || !description.trim()}
-            onClick={async () => {
-              if (!await onCreate(description.trim())) return;
-              setDescription("");
-              onOpenChange(false);
-            }}
-          >
-            {busy ? <Loader2Icon className="animate-spin" /> : null}
-            {busy ? t("p4.creating") : t("p4.create")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function DeleteShelfDialog({
-  open,
-  changeId,
-  onOpenChange,
-  onConfirm,
-}: {
-  open: boolean;
-  changeId: string;
-  onOpenChange: (open: boolean) => void;
-  onConfirm: () => void;
-}) {
-  useTranslation();
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t("p4.deleteShelfTitle", { id: changeId })}</DialogTitle>
-          <DialogDescription>{t("p4.thisRemovesTheShelvedFilesForThisChangelistFromTheServerOpenedFilesStayInTheWorkspace")}</DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t("p4.cancel")}</Button>
-          <Button type="button" variant="destructive" onClick={onConfirm}>{t("p4.delete")}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function RevertDialog({
-  request,
-  busy,
-  onOpenChange,
-  onConfirm,
-}: {
-  request: RevertRequest | null;
-  busy: boolean;
-  onOpenChange: (open: boolean) => void;
-  onConfirm: () => Promise<boolean>;
-}) {
-  useTranslation();
-  const [working, setWorking] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const running = useRef(false);
-  const restored = request?.paths.length ?? 0;
-  const wiped = request?.wipe.length ?? 0;
-  const count = restored + wiped;
-  return (
-    <Dialog open={request !== null} onOpenChange={(open) => !running.current && onOpenChange(open)}>
-      <DialogContent className="sm:max-w-md" showCloseButton={!working}>
-        <DialogHeader>
-          <DialogTitle>{request?.changeId
-            ? t("p4.changeDialog.revertTitle", { id: request.changeId === "default" ? t("p4.defaultChange") : request.changeId })
-            : t("p4.revertTitle", { count })}</DialogTitle>
-          <DialogDescription>
-            {request?.changeId
-              ? t("p4.changeDialog.revertDescription", { count })
-              : wiped === 0
-              ? t("p4.thisDiscardsTheOpenedChangesAndRestoresTheHaveRevisionAShelfOnTheServerIsLeftInPlace")
-              : restored === 0
-                ? t("p4.thisRemovesTheAddedFilesFromTheChangelistAndDeletesThemFromDisk")
-                : t("p4.addedFilesAreDeletedFromDiskOtherOpenedFilesGoBackToTheRevisionYouHave")}
-          </DialogDescription>
-        </DialogHeader>
-        {failed ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.revertFailed")}</p> : null}
-        <DialogFooter>
-          <Button type="button" variant="outline" disabled={working} onClick={() => onOpenChange(false)}>{t("p4.cancel")}</Button>
-          <Button type="button" variant="destructive" disabled={busy || working || count === 0} onClick={async () => {
-            if (busy || running.current || count === 0) return;
-            running.current = true;
-            setWorking(true);
-            setFailed(false);
-            try {
-              if (!await onConfirm()) setFailed(true);
-            } finally {
-              running.current = false;
-              setWorking(false);
-            }
-          }}>{working ? <Loader2Icon className="animate-spin" /> : null}{t(working ? "p4.reverting" : "p4.revert")}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
