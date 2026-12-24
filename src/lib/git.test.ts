@@ -20,13 +20,29 @@ describe("isRemoteTrackingBranch", () => {
 });
 
 describe("expandHistoryRevs", () => {
-  const locals = [branch("main", "origin/main"), branch("topic", null), branch("other", "fork/other")];
+  const catalog = { current: null, isDetached: false, remote: [], tags: [],
+    local: [branch("main", "origin/main"), branch("topic", null), branch("other", "fork/other")] };
+
+  it("does not recursively expand an upstream matching another local name", () => {
+    const local = [{ ...branch("topic", "main"), upstreamRef: "refs/heads/main" }, branch("main", "origin/main")];
+    expect(expandHistoryRevs(["topic", "topic"], { ...catalog, local })).toEqual(["refs/heads/topic", "refs/heads/main"]);
+  });
+
+  it("preserves branch, remote and tag namespaces for current and legacy selections", () => {
+    const local = [{ ...branch("main", "origin/main"), upstreamRef: "refs/remotes/origin/main" }];
+    const refs = { ...catalog, local, tags: [{ name: "main" }] };
+    expect(expandHistoryRevs(["refs/tags/main"], refs)).toEqual(["refs/tags/main"]);
+    expect(expandHistoryRevs(["heads/main", "main"], refs)).toEqual([
+      "refs/heads/main", "refs/tags/main", "refs/remotes/origin/main",
+    ]);
+    expect(expandHistoryRevs(["refs/heads/main"], refs)).toEqual(["refs/heads/main", "refs/remotes/origin/main"]);
+  });
 
   it("adds the upstream of each selected local branch once", () => {
     expect(expandHistoryRevs(null)).toEqual([]);
-    expect(expandHistoryRevs(["main", "topic"], locals)).toEqual(["main", "topic", "origin/main"]);
-    expect(expandHistoryRevs(["main", "origin/main"], locals)).toEqual(["main", "origin/main"]);
-    expect(expandHistoryRevs(["absent"], locals)).toEqual(["absent"]);
+    expect(expandHistoryRevs(["main", "topic"], catalog)).toEqual(["refs/heads/main", "refs/heads/topic", "origin/main"]);
+    expect(expandHistoryRevs(["main", "origin/main"], catalog)).toEqual(["refs/heads/main", "origin/main"]);
+    expect(expandHistoryRevs(["absent"], catalog)).toEqual(["absent"]);
   });
 });
 

@@ -4,7 +4,6 @@ import type { LfsState, LfsAction, LfsOutcome } from "@/types/lfs";
 import type { SparseCheckoutState, SparseCheckoutRequest, SparseCheckoutPreview, SparseCheckoutOutcome } from "@/types/sparse-checkout";
 import type { FileDiff, ImagePair } from "@/types/diff";
 import type {
-  BranchInfo,
   BranchList,
   CommitDetails,
   GitRepositorySettings,
@@ -57,12 +56,30 @@ export function isRemoteTrackingBranch(name: string, remotes: string[] = []) {
   return !remotes.some((remote) => remote.toLowerCase() === trimmed.toLowerCase());
 }
 
-export function expandHistoryRevs(revs: string[] | null | undefined, locals?: BranchInfo[]): string[] {
+// Older preferences contain short names, including Git's disambiguated
+// "heads/topic" form. New selections always store the exact ref.
+export function historyRefs(revs: string[], branches?: BranchList): string[] {
+  if (!branches || revs.every(rev => rev.startsWith("refs/"))) return revs;
+  const names = new Map<string, string>();
+  for (const group of [branches.remote, branches.local]) {
+    for (const { name, fullRef } of group) names.set(name, fullRef);
+  }
+  for (const { name } of branches.tags) names.set(name, "refs/tags/" + name);
+  return revs.map(rev => {
+    if (rev.startsWith("refs/")) return rev;
+    return names.get(rev) ?? (/^(heads|remotes|tags)\//.test(rev) ? "refs/" + rev : rev);
+  });
+}
+
+export function expandHistoryRevs(revs: string[] | null | undefined, branches?: BranchList): string[] {
   if (!revs?.length) return [];
-  const extra = (locals ?? [])
-    .filter((branch) => revs.includes(branch.name) && branch.upstream)
-    .map((branch) => branch.upstream as string);
-  return [...new Set([...revs, ...extra])];
+  const selected = new Set(historyRefs(revs, branches));
+  const expanded = new Set(selected);
+  for (const branch of branches?.local ?? []) {
+    const upstream = branch.upstreamRef ?? branch.upstream;
+    if (upstream && selected.has(branch.fullRef)) expanded.add(upstream);
+  }
+  return [...expanded];
 }
 
 export function emptyBinaryDiff(path: string, oldPath: string | null = null): FileDiff {
@@ -175,8 +192,8 @@ export const gitApi = {
     call<StatusSnapshot>("discard_paths", { repoPath, paths }),
   commit: (repoPath: string, message: string, amend = false) =>
     call<WorkspaceSnapshot>("commit_changes", { repoPath, message, amend }),
-  checkoutBranch: (repoPath: string, name: string) =>
-    call<WorkspaceSnapshot>("checkout_branch", { repoPath, name }),
+  checkoutBranch: (repoPath: string, fullRef: string) =>
+    call<WorkspaceSnapshot>("checkout_branch", { repoPath, fullRef }),
   checkoutDetached: (repoPath: string, oid: string) =>
     call<WorkspaceSnapshot>("checkout_detached", { repoPath, oid }),
   headReflog: (repoPath: string, limit = 200) => call<ReflogEntry[]>("head_reflog", { repoPath, limit }),
@@ -289,10 +306,10 @@ export const gitApi = {
       switch: switchTo,
       start: start || null,
     }),
-  deleteBranch: (repoPath: string, name: string, activityId?: string, force = false) =>
+  deleteBranch: (repoPath: string, fullRef: string, activityId?: string, force = false) =>
     call<WorkspaceSnapshot>("delete_branch", {
       repoPath,
-      name,
+      fullRef,
       force,
       activityId: activityId || null,
     }),
@@ -352,10 +369,6 @@ export const gitApi = {
   getGitIdentity: () => call<GitIdentity>("get_git_identity"),
   setGitIdentity: (identity: GitIdentity) =>
     call<GitIdentity>("set_git_identity", { identity }),
-  getLocalGitIdentity: (repoPath: string) =>
-    call<GitIdentity>("get_local_git_identity", { repoPath }),
-  setLocalGitIdentity: (repoPath: string, identity: GitIdentity) =>
-    call<GitIdentity>("set_local_git_identity", { repoPath, identity }),
   openInFileManager: (path: string) => call<void>("open_in_file_manager", { path }),
   openMailto: (email: string) => call<void>("open_mailto", { email }),
   openExternalUrl: (url: string) => call<void>("open_external_url", { url }),

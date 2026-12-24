@@ -30,14 +30,23 @@ export function layoutCommitGraph(commits: GraphCommit[]): GraphRow[] {
 export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout): GraphLayout {
   // Pagination preserves object identity. Replacements, reorders and shorter
   // histories must start fresh. Never mutate a prior render's frontier.
+  if (previous?.commits === commits) return previous;
   const prefix = previous && previous.commits.length <= commits.length &&
     previous.commits.every((commit, index) => commit === commits[index]) ? previous : undefined;
+  if (prefix?.commits.length === commits.length) return { ...prefix, commits };
   const rows = prefix?.rows.slice() ?? [];
   let lanes = prefix?.lanes.slice() ?? [];
   const seen = new Set(prefix?.seen);
 
   for (let i = rows.length; i < commits.length; i++) {
     const commit = commits[i];
+    // A linear continuation has neither pass-through lanes nor merge edges.
+    if (lanes.length === 1 && lanes[0] === commit.id && commit.parents.length === 1 && !seen.has(commit.parents[0])) {
+      lanes[0] = commit.parents[0];
+      rows.push({ lane: 0, laneCount: 1, lines: [{ from: 0, to: 0, color: 0 }], merges: [] });
+      seen.add(commit.id);
+      continue;
+    }
     const reserved: number[] = [];
     for (let index = 0; index < lanes.length; index += 1) {
       if (lanes[index] === commit.id) reserved.push(index);
@@ -57,7 +66,10 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
       lane = reserved[0];
     }
 
-    const next = lanes.slice();
+    // The single active lane has no pass-through edges. Reuse its buffer
+    // for linear stretches without touching the preceding page's frontier.
+    const width = lanes.length;
+    const next = width === 1 ? lanes : lanes.slice();
     for (const index of reserved) next[index] = null;
 
     const lines: GraphLine[] = [];
@@ -68,7 +80,7 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
       }
     }
 
-    const reuse = reserved.filter((index) => index !== lane);
+    let reuse = 1;
 
     commit.parents.forEach((parent, parentIndex) => {
       if (seen.has(parent)) return;
@@ -84,7 +96,7 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
         return;
       }
 
-      const reused = reuse.shift();
+      const reused = reserved[reuse++];
       if (reused !== undefined) {
         next[reused] = parent;
         lines.push({ from: lane, to: reused, color: reused });
@@ -101,7 +113,7 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
       lines.push({ from: lane, to: target, color: target });
     });
 
-    lanes.forEach((id, index) => {
+    if (next !== lanes) lanes.forEach((id, index) => {
       if (!id || id === commit.id) return;
       if (next[index] === id) {
         lines.push({ from: index, to: index, color: index });
@@ -112,7 +124,7 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
 
     rows.push({
       lane,
-      laneCount: Math.max(lanes.length, next.length, 1),
+      laneCount: Math.max(width, next.length, 1),
       lines,
       merges,
     });

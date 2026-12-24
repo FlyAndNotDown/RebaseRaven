@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { t, useTranslation } from "@/i18n";
 import { p4Api, changeSummary } from "@/lib/p4";
 import { errorMessage } from "@/lib/git";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 
 type Item = { value: string; detail: string };
 export function P4RevisionPicker({ kind, onSelect, onClose }: {
@@ -16,7 +16,7 @@ export function P4RevisionPicker({ kind, onSelect, onClose }: {
   onClose: () => void;
 }) {
   useTranslation();
-  const { connection } = useP4();
+  const { connection } = useP4Pick(["connection"]);
   const [query, setQuery] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [page, setPage] = useState<{query:string; items:Item[]; cursor:number|null; more:boolean} | null>(null);

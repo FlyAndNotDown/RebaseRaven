@@ -10,13 +10,13 @@ import { t, useTranslation } from "@/i18n";
 import { DownloadIcon, RefreshCwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 
 const syncAction = "sync" as const;
 
 export function P4Header() {
   useTranslation();
-  const p4 = useP4();
+  const p4 = useP4Pick(["connection", "busy", "reconcile", "openClean", "openIntegration", "setWorkspaceOpen", "setConnectionOpen", "refresh", "sync"]);
   const { connection, busy } = p4;
   const { prefs, updatePrefs } = useWorkspacePick(["prefs", "updatePrefs"]);
   const [openAction, setOpenAction] = useState<"sync" | null>(null);

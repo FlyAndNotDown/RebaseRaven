@@ -16,7 +16,7 @@ import { p4Api, relativeToRoot } from "@/lib/p4";
 import { errorMessage } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import { useActivities, useActivityActions } from "@/state/activity-context";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4RevisionMode, P4RevisionPath } from "@/types/p4";
 
 type RevisionKind = Exclude<P4RevisionMode, "latest" | "beforeChangelist">;
@@ -25,7 +25,7 @@ export type P4RevisionTarget = { path: string; recursive: boolean; label?: strin
 export function P4GetRevisionDialog({ target, onClose }: { target: P4RevisionTarget; onClose: () => void }) {
   useTranslation();
   const group = useId();
-  const { connection, getRevision, busy: workspaceBusy } = useP4();
+  const { connection, getRevision, busy: workspaceBusy } = useP4Pick(["connection", "getRevision", "busy"]);
   const { cancelActivity } = useActivityActions();
   const path = "path" in target ? target.path : null;
   const recursive = "recursive" in target && target.recursive;

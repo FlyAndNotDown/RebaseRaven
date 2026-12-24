@@ -323,17 +323,14 @@ pub(super) fn config_get(repo: &Repository, key: &str) -> Option<String> {
     config_output(repo.workdir(), &["config", "--get", key])
 }
 
+#[cfg(test)]
 pub(super) fn config_get_local(repo: &Repository, key: &str) -> Option<String> {
     config_output(repo.workdir(), &["config", "--local", "--get", key])
 }
 
+#[cfg(test)]
 pub(super) fn config_set_local(repo: &Repository, key: &str, value: &str) -> AppResult<()> {
     run_git_stdout(repo.workdir(), &["config", "--local", key, value])?;
-    Ok(())
-}
-
-pub(super) fn config_unset_local(repo: &Repository, key: &str) -> AppResult<()> {
-    let _ = run_git(repo.workdir(), &["config", "--local", "--unset", key]);
     Ok(())
 }
 

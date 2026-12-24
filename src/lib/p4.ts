@@ -1,3 +1,4 @@
+import { joinRoot } from "./file-search";
 import { compareP4Text } from "./compare-p4-text";
 import type { P4Comparison } from "@/lib/p4-comparison";
 import { Channel, Resource, invoke } from "@tauri-apps/api/core";
@@ -96,8 +97,8 @@ export const p4Api = {
   open: (path: string, onPreview?: (partial: Extract<P4OpenResult, {status: "ready"}>) => void) =>
     readWithPreview<P4OpenResult, Extract<P4OpenResult, {status: "ready"}>>("p4_open", { path }, onPreview),
   pendingFiles: (connection: P4Connection, paths: string[]) => call<{ change: string; file: P4File }[]>("p4_pending_files", { connection, paths }),
-  refreshPending: (connection: P4Connection, onPreview?: (partial: P4Changelist[]) => void, activityId?: string) =>
-    readWithPreview<P4Changelist[], P4Changelist[]>("p4_refresh_pending", { connection, activityId: activityId ?? null }, onPreview),
+  refreshPending: (connection: P4Connection, onPreview?: (partial: P4Changelist[]) => void, activityId?: string, fresh = false) =>
+    readWithPreview<P4Changelist[], P4Changelist[]>("p4_refresh_pending", { connection, fresh, activityId: activityId ?? null }, onPreview),
   submitted: (
     connection: P4Connection,
     user: string,
@@ -276,6 +277,10 @@ export function formatSyncCounts({updated, added, deleted}: Pick<P4SyncSummary, 
   return [head, ...rest].join(t("p4.sync.separator")) + t("p4.sync.punctuation");
 }
 
+export function ownsChange(change: P4Changelist, connection: P4Connection | null) {
+  return !!connection && change.user === connection.user && change.client === connection.client;
+}
+
 export function changeSummary(description: string): string {
   return description
     .split("\n")
@@ -310,6 +315,10 @@ export function sharedDepotDirectory(files: readonly { depotPath: string }[]): s
     if (prefix.length <= 2) return "";
   }
   return prefix;
+}
+
+export function workspaceFilePath(root: string, relative: string) {
+  return joinRoot(root, pathsIgnoreCase() ? relative.replace(/\\/g, "/") : relative);
 }
 
 export function relativeToRoot(root: string, path: string, ignoreCase = pathsIgnoreCase()): string {

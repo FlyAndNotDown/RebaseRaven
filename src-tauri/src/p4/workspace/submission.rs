@@ -1,6 +1,7 @@
+use super::changelists::validate_shelf_submission;
 use super::{
     change_spec, env_for, load_pending_summary, require_description, require_numbered, run_ok,
-    save_change, validate_shelf_submission, P4Connection,
+    save_change, P4Connection,
 };
 use crate::error::{AppError, AppResult};
 use crate::p4::parse::{
@@ -138,16 +139,32 @@ pub fn submit_shelf(
     let target = created_change_id(&output)
         .filter(|target| target != &id)
         .ok_or_else(|| AppError::msg(output.trim()))?;
-    let submit_copy = || -> AppResult<()> {
-        for batch in cli::file_batches(&selection.paths) {
-            cli::run_p4_ok_files(&env, &["reshelve", "-Af", "-s", &id, "-c", &target], batch)?;
+    submit_copy(
+        &id,
+        &target,
+        &selection.paths,
+        |args, files| cli::run_p4_ok_files(&env, args, files),
+        || selection.verify_shelf(&shelf_detail(connection, &target)?, true),
+    )
+}
+
+fn submit_copy(
+    source: &str,
+    target: &str,
+    paths: &[String],
+    mut run: impl FnMut(&[&str], &[String]) -> AppResult<String>,
+    verify: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
+    let copy_and_submit = || -> AppResult<()> {
+        for batch in cli::file_batches(paths) {
+            run(&["reshelve", "-Af", "-s", source, "-c", target], batch)?;
         }
-        selection.verify_shelf(&shelf_detail(connection, &target)?, true)?;
-        run_ok(&env, &["submit", "-e", &target], None)?;
+        verify()?;
+        run(&["submit", "-e", target], &[])?;
         Ok(())
     };
     // Do not automatically replay a multi-command mutation after a login error.
-    submit_copy().map_err(|error| {
+    copy_and_submit().map_err(|error| {
         AppError::msg(format!(
             "Check new changelist {target} before retrying. The original shelf is intact. {error}"
         ))
@@ -212,6 +229,69 @@ mod tests {
         let form = "Change:\t42\nStream:\t//project/main\n";
         assert_eq!(selected.filter_form(form).unwrap(), form);
         assert!(selected.filter_form("Change:\t42\n").is_err());
+    }
+
+    #[test]
+    fn submits_only_the_copy_after_every_selected_file_has_been_verified() {
+        let paths: Vec<_> = (0..513).map(|i| format!("//depot/file-{i}")).collect();
+        let verified = std::cell::Cell::new(false);
+        let mut copied = Vec::new();
+        let mut submitted = 0;
+        submit_copy(
+            "42",
+            "91",
+            &paths,
+            |args, files| {
+                if args[0] == "reshelve" {
+                    assert!(!verified.get());
+                    assert_eq!(args, ["reshelve", "-Af", "-s", "42", "-c", "91"]);
+                    copied.extend_from_slice(files);
+                } else {
+                    assert!(verified.get());
+                    assert_eq!(args, ["submit", "-e", "91"]);
+                    assert!(files.is_empty());
+                    submitted += 1;
+                }
+                Ok(String::new())
+            },
+            || {
+                verified.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(copied, paths);
+        assert_eq!(submitted, 1);
+    }
+
+    #[test]
+    fn stops_before_submit_on_partial_copy_or_review_failure() {
+        let paths: Vec<_> = (0..513).map(|i| format!("//depot/file-{i}")).collect();
+        for fail_copy in [true, false] {
+            let mut batches = 0;
+            let error = submit_copy(
+                "42",
+                "91",
+                &paths,
+                |args, _| {
+                    assert_eq!(args[0], "reshelve");
+                    batches += 1;
+                    if fail_copy && batches == 2 {
+                        return Err(AppError::msg("Copy failed"));
+                    }
+                    Ok(String::new())
+                },
+                || {
+                    assert!(!fail_copy);
+                    Err(changed())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(batches, 2);
+            assert!(error
+                .to_string()
+                .contains("Check new changelist 91 before retrying"));
+        }
     }
 
     #[test]

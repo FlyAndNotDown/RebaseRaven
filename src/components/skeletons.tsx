@@ -32,7 +32,7 @@ export function HistorySkeleton({
     <div
       data-loading-placeholder="" role="status"
       aria-label={label}
-      className={cn("@container", fill ? "absolute inset-0 overflow-hidden pe-4" : "w-full py-1")}
+      className={cn("@container", fill ? "absolute inset-0 overflow-hidden pe-4" : "w-full", !fill && rows > 1 && "py-1")}
     >
       {Array.from({ length: fill ? 80 : rows }, (_, index) => (
         <div key={index} className="flex h-8 w-full items-center gap-2 px-2">

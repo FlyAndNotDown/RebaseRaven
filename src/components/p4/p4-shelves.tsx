@@ -1,3 +1,5 @@
+import { useP4FilterOptions } from "./use-p4-filter-options";
+import { mergeChangePage } from "@/lib/p4-pages";
 import { useFileWindow } from "@/lib/use-file-window";
 import { RestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { P4StreamName, ShelfFilePath } from "./p4-path-labels";
@@ -18,25 +20,24 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { changeSummary, p4ActionStatus, sharedDepotDirectory } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { cn } from "@/lib/utils";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { FileDiff } from "@/types/diff";
 import type { P4ChangePage, P4Changelist } from "@/types/p4";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 
 export function P4Shelves() {
-  const { connection } = useP4();
+  const { connection } = useP4Pick(["connection"]);
   return <ShelfBrowser key={JSON.stringify(connection)} />;
 }
 
 function ShelfBrowser() {
   const { t } = useTranslation();
-  const { connection, listShelves, listUsers, listClients, shelfDetail, shelfDiff } = useP4();
+  const { connection, listShelves, shelfDetail, shelfDiff } = useP4Pick(["connection", "listShelves", "shelfDetail", "shelfDiff"]);
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [user, setUser] = useState("");
   const [client, setClient] = useState("");
-  const [users, setUsers] = useState<string[]>([]);
-  const [clients, setClients] = useState<string[]>([]);
+  const { users, clients, ensureUsers, ensureClients } = useP4FilterOptions(user);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<P4ChangePage | null>(null);
   const [detail, setDetail] = useState<P4Changelist | null>(null);
@@ -49,7 +50,6 @@ function ShelfBrowser() {
   const generation = useRef(0);
   const detailGeneration = useRef(0);
   const filter = useRef({ user: "", client: "" });
-  const loaded = useRef({ users: false, clientsFor: "" });
   const invalidateRequests = useCallback(() => { ++generation.current; ++detailGeneration.current; }, []);
   const detailId = detail?.id ?? "";
   const { viewportRef, visible, padding } = useFileWindow(detail?.files ?? [], 28);
@@ -69,11 +69,7 @@ function ShelfBrowser() {
       const next = await listShelves(owner, workspace, before);
       if (mounted.current && token === generation.current) {
         filter.current = { user: owner, client: workspace };
-        setPage(old => {
-          if (!before || !old) return next;
-          const known = new Set(old.changes.map(item => item.id));
-          return { ...next, changes: [...old.changes, ...next.changes.filter(item => !known.has(item.id))] };
-        });
+        setPage(old => mergeChangePage(old?.changes ?? [], next, before));
       }
     } catch (caught) { if (mounted.current && token === generation.current) setError(p4DisplayError(caught)); }
     finally { if (mounted.current && token === generation.current) setLoading(false); }
@@ -107,26 +103,13 @@ function ShelfBrowser() {
     return () => { live = false; };
   }, [file, detailId, diffKey, shelfDiff]);
 
-  function ensureUsers() {
-    if (loaded.current.users) return;
-    loaded.current.users = true;
-    void listUsers().then(value => { if (mounted.current) setUsers(value); }).catch(() => { loaded.current.users = false; });
-  }
-
-  function ensureClients() {
-    if (!user || loaded.current.clientsFor === user) return;
-    loaded.current.clientsFor = user;
-    void listClients(user).then(value => { if (mounted.current && loaded.current.clientsFor === user) setClients(value); })
-      .catch(() => { if (loaded.current.clientsFor === user) { loaded.current.clientsFor = ""; setClients([]); } });
-  }
-
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
     <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
       <ResizablePanel id="p4-shelves-list" defaultSize="40%" minSize="28%" maxSize="56%">
         <div className="absolute inset-0 flex min-h-0 flex-col">
           <form className="grid shrink-0 gap-1.5 border-b p-2" onSubmit={event => { event.preventDefault(); if (/^#?[1-9]\d*$/.test(query.trim())) void select(query.trim().replace(/^#/, ""), true); }}>
             <div className="grid grid-cols-2 gap-1.5">
-              <P4FilterMenu label={t("p4.user")} value={user} emptyLabel={t("p4.allUsers")} pinned={connection?.user ? { label: t("p4.me"), value: connection.user } : undefined} options={withCurrent(users, user || connection?.user || "")} onOpen={ensureUsers} onChange={value => {setUser(value); setClient(""); setClients([]); loaded.current.clientsFor = "";}} />
+              <P4FilterMenu label={t("p4.user")} value={user} emptyLabel={t("p4.allUsers")} pinned={connection?.user ? { label: t("p4.me"), value: connection.user } : undefined} options={withCurrent(users, user || connection?.user || "")} onOpen={ensureUsers} onChange={value => {setUser(value); setClient("");}} />
               <P4FilterMenu label={t("p4.workspace")} value={client} emptyLabel={t("p4.allWorkspaces")} options={withCurrent(clients, client || connection?.client || "")} onOpen={ensureClients} onChange={setClient} />
             </div>
             <div className="flex min-w-0 gap-1"><Input aria-label={t("p4.filterChangelists")} placeholder={t("p4.filterChangelists")} value={query} onChange={event => setQuery(event.target.value)} className="h-8 min-w-0 flex-1" /><HoverTip label={t("p4.refresh")}><Button type="button" size="icon-sm" variant="ghost" aria-label={t("p4.refresh")} disabled={loading} onClick={() => void load(user, client, null)}><RefreshCwIcon /></Button></HoverTip></div>

@@ -12,7 +12,7 @@ const calls = vi.hoisted(() => ({setView:vi.fn(),setP4View:vi.fn(),updatePrefs:v
 let prefs:AppPrefs;
 let vcs:"git"|"perforce";
 vi.mock("@/state/git-context", () => ({useGitPick:() => ({...calls,prefs,view:"changes",activeTab:{kind:"repo",vcs},openPanel:null})}));
-vi.mock("@/state/p4-context", () => ({useP4:() => ({view:"pending",setView:calls.setP4View})}));
+vi.mock("@/state/p4-context", () => ({useP4Pick:() => ({view:"pending",setView:calls.setP4View})}));
 vi.mock("@/components/lazy-dialogs", () => ({SettingsDialog:() => null}));
 let root:Root, container:HTMLDivElement;
 function rows() { return [...container.querySelectorAll<HTMLButtonElement>('[data-sidebar-view]')]; }

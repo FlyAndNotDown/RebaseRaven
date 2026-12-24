@@ -18,7 +18,7 @@ const workspace = {
   setConnectionOpen: vi.fn(),
 };
 vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => ({ prefs, updatePrefs }) }));
-vi.mock("@/state/p4-context", () => ({ useP4: () => ({ connection: { client: "example" }, ...workspace, sync }) }));
+vi.mock("@/state/p4-context", () => ({ useP4Pick: () => ({ connection: { client: "example" }, ...workspace, sync }) }));
 let root: Root, container: HTMLDivElement;
 async function render() { await act(async () => root.render(<TooltipProvider><P4Header /></TooltipProvider>)); }
 async function open() { await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Get latest"]')!.click()); }

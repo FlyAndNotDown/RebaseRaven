@@ -11,7 +11,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { HoverTip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/git";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import { P4MappingsEditor } from "@/components/p4/p4-mappings-editor";
 import { PathLabel } from "@/components/path-label";
 import type { P4WorkspaceEdit, P4WorkspaceSettings } from "@/types/p4";
@@ -22,7 +22,7 @@ function draft(value: P4WorkspaceEdit): P4WorkspaceEdit {
 
 export function P4WorkspaceDialog() {
   const { t } = useTranslation();
-  const p4 = useP4();
+  const p4 = useP4Pick(["workspaceSettings", "saveWorkspace", "busy", "setWorkspaceOpen", "connection", "switchStream"]);
   const { workspaceSettings, saveWorkspace } = p4;
   const [loaded, setLoaded] = useState<P4WorkspaceSettings | null>(null);
   const [edit, setEdit] = useState<P4WorkspaceEdit | null>(null);

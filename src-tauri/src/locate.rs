@@ -16,6 +16,91 @@ use std::sync::mpsc;
 #[cfg(target_os = "macos")]
 use std::time::Duration;
 
+use crate::error::{AppError, AppResult};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Tool {
+    Git,
+    Perforce,
+}
+
+fn path_key(path: &str) -> String {
+    if cfg!(windows) {
+        path.trim()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    } else {
+        path.trim().trim_end_matches('/').to_owned()
+    }
+}
+
+impl Tool {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Git => "git",
+            Self::Perforce => "p4",
+        }
+    }
+
+    pub(crate) fn matches(self, path: &Path) -> bool {
+        path.file_stem()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case(self.name()))
+    }
+
+    pub(crate) fn validate(self, path: &str) -> AppResult<()> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Ok(());
+        }
+        let file = Path::new(path);
+        if !self.matches(file) {
+            return Err(AppError::msg(format!(
+                "Choose a file named {}.",
+                self.name()
+            )));
+        }
+        if !is_executable(file) {
+            return Err(match self {
+                Self::Git => AppError::GitMissing,
+                Self::Perforce => AppError::P4Missing,
+            });
+        }
+        Ok(())
+    }
+
+    // Keep the original order and spelling of saved paths, even for offline drives.
+    pub(crate) fn prepare(
+        self,
+        selected: &str,
+        extras: Vec<String>,
+        on_path: Option<String>,
+    ) -> AppResult<(String, Vec<String>)> {
+        let mut seen = std::collections::HashSet::new();
+        if let Some(path) = on_path {
+            seen.insert(path_key(&path));
+        }
+        let selected = selected.trim();
+        let selected = if seen.contains(&path_key(selected)) {
+            ""
+        } else {
+            selected
+        };
+        self.validate(selected)?;
+        let mut kept: Vec<_> = extras
+            .iter()
+            .map(|path| path.trim())
+            .filter(|path| self.matches(Path::new(path)) && seen.insert(path_key(path)))
+            .map(str::to_owned)
+            .collect();
+        if !selected.is_empty() && !seen.contains(&path_key(selected)) {
+            kept.insert(0, selected.to_owned());
+        }
+        Ok((selected.to_owned(), kept))
+    }
+}
+
 struct SearchPath {
     dirs: Vec<PathBuf>,
     /// True when `dirs` adds locations that the process `PATH` did not have.
@@ -242,9 +327,41 @@ fn login_shell_path() -> Option<OsString> {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_in, is_executable, quote_shell};
+    use super::{find_in, is_executable, path_key, quote_shell, Tool};
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn matches_executable_paths_using_platform_rules() {
+        for executable in ["git", "p4"] {
+            let first = format!("/work/Tools/{executable}");
+            let second = format!("/work/tools/{executable}");
+            assert_eq!(path_key(&first) == path_key(&second), cfg!(windows));
+        }
+        assert_eq!(
+            path_key(r"/work/with\slash/git") == path_key("/work/with/slash/git"),
+            cfg!(windows)
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            path_key(r"C:\Git\cmd\git.exe"),
+            path_key("c:/git/cmd/git.exe")
+        );
+    }
+
+    #[test]
+    fn path_default_is_not_saved_as_an_extra_executable() {
+        let default = "tools/git";
+        let (selected, extras) = Tool::Git
+            .prepare(
+                default,
+                vec!["tools/git".into(), "other/git".into()],
+                Some(default.into()),
+            )
+            .unwrap();
+        assert_eq!(selected, "");
+        assert_eq!(extras, ["other/git"]);
+    }
 
     #[test]
     fn quotes_a_shell_word() {

@@ -140,6 +140,7 @@ export interface BranchInfo {
   isHead: boolean;
   isRemote: boolean;
   upstream: string | null;
+  upstreamRef?: string | null;
 }
 
 export interface TagInfo {

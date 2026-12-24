@@ -1,6 +1,6 @@
+import { snapshot } from "./snapshot-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileDiff } from "@/types/diff";
-import type { WorkspaceSnapshot } from "@/types/git";
 import {
   historyGraphChanged,
   keepRemoteBranches,
@@ -11,29 +11,6 @@ import {
   shouldReloadWorkdirDiff,
   shouldRefreshBinaryDiff,
 } from "./snapshot-compare";
-
-function snapshot(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot {
-  return {
-    repo: {
-      path: "E:\\repo",
-      name: "repo",
-      currentBranch: "main",
-      headId: "a1",
-      isDetached: false,
-      ahead: 0,
-      behind: 0,
-      upstream: "origin/main",
-      rebase: null,
-      operation: null,
-    },
-    status: { staged: [], unstaged: [] },
-    branches: { current: "main", isDetached: false, local: [], remote: [], tags: [] },
-    remotes: [],
-    stashes: [],
-    headCommit: null,
-    ...overrides,
-  };
-}
 
 function diff(lines: string[]): FileDiff {
   return {
@@ -56,6 +33,14 @@ afterEach(() => vi.unstubAllGlobals());
 describe("sameSnapshot", () => {
   it("treats a structurally equal snapshot as the same", () => {
     expect(sameSnapshot(snapshot(), snapshot())).toBe(true);
+  });
+
+  it("detects an upstream namespace change even when the short label stays the same", () => {
+    const branch = { fullRef: "refs/heads/topic", name: "topic", isHead: false, isRemote: false, upstream: "origin/base" };
+    const before = snapshot(), after = snapshot();
+    before.branches.local.push({ ...branch, upstreamRef: "refs/heads/origin/base" });
+    after.branches.local.push({ ...branch, upstreamRef: "refs/remotes/origin/base" });
+    expect(sameSnapshot(before, after)).toBe(false);
   });
 
   it("notices a new unstaged file, a moved HEAD, and a new stash", () => {

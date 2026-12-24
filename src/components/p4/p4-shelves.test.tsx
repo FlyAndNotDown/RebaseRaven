@@ -14,7 +14,7 @@ const calls = vi.hoisted(() => ({listShelves:vi.fn(),shelfDetail:vi.fn(),shelfDi
 vi.mock("@/state/p4-context", () => {
   const model = () => ({...calls,connection:{root:"/workspace",port:"example:1666",user:"alice",client:"main",stream:"//project/dev"},selectedChange:"default",busy:false,
     pending:[{...shelf,id:"default",shelved:false,files:[]},{...shelf,files:[]}],pendingShelves:{[shelf.id]:{status:"ready",detail:shelf}}});
-  return {useP4:model, useP4Pick:model};
+  return {useP4Pick:model};
 });
 vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({p4PendingExpanded:{"/workspace":["change:120","shelf:120"]}})}));
 vi.mock("@/components/p4/p4-diff", () => ({P4Diff:() => <div>Diff</div>}));

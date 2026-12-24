@@ -1,43 +1,18 @@
-import { buildBranchTree, folderIdsForPath, indexBranchTree, markTagNodes, remoteFolderName, type BranchTreeNode } from "@/lib/branch-tree";
+import { useBranchDeletion } from "./use-branch-deletion";
+import { BranchRows } from "./history-branch-rows";
+import { useWindowedRows } from "@/lib/use-windowed-rows";
+import { buildBranchTree, folderIdsForPath, indexBranchTree, markTagNodes, type BranchTreeNode } from "@/lib/branch-tree";
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowDownToLineIcon,
-  ArrowLeftRightIcon,
-  ChevronRightIcon,
-  DownloadIcon,
-  EyeIcon,
-  EyeOffIcon,
-  GitBranchIcon,
-  GitMergeIcon,
-  PlusIcon,
-  PencilIcon,
-  LinkIcon,
-  SearchIcon,
-  TagIcon,
-  Trash2Icon,
-  UploadIcon,
-} from "lucide-react";
+import { SearchIcon } from "lucide-react";
 import { AddRemoteDialog } from "@/components/lazy-dialogs";
 import { BranchUpstreamDialog, EditRemoteDialog, RemotePushUrlsDialog, RenameRemoteDialog, RenameBranchDialog } from "@/components/branch-management-dialogs";
-import { deleteBranchBatch, type BranchDeletionOwner } from "@/lib/branch-deletion";
 import { useTranslation } from "@/i18n";
 import { CreateTagDialog } from "@/components/create-ref-dialogs";
 import { MergeDialog, RebaseOntoDialog } from "@/components/rebase-dialog";
 import { RepoStructure } from "@/components/repo-structure";
 import { BranchSidebarSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
-import { HoverTip } from "@/components/ui/tooltip";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuSub,
-  ContextMenuSubContent,
-  ContextMenuSubTrigger,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu";
 import {
   Dialog,
   DialogContent,
@@ -49,7 +24,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { groupRemoteBranches, shortRemoteName } from "@/lib/branches";
-import { isRemoteTrackingBranch } from "@/lib/git";
+import { historyRefs, isRemoteTrackingBranch } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import { DEFAULT_HISTORY_EXPANDED } from "@/lib/remote-refs";
 import { useGitPick } from "@/state/git-context";
@@ -72,7 +47,6 @@ export function HistoryBranches() {
     renameBranch,
     setBranchUpstream,
     checkoutBranch,
-    deleteBranch,
     fetchRemote,
     deleteTag,
     deleteRemoteTag,
@@ -93,7 +67,6 @@ export function HistoryBranches() {
     "renameBranch",
     "setBranchUpstream",
     "checkoutBranch",
-    "deleteBranch",
     "fetchRemote",
     "deleteTag",
     "deleteRemoteTag",
@@ -104,12 +77,6 @@ export function HistoryBranches() {
   const [query, setQuery] = useState("");
   const [needle, setNeedle] = useState("");
   const [addOpen, setAddOpen] = useState(false);
-  const [deleting, setDeleting] = useState<BranchInfo | null>(null);
-  const [forceDeleting, setForceDeleting] = useState<{ branches: BranchInfo[]; owner: BranchDeletionOwner; remote: string | null } | null>(null);
-  const deletingRef = useRef(false);
-  const [deletionBusy, setDeletionBusy] = useState(false);
-  const [trackedDelete, setTrackedDelete] = useState<BranchInfo | null>(null);
-  const [deleteRemoteToo, setDeleteRemoteToo] = useState(true);
   const [deletingRemote, setDeletingRemote] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ repoPath: string; branch: BranchInfo } | null>(null);
   const [upstreamBranch, setUpstreamBranch] = useState<{ repoPath: string; branch: BranchInfo } | null>(null);
@@ -120,15 +87,14 @@ export function HistoryBranches() {
   const [merging, setMerging] = useState<BranchInfo | null>(null);
   const [creatingTag, setCreatingTag] = useState(false);
   const [deletingTag, setDeletingTag] = useState<string | null>(null);
-  const [selectedNames, setSelectedNames] = useState<string[]>([]);
-  const [deletingMany, setDeletingMany] = useState<{ branches: BranchInfo[]; owner: BranchDeletionOwner } | null>(null);
+  const [selectedRefs, setSelectedRefs] = useState<string[]>([]);
   const branchAnchor = useRef<string | null>(null);
   const canRebase =
     Boolean(snapshot?.repo.currentBranch) && !snapshot?.repo.isDetached && !snapshot?.repo.operation;
   const branches = snapshot?.branches;
   const repoPath = snapshot?.repo.path ?? "";
   const sidebarReady = Boolean(branches);
-  const watched = useMemo(() => new Set(historyRevs), [historyRevs]);
+  const watched = useMemo(() => new Set(historyRefs(historyRevs, branches)), [historyRevs, branches]);
   const expanded = useMemo(
     () => new Set(historyExpanded ?? DEFAULT_HISTORY_EXPANDED),
     [historyExpanded],
@@ -192,71 +158,39 @@ export function HistoryBranches() {
     setHistoryExpanded([...next]);
   }
 
-  function selectBranches(name: string, mode: "single" | "toggle" | "range") {
+  function selectBranches(fullRef: string, mode: "single" | "toggle" | "range") {
     if (mode === "toggle") {
-      setSelectedNames((current) =>
-        current.includes(name) ? current.filter((item) => item !== name) : [...current, name],
+      setSelectedRefs((current) =>
+        current.includes(fullRef) ? current.filter((item) => item !== fullRef) : [...current, fullRef],
       );
-      branchAnchor.current = name;
+      branchAnchor.current = fullRef;
       return;
     }
     if (mode === "range" && branchAnchor.current) {
-      const names = visibleNames;
-      const start = names.indexOf(branchAnchor.current);
-      const end = names.indexOf(name);
+      const refs = visibleRefs;
+      const start = refs.indexOf(branchAnchor.current);
+      const end = refs.indexOf(fullRef);
       if (start >= 0 && end >= 0) {
         const [from, to] = start < end ? [start, end] : [end, start];
-        setSelectedNames(names.slice(from, to + 1));
+        setSelectedRefs(refs.slice(from, to + 1));
         return;
       }
     }
-    setSelectedNames([name]);
-    branchAnchor.current = name;
+    setSelectedRefs([fullRef]);
+    branchAnchor.current = fullRef;
   }
 
   function toggleWatch(name: string) {
     if (watched.has(name)) {
-      setHistoryRevs(historyRevs.filter((rev) => rev !== name));
+      setHistoryRevs([...watched].filter((rev) => rev !== name));
       return;
     }
-    setHistoryRevs([...historyRevs, name]);
+    setHistoryRevs([...watched, name]);
   }
 
-  async function deleteMany(branches: BranchInfo[], owner: BranchDeletionOwner = { tabId: activeTabId, repoPath }, forceFirst = false, remote: string | null = null) {
-    if (deletingRef.current) return;
-    deletingRef.current = true;
-    setDeletionBusy(true);
-    try {
-      const result = await deleteBranchBatch(branches, (name, force) => deleteBranch(name, force, owner), forceFirst);
-      if (result.kind === "unmerged") {
-        setForceDeleting({ branches: result.remaining, owner, remote });
-      } else if (result.kind === "complete") {
-        if (remote) await deleteBranch(remote, false, owner);
-        setSelectedNames([]);
-      }
-    } finally {
-      deletingRef.current = false;
-      setDeletionBusy(false);
-    }
-  }
-
-  function removeLocalBranch(branch: BranchInfo, force: boolean, remote: string | null) {
-    return deleteMany([branch], { tabId: activeTabId, repoPath }, force, remote);
-  }
-
-  function requestDelete(branch: BranchInfo) {
-    if (branch.isHead) return;
-    if (branch.isRemote) {
-      setDeleting(branch);
-      return;
-    }
-    if (branch.upstream) {
-      setDeleteRemoteToo(true);
-      setTrackedDelete(branch);
-      return;
-    }
-    void removeLocalBranch(branch, false, null);
-  }
+  const { requestDelete, requestBatch, deletionBusy, dialog } = useBranchDeletion(
+    { tabId: activeTabId, repoPath }, () => setSelectedRefs([]),
+  );
 
   async function handleAddRemote(name: string, url: string) {
     const ok = await addRemote(name, url);
@@ -290,8 +224,11 @@ export function HistoryBranches() {
         : []),
     ];
   }, [localTree, needle, remotes, t, tagTree]);
-  const { visibleNames, byName } = useMemo(() => indexBranchTree(root, expanded, forceOpen), [root, expanded, forceOpen]);
-  const selectedSet = useMemo(() => new Set(selectedNames), [selectedNames]);
+  const { rows, visibleRefs, byRef } = useMemo(() => indexBranchTree(root, expanded, forceOpen), [root, expanded, forceOpen]);
+  const { viewportRef, start, end, before, after } = useWindowedRows(rows.length, 28, 12, 640);
+  const selectedSet = useMemo(() => new Set(selectedRefs), [selectedRefs]);
+  const selectedBranches = useMemo(() => selectedRefs.map(ref => byRef.get(ref))
+    .filter((branch): branch is BranchInfo => Boolean(branch)), [byRef, selectedRefs]);
 
   return (
     <div
@@ -320,21 +257,22 @@ export function HistoryBranches() {
           />
         </div>
       </div>
-      <ScrollArea className="min-h-0 flex-1 py-1">
+      <ScrollArea viewportRef={viewportRef} className="min-h-0 flex-1 py-1">
         {sidebarReady ? null : <BranchSidebarSkeleton />}
         {sidebarReady && root.length === 0 && needle ? (
           <div className="px-3 py-6 text-center text-xs text-muted-foreground">{t("git.sidebar.noMatching")}</div>
         ) : null}
         {sidebarReady && (root.length > 0 || !needle) ? (
-          <TreeRows
-            nodes={root}
-            depth={0}
+          <BranchRows
+            rows={rows.slice(start, end)}
+            before={before}
+            after={after}
             expanded={expanded}
             forceOpen={forceOpen}
             watched={watched}
             onToggleFolder={toggleFolder}
             onToggleWatch={toggleWatch}
-            onCheckout={(branch) => void checkoutBranch(branch.name)}
+            onCheckout={(branch) => void checkoutBranch(branch.fullRef)}
             onDelete={requestDelete}
             onRename={(branch) => setRenaming({ repoPath, branch })}
             onSetUpstream={(branch) => setUpstreamBranch({ repoPath, branch })}
@@ -351,26 +289,24 @@ export function HistoryBranches() {
             onDeleteTag={setDeletingTag}
             onPushTag={(remote, name) => void pushTag(remote, name)}
             remotes={snapshot?.remotes.map((remote) => remote.name) ?? []}
-            selectedNames={selectedSet}
-            selectedBranches={selectedNames
-              .map((name) => byName.get(name))
-              .filter((branch): branch is BranchInfo => Boolean(branch))}
+            selectedRefs={selectedSet}
+            selectedBranches={selectedBranches}
             onSelectBranch={selectBranches}
             onCompareBranches={(branches) => {
               const [base, head] = branches;
               if (!base || !head) return;
-              openComparison({ rev: base.name, label: base.name }, { rev: head.name, label: head.name });
+              openComparison({ rev: base.fullRef, label: base.name }, { rev: head.fullRef, label: head.name });
             }}
             onShowBranches={(names) => {
-              const next = new Set(historyRevs);
+              const next = new Set(watched);
               for (const name of names) next.add(name);
               setHistoryRevs([...next]);
             }}
             onHideBranches={(names) => {
               const hide = new Set(names);
-              setHistoryRevs(historyRevs.filter((rev) => !hide.has(rev)));
+              setHistoryRevs([...watched].filter((rev) => !hide.has(rev)));
             }}
-            onDeleteBranches={branches => setDeletingMany({ branches, owner: { tabId: activeTabId, repoPath } })}
+            onDeleteBranches={requestBatch}
           />
         ) : null}
         <div className={cn((!sidebarReady || Boolean(needle)) && "hidden")}>
@@ -378,7 +314,7 @@ export function HistoryBranches() {
         </div>
       </ScrollArea>
       <MergeDialog
-        target={merging ? { onto: merging.name, label: merging.name } : null}
+        target={merging ? { onto: merging.fullRef, label: merging.name } : null}
         onOpenChange={(open) => {
           if (!open) setMerging(null);
         }}
@@ -424,107 +360,7 @@ export function HistoryBranches() {
         existingNames={snapshot?.remotes.map((remote) => remote.name) ?? []}
         onAdd={handleAddRemote}
       />
-      <Dialog open={Boolean(deleting)} onOpenChange={(open) => !open && setDeleting(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("git.sidebar.deleteRemoteBranchTitle")}</DialogTitle>
-            <DialogDescription>
-              {t("git.sidebar.deleteRemoteBranchDescription", { name: deleting?.name })}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDeleting(null)}>{t("common.cancel")}</Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={deletionBusy}
-              onClick={() => {
-                const branch = deleting;
-                if (!branch) return;
-                setDeleting(null);
-                void deleteMany([branch]);
-              }}
-            >{t("common.delete")}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={Boolean(trackedDelete)}
-        onOpenChange={(open) => {
-          if (!open) setTrackedDelete(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("git.sidebar.deleteLocalBranchTitle")}</DialogTitle>
-            <DialogDescription>
-              {t("git.sidebar.deleteLocalBranchDescription", { name: trackedDelete?.name })}
-            </DialogDescription>
-          </DialogHeader>
-          <label className="flex min-w-0 items-start gap-2 text-sm">
-            <Checkbox
-              className="mt-0.5 shrink-0"
-              checked={deleteRemoteToo}
-              onCheckedChange={(value) => setDeleteRemoteToo(value === true)}
-            />
-            <span className="min-w-0 [overflow-wrap:anywhere]">
-              {t("git.sidebar.alsoDeleteRemoteBranch", { name: trackedDelete?.upstream })}
-            </span>
-          </label>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setTrackedDelete(null)}>{t("common.cancel")}</Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={deletionBusy}
-              onClick={() => {
-                const branch = trackedDelete;
-                if (!branch) return;
-                const remote = deleteRemoteToo ? branch.upstream : null;
-                setTrackedDelete(null);
-                void removeLocalBranch(branch, false, remote);
-              }}
-            >{t("common.delete")}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={Boolean(forceDeleting)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setForceDeleting(null);
-          }
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("git.sidebar.deleteUnmergedTitle")}</DialogTitle>
-            <DialogDescription>
-              {t("git.sidebar.deleteUnmergedDescription", { name: forceDeleting?.branches[0]?.name })}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setForceDeleting(null);
-              }}
-            >{t("common.cancel")}</Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={deletionBusy}
-              onClick={() => {
-                const pending = forceDeleting;
-                if (!pending) return;
-                setForceDeleting(null);
-                void deleteMany(pending.branches, pending.owner, true, pending.remote);
-              }}
-            >{t("git.sidebar.deleteAnyway")}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {dialog}
       <CreateTagDialog open={creatingTag} onOpenChange={setCreatingTag} />
       <Dialog
         open={Boolean(deletingTag)}
@@ -589,41 +425,6 @@ export function HistoryBranches() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <Dialog open={Boolean(deletingMany)} onOpenChange={(open) => !open && setDeletingMany(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>
-              {t("git.sidebar.deleteBranchesTitle", { count: deletingMany?.branches.length ?? 0 })}
-            </DialogTitle>
-            <DialogDescription>
-              {deletingMany?.branches.some((branch) => !branch.isRemote && branch.upstream)
-                ? t("git.sidebar.keepRemoteBranches")
-                : t("git.sidebar.cannotUndo")}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-56 min-w-0 space-y-1 overflow-y-auto">
-            {deletingMany?.branches.map((branch) => (
-              <div key={branch.name} className="min-w-0 font-mono text-xs [overflow-wrap:anywhere]">
-                {branch.name}
-              </div>
-            ))}
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDeletingMany(null)}>{t("common.cancel")}</Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={deletionBusy}
-              onClick={() => {
-                const pending = deletingMany;
-                if (!pending) return;
-                setDeletingMany(null);
-                void deleteMany(pending.branches, pending.owner);
-              }}
-            >{t("common.delete")}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
       <Dialog open={Boolean(deletingRemote)} onOpenChange={(open) => !open && setDeletingRemote(null)}>
         <DialogContent>
           <DialogHeader>
@@ -649,433 +450,5 @@ export function HistoryBranches() {
         </DialogContent>
       </Dialog>
     </div>
-  );
-}
-
-function TreeRows({
-  nodes,
-  depth,
-  expanded,
-  forceOpen,
-  watched,
-  onToggleFolder,
-  onToggleWatch,
-  onCheckout,
-  onDelete,
-  onRename,
-  onSetUpstream,
-  onRebase,
-  onMerge,
-  onDeleteRemote,
-  onEditRemote,
-  onRenameRemote,
-  onEditPushUrls,
-  onFetchRemote,
-  onAddRemote,
-  onCreateTag,
-  createTagDisabled,
-  onDeleteTag,
-  onPushTag,
-  remotes,
-  selectedNames,
-  selectedBranches,
-  onSelectBranch,
-  onCompareBranches,
-  onShowBranches,
-  onHideBranches,
-  onDeleteBranches,
-}: {
-  nodes: BranchTreeNode[];
-  depth: number;
-  expanded: Set<string>;
-  forceOpen: boolean;
-  watched: Set<string>;
-  onToggleFolder: (id: string) => void;
-  onToggleWatch: (name: string) => void;
-  onCheckout: (branch: BranchInfo) => void;
-  onDelete: (branch: BranchInfo) => void;
-  onRename?: (branch: BranchInfo) => void;
-  onSetUpstream?: (branch: BranchInfo) => void;
-  onRebase?: (branch: BranchInfo) => void;
-  onMerge?: (branch: BranchInfo) => void;
-  onDeleteRemote?: (name: string) => void;
-  onEditRemote?: (name: string) => void;
-  onRenameRemote?: (name:string) => void;
-  onEditPushUrls?: (name:string) => void;
-  onFetchRemote?: (name: string) => void;
-  onAddRemote?: () => void;
-  onCreateTag?: () => void;
-  createTagDisabled?: boolean;
-  onDeleteTag?: (name: string) => void;
-  onPushTag?: (remote: string, name: string) => void;
-  remotes?: string[];
-  selectedNames?: ReadonlySet<string>;
-  selectedBranches?: BranchInfo[];
-  onSelectBranch?: (name: string, mode: "single" | "toggle" | "range") => void;
-  onCompareBranches?: (branches: BranchInfo[]) => void;
-  onShowBranches?: (names: string[]) => void;
-  onHideBranches?: (names: string[]) => void;
-  onDeleteBranches?: (branches: BranchInfo[]) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <>
-      {nodes.map((node) => {
-        if (node.tag) {
-          const name = node.tag;
-          const active = watched.has(name);
-          return (
-            <ContextMenu key={node.id}>
-              <ContextMenuTrigger asChild>
-                <div
-                  role="button"
-                  tabIndex={0}
-                  aria-label={t("git.sidebar.tagLabel", { name })}
-                  className="flex h-7 items-center gap-1 pr-1 text-muted-foreground outline-none hover:bg-muted/70 focus-visible:bg-muted/70 focus-visible:ring-1 focus-visible:ring-ring"
-                  style={{ paddingLeft: 8 + depth * 12 }}
-                >
-                  <TagIcon className="size-3.5 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs">{node.label}</span>
-                  <WatchButton
-                    active={active}
-                    title={active ? t("git.sidebar.hideTag") : t("git.sidebar.showTag")}
-                    onClick={() => onToggleWatch(name)}
-                  />
-                </div>
-              </ContextMenuTrigger>
-              <ContextMenuContent className="min-w-44">
-                <ContextMenuItem onClick={() => onCheckout({ name, fullRef: `refs/tags/${name}`, isHead: false, isRemote: false, upstream: null })}>
-                  <ArrowDownToLineIcon />{t("git.sidebar.checkout")}</ContextMenuItem>
-                {onPushTag && remotes && remotes.length > 0 ? (
-                  <ContextMenuSub>
-                    <ContextMenuSubTrigger>
-                      <UploadIcon />{t("git.sidebar.pushTo")}</ContextMenuSubTrigger>
-                    <ContextMenuSubContent>
-                      {remotes.map((remote) => (
-                        <ContextMenuItem key={remote} onClick={() => onPushTag(remote, name)}>
-                          <UploadIcon />
-                          <span className="font-mono">{remote}</span>
-                        </ContextMenuItem>
-                      ))}
-                    </ContextMenuSubContent>
-                  </ContextMenuSub>
-                ) : null}
-                {onDeleteTag ? (
-                  <ContextMenuItem variant="destructive" onClick={() => onDeleteTag(name)}>
-                    <Trash2Icon />{t("common.delete")}</ContextMenuItem>
-                ) : null}
-              </ContextMenuContent>
-            </ContextMenu>
-          );
-        }
-        if (node.branch) {
-          const branch = node.branch;
-          const active = watched.has(branch.name);
-          const picked =
-            selectedNames?.has(branch.name) && (selectedBranches?.length ?? 0) > 1
-              ? selectedBranches ?? null
-              : null;
-          return (
-            <ContextMenu key={node.id}>
-              <ContextMenuTrigger asChild>
-                <div
-                  role="button"
-                  tabIndex={0}
-                  aria-pressed={Boolean(selectedNames?.has(branch.name))}
-                  aria-label={t("git.sidebar.branchLabel", { name: branch.name })}
-                  className={cn(
-                    "flex h-7 items-center gap-1 pr-1 text-muted-foreground outline-none hover:bg-muted/70 focus-visible:ring-1 focus-visible:ring-ring",
-                    selectedNames?.has(branch.name) && "bg-muted text-foreground",
-                  )}
-                  style={{ paddingLeft: 8 + depth * 12 }}
-                  onClick={(event) =>
-                    onSelectBranch?.(
-                      branch.name,
-                      event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "single",
-                    )
-                  }
-                  onKeyDown={(event) => {
-                    if (event.target !== event.currentTarget) return;
-                    if (event.key !== "Enter" && event.key !== " ") return;
-                    event.preventDefault();
-                    onSelectBranch?.(
-                      branch.name,
-                      event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "single",
-                    );
-                  }}
-                  onContextMenu={() => {
-                    if (!selectedNames?.has(branch.name)) onSelectBranch?.(branch.name, "single");
-                  }}
-                >
-                  <GitBranchIcon
-                    className={cn(
-                      "size-3.5 shrink-0",
-                      branch.isHead ? "text-foreground" : "text-muted-foreground",
-                    )}
-                  />
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate font-mono text-xs",
-                      branch.isHead ? "text-foreground" : "text-muted-foreground",
-                    )}
-                  >
-                    {node.label}
-                  </span>
-                  <WatchButton
-                    active={active}
-                    title={active ? t("git.sidebar.hideBranch") : t("git.sidebar.showBranch")}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onToggleWatch(branch.name);
-                    }}
-                  />
-                </div>
-              </ContextMenuTrigger>
-              <ContextMenuContent className="min-w-48">
-                {picked && onCompareBranches && onShowBranches && onHideBranches && onDeleteBranches ? (
-                  <MultiBranchMenu
-                    branches={picked}
-                    watched={watched}
-                    onCompare={onCompareBranches}
-                    onShow={onShowBranches}
-                    onHide={onHideBranches}
-                    onDelete={onDeleteBranches}
-                  />
-                ) : (
-                <>
-                <ContextMenuItem disabled={branch.isHead} onClick={() => onCheckout(branch)}>
-                  <ArrowDownToLineIcon />{t("git.sidebar.checkout")}</ContextMenuItem>
-                {onRebase ? (
-                  <ContextMenuItem disabled={branch.isHead} onClick={() => onRebase(branch)}>
-                    <GitBranchIcon />{t("git.sidebar.rebaseOnto")}</ContextMenuItem>
-                ) : null}
-                {onMerge ? (
-                  <ContextMenuItem disabled={branch.isHead} onClick={() => onMerge(branch)}>
-                    <GitMergeIcon />{t("git.sidebar.merge")}</ContextMenuItem>
-                ) : null}
-                {!branch.isRemote && onRename ? (
-                  <ContextMenuItem onClick={() => onRename(branch)}>
-                    <PencilIcon />
-                    {t("git.branch.rename")}
-                  </ContextMenuItem>
-                ) : null}
-                {!branch.isRemote && onSetUpstream ? (
-                  <ContextMenuItem onClick={() => onSetUpstream(branch)}>
-                    <LinkIcon />
-                    {t("git.branch.upstreamTitle")}
-                  </ContextMenuItem>
-                ) : null}
-                <ContextMenuItem
-                  variant="destructive"
-                  disabled={branch.isHead}
-                  onClick={() => onDelete(branch)}
-                >
-                  <Trash2Icon />{t("common.delete")}</ContextMenuItem>
-                </>
-                )}
-              </ContextMenuContent>
-            </ContextMenu>
-          );
-        }
-        const open = forceOpen || expanded.has(node.id);
-        const section = depth === 0;
-        const remoteSection = node.id === "section:remotes";
-        const tags = node.id === "section:tags";
-        const remoteName = remoteFolderName(node.id);
-        const folderRow = (
-          <div
-            className="flex h-7 items-center gap-1 pr-1 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
-            style={{ paddingLeft: 8 + depth * 12 }}
-          >
-            <button
-              type="button"
-              className="flex min-w-0 flex-1 items-center gap-1 text-left"
-              onClick={() => onToggleFolder(node.id)}
-            >
-              <ChevronRightIcon className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
-              <span
-                className={cn(
-                  "min-w-0 flex-1 truncate",
-                  section
-                    ? "text-[10px] font-medium tracking-wide uppercase"
-                    : "font-mono text-xs",
-                )}
-              >
-                {node.label}
-              </span>
-            </button>
-            {remoteSection && onAddRemote ? (
-              <HoverTip label={t("git.sidebar.addRemote")}>
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("git.sidebar.addRemote")}
-                  type="button"
-                  className="flex size-6 shrink-0 items-center justify-center rounded-sm hover:bg-muted hover:text-foreground"
-                  onClick={onAddRemote}
-                >
-                  <PlusIcon className="size-3.5" />
-                </Button>
-              </HoverTip>
-            ) : null}
-            {tags && onCreateTag ? (
-              <HoverTip label={createTagDisabled ? t("git.sidebar.commitFirst") : t("git.sidebar.createTag")}>
-                <span className="inline-flex shrink-0" tabIndex={createTagDisabled ? 0 : undefined}>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t("git.sidebar.createTag")}
-                    type="button"
-                    className="flex size-6 shrink-0 items-center justify-center rounded-sm hover:bg-muted hover:text-foreground"
-                    disabled={createTagDisabled}
-                    onClick={onCreateTag}
-                  >
-                    <PlusIcon className="size-3.5" />
-                  </Button>
-                </span>
-              </HoverTip>
-            ) : null}
-          </div>
-        );
-        return (
-          <div key={node.id}>
-            {remoteName && (onFetchRemote || onDeleteRemote || onEditRemote || onRenameRemote || onEditPushUrls) ? (
-              <ContextMenu>
-                <ContextMenuTrigger asChild>{folderRow}</ContextMenuTrigger>
-                <ContextMenuContent className="min-w-44">
-                  {onFetchRemote ? (
-                    <ContextMenuItem onClick={() => onFetchRemote(remoteName)}>
-                      <DownloadIcon />{t("git.sidebar.fetch")}</ContextMenuItem>
-                  ) : null}
-                  {onEditRemote ? (
-                    <ContextMenuItem onClick={() => onEditRemote(remoteName)}>
-                      <PencilIcon />
-                      {t("git.remote.edit")}
-                    </ContextMenuItem>
-                  ) : null}
-                  {onEditPushUrls ? <ContextMenuItem onClick={() => onEditPushUrls(remoteName)}><UploadIcon />{t("git.remote.editPushUrls")}</ContextMenuItem> : null}
-                  {onRenameRemote ? <ContextMenuItem onClick={() => onRenameRemote(remoteName)}><PencilIcon />{t("git.remote.rename")}</ContextMenuItem> : null}
-                  {onDeleteRemote ? (
-                    <>
-                      <ContextMenuSeparator />
-                      <ContextMenuItem variant="destructive" onClick={() => onDeleteRemote(remoteName)}>
-                        <Trash2Icon />{t("common.delete")}</ContextMenuItem>
-                    </>
-                  ) : null}
-                </ContextMenuContent>
-              </ContextMenu>
-            ) : (
-              folderRow
-            )}
-            {open ? (
-              <TreeRows
-                nodes={node.children}
-                depth={depth + 1}
-                expanded={expanded}
-                forceOpen={forceOpen}
-                watched={watched}
-                onToggleFolder={onToggleFolder}
-                onToggleWatch={onToggleWatch}
-                onCheckout={onCheckout}
-                onDelete={onDelete}
-                onRename={onRename}
-                onSetUpstream={onSetUpstream}
-                onRebase={onRebase}
-                onMerge={onMerge}
-                onDeleteRemote={onDeleteRemote}
-                onEditRemote={onEditRemote}
-                onRenameRemote={onRenameRemote}
-                onEditPushUrls={onEditPushUrls}
-                onFetchRemote={onFetchRemote}
-                onAddRemote={onAddRemote}
-                onCreateTag={onCreateTag}
-                createTagDisabled={createTagDisabled}
-                onDeleteTag={onDeleteTag}
-                onPushTag={onPushTag}
-                remotes={remotes}
-                selectedNames={selectedNames}
-                selectedBranches={selectedBranches}
-                onSelectBranch={onSelectBranch}
-                onCompareBranches={onCompareBranches}
-                onShowBranches={onShowBranches}
-                onHideBranches={onHideBranches}
-                onDeleteBranches={onDeleteBranches}
-              />
-            ) : null}
-          </div>
-        );
-      })}
-    </>
-  );
-}
-
-function MultiBranchMenu({
-  branches,
-  watched,
-  onCompare,
-  onShow,
-  onHide,
-  onDelete,
-}: {
-  branches: BranchInfo[];
-  watched: Set<string>;
-  onCompare: (branches: BranchInfo[]) => void;
-  onShow: (names: string[]) => void;
-  onHide: (names: string[]) => void;
-  onDelete: (branches: BranchInfo[]) => void;
-}) {
-  const { t } = useTranslation();
-  const names = branches.map((branch) => branch.name);
-  const hidden = names.filter((name) => !watched.has(name));
-  const shown = names.filter((name) => watched.has(name));
-  const deletable = branches.filter((branch) => !branch.isHead);
-  return (
-    <>
-      {branches.length === 2 ? (
-        <ContextMenuItem onClick={() => onCompare(branches)}>
-          <ArrowLeftRightIcon />{t("git.sidebar.compare")}</ContextMenuItem>
-      ) : null}
-      {hidden.length > 0 ? (
-        <ContextMenuItem onClick={() => onShow(hidden)}>
-          <EyeIcon />{t("git.sidebar.showInHistory")}</ContextMenuItem>
-      ) : null}
-      {shown.length > 0 ? (
-        <ContextMenuItem onClick={() => onHide(shown)}>
-          <EyeOffIcon />{t("git.sidebar.hideFromHistory")}</ContextMenuItem>
-      ) : null}
-      {deletable.length > 0 ? (
-        <ContextMenuItem variant="destructive" onClick={() => onDelete(deletable)}>
-          <Trash2Icon />{t("common.delete")}</ContextMenuItem>
-      ) : null}
-    </>
-  );
-}
-
-function WatchButton({
-  active,
-  title,
-  onClick,
-}: {
-  active: boolean;
-  title: string;
-  onClick: (event: { stopPropagation: () => void }) => void;
-}) {
-  return (
-    <HoverTip label={title}>
-    <Button
-      variant="ghost"
-      size="icon-xs"
-      aria-label={title}
-      aria-pressed={active}
-      type="button"
-      className={cn(
-        "flex size-6 shrink-0 items-center justify-center rounded-sm hover:bg-muted",
-        active ? "text-foreground" : "text-muted-foreground/45 hover:text-muted-foreground",
-      )}
-      onClick={onClick}
-    >
-      <EyeIcon className="size-3.5" />
-    </Button>
-    </HoverTip>
   );
 }

@@ -1,18 +1,14 @@
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import type { GitSessionAccess } from "./repository-operations";
+import { useCallback, useEffect, useRef } from "react";
 import { t } from "@/i18n";
 import { normalizeRepoPath } from "@/lib/format";
 import { gitApi } from "@/lib/git";
 import { useActivityActions } from "./activity-context";
-import type { RepositoryOperations } from "./repository-operations";
-import type { RepoSession } from "./session";
 import { sameSnapshot } from "./snapshot-compare";
 import { useWorkspacePick, useWorkspaceSelect } from "./workspace-context";
 
-interface AutoFetchOptions {
-  operations: RepositoryOperations;
-  sessionsRef: RefObject<Record<string, RepoSession>>;
+export interface AutoFetchOptions extends GitSessionAccess {
   activeRepoPath: () => string | null;
-  patchSession: (id: string, patch: Partial<RepoSession>) => void;
   invalidateHistory: (id: string, reload: boolean) => void;
 }
 

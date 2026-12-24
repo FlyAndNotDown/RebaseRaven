@@ -4,7 +4,8 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { ContextMenuContent, ContextMenuItem } from "@/components/ui/context-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { PendingFiles, openedSelection, rowKey, type PendingDragFile, type PendingFile } from "./p4-pending-files";
+import type { PendingDragFile } from "@/state/p4-mutations";
+import { PendingFiles, openedSelection, rowKey, type PendingFile } from "./p4-pending-files";
 
 const files: PendingFile[] = ["edit", "add", "delete"].map((action, index) => ({
   action, depotPath: `//depot/file-${index}`, status: "", detail: "", shelved: false,
@@ -12,7 +13,7 @@ const files: PendingFile[] = ["edit", "add", "delete"].map((action, index) => ({
 const changeId = "52";
 const drag = (entry: PendingFile): PendingDragFile => ({ path: entry.depotPath, change: changeId, shelved: entry.shelved });
 
-it("windows a large changelist inside the shared scroller and still selects its last file", async () => {
+it.each([["52", 1000, 0], ["default", 4096, 2]] as const)("windows change %s and selects its last file", async (id, size, action) => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   const viewport = document.createElement("div");
@@ -24,23 +25,23 @@ it("windows a large changelist inside the shared scroller and still selects its 
     return new DOMRect(0, this === viewport ? 0 : 64 - viewport.scrollTop, 400, 240);
   });
   const root = createRoot(host);
-  const many = Array.from({ length: 1000 }, (_, index) => ({ ...files[0], depotPath: `//depot/file-${index}` }));
+  const many = Array.from({ length: size }, (_, index) => ({ ...files[action], depotPath: `//depot/file-${index}` }));
   const select = vi.fn();
   try {
     await act(async () => root.render(<TooltipProvider><PendingFiles
-      viewport={viewport} changeId={changeId} files={many} picked={new Set()}
+      viewport={viewport} changeId={id} files={many} picked={new Set()}
       selectedPath={null} selectedShelved={false} className="" onSelect={select} onPointerDown={() => {}}
     /></TooltipProvider>));
     expect(host.querySelectorAll("button").length).toBeLessThan(100);
-    expect(host.textContent).not.toContain("file-999");
+    expect(host.textContent).not.toContain("file-" + (size - 1));
     await act(async () => {
-      viewport.scrollTop = 24 * 990 + 64;
+      viewport.scrollTop = 24 * (size - 10) + 64;
       viewport.dispatchEvent(new Event("scroll"));
     });
-    const last = [...host.querySelectorAll("button")].find(button => button.textContent === "file-999");
+    const last = [...host.querySelectorAll("button")].find(button => button.textContent === "file-" + (size - 1));
     expect(last).toBeDefined();
     await act(async () => last!.click());
-    expect(select).toHaveBeenCalledWith(expect.anything(), "//depot/file-999");
+    expect(select).toHaveBeenCalledWith(expect.anything(), "//depot/file-" + (size - 1));
   } finally {
     await act(async () => root.unmount());
     viewport.remove();

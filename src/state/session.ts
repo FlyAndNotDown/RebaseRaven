@@ -141,10 +141,6 @@ export function relocatedSession(session: RepoSession, path: string, name: strin
   };
 }
 
-export function lookupHistoryRevs(map: Record<string, string[]>, path: string): string[] {
-  return lookupPathList(map, path) ?? [];
-}
-
 export function lookupPathList(map: Record<string, string[]>, path: string): string[] | null {
   if (Object.prototype.hasOwnProperty.call(map, path)) return map[path] ?? [];
   const key = Object.keys(map).find((item) => sameRepoPath(item, path));

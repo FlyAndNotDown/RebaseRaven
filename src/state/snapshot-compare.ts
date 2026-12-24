@@ -129,18 +129,18 @@ export function sameDiff(left: FileDiff | null, right: FileDiff | null) {
 function sameRefs(previous: WorkspaceSnapshot["branches"], next: WorkspaceSnapshot["branches"]) {
   if (previous === next) return true;
   if (previous.current !== next.current || previous.remoteLoaded !== next.remoteLoaded) return false;
-  return (["local", "remote", "tags"] as const).every((group) => {
+  for (const group of ["local", "remote"] as const) {
     const before = previous[group];
     const after = next[group];
-    return before.length === after.length && before.every((ref, index) => {
+    if (before.length !== after.length || !before.every((ref, index) => {
       const other = after[index];
-      if (ref.name !== other.name || ref.oid !== other.oid) return false;
-      if ("isHead" in ref && "isHead" in other && "upstream" in ref && "upstream" in other) {
-        return ref.isHead === other.isHead && ref.upstream === other.upstream;
-      }
-      return true;
-    });
-  });
+      return ref.name === other.name && ref.oid === other.oid && ref.fullRef === other.fullRef &&
+        ref.isHead === other.isHead && ref.upstream === other.upstream && ref.upstreamRef === other.upstreamRef;
+    })) return false;
+  }
+  return previous.tags.length === next.tags.length && previous.tags.every((tag, index) =>
+    tag.name === next.tags[index].name && tag.oid === next.tags[index].oid,
+  );
 }
 
 export function sameSnapshot(previous: WorkspaceSnapshot | null | undefined, next: WorkspaceSnapshot) {

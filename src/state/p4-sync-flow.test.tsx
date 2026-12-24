@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act, useLayoutEffect } from "react";
+import { P4DialogContext, type P4Dialogs } from "./p4-dialogs";
+import { act, useContext, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { setLanguagePreference } from "@/i18n";
-import { p4Api } from "@/lib/p4";
+import { P4_LOGIN, p4Api } from "@/lib/p4";
 import { defaultPrefs } from "@/lib/prefs";
 import { P4Provider, useP4, useP4Pick } from "./p4-context";
 import type { P4Changelist } from "@/types/p4";
@@ -28,7 +29,10 @@ function HistorySubscriber() {
   useLayoutEffect(() => { historyRender(); });
   return null;
 }
+let loginDialog: P4Dialogs["login"];
 function Capture() {
+  const dialogs = useContext(P4DialogContext)!;
+  useLayoutEffect(() => { loginDialog = dialogs.login; });
   const value = useP4();
   useLayoutEffect(() => { state = value; });
   return null;
@@ -257,11 +261,12 @@ it("keeps the newest submitted selection when delayed reads settle out of order"
   await act(async () => {
     for (let id = 1; id <= 20; id++) void state.selectSubmitted(String(id));
   });
-  expect(state.submittedLoading).toBe(true);
-  await act(async () => reads[0]());
-  expect(state.submittedLoading).toBe(true);
-  await act(async () => reads[19]());
   expect(state.submittedLoading).toBe(false);
+  expect(state.submittedDescribing).toBe(true);
+  await act(async () => reads[0]());
+  expect(state.submittedDescribing).toBe(true);
+  await act(async () => reads[19]());
+  expect(state.submittedDescribing).toBe(false);
   await act(async () => { for (const finish of reads.slice(1, 19)) finish(); });
   expect(state.submittedDetail?.id).toBe("20");
   expect(toast.error).not.toHaveBeenCalled();
@@ -282,4 +287,154 @@ it("tracks completed files across changelists and clears the percentage before r
   });
   expect(progress).toEqual([0, 66]);
   expect(model.patchActivity).toHaveBeenLastCalledWith("activity", { progress: undefined });
+});
+
+it("blocks overlapping undo and releases the owner even if recovery fails", async () => {
+  const request = { path: "//depot/main/scene", selector: { mode: "revision" as const, revision: "2" }, changeId: "42" };
+  const preview = { target: request.path, fingerprint: "approved", output: "" };
+  const undo = vi.spyOn(p4Api, "applyUndo").mockRejectedValueOnce(new Error("Undo failed")).mockResolvedValue("done");
+  vi.mocked(p4Api.refreshPending).mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => {
+    const first = state.applyUndo(request, preview);
+    const second = state.applyUndo(request, preview);
+    await Promise.all([
+      expect(first).rejects.toThrow("Undo failed"),
+      expect(second).rejects.toThrow(/current workspace operation/i),
+    ]);
+  });
+  expect(undo).toHaveBeenCalledExactlyOnceWith(state.connection, request, preview.fingerprint);
+  expect(state.busy).toBe(false);
+  await act(async () => { expect(await state.applyUndo(request, preview)).toBe("done"); });
+  expect(undo).toHaveBeenCalledTimes(2);
+  expect(state.busy).toBe(false);
+});
+
+it("invalidates only the workspace that started a background sync", async () => {
+  const other = { ...tab, id: "p4:/other", path: "/other" };
+  const initial = state.filesEpoch;
+  let finish!: () => void;
+  vi.mocked(p4Api.sync).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ output: skipped, autoResolve: null });
+  }));
+  vi.mocked(p4Api.open).mockResolvedValueOnce({
+    status: "ready", connection: { ...state.connection!, client: "other", root: other.path }, pending: [],
+  });
+  let sync!: Promise<unknown>;
+  await act(async () => { sync = state.sync(); });
+  const activate = async (target: typeof tab) => {
+    model.activeTab = target;
+    await act(async () => root.render(<P4Provider><Capture /></P4Provider>));
+  };
+  model.tabs = [tab, other];
+  try {
+    await activate(other);
+    expect(state.connection?.root).toBe(other.path);
+    const before = state.filesEpoch;
+    await act(async () => { finish(); await sync; });
+    expect(state.filesEpoch).toBe(before);
+    await activate(tab);
+    expect(state.filesEpoch).toBe(initial + 1);
+  } finally {
+    model.activeTab = tab;
+    model.tabs = [tab];
+  }
+});
+
+it.each([
+  ["shelveSelected", "shelve"],
+  ["deleteSelectedShelf", "deleteShelf"],
+] as const)("keeps %s on the original changelist during a selection change", async (action, command) => {
+  let finish!: () => void;
+  const run = vi.spyOn(p4Api, command).mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  await act(async () => state.selectChange("42"));
+  let pending!: Promise<void>;
+  await act(async () => { pending = state[action](); });
+  await act(async () => state.selectChange("43"));
+  expect(run).toHaveBeenCalledExactlyOnceWith(state.connection, "42");
+  await act(async () => { finish(); await pending; });
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+  expect(state.busy).toBe(false);
+});
+
+it.each(["submitChange", "submitShelf", "revertPaths", "revertUnchanged"] as const)(
+  "invalidates cached directory state after %s", async action => {
+    const epoch = state.filesEpoch;
+    vi.spyOn(p4Api, "submit").mockResolvedValue(undefined);
+    vi.spyOn(p4Api, "submitShelf").mockResolvedValue(undefined);
+    vi.spyOn(p4Api, "revert").mockResolvedValue(undefined);
+    vi.spyOn(p4Api, "revertUnchanged").mockResolvedValue(undefined);
+    await act(async () => {
+      if (action === "revertPaths") await state.revertPaths(selection.paths);
+      else if (action === "revertUnchanged") await state.revertUnchanged();
+      else await state[action]("42", "Update", selection);
+    });
+    expect(state.filesEpoch).toBe(epoch + 1);
+  },
+);
+
+it("ends detail loading on failure and retries the selected change", async () => {
+  const change = { id: "42", user: "alice", client: "example", status: "submitted", description: "Review", time: 0, shelved: false, files: [] };
+  vi.spyOn(p4Api, "describe").mockRejectedValueOnce(new Error("Offline")).mockResolvedValue({ change, diffs: [] });
+  await act(async () => state.selectSubmitted("42"));
+  expect(state.submittedDescribing).toBe(false);
+  expect(state.submittedError).toContain("Offline");
+  await act(async () => state.selectSubmitted("42"));
+  expect(state.submittedDetail?.id).toBe("42");
+  expect(state.submittedError).toBeNull();
+});
+
+it("lets a manual refresh replace a stale background read with a large default changelist", async () => {
+  const files = Array.from({ length: 4096 }, (_, i) => ({
+    depotPath: "//depot/example/item-" + i, localPath: "", action: "delete", rev: "3",
+    binary: true, shelved: false, detail: "", status: "delete",
+  }));
+  const change = {
+    id: "default", user: "alice", client: "example", status: "pending", description: "",
+    time: 0, shelved: false, files,
+  };
+  let finish!: () => void;
+  const refresh = vi.mocked(p4Api.refreshPending);
+  refresh.mockImplementationOnce(async (_, preview) => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    preview?.([]);
+    return [];
+  }).mockResolvedValueOnce([change]);
+  vi.spyOn(p4Api, "openedDiff").mockRejectedValue(new Error("File removed"));
+  let background!: Promise<void>;
+  await act(async () => { background = state.refresh(true); });
+  await act(async () => state.refresh());
+  await act(async () => { finish(); await background; });
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(refresh.mock.calls.map(call => call[3])).toEqual([false, true]);
+  expect(state.pending[0].files).toHaveLength(files.length);
+  expect(state.pending[0].files.at(-1)).toEqual(files.at(-1));
+});
+
+const groupedFiles = [
+  { change: "10", path: "//depot/a", shelved: false },
+  { change: "20", path: "//depot/b", shelved: false },
+];
+
+it("reloads pending shelves after a later group fails without reporting success", async () => {
+  vi.spyOn(p4Api, "shelve").mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Busy"));
+  await act(async () => { expect(await state.shelveFiles(groupedFiles)).toBe(false); });
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(state.busy).toBe(false);
+});
+
+it.each(["shelve", "restoreShelf"] as const)("only retries the interrupted %s group after login", async command => {
+  vi.spyOn(p4Api, "login").mockResolvedValue(undefined);
+  const fail = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(P4_LOGIN).mockResolvedValue(undefined);
+  vi.spyOn(p4Api, "shelve").mockImplementation(async (_, id) => fail(id));
+  vi.spyOn(p4Api, "restoreShelf").mockImplementation(async (_, { changeId }) => { await fail(changeId); return []; });
+  let run!: Promise<unknown>;
+  await act(async () => {
+    run = command === "shelve" ? state.shelveFiles(groupedFiles)
+      : state.placeFiles(groupedFiles.map(file => ({ ...file, shelved: true })), "30", false);
+  });
+  expect(loginDialog.open).toBe(true);
+  await act(async () => { loginDialog.finish("example"); await run; });
+  expect(fail.mock.calls.flat()).toEqual(["10", "20", "20"]);
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
 });

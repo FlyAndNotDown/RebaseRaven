@@ -1,4 +1,13 @@
-type ReadScope = "commits" | "history" | "stash" | "compare" | "change";
+import type { RefObject } from "react";
+import type { RepoSession } from "./session";
+
+export interface GitSessionAccess {
+  operations: RepositoryOperations;
+  sessionsRef: RefObject<Record<string, RepoSession>>;
+  patchSession: (id: string, patch: Partial<RepoSession>) => void;
+}
+
+type ReadScope = "commits" | "history" | "stash" | "change";
 
 // A tab can close and reopen at the same path while a native command is running.
 // Keep its write queue until it drains, but revoke the old tab's publication rights.

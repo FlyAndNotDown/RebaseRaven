@@ -1,0 +1,191 @@
+import { useActivityActions } from "./activity-context";
+import { t } from "@/i18n";
+import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { toast } from "sonner";
+import { errorMessage } from "@/lib/git";
+import { p4Api } from "@/lib/p4";
+import {
+  fileKey,
+  mergeOpenedFiles,
+  refreshPendingSession,
+  sameP4Connection,
+  type P4Session as Session,
+} from "@/state/p4-session";
+import { LoginCancelled, p4ReadRequest, pendingDiffRequest, pendingRefreshRequest } from "@/state/p4-requests";
+import { p4DisplayError } from "@/lib/p4-operation-preview";
+import type { P4Changelist, P4Connection, P4OpenedDiff } from "@/types/p4";
+
+export const PENDING_REUSE_MS = 30_000;
+
+interface PendingOptions {
+  sessionRef: RefObject<Session | null>;
+  cache: RefObject<Map<string, Session>>;
+  visibleSession: Session | null;
+  ignoreWhitespace: boolean;
+  updateSession: (id: string, update: (current: Session) => Session) => Session | null;
+  guard: <T>(connection: P4Connection, run: () => Promise<T>) => Promise<T>;
+  bumpFiles: (owner: Session, changedFiles?: string[]) => void;
+  report: (error: unknown) => void;
+}
+
+export function useP4Pending({
+  sessionRef, cache, visibleSession, ignoreWhitespace, updateSession, guard, bumpFiles, report,
+}: PendingOptions) {
+  const { beginActivity, endActivity } = useActivityActions();
+  const diffTokens = useRef(new Map<string, symbol>());
+  const pendingTokens = useRef(new Map<string, symbol>());
+  const refreshing = useRef(new Map<string, { quiet: boolean }>());
+  const invalidatePending = useCallback((id: string) => {
+    refreshing.current.delete(id);
+    pendingTokens.current.delete(id);
+    diffTokens.current.delete(id);
+  }, []);
+  const whitespaceRef = useRef(ignoreWhitespace);
+  useLayoutEffect(() => { whitespaceRef.current = ignoreWhitespace; }, [ignoreWhitespace]);
+  const requestDiff = useCallback((current: Session, quiet = false) => {
+    if (current.view !== "pending") return;
+    const file = current.selectedFile;
+    if (!file || (current.selectedShelved && current.pendingShelves?.[current.selectedChange]?.status !== "ready")) return;
+    const whitespace = whitespaceRef.current;
+    const key = fileKey(current.selectedChange, file, current.selectedShelved, whitespace);
+    if (current.diffFor === key && !current.diffError) return;
+    if (current.diffError) {
+      updateSession(current.tabId, value => ({ ...value, diffFor: "", diffError: undefined }));
+    }
+    const token = Symbol();
+    diffTokens.current.set(current.tabId, token);
+    function finish(diff: P4OpenedDiff | null, diffError?: string) {
+      if (token !== diffTokens.current.get(current.tabId)) return;
+      diffTokens.current.delete(current.tabId);
+      const latest = cache.current.get(current.tabId);
+      if (!latest || !sameP4Connection(latest.connection, current.connection) ||
+        fileKey(latest.selectedChange, latest.selectedFile, latest.selectedShelved, whitespaceRef.current) !== key) return;
+      updateSession(current.tabId, value => ({ ...value, diff, diffFor: key, diffError }));
+    }
+    void p4ReadRequest(
+      pendingDiffRequest(current.connection, current.selectedChange, file, current.selectedShelved, whitespace),
+      quiet,
+      (request) => guard(current.connection, request),
+    ).then(diff => finish(diff), caught => finish(null, p4DisplayError(caught) || t("common.retry")));
+  }, [cache, guard, updateSession]);
+
+  const retryDiff = useCallback(() => {
+    const current = sessionRef.current;
+    if (current?.diffError) requestDiff(current);
+  }, [requestDiff, sessionRef]);
+
+  const connection = visibleSession?.connection ?? null;
+  const selectedFile = visibleSession?.selectedFile ?? null;
+  const selectedShelved = visibleSession?.selectedShelved ?? false;
+  const selectedChange = visibleSession?.selectedChange ?? "default";
+  const diffKey = connection && selectedFile ? fileKey(selectedChange, selectedFile, selectedShelved, ignoreWhitespace) : "";
+  const diffLoading = diffKey !== "" && visibleSession?.diffFor !== diffKey &&
+    !(selectedShelved && visibleSession?.pendingShelves?.[selectedChange]?.status === "error");
+
+  useEffect(() => {
+    const current = sessionRef.current;
+    if (current?.view === "pending") requestDiff(current);
+  }, [ignoreWhitespace, requestDiff, sessionRef]);
+
+  const reloadPending = useCallback(async (target: Session, options: {
+    selectId?: string;
+    quiet?: boolean;
+    touched?: string[];
+    activityId?: string;
+    fresh?: boolean;
+  } = {}) => {
+    const { selectId, quiet = false, touched, activityId } = options;
+    const owner = cache.current.get(target.tabId);
+    if (!owner || !sameP4Connection(owner.connection, target.connection)) return;
+    const overlapsRead = pendingTokens.current.has(target.tabId);
+    const token = Symbol();
+    pendingTokens.current.set(target.tabId, token);
+    const publish = (pending: P4Changelist[], enriching: boolean, partial = false) => {
+      if (pendingTokens.current.get(target.tabId) !== token) return;
+      const latest = cache.current.get(target.tabId);
+      if (!latest || !sameP4Connection(latest.connection, target.connection)) return;
+      if (!enriching) diffTokens.current.delete(target.tabId);
+      const next = updateSession(target.tabId, (current) => ({
+        ...refreshPendingSession(current, pending, selectId, target.selectedChange, enriching),
+        ...(partial ? { pendingShelves: current.pendingShelves } : {}),
+        pendingRefreshedAt: enriching || partial ? current.pendingRefreshedAt : Date.now(),
+      }));
+      if (next && !enriching) requestDiff(next, quiet);
+    };
+    try {
+      const fresh = Date.now() - (owner.pendingRefreshedAt ?? 0) < PENDING_REUSE_MS;
+      if (!overlapsRead && fresh && !owner.pendingEnriching && (!selectId || owner.pending.some(change => change.id === selectId)) &&
+          owner.pending.length && touched?.length && touched.length <= 200 &&
+          touched.every(path => path.startsWith("//") && !path.includes("...") && !/[*@#]/.test(path))) {
+        const paths = new Set(touched);
+        const rows = await p4Api.pendingFiles(target.connection, [...paths]).catch(() => null);
+        if (pendingTokens.current.get(target.tabId) !== token) return;
+        const latest = cache.current.get(target.tabId);
+        if (!latest || !sameP4Connection(latest.connection, target.connection)) return;
+        const patched = rows && mergeOpenedFiles(latest.pending, paths, rows);
+        if (patched) { publish(patched, false, true); return; }
+      }
+      const pending = await pendingRefreshRequest(
+        target.connection, quiet, (request) => guard(target.connection, request),
+        (partial) => publish(partial, true), activityId, options.fresh,
+      );
+      publish(pending, false);
+    } finally {
+      if (pendingTokens.current.get(target.tabId) === token) {
+        pendingTokens.current.delete(target.tabId);
+        if (cache.current.get(target.tabId)?.pendingEnriching) {
+          updateSession(target.tabId, current => ({ ...current, pendingEnriching: false }));
+        }
+      }
+    }
+  }, [cache, guard, requestDiff, updateSession]);
+
+  const refresh = useCallback(async (quiet = false) => {
+    const current = sessionRef.current;
+    if (!current) return;
+    const running = refreshing.current.get(current.tabId);
+    if (running && (quiet || !running.quiet)) return;
+    // A manual request supersedes a passive read, including its late preview.
+    const request = { quiet };
+    refreshing.current.set(current.tabId, request);
+    const id = beginActivity(t("p4.refreshingWorkspace"), current.connection.client);
+    try {
+      await reloadPending(current, { quiet, fresh: !quiet, activityId: quiet ? undefined : id });
+    } catch (caught) {
+      if (!quiet) report(caught);
+    } finally {
+      if (refreshing.current.get(current.tabId) === request) refreshing.current.delete(current.tabId);
+      endActivity(id);
+      if (!quiet) bumpFiles(current);
+    }
+  }, [beginActivity, bumpFiles, endActivity, reloadPending, report, sessionRef]);
+
+  const refreshAfterMutation = useCallback(async (owner: Session, selected?: string, touched?: string[]) => {
+    try {
+      await reloadPending(owner, { selectId: selected, touched });
+      return true;
+    } catch (error) {
+      if (!(error instanceof LoginCancelled)) toast.warning(t("p4.pendingRefreshFailed", { message: errorMessage(error) }));
+      return false;
+    }
+  }, [reloadPending]);
+
+  const refreshFiles = useCallback(async (
+    owner: Session, { selectId, touched, changedFiles }: { selectId?: string; touched?: string[]; changedFiles?: string[] } = {},
+  ) => {
+    const refreshed = await refreshAfterMutation(owner, selectId, touched);
+    bumpFiles(owner, changedFiles);
+    return refreshed;
+  }, [refreshAfterMutation, bumpFiles]);
+
+  const recoverFiles = useCallback(async (owner: Session) => {
+    await reloadPending(owner).catch(() => {});
+    bumpFiles(owner);
+  }, [reloadPending, bumpFiles]);
+
+  return {
+    refreshFiles, recoverFiles,
+    connection, selectedChange, selectedFile, selectedShelved, diffKey, diffLoading, retryDiff,
+    requestDiff, reloadPending, refresh, refreshAfterMutation, invalidatePending,
+  };
+}

@@ -1,3 +1,4 @@
+import { useDialogAction } from "./use-operation-preview";
 import { useState } from "react";
 import { Loader2Icon } from "lucide-react";
 import { useTranslation } from "@/i18n";
@@ -5,24 +6,23 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { relativeToRoot } from "@/lib/p4";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 
 export function P4MoveDialog({ source, onMoved, onClose }: { source: string; onMoved: (destination: string) => void; onClose: () => void }) {
   const { t } = useTranslation();
-  const p4 = useP4();
+  const p4 = useP4Pick(["connection", "busy", "renameFile"]);
   const relative = relativeToRoot(p4.connection?.root ?? "", source);
   const [destination, setDestination] = useState(relative);
-  const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const blocked = busy || p4.busy;
-  async function move() {
+  const { busy: action, blocked, run } = useDialogAction<"move">(JSON.stringify([p4.connection, source]), p4.busy);
+  const busy = action !== null;
+  function move() {
     if (blocked || !destination.trim() || destination === relative) return;
-    setBusy(true);
     setFailed(false);
-    try {
-      if (await p4.renameFile(source, destination)) { onMoved(destination); onClose(); }
+    return run("move", () => p4.renameFile(source, destination), moved => {
+      if (moved) { onMoved(destination); onClose(); }
       else setFailed(true);
-    } finally { setBusy(false); }
+    }, () => setFailed(true));
   }
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>

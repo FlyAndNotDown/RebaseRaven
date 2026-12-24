@@ -1,6 +1,6 @@
 [package]
 name = "rebaseraven"
-version = "0.1.30"
+version = "0.1.31"
 description = "A Rust-powered Git and Perforce desktop client"
 license = "MIT"
 edition = "2021"
@@ -33,6 +33,7 @@ tauri-plugin-opener = "=2.5.3"
 tempfile = "3"
 url = "2"
 zeroize = "1.9"
+zip = { version = "9", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.30", features = ["signal", "process"] }

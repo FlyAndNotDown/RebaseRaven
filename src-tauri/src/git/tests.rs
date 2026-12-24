@@ -3162,3 +3162,102 @@ fn snapshots_match_git_for_unborn_tracking_missing_and_detached_heads() {
     compare(&mut repo);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn deletion_never_falls_back_to_a_same_named_local_branch() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "file.txt", "base\n", "base");
+    branch_here(&repo, "origin/topic");
+    branch_here(&repo, "review");
+    run_git_stdout(
+        &root,
+        &["branch", "--set-upstream-to=origin/topic", "review"],
+    )
+    .unwrap();
+    let catalog = branches(&repo, true).unwrap();
+    let review = catalog.local.iter().find(|b| b.name == "review").unwrap();
+    assert_eq!(
+        review.upstream_ref.as_deref(),
+        Some("refs/heads/origin/topic")
+    );
+    for invalid in [
+        "origin/topic",
+        "refs/remotes/origin/topic",
+        "refs/tags/topic",
+    ] {
+        assert!(delete_branch(&mut repo, invalid, false, |_| {}).is_err());
+        assert!(ref_exists(&repo, "refs/heads/origin/topic"));
+    }
+    delete_branch(&mut repo, "refs/heads/review", false, |_| {}).unwrap();
+    assert!(ref_exists(&repo, "refs/heads/origin/topic"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn remote_deletion_targets_the_reviewed_ref_even_when_a_local_name_matches() {
+    let (root, mut repo) = temp_repo();
+    let (remote, upstream) = temp_repo();
+    commit_file(&repo, &root, "file.txt", "base\n", "base");
+    run_git_stdout(
+        &root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    )
+    .unwrap();
+    run_git_stdout(&root, &["push", "origin", "HEAD:refs/heads/topic"]).unwrap();
+    branch_here(&repo, "origin/topic");
+    delete_branch(&mut repo, "refs/remotes/origin/topic", false, |_| {}).unwrap();
+    assert!(ref_exists(&repo, "refs/heads/origin/topic"));
+    assert!(!ref_exists(&upstream, "refs/heads/topic"));
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(remote).unwrap();
+}
+
+#[test]
+fn checkout_uses_the_selected_namespace_for_ambiguous_refs() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "a", "a", "base");
+    let base = head_id(&repo);
+    run_git_stdout(&root, &["tag", "release"]).unwrap();
+    commit_file(&repo, &root, "a", "b", "tip");
+    let tip = head_id(&repo);
+    run_git_stdout(&root, &["branch", "release"]).unwrap();
+    let list = branches(&repo, true).unwrap();
+    let tag = &list.tags[0];
+    assert_eq!(tag.name, "release");
+    checkout_ref(&repo, &format!("refs/tags/{}", tag.name)).unwrap();
+    assert_eq!(symbolic_branch(&repo), None);
+    assert_eq!(head_id(&repo), base);
+    let branch = list
+        .local
+        .iter()
+        .find(|b| b.full_ref == "refs/heads/release")
+        .unwrap();
+    checkout_ref(&repo, &branch.full_ref).unwrap();
+    assert_eq!(symbolic_branch(&repo).as_deref(), Some("release"));
+    assert_eq!(head_id(&repo), tip);
+    assert!(checkout_ref(&repo, "release").is_err());
+    rename_branch(&repo, &branch.name, "renamed").unwrap();
+    assert_eq!(head_id(&repo), tip);
+    assert_eq!(symbolic_branch(&repo).as_deref(), Some("renamed"));
+    assert_eq!(rev_parse(&repo, "refs/tags/release"), Some(base));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tracking_branch_names_do_not_include_namespace_hints() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "a", "a", "base");
+    run_git_stdout(&root, &["remote", "add", "origin", "."]).unwrap();
+    run_git_stdout(&root, &["update-ref", "refs/remotes/origin/topic", "HEAD"]).unwrap();
+    run_git_stdout(&root, &["tag", "origin/topic"]).unwrap();
+    let branch = symbolic_branch(&repo).unwrap();
+    set_branch_upstream(&repo, &branch, Some("origin/topic")).unwrap();
+    let list = branches(&repo, true).unwrap();
+    assert_eq!(list.remote[0].name, "origin/topic");
+    assert_eq!(list.local[0].upstream.as_deref(), Some("origin/topic"));
+    assert_eq!(
+        list.local[0].upstream_ref.as_deref(),
+        Some("refs/remotes/origin/topic")
+    );
+    fs::remove_dir_all(root).unwrap();
+}

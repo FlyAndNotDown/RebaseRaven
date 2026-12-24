@@ -170,7 +170,7 @@ export function AppHeader() {
                   <DropdownMenuItem
                     key={`local:${branch.name}`}
                     disabled={branch.isHead}
-                    onClick={() => void checkoutBranch(branch.name)}
+                    onClick={() => void checkoutBranch(branch.fullRef)}
                   >
                     <span className="min-w-4">
                       {branch.isHead ? <CheckIcon className="size-3.5" /> : <GitBranchIcon className="size-3.5" />}
@@ -186,7 +186,7 @@ export function AppHeader() {
                     ? filteredRemote.map((branch) => (
                         <DropdownMenuItem
                           key={`remote:${branch.name}`}
-                          onClick={() => void checkoutBranch(branch.name)}
+                          onClick={() => void checkoutBranch(branch.fullRef)}
                         >
                           <GitBranchIcon />
                           <span className="truncate font-mono text-muted-foreground">
@@ -633,7 +633,7 @@ function VirtualBranchList({
                 className="flex w-full min-w-0 items-center gap-2 px-3 text-left font-mono text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground"
                 style={{ height: row }}
                 title={branch.name}
-                onClick={() => onPick(branch.name)}
+                onClick={() => onPick(branch.fullRef)}
               >
                 <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
                 <span className="truncate">{shortRemoteName(branch.name, remoteName)}</span>

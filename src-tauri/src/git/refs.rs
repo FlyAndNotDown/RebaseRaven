@@ -4,10 +4,10 @@ pub(super) struct RefRecord {
     pub(super) name: String,
     pub(super) oid: String,
     pub(super) peeled: String,
-    short: String,
+
     target: String,
     upstream: String,
-    upstream_short: String,
+
     head: bool,
 }
 
@@ -17,11 +17,24 @@ pub(super) struct RefCatalog {
     include_remote: bool,
 }
 
+fn branch_name(full_ref: &str) -> &str {
+    full_ref
+        .strip_prefix("refs/heads/")
+        .or_else(|| full_ref.strip_prefix("refs/remotes/"))
+        .unwrap_or(full_ref)
+}
+
+impl RefRecord {
+    fn upstream_name(&self) -> Option<String> {
+        (!self.upstream.is_empty()).then(|| branch_name(&self.upstream).to_owned())
+    }
+}
+
 impl RefCatalog {
     pub(super) fn read(repo: &Repository, include_remote: bool) -> AppResult<Self> {
         let mut args = vec![
             "for-each-ref",
-            "--format=%(refname)%00%(refname:short)%00%(objectname)%00%(*objectname)%00%(symref)%00%(upstream)%00%(upstream:short)%00%(HEAD)",
+            "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00%(upstream)%00%(HEAD)",
             "refs/heads",
             "refs/tags",
         ];
@@ -35,12 +48,12 @@ impl RefCatalog {
                 let mut fields = line.split('\0');
                 Some(RefRecord {
                     name: fields.next()?.into(),
-                    short: fields.next()?.into(),
+
                     oid: fields.next()?.into(),
                     peeled: fields.next()?.into(),
                     target: fields.next()?.into(),
                     upstream: fields.next()?.into(),
-                    upstream_short: fields.next()?.into(),
+
                     head: fields.next()? == "*",
                 })
             })
@@ -87,8 +100,7 @@ impl RefCatalog {
     }
 
     pub(super) fn upstream_name(&self) -> Option<String> {
-        let name = &self.current()?.upstream_short;
-        (!name.is_empty()).then(|| name.clone())
+        self.current()?.upstream_name()
     }
 
     pub(super) fn current_branch(
@@ -117,31 +129,28 @@ impl RefCatalog {
         let mut remote = Vec::new();
         let mut tags = Vec::new();
         for entry in &self.entries {
-            if entry.name.starts_with("refs/tags/") {
+            if let Some(tag) = entry.name.strip_prefix("refs/tags/") {
                 tags.push(TagInfo {
-                    name: entry.short.clone(),
+                    name: tag.to_owned(),
                     oid: entry.oid.clone(),
                 });
                 continue;
             }
             let is_remote = entry.name.starts_with("refs/remotes/");
+            let name = branch_name(&entry.name);
             if is_remote
-                && (!entry.target.is_empty()
-                    || !is_remote_branch_name(
-                        entry.name.trim_start_matches("refs/remotes/"),
-                        &self.remotes,
-                    )
-                    || !is_remote_branch_name(&entry.short, &self.remotes))
+                && (!entry.target.is_empty() || !is_remote_branch_name(name, &self.remotes))
             {
                 continue;
             }
             let branch = BranchInfo {
                 full_ref: entry.name.clone(),
-                name: entry.short.clone(),
+                name: name.to_owned(),
                 oid: entry.oid.clone(),
                 is_head: entry.head && !is_remote,
                 is_remote,
-                upstream: (!entry.upstream_short.is_empty()).then(|| entry.upstream_short.clone()),
+                upstream_ref: (!entry.upstream.is_empty()).then(|| entry.upstream.clone()),
+                upstream: entry.upstream_name(),
             };
             if is_remote {
                 remote.push(branch);
@@ -196,20 +205,23 @@ fn switch(repo: &Repository, args: &[&str]) -> AppResult<()> {
     Ok(())
 }
 
-pub fn checkout_branch(repo: &Repository, name: &str) -> AppResult<()> {
-    let name = name.trim();
-    if ref_exists(repo, &format!("refs/heads/{name}")) {
-        return switch(repo, &["--", name]);
-    }
+pub(super) fn checkout_branch(repo: &Repository, name: &str) -> AppResult<()> {
+    switch(repo, &["--", name])
+}
 
-    let tag_ref = format!("refs/tags/{name}");
-    if ref_exists(repo, &tag_ref) {
-        return switch(repo, &["--detach", &tag_ref]);
+pub fn checkout_ref(repo: &Repository, full_ref: &str) -> AppResult<()> {
+    if !ref_exists(repo, full_ref) {
+        return Err(AppError::msg(format!("Ref not found: {full_ref}")));
     }
-
-    if !ref_exists(repo, &format!("refs/remotes/{name}")) {
-        return Err(AppError::msg(format!("Branch not found: {name}")));
+    if let Some(name) = full_ref.strip_prefix("refs/heads/") {
+        return checkout_branch(repo, name);
     }
+    if full_ref.starts_with("refs/tags/") {
+        return switch(repo, &["--detach", full_ref]);
+    }
+    let Some(name) = full_ref.strip_prefix("refs/remotes/") else {
+        return Err(AppError::msg("Cannot check out that ref"));
+    };
     let local_name = split_remote_branch(repo, name)
         .map(|(_, branch)| branch)
         .unwrap_or_else(|_| {
@@ -222,10 +234,9 @@ pub fn checkout_branch(repo: &Repository, name: &str) -> AppResult<()> {
         return Err(AppError::msg("Cannot check out that remote ref"));
     }
     if ref_exists(repo, &format!("refs/heads/{local_name}")) {
-        return switch(repo, &["--", &local_name]);
+        return checkout_branch(repo, &local_name);
     }
-    let remote_ref = format!("refs/remotes/{name}");
-    switch(repo, &["--create", &local_name, "--track", &remote_ref])
+    switch(repo, &["--create", &local_name, "--track", full_ref])
 }
 
 pub fn create_tag(
@@ -391,15 +402,15 @@ pub fn set_branch_upstream(repo: &Repository, name: &str, upstream: Option<&str>
 
 pub fn delete_branch(
     repo: &mut Repository,
-    name: &str,
+    full_ref: &str,
     force: bool,
     on_progress: impl FnMut(&str) + Send,
 ) -> AppResult<WorkspaceSnapshot> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(AppError::msg("Branch name cannot be empty"));
+    // Never fall back to a different namespace if the reviewed ref disappeared.
+    if !ref_exists(repo, full_ref) {
+        return Err(AppError::msg(format!("Branch not found: {full_ref}")));
     }
-    if ref_exists(repo, &format!("refs/heads/{name}")) {
+    if let Some(name) = full_ref.strip_prefix("refs/heads/") {
         if symbolic_branch(repo).as_deref() == Some(name) {
             return Err(AppError::msg("Cannot delete the current branch"));
         }
@@ -407,15 +418,22 @@ pub fn delete_branch(
         run_git_stdout(workdir(repo)?, &["branch", flag, "--", name])?;
         return snapshot(repo);
     }
-    if ref_exists(repo, &format!("refs/remotes/{name}")) {
+    if let Some(name) = full_ref.strip_prefix("refs/remotes/") {
         let (remote, branch) = split_remote_branch(repo, name)?;
         run_git_ok_progress(
             workdir(repo)?,
-            &["push", "--progress", "--delete", "--", &remote, &branch],
+            &[
+                "push",
+                "--progress",
+                "--delete",
+                "--",
+                &remote,
+                &format!("refs/heads/{branch}"),
+            ],
             on_progress,
         )?;
         let _ = run_git_stdout(workdir(repo)?, &["branch", "-dr", "--", name]);
         return snapshot(repo);
     }
-    Err(AppError::msg(format!("Branch not found: {name}")))
+    Err(AppError::msg(format!("Branch not found: {full_ref}")))
 }

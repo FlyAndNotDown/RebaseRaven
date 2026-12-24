@@ -1,34 +1,8 @@
 use super::browse::{fold_path, path_is_unchanged};
+use super::changelists::delete_change_with;
 use super::*;
 use crate::repository_detection::{pick_closer, RepoDetection};
 use std::collections::BTreeSet;
-#[test]
-fn pending_lists_every_shelf_without_reading_its_files() {
-    let connection = P4Connection {
-        root: String::new(),
-        port: String::new(),
-        user: "author".into(),
-        client: "main".into(),
-        charset: String::new(),
-        stream: None,
-        server: String::new(),
-    };
-    let shelves: String = (100..=145)
-        .map(|id| format!("... change {id}\n... status pending\n... desc Shelf {id}\n\n"))
-        .collect();
-    let changes = pending_summaries(
-        &connection,
-        parse_ztag("... change 100\n... status pending\n"),
-        parse_ztag(&shelves),
-        BTreeMap::new(),
-    );
-    assert_eq!(changes.len(), 46);
-    assert!(changes
-        .iter()
-        .all(|change| change.shelved && change.files.is_empty()));
-    assert_eq!(changes[0].id, "145");
-    assert_eq!(changes[0].description, "Shelf 145");
-}
 
 struct TestDirectory(PathBuf);
 
@@ -685,22 +659,4 @@ fn workspace_search_keeps_hierarchy_and_skips_generated_trees() {
     assert!(named.iter().all(|hit| hit.dir));
 
     let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-#[ignore = "parses 10,000 synthetic opened files without a server"]
-fn bench_opened_files() {
-    let root = tempfile::tempdir().unwrap();
-    let connection = mutation_connection(root.path());
-    let output: String = (0..10_000)
-        .map(|index| format!("... depotFile //project/src/item-{index}.txt\n... rev 1\n... action edit\n... change default\n\n"))
-        .collect();
-    let start = Instant::now();
-    let files: Vec<_> = parse_ztag(&output)
-        .iter()
-        .map(|record| file_from_opened(&connection, record))
-        .collect();
-    println!("10k opened files: {:?}", start.elapsed());
-    assert_eq!(files.len(), 10_000);
-    assert_eq!(files[9999].depot_path, "//project/src/item-9999.txt");
 }

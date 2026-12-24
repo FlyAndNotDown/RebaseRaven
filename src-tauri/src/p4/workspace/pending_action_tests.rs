@@ -1,3 +1,4 @@
+use super::changelists::{revert_unchanged_args, validate_shelf_submission};
 use super::*;
 fn connection() -> P4Connection {
     P4Connection {
@@ -74,4 +75,12 @@ fn shelf_submission_rejects_opened_or_foreign_changes() {
     change.user = "alice".into();
     change.shelved = false;
     assert!(validate_shelf_submission(&connection, &change).is_err());
+}
+
+#[test]
+fn numbered_changes_require_positive_ids_before_invoking_the_cli() {
+    for invalid in ["", "default", "-1", "0", "42...", "1 2"] {
+        assert!(require_numbered(invalid).is_err());
+    }
+    assert_eq!(require_numbered(" 42 ").unwrap(), "42");
 }

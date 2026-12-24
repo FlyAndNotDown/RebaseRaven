@@ -4,10 +4,12 @@ use tauri::Manager;
 
 use super::{BlameHunk, BranchList, CommitDetails, CommitFile, CommitSummary, DirEntry, FileText};
 use crate::{
-    blocking, diagnostics, diff,
+    blocking,
+    commands::{with_repo_async, with_repo_diagnostic, with_workdir},
+    diagnostics, diff,
     diff::FileDiff,
     error::{AppError, AppResult},
-    git, with_repo_async, with_repo_diagnostic, with_workdir,
+    git,
 };
 
 #[derive(serde::Deserialize)]

@@ -6,11 +6,12 @@ pub(crate) use process::{Capture, CommandTrace, LoggedChild, LoggedReader};
 
 pub use command::CommandOutput;
 use command::{excerpt, CommandReport};
-use event::Event;
+use event::{sanitize, Event};
 pub use event::{Code, Status};
 
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::{
@@ -19,15 +20,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use log::Record;
-use log4rs::{
-    append::{
-        file::FileAppender,
-        rolling_file::policy::compound::roll::{fixed_window::FixedWindowRoller, Roll},
-        Append,
-    },
-    encode::pattern::PatternEncoder,
-};
+use log4rs::append::rolling_file::policy::compound::roll::{fixed_window::FixedWindowRoller, Roll};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -96,10 +89,18 @@ pub fn initialize(app: &AppHandle) -> AppResult<()> {
 }
 
 fn write_logs(directory: &Path, receiver: mpsc::Receiver<Work>) {
+    const BATCH_BYTES: usize = 128 * 1024;
+    const BATCH_EVENTS: usize = 64;
+    let mut batch = String::new();
+    let mut pending = None;
     let mut next_prune = Instant::now();
     loop {
         let wait = next_prune.saturating_duration_since(Instant::now());
-        let event = match receiver.recv_timeout(wait) {
+        let work = pending
+            .take()
+            .map(Ok)
+            .unwrap_or_else(|| receiver.recv_timeout(wait));
+        let event = match work {
             Ok(Work::Append(event)) => Some(event),
             Ok(Work::Summary(reply)) => {
                 let _ = reply.send(Store::new(directory).and_then(|store| store.summary()));
@@ -124,19 +125,50 @@ fn write_logs(directory: &Path, receiver: mpsc::Receiver<Work>) {
         if prune {
             next_prune = now + PRUNE_INTERVAL;
         }
-        if prune || event.is_some() {
-            if let Ok(store) = Store::new(directory) {
-                if prune {
-                    let _ = store.prune(retention_cutoff());
+        let Ok(store) = Store::new(directory) else {
+            continue;
+        };
+        if prune {
+            let _ = store.prune(retention_cutoff());
+        }
+        batch.clear();
+        if let Some(event) = event {
+            write!(batch, "{event}").expect("writing to a string");
+            // Only drain work already queued. A control request is a barrier:
+            // finish these writes before clearing, exporting or reporting usage.
+            for _ in 1..BATCH_EVENTS {
+                if batch.len() >= BATCH_BYTES {
+                    break;
                 }
-                if let Some(event) = event {
-                    let _ = store.append(&event);
-                }
-                let dropped = DROPPED.swap(0, Ordering::Relaxed);
-                if dropped > 0 {
-                    let _=store.append(&Event {time_unix_ms:unix_ms(),code:Code::DiagnosticsDropped,status:Status::Failure,duration_ms:None,reason:Some(format!("{dropped} log records were skipped while the diagnostic queue was full.")),command:None});
+                match receiver.try_recv() {
+                    Ok(Work::Append(event)) => {
+                        write!(batch, "{event}").expect("writing to a string")
+                    }
+                    Ok(request) => {
+                        pending = Some(request);
+                        break;
+                    }
+                    Err(_) => break,
                 }
             }
+        }
+        let dropped = DROPPED.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            let overflow = Event {
+                time_unix_ms: unix_ms(),
+                code: Code::DiagnosticsDropped,
+                status: Status::Failure,
+                duration_ms: None,
+                reason: Some(format!("{dropped} log records were skipped.")),
+                command: None,
+            };
+            write!(batch, "{overflow}").expect("writing to a string");
+        }
+        if !batch.is_empty() {
+            let _ = store.append(&batch);
+        }
+        if batch.capacity() > BATCH_BYTES * 2 {
+            batch = String::new();
         }
     }
 }
@@ -429,7 +461,7 @@ impl Store {
             return Err(invalid_store());
         }
         let file = open_log(&self.directory.join(name))?;
-        let mut contents = Vec::new();
+        let mut contents = Vec::with_capacity(metadata.len() as usize + 1);
         file.take(FILE_BYTES as u64 + 1)
             .read_to_end(&mut contents)?;
         if contents.len() > FILE_BYTES {
@@ -443,18 +475,21 @@ impl Store {
             let Ok(Some(contents)) = self.read(name) else {
                 continue;
             };
-            let (retained, _) = sanitize(&contents, cutoff);
+            let (retained, skipped) = sanitize(contents, cutoff);
             let path = self.directory.join(name);
             if retained.is_empty() {
                 fs::remove_file(path)?;
-            } else if retained != contents {
+            } else if skipped > 0 {
                 crate::fsutil::write_atomic(&path, &retained)?;
             }
         }
         Ok(())
     }
 
-    fn append(&self, event: &Event) -> io::Result<()> {
+    fn append(&self, entries: &str) -> io::Result<()> {
+        if entries.len() > FILE_BYTES {
+            return Err(invalid_store());
+        }
         // Discard damaged oversized files before writing; do not grow the budget.
         for name in LOG_NAMES {
             if self
@@ -465,7 +500,7 @@ impl Store {
             }
         }
         let directory = self.directory.to_str().ok_or_else(invalid_store)?;
-        // The appender and roller interpolate these tokens in paths.
+        // The roller interpolates these tokens in paths.
         if ["$ENV{", "$TIME{", "{}"]
             .iter()
             .any(|token| directory.contains(token))
@@ -473,13 +508,9 @@ impl Store {
             return Err(invalid_store());
         }
         let path = self.directory.join(LOG_NAMES[0]);
-        let (length, needs_newline) = prepare_active_log(&path)?;
-        let mut line = event.line();
-        if needs_newline {
-            // Keep an interrupted write from swallowing the next complete record.
-            line.insert(0, '\n');
-        }
-        if length + line.len() as u64 > FILE_BYTES as u64 {
+        let (mut file, length, needs_newline) = prepare_active_log(&path)?;
+        if length + entries.len() as u64 + u64::from(needs_newline) > FILE_BYTES as u64 {
+            drop(file);
             // The roller can fall back to copying if a rename fails.
             for name in &LOG_NAMES[1..] {
                 if self.metadata(name)?.is_some() {
@@ -495,21 +526,12 @@ impl Store {
                 )
                 .and_then(|roller| roller.roll(&path))
                 .map_err(|_| invalid_store())?;
-            prepare_active_log(&path)?;
-            line = event.line();
+            file = prepare_active_log(&path)?.0;
+        } else if needs_newline {
+            // Keep an interrupted write from swallowing the next complete record.
+            file.write_all(b"\n")?;
         }
-        // Keep this appender private: only typed diagnostic events enter the file.
-        FileAppender::builder()
-            .append(true)
-            .encoder(Box::new(PatternEncoder::new("{m}")))
-            .build(&path)?
-            .append(
-                &Record::builder()
-                    .level(event.status.level())
-                    .args(format_args!("{line}"))
-                    .build(),
-            )
-            .map_err(|_| invalid_store())
+        file.write_all(entries.as_bytes())
     }
 
     fn export(&self, destination: &Path) -> io::Result<ExportResult> {
@@ -526,25 +548,27 @@ impl Store {
             return Err(invalid_store());
         }
         let destination = parent.join(destination.file_name().ok_or_else(invalid_store)?);
-        let mut entries = Vec::new();
+        let temporary = tempfile::NamedTempFile::new_in(parent)?;
+        let mut archive = archive::Archive::new(temporary);
+        let mut file_count = 0;
         let mut skipped_entries = 0;
         let cutoff = retention_cutoff();
         for name in LOG_NAMES {
             match self.read(name) {
                 Ok(Some(contents)) => {
-                    let (contents, skipped) = sanitize(&contents, cutoff);
+                    let (contents, skipped) = sanitize(contents, cutoff);
                     skipped_entries += skipped;
                     if !contents.is_empty() {
-                        entries.push((name, contents));
+                        archive.add(name, &contents)?;
+                        file_count += 1;
                     }
                 }
                 Ok(None) => {}
                 Err(_) => skipped_entries += 1,
             }
         }
-        let file_count = entries.len();
         let manifest = serde_json::json!({
-            "schemaVersion": 5,
+            "schemaVersion": 7,
             "encrypted": false,
             "appVersion": env!("CARGO_PKG_VERSION"),
             "os": std::env::consts::OS,
@@ -552,10 +576,23 @@ impl Store {
             "logFiles": file_count,
             "skippedEntries": skipped_entries,
         });
-        entries.push(("manifest.json", serde_json::to_vec_pretty(&manifest)?));
-        entries.push(("README.txt", b"RebaseRaven local diagnostics\n\nEach line contains the local time and UTC offset, level, module, and message. Command entries include working directories, command arguments, timing, exit status, and captured output. Large outputs are explicitly truncated. This ZIP is not encrypted and does not need a password. Sharing it gives recipients access to local command records, project paths, server addresses, and potentially file contents.\n".to_vec()));
-        let contents = archive::stored_zip(&entries)?;
-        crate::fsutil::write_atomic(&destination, &contents)?;
+        archive.add("manifest.json", &serde_json::to_vec_pretty(&manifest)?)?;
+        let readme = "RebaseRaven local diagnostics
+
+Each event starts with [local time][level][module] followed by a message.
+Indented lines show the command, working directory, errors and output.
+Large outputs are truncated. Older entries may include a UTC offset.
+
+This ZIP is not encrypted and does not need a password. Sharing it gives
+recipients access to local command records, project paths, server addresses,
+and potentially file contents.
+";
+        archive.add("README.txt", readme.as_bytes())?;
+        let temporary = archive.finish()?;
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist(destination)
+            .map_err(|error| error.error)?;
         Ok(ExportResult {
             file_count,
             skipped_entries,
@@ -574,27 +611,24 @@ fn open_log(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn prepare_active_log(path: &Path) -> io::Result<(u64, bool)> {
-    let mut file = match open_log(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            // Set private permissions before handing the path to the appender.
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            safe_options(&mut options);
-            options.open(path)?;
-            return Ok((0, false));
-        }
-        Err(error) => return Err(error),
-    };
-    let length = file.metadata()?.len();
+fn prepare_active_log(path: &Path) -> io::Result<(File, u64, bool)> {
+    // Write through the same handle we validated. Never reopen by path after checking links.
+    let mut options = OpenOptions::new();
+    options.read(true).append(true).create(true);
+    safe_options(&mut options);
+    let mut file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || !single_link(&file)? {
+        return Err(invalid_store());
+    }
+    let length = metadata.len();
     if length == 0 {
-        return Ok((0, false));
+        return Ok((file, 0, false));
     }
     let mut last = [0];
     file.seek(SeekFrom::End(-1))?;
     file.read_exact(&mut last)?;
-    Ok((length, last[0] != b'\n'))
+    Ok((file, length, last[0] != b'\n'))
 }
 
 #[cfg(unix)]
@@ -637,23 +671,6 @@ fn invalid_store() -> io::Error {
     io::Error::other("Local diagnostics are unavailable.")
 }
 
-fn sanitize(contents: &[u8], cutoff: u64) -> (Vec<u8>, usize) {
-    let mut output = Vec::new();
-    let mut skipped = 0;
-    for line in contents.split_inclusive(|byte| *byte == b'\n') {
-        if line
-            .strip_suffix(b"\n")
-            .and_then(|line| Event::retained_line(line, cutoff))
-            .is_some()
-        {
-            output.extend_from_slice(line);
-        } else {
-            skipped += 1;
-        }
-    }
-    (output, skipped)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,8 +702,8 @@ mod tests {
         let rolled = directory.join(LOG_NAMES[7]);
         let previous_log = previous.join(LOG_NAMES[0]);
         let jsonl_log = jsonl.join("events.31.jsonl");
-        fs::write(&rolled, event().line()).unwrap();
-        fs::write(&previous_log, event().line()).unwrap();
+        fs::write(&rolled, event().to_string()).unwrap();
+        fs::write(&previous_log, event().to_string()).unwrap();
         fs::write(&jsonl_log, b"{}\n").unwrap();
 
         let (sender, receiver) = mpsc::sync_channel(4);
@@ -735,6 +752,61 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "local diagnostic throughput measurement"]
+    fn bench_diagnostic_pipeline() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("logs");
+        let mut command = std::process::Command::new("git");
+        command
+            .current_dir("/work")
+            .args(["-C", "demo", "fetch", "--prune", "origin"]);
+        let make_report = || CommandReport::for_command(&command);
+        let report = make_report();
+        let started = Instant::now();
+        for _ in 0..2000 {
+            std::hint::black_box(make_report());
+        }
+        let prepare = started.elapsed();
+
+        let sample = || Event {
+            code: Code::GitFetch,
+            status: Status::Started,
+            duration_ms: None,
+            command: Some(report.clone()),
+            ..event()
+        };
+        let (sender, receiver) = mpsc::sync_channel(512);
+        let path = directory.clone();
+        let worker = std::thread::spawn(move || write_logs(&path, receiver));
+        let started = Instant::now();
+        for _ in 0..2000 {
+            sender.send(Work::Append(sample())).unwrap();
+        }
+        drop(sender);
+        worker.join().unwrap();
+        let append = started.elapsed();
+
+        let store = Store::new(&directory).unwrap();
+        let written = store.read(LOG_NAMES[0]).unwrap().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&written)
+                .matches("git -C demo fetch")
+                .count(),
+            2000
+        );
+        fs::write(directory.join(LOG_NAMES[0]), written.repeat(10)).unwrap();
+        let started = Instant::now();
+        store.prune(retention_cutoff()).unwrap();
+        let prune = started.elapsed();
+        let started = Instant::now();
+        let export = store.export(&temp.path().join("logs.zip")).unwrap();
+        let zip = started.elapsed();
+        assert_eq!(export.file_count, 1);
+        assert_eq!(export.skipped_entries, 0);
+        eprintln!("2000 commands: prepare {prepare:?}, append {append:?}, {} bytes. 20000 records: prune {prune:?}, export {zip:?}", written.len());
+    }
+
+    #[test]
     fn rotation_bounds_retained_logs_to_two_hundred_mebibytes() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::new(&temp.path().join("logs")).unwrap();
@@ -746,38 +818,165 @@ mod tests {
         assert_eq!(full.max_bytes, 200 * 1024 * 1024);
         assert_eq!(full.total_bytes, full.max_bytes as u64);
         let entry = event();
-        store.append(&entry).unwrap();
+        store.append(&entry.to_string()).unwrap();
         let rotated = store.summary().unwrap();
         assert_eq!(rotated.file_count, LOG_NAMES.len());
         assert!(rotated.total_bytes <= rotated.max_bytes as u64);
         assert_eq!(
             store.read(LOG_NAMES[0]).unwrap().unwrap(),
-            entry.line().as_bytes()
+            entry.to_string().as_bytes()
         );
     }
 
     #[test]
     fn export_filters_bad_headers_controls_and_incomplete_lines() {
-        let valid = event().line();
+        let valid = event().to_string();
         let contents = format!(
             "{valid}[2026-01-01 12:00:00.000 +08:00][DEBUG][Git] Unexpected level\n\
              [2026-01-01 12:00:00.000 +08:00][ERROR][Other] Unexpected module\n\
              [2026-01-01 12:00:00.000 +08:00][ERROR][P4] Invalid control: \x1b\n\
              incomplete"
         );
-        let (sanitized, skipped) = sanitize(contents.as_bytes(), 0);
+        let (sanitized, skipped) = sanitize(contents.into_bytes(), 0);
         assert_eq!(skipped, 4);
         assert_eq!(sanitized, valid.as_bytes());
         let mut invalid = event();
         invalid.time_unix_ms = MAX_TIMESTAMP_MS + 1;
-        assert_eq!(sanitize(invalid.line().as_bytes(), 0).1, 1);
+        assert_eq!(sanitize(invalid.to_string().into_bytes(), 0).1, 1);
+    }
+
+    #[test]
+    fn command_trace_uses_plain_text_and_keeps_failures_self_contained() {
+        let mut command = std::process::Command::new("git");
+        command
+            .current_dir("/work")
+            .args(["-C", "demo project", "fetch", "--prune"]);
+        let mut fetch = Event {
+            code: Code::GitBackgroundFetch,
+            status: Status::Started,
+            duration_ms: None,
+            command: Some(CommandReport::for_command(&command)),
+            ..event()
+        };
+        let context =
+            "    Command: git -C \"demo project\" fetch --prune\n    Working directory: /work\n";
+        let start = fetch.to_string();
+        assert!(start.starts_with('['));
+        assert_eq!(start.find(']'), Some(24));
+        chrono::NaiveDateTime::parse_from_str(&start[1..24], "%Y-%m-%d %H:%M:%S%.3f").unwrap();
+        assert!(start.ends_with(&format!(
+            "][INFO][Git] Background fetch started.\n{context}"
+        )));
+
+        fetch.status = Status::Success;
+        fetch.duration_ms = Some(1025);
+        fetch.command.as_mut().unwrap().set_output(CommandOutput {
+            status: Some(std::process::ExitStatus::default()),
+            ..Default::default()
+        });
+        let completed = fetch.to_string();
+        assert!(completed.ends_with("][INFO][Git] Background fetch completed in 1.025 s.\n"));
+
+        fetch.status = Status::Failure;
+        fetch.reason = Some("fatal: unavailable".into());
+        fetch.command.as_mut().unwrap().set_output(CommandOutput {
+            stderr: b"fatal: unavailable\n",
+            ..Default::default()
+        });
+        let failed = fetch.to_string();
+        assert!(failed.ends_with(&format!(
+            "][ERROR][Git] Background fetch failed after 1.025 s.\n{context}    Standard error: fatal: unavailable\n"
+        )));
+        let log = format!("{start}{completed}{failed}");
+        assert_eq!(sanitize(log.as_bytes().to_vec(), 0), (log.into_bytes(), 0));
+    }
+
+    #[test]
+    fn only_details_belonging_to_retained_headers_survive() {
+        let legacy = concat!(
+            "[2026-01-01 12:00:00.000 +08:00][INFO][Git] Started\n",
+            "[2026-01-01 12:00:00.000 +08:00][VERBOSE][Commands] stdout: example\n",
+            "2026-01-01 12:00:00.000 +08:00  INFO   [Git] Fetch: Started  #42-7\n",
+            "    command | git fetch\n",
+            "    stdout  | example\n",
+            "            | more\n",
+        );
+        let mut expired = event();
+        expired.time_unix_ms = 1;
+        expired.reason = Some("expired\nmore expired".into());
+        let mut recent = event();
+        recent.code = Code::PerforceSync;
+        recent.status = Status::Cancelled;
+        recent.reason =
+            Some("cancelled\n[2026-01-01 12:00:00.000 +08:00][INFO][Git] Nested text".into());
+        let valid = recent.to_string();
+        assert!(valid.contains("][WARN][P4] Workspace sync was cancelled"));
+        assert!(valid.contains("\n        [2026-01-01"));
+        let orphan = "    Output: orphan\n";
+        let contents = format!(
+            "{orphan}{legacy}{orphan}{expired}{valid}    Unknown: bad\n{orphan}{valid}    Output: incomplete"
+        );
+        let (retained, skipped) = sanitize(contents.into_bytes(), 2);
+        assert_eq!(skipped, 8);
+        assert_eq!(retained, format!("{legacy}{valid}{valid}").as_bytes());
+    }
+
+    #[test]
+    fn retention_checks_milliseconds_even_in_a_burst() {
+        let mut first = event();
+        first.time_unix_ms = 1_700_000_000_250;
+        let mut second = event();
+        second.time_unix_ms = first.time_unix_ms + 1;
+        let data = format!("{first}{second}").into_bytes();
+        let (kept, skipped) = sanitize(data, second.time_unix_ms);
+        assert_eq!(skipped, 1);
+        assert_eq!(kept, second.to_string().as_bytes());
+    }
+
+    #[test]
+    fn queued_writes_respect_summary_export_and_clear_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("logs");
+        let path = temp.path().join("snapshot.zip");
+        let (sender, receiver) = mpsc::sync_channel(128);
+        let first = event();
+        let mut last = event();
+        last.code = Code::UpdateDownload;
+        let expected_size = first.to_string().len() as u64;
+        let expected_last = last.to_string();
+        let (summary, size) = mpsc::channel();
+        let (export, saved) = mpsc::channel();
+        let (clear, cleared) = mpsc::channel();
+        sender.send(Work::Append(first)).unwrap();
+        sender.send(Work::Summary(summary)).unwrap();
+        for _ in 0..70 {
+            sender.send(Work::Append(event())).unwrap();
+        }
+        sender.send(Work::Export(path.clone(), export)).unwrap();
+        sender.send(Work::Append(event())).unwrap();
+        sender.send(Work::Clear(clear)).unwrap();
+        sender.send(Work::Append(last)).unwrap();
+        drop(sender);
+        write_logs(&dir, receiver);
+
+        assert_eq!(size.recv().unwrap().unwrap().total_bytes, expected_size);
+        assert_eq!(saved.recv().unwrap().unwrap().skipped_entries, 0);
+        let archive = fs::read(path).unwrap();
+        let text = String::from_utf8_lossy(&archive);
+        assert_eq!(text.matches("Main window ready").count(), 71);
+        assert!(!text.contains("Update download"));
+        cleared.recv().unwrap().unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(LOG_NAMES[0])).unwrap(),
+            expected_last
+        );
     }
 
     #[test]
     fn command_output_is_retained_in_the_exportable_store() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::new(&temp.path().join("logs")).unwrap();
-        let ui = event().line();
+        let ui = event().to_string();
         fs::write(store.directory.join(LOG_NAMES[1]), &ui).unwrap();
         let mut fetch = event();
         fetch.code = Code::GitFetch;
@@ -791,27 +990,39 @@ mod tests {
                 status: None,
             },
         ));
-        store.append(&fetch).unwrap();
+        store.append(&fetch.to_string()).unwrap();
 
         assert_eq!(store.read(LOG_NAMES[1]).unwrap().unwrap(), ui.as_bytes());
-        let verbose = String::from_utf8(store.read(LOG_NAMES[0]).unwrap().unwrap()).unwrap();
-        let output: Vec<_> = verbose
-            .lines()
-            .filter_map(|line| line.split_once("][VERBOSE][Commands] "))
-            .map(|(_, body)| body)
-            .collect();
+        let log = String::from_utf8(store.read(LOG_NAMES[0]).unwrap().unwrap()).unwrap();
+        let (header, output) = log.split_once('\n').unwrap();
+        assert!(header.ends_with("][ERROR][Git] Fetch failed after 42 ms."));
         assert_eq!(
             output,
-            [
-                "stderr: remote: unavailable",
-                "stderr: \ttry again later",
-                "stdout: first line",
-                "stdout: ",
-                "stdout: last line",
-            ]
+            concat!(
+                "    Command: git fetch --prune\n",
+                "    Standard error: remote: unavailable\n",
+                "        \ttry again later\n",
+                "    Output: first line\n",
+                "        \n",
+                "        last line\n",
+            )
         );
-        let stored = store.read(LOG_NAMES[0]).unwrap().unwrap();
-        assert_eq!(sanitize(&stored, 0), (stored, 0));
+        let destination = temp.path().join("diagnostics.zip");
+        let export = store.export(&destination).unwrap();
+        assert_eq!(export.file_count, 2);
+        assert_eq!(export.skipped_entries, 0);
+        let mut archive = zip::ZipArchive::new(File::open(destination).unwrap()).unwrap();
+        let mut exported = String::new();
+        archive
+            .by_name("events.log")
+            .unwrap()
+            .read_to_string(&mut exported)
+            .unwrap();
+        assert_eq!(exported, log);
+        let manifest: serde_json::Value =
+            serde_json::from_reader(archive.by_name("manifest.json").unwrap()).unwrap();
+        assert_eq!(manifest["schemaVersion"], 7);
+        assert_eq!(manifest["logFiles"], 2);
     }
 
     #[test]
@@ -820,26 +1031,23 @@ mod tests {
         let store = Store::new(&temp.path().join("logs")).unwrap();
         let first = event();
         let path = store.directory.join(LOG_NAMES[0]);
-        fs::write(&path, format!("{}interrupted", first.line())).unwrap();
+        fs::write(&path, format!("{first}interrupted")).unwrap();
         let mut reader = File::open(&path).unwrap();
         let mut second = event();
         second.code = Code::PerforceResolve;
         second.status = Status::Failure;
         second.reason = Some("Automatic merge left conflicts".to_owned());
 
-        store.append(&second).unwrap();
+        store.append(&second.to_string()).unwrap();
 
         let mut contents = Vec::new();
         reader.read_to_end(&mut contents).unwrap();
-        let (retained, skipped) = sanitize(&contents, 0);
+        let (retained, skipped) = sanitize(contents, 0);
         assert_eq!(skipped, 1);
-        assert_eq!(
-            retained,
-            format!("{}{}", first.line(), second.line()).as_bytes()
-        );
+        assert_eq!(retained, format!("{first}{second}").as_bytes());
         assert!(second
-            .line()
-            .contains("][ERROR][P4] Verify conflict resolution: Failed in 42 ms"));
+            .to_string()
+            .contains("][ERROR][P4] Conflict resolution check failed after 42 ms.\n    Error: Automatic merge left conflicts"));
     }
 
     #[test]
@@ -850,12 +1058,12 @@ mod tests {
         fs::write(&target, b"unchanged").unwrap();
         let active = store.directory.join(LOG_NAMES[0]);
         fs::hard_link(&target, &active).unwrap();
-        assert!(store.append(&event()).is_err());
+        assert!(store.append(&event().to_string()).is_err());
         fs::remove_file(&active).unwrap();
 
         fs::write(active, vec![b'\n'; FILE_BYTES]).unwrap();
         fs::hard_link(&target, store.directory.join(LOG_NAMES[1])).unwrap();
-        assert!(store.append(&event()).is_err());
+        assert!(store.append(&event().to_string()).is_err());
         assert_eq!(fs::read(target).unwrap(), b"unchanged");
     }
 
@@ -865,29 +1073,29 @@ mod tests {
         let store = Store::new(&temp.path().join("logs")).unwrap();
         let mut expired = event();
         expired.time_unix_ms = 1;
-        store.append(&expired).unwrap();
-        fs::write(store.directory.join(LOG_NAMES[1]), expired.line()).unwrap();
+        store.append(&expired.to_string()).unwrap();
+        fs::write(store.directory.join(LOG_NAMES[1]), expired.to_string()).unwrap();
         let mut recent = event();
         recent.code = Code::PerforceSync;
-        store.append(&recent).unwrap();
+        store.append(&recent.to_string()).unwrap();
 
         store.prune(retention_cutoff()).unwrap();
 
         assert!(store.read(LOG_NAMES[1]).unwrap().is_none());
         let retained = store.read(LOG_NAMES[0]).unwrap().unwrap();
-        assert_eq!(retained, recent.line().as_bytes());
+        assert_eq!(retained, recent.to_string().as_bytes());
     }
 
     #[test]
     fn rotation_keeps_logs_within_the_total_budget() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::new(&temp.path().join("logs")).unwrap();
-        let line = event().line();
+        let line = event().to_string();
         let full = line.as_bytes().repeat(FILE_BYTES / line.len());
         for name in LOG_NAMES {
             fs::write(store.directory.join(name), &full).unwrap();
         }
-        store.append(&event()).unwrap();
+        store.append(&event().to_string()).unwrap();
         let summary = store.summary().unwrap();
         assert_eq!(summary.file_count, LOG_NAMES.len());
         assert_eq!(summary.max_bytes, 200 * 1024 * 1024);
@@ -895,7 +1103,7 @@ mod tests {
         assert!(store.read(LOG_NAMES[0]).unwrap().unwrap().len() < 1024);
         assert_eq!(store.read(LOG_NAMES[1]).unwrap().unwrap(), full);
         fs::write(store.directory.join(LOG_NAMES[2]), vec![0; FILE_BYTES + 1]).unwrap();
-        store.append(&event()).unwrap();
+        store.append(&event().to_string()).unwrap();
         assert!(store.summary().unwrap().total_bytes <= summary.max_bytes as u64);
     }
 
@@ -903,7 +1111,7 @@ mod tests {
     fn export_does_not_include_unmanaged_files_or_write_inside_the_store() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::new(&temp.path().join("logs")).unwrap();
-        store.append(&event()).unwrap();
+        store.append(&event().to_string()).unwrap();
         fs::write(store.directory.join("prefs.json"), b"private-value").unwrap();
         assert!(store.export(&store.directory.join("out.zip")).is_err());
         assert!(store.export(Path::new("relative.zip")).is_err());
@@ -945,7 +1153,7 @@ mod tests {
         let private = other.join("secret");
         fs::write(&private, b"private-value").unwrap();
         symlink(&private, store.directory.join(LOG_NAMES[0])).unwrap();
-        assert!(store.append(&event()).is_err());
+        assert!(store.append(&event().to_string()).is_err());
         assert!(store.read(LOG_NAMES[0]).is_err());
         let result = store.export(&temp.path().join("out.zip")).unwrap();
         assert_eq!(result.skipped_entries, 1);

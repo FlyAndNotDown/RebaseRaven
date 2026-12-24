@@ -10,7 +10,7 @@ import { SHORTCUTS, formatCombo, isComposingKey, isEditableTarget, matchesCombo,
 import { cn } from "@/lib/utils";
 import { WELCOME_TAB_ID, useGitPick } from "@/state/git-context";
 import { asVcs } from "@/state/session";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 
 interface Command {
   id: string;
@@ -55,7 +55,7 @@ export function CommandCenter() {
     "setDiffOptions",
     "updatePrefs",
   ]);
-  const p4 = useP4();
+  const p4 = useP4Pick(["setView", "sync", "openIntegration", "connection", "setWorkspaceOpen", "setStreamOpen", "reconcile", "openClean", "refresh"]);
   const {
     snapshot,
     recents,
@@ -78,6 +78,18 @@ export function CommandCenter() {
       const next = tabs[(start + step + tabs.length) % tabs.length];
       if (next) git.setActiveTab(next.id);
     };
+    const repositoryCommands: Command[] = [
+      { id: "editor", label: t("desktop.appHeader.open_in_editor"), group: t("desktop.commandPalette.repository"), shortcut: "openInEditor", run: () => void git.openInEditor() },
+      { id: "terminal", label: t("desktop.appHeader.open_terminal"), group: t("desktop.commandPalette.repository"), shortcut: "openTerminal", run: () => void git.openTerminal() },
+      { id: "reveal", label: t("desktop.sshKeysSettings.open_folder"), group: t("desktop.commandPalette.repository"), run: () => void git.revealRepo() },
+      { id: "close", label: t("desktop.commandPalette.close_repository"), group: t("desktop.commandPalette.repository"), shortcut: "closeRepository", run: () => git.closeRepo() },
+      {
+        id: "toggle-split",
+        label: prefs.diffSplit ? t("desktop.commandPalette.show_diffs_inline") : t("desktop.commandPalette.show_diffs_side_by_side"),
+        group: t("desktop.commandPalette.view"),
+        run: () => void git.setDiffOptions({ split: !prefs.diffSplit }),
+      },
+    ];
     if (perforceOpen) {
       list.push(
         { id: "view-pending", label: t("desktop.commandPalette.go_to_pending"), group: t("desktop.commandPalette.navigate"), shortcut: "viewChanges", run: () => p4.setView("pending") },
@@ -90,16 +102,7 @@ export function CommandCenter() {
         { id: "reconcile", label: t("desktop.commandPalette.reconcile_offline_work"), group: t("desktop.appSidebar.workspace"), run: () => void p4.reconcile() },
         { id: "clean-workspace", label: t("p4.clean.title"), group: t("desktop.appSidebar.workspace"), run: () => p4.openClean() },
         { id: "refresh-p4", label: t("desktop.commandPalette.refresh_workspace"), group: t("desktop.appSidebar.workspace"), run: () => void p4.refresh() },
-        { id: "editor", label: t("desktop.appHeader.open_in_editor"), group: t("desktop.commandPalette.repository"), shortcut: "openInEditor", run: () => void git.openInEditor() },
-        { id: "terminal", label: t("desktop.appHeader.open_terminal"), group: t("desktop.commandPalette.repository"), shortcut: "openTerminal", run: () => void git.openTerminal() },
-        { id: "reveal", label: t("desktop.sshKeysSettings.open_folder"), group: t("desktop.commandPalette.repository"), run: () => void git.revealRepo() },
-        { id: "close", label: t("desktop.commandPalette.close_repository"), group: t("desktop.commandPalette.repository"), shortcut: "closeRepository", run: () => git.closeRepo() },
-        {
-          id: "toggle-split",
-          label: prefs.diffSplit ? t("desktop.commandPalette.show_diffs_inline") : t("desktop.commandPalette.show_diffs_side_by_side"),
-          group: t("desktop.commandPalette.view"),
-          run: () => void git.setDiffOptions({ split: !prefs.diffSplit }),
-        },
+        ...repositoryCommands,
       );
     }
     if (repoOpen) {
@@ -133,16 +136,7 @@ export function CommandCenter() {
         { id: "sparse-checkout", label: t("git.sparse.title"), detail: t("git.sparse.command"), group: t("desktop.commandPalette.repository"), run: () => setOpenPanel("sparse-checkout") },
         { id: "lfs", label: t("git.lfs.title"), detail: t("git.lfs.description"), group: t("desktop.commandPalette.repository"), run: () => setOpenPanel("lfs") },
         ...(!snapshot?.repo.operation ? [{ id: "add-submodule", label: t("git.submodule.addTitle"), group: t("desktop.commandPalette.repository"), run: () => setOpenPanel("add-submodule") }] : []),
-        { id: "editor", label: t("desktop.appHeader.open_in_editor"), group: t("desktop.commandPalette.repository"), shortcut: "openInEditor", run: () => void git.openInEditor() },
-        { id: "terminal", label: t("desktop.appHeader.open_terminal"), group: t("desktop.commandPalette.repository"), shortcut: "openTerminal", run: () => void git.openTerminal() },
-        { id: "reveal", label: t("desktop.sshKeysSettings.open_folder"), group: t("desktop.commandPalette.repository"), run: () => void git.revealRepo() },
-        { id: "close", label: t("desktop.commandPalette.close_repository"), group: t("desktop.commandPalette.repository"), shortcut: "closeRepository", run: () => git.closeRepo() },
-        {
-          id: "toggle-split",
-          label: prefs.diffSplit ? t("desktop.commandPalette.show_diffs_inline") : t("desktop.commandPalette.show_diffs_side_by_side"),
-          group: t("desktop.commandPalette.view"),
-          run: () => void git.setDiffOptions({ split: !prefs.diffSplit }),
-        },
+        ...repositoryCommands,
         {
           id: "toggle-whitespace",
           label: prefs.diffIgnoreWhitespace ? t("desktop.commandPalette.show_whitespace_changes") : t("desktop.commandPalette.hide_whitespace_changes"),
@@ -172,7 +166,7 @@ export function CommandCenter() {
           label: t("desktop.commandPalette.switchBranch", { name: local.name }),
           group: t("desktop.commandPalette.branches"),
           dynamic: true,
-          run: () => void git.checkoutBranch(local.name),
+          run: () => void git.checkoutBranch(local.fullRef),
         });
       }
       for (const remote of snapshot.branches.remote) {
@@ -181,7 +175,7 @@ export function CommandCenter() {
           label: t("desktop.commandPalette.checkoutBranch", { name: remote.name }),
           group: t("desktop.appHeader.remote_branches"),
           dynamic: true,
-          run: () => void git.checkoutBranch(remote.name),
+          run: () => void git.checkoutBranch(remote.fullRef),
         });
       }
     }

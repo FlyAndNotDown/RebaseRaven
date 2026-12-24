@@ -254,7 +254,6 @@
     "reset": "重置",
     "moves_this_branch_to_the_selected_commit": "将当前分支移动到选中的提交。",
     "hard_reset": "硬重置",
-    "scroll_for_earlier_commits": "滚动以查看更早的提交",
     "nothing_to_copy": "没有可复制的内容",
     "no_message": "（无说明）",
     "undo": "撤销",

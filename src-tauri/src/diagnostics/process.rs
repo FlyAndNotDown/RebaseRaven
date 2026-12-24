@@ -2,10 +2,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::ops::{Deref, DerefMut};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Output};
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc, Mutex,
-};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::{
@@ -88,15 +85,9 @@ pub(crate) struct CommandTrace {
 }
 impl CommandTrace {
     pub(crate) fn new(code: Code, command: &Command) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
         let trace = Self {
             code,
-            report: CommandReport::for_command(code.category(), command, id),
+            report: CommandReport::for_command(command),
             started: Instant::now(),
             streams: Arc::default(),
             finished: false,

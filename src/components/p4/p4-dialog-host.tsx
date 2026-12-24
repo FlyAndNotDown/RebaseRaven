@@ -20,7 +20,7 @@ export function P4DialogHost() {
     <Suspense fallback={null}>
       {workspaceOpen && connection && <P4WorkspaceDialog key={JSON.stringify(connection)} />}
       {integration && <P4IntegrationDialog key={JSON.stringify([connection,integration.initial])} initial={integration.initial} onClose={integration.close} />}
-      {stream && <P4StreamDialog key={JSON.stringify([connection,stream.initial])} initial={stream.initial} onClose={stream.close} />}
+      {stream && <P4StreamDialog key={JSON.stringify(connection)} onClose={stream.close} />}
       {scan && <P4WorkspaceScanDialog key={scan.key} operation={scan.operation} scope={scan.scope} onClose={scan.close} />}
     </Suspense>
     {switchStream && <P4SwitchDialog key={JSON.stringify([connection,switchStream.target])} initialTarget={switchStream.target} onClose={switchStream.close} />}

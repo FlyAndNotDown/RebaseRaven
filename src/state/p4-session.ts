@@ -1,4 +1,3 @@
-import type { FileDiff } from "@/types/diff";
 import type { P4Changelist, P4Connection, P4File, P4OpenedDiff } from "@/types/p4";
 import { sameRepoPath } from "@/lib/format";
 
@@ -19,6 +18,8 @@ export interface P4Session {
   tabId: string;
   connection: P4Connection;
   pending: P4Changelist[];
+  filesEpoch?: number;
+  changedFiles?: string[];
   pendingEnriching?: boolean;
   pendingRefreshedAt?: number;
   pendingShelves?: Record<string, PendingShelf>;
@@ -32,8 +33,9 @@ export interface P4Session {
   submitted: P4Changelist[];
   submittedHasMore: boolean;
   selectedSubmitted: string | null;
+  submittedError?: string | null;
   submittedDetail: P4Changelist | null;
-  submittedDiffs: FileDiff[];
+  submittedCursor: number | null;
   submittedUser: string;
   submittedClient: string;
   view: P4View;
