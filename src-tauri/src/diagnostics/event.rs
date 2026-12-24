@@ -271,13 +271,13 @@ enum LineKind {
 // Many consecutive timestamps share a second. Resolve local time once, then
 // apply each record's milliseconds so the retention boundary stays precise.
 #[derive(Default)]
-struct LocalSecond<'a> {
-    text: &'a str,
+struct LocalSecond {
+    text: [u8; 19],
     millis: i64,
 }
 
-impl<'a> LocalSecond<'a> {
-    fn parse(&mut self, time: &'a str) -> Option<i64> {
+impl LocalSecond {
+    fn parse(&mut self, time: &str) -> Option<i64> {
         let (second, fraction) = time.split_once('.')?;
         if second.len() != 19
             || fraction.len() != 3
@@ -285,11 +285,11 @@ impl<'a> LocalSecond<'a> {
         {
             return None;
         }
-        if self.text != second {
+        if self.text != second.as_bytes() {
             let local = NaiveDateTime::parse_from_str(second, "%Y-%m-%d %H:%M:%S").ok()?;
             // Keep both occurrences of a repeated hour until the later one expires.
             self.millis = local.and_local_timezone(Local).latest()?.timestamp_millis();
-            self.text = second;
+            self.text.copy_from_slice(second.as_bytes());
         }
         Some(self.millis + fraction.parse::<i64>().ok()?)
     }
@@ -325,11 +325,11 @@ fn detail_kind(detail: &str, previous: LineKind) -> Option<LineKind> {
 
 // Details inherit the timestamp of their header. A damaged or expired line
 // breaks the block so its output cannot be attached to a different event.
-fn retained_line<'a>(
-    line: &'a [u8],
+fn retained_line(
+    line: &[u8],
     cutoff: u64,
     previous: Option<LineKind>,
-    local: &mut LocalSecond<'a>,
+    local: &mut LocalSecond,
 ) -> Option<LineKind> {
     if line.len() > MAX_LINE_BYTES {
         return None;
@@ -378,22 +378,29 @@ fn retained_line<'a>(
         .then_some(kind)
 }
 
-pub(super) fn sanitize(contents: Vec<u8>, cutoff: u64) -> (Vec<u8>, usize) {
+pub(super) fn sanitize(mut contents: Vec<u8>, cutoff: u64) -> (Vec<u8>, usize) {
     let mut local = LocalSecond::default();
-    let mut filtered = None;
     let mut skipped = 0;
     let mut previous = None;
-    let mut offset = 0;
-    for line in contents.split_inclusive(|byte| *byte == b'\n') {
-        previous = retained_line(line, cutoff, previous, &mut local);
-        if previous.is_none() {
-            // Most files are intact and recent. Only copy when a line is removed.
-            filtered.get_or_insert_with(|| contents[..offset].to_vec());
+    let mut start = 0;
+    let mut written = 0;
+    // Compact in place. A damaged line must not double the segment's memory use.
+    while start < contents.len() {
+        let end = contents[start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(contents.len(), |n| start + n + 1);
+        previous = retained_line(&contents[start..end], cutoff, previous, &mut local);
+        if previous.is_some() {
+            if written != start {
+                contents.copy_within(start..end, written);
+            }
+            written += end - start;
+        } else {
             skipped += 1;
-        } else if let Some(output) = &mut filtered {
-            output.extend_from_slice(line);
         }
-        offset += line.len();
+        start = end;
     }
-    (filtered.unwrap_or(contents), skipped)
+    contents.truncate(written);
+    (contents, skipped)
 }
