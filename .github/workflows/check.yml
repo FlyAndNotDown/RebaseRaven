@@ -21,11 +21,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-latest
             platform: Linux
           - os: windows-latest
             platform: Windows
-          - os: macos-15
+          - os: macos-latest
             platform: macOS arm64
     steps:
       - name: Checkout
