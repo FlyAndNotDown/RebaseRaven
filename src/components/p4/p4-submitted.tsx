@@ -66,11 +66,8 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   const submittedLoading = p4.submittedLoading;
   const selectedRow = submitted.find((change) => change.id === selectedSubmitted) ?? null;
   const meta = detail ?? selectedRow;
-  const file =
-    picked && detail?.files.some((item) => item.depotPath === picked)
-      ? picked
-      : (detail?.files[0]?.depotPath ?? null);
-  const fileItem = detail?.files.find((item) => item.depotPath === file) ?? null;
+  const fileItem = useMemo(() => detail?.files.find(item => item.depotPath === picked) ?? detail?.files[0], [detail, picked]);
+  const file = fileItem?.depotPath ?? null;
   const diffPath = fileItem?.depotPath ?? "";
   const diffRev = fileItem?.rev ?? "";
   const [loadedDiff, setLoadedDiff] = useState<{ key: string; diff: FileDiff | null } | null>(null);

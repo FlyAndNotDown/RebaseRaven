@@ -1,3 +1,4 @@
+import { appendRevisions } from "@/lib/p4-pages";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DownloadIcon, ExternalLinkIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
@@ -53,7 +54,7 @@ export function P4FileHistory({ path }: { path: string }) {
     try {
       const page = await filelog(path, cursor);
       if (!mounted.current) return;
-      setRevisions((current) => cursor && current ? [...current, ...page.revisions.filter((revision) => !current.some((old) => old.rev === revision.rev && old.depotPath === revision.depotPath))] : page.revisions);
+      setRevisions((current) => cursor && current ? appendRevisions(current, page.revisions) : page.revisions);
       setNext(page.next);
       if (!cursor && page.revisions[0]) void showRevision(page.revisions[0]);
     } catch (caught) { if (mounted.current) setError(p4DisplayError(caught)); }
@@ -66,11 +67,21 @@ export function P4FileHistory({ path }: { path: string }) {
     return () => { mounted.current = false; };
   }, [load]);
 
-  const focusDetail = detail?.files.find(file => file.depotPath === selected?.depotPath);
-  const focus: P4File | null = selected ? { depotPath: selected.depotPath, localPath: focusDetail?.localPath ?? "", rev: selected.rev, action: selected.action, shelved: false, binary: focusDetail?.binary ?? false, status: focusDetail?.status ?? "", detail: focusDetail?.detail ?? "" } : null;
-  const files = focus ? [focus, ...(detail?.files.filter(file => file.depotPath !== focus.depotPath) ?? [])] : [];
-  const change: P4Changelist | null = selected ? { ...(detail ?? { id: selected.change, user: selected.user, client: "", status: "submitted", description: selected.description, time: selected.time, shelved: false }), files } : null;
-  const file = files.find(item => item.depotPath === picked) ?? focus;
+  const change = useMemo<P4Changelist | null>(() => {
+    if (!selected) return null;
+    const { depotPath, rev, action } = selected;
+    const match = detail?.files.find(file => file.depotPath === depotPath);
+    const focus: P4File = {
+      depotPath, rev, action, shelved: false, localPath: match?.localPath ?? "",
+      binary: match?.binary ?? false, status: match?.status ?? "", detail: match?.detail ?? "",
+    };
+    const files = [focus, ...(detail?.files.filter(file => file.depotPath !== depotPath) ?? [])];
+    return detail ? { ...detail, files } : {
+      id: selected.change, user: selected.user, client: "", status: "submitted",
+      description: selected.description, time: selected.time, shelved: false, files,
+    };
+  }, [detail, selected]);
+  const file = useMemo(() => change?.files.find(item => item.depotPath === picked) ?? change?.files[0], [change, picked]);
   const diffPath = file?.depotPath ?? "", diffRev = file?.rev ?? "";
   const loadDiff = useMemo(() => diffPath && diffRev
     ? () => revisionDiff(diffPath, diffRev)
