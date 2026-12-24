@@ -127,6 +127,8 @@ it("continues merge lanes over pages and invalidates replaced prefixes", () => {
   expect(full.rows).toEqual(layoutCommitGraph(commits));
   expect(full.rows[1]).toBe(first.rows[1]);
   expect(first.rows).toHaveLength(2);
+  expect(updateCommitGraph(first.commits, first)).toBe(first);
+  expect(updateCommitGraph([...first.commits], first).rows).toBe(first.rows);
   const changed = [commits[0], commits[2], commits[1], commits[3]];
   expect(updateCommitGraph(changed, full).rows).toEqual(layoutCommitGraph(changed));
   expect(updateCommitGraph(first.commits, full).rows).toEqual(first.rows);

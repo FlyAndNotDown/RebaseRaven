@@ -186,7 +186,10 @@ export function HistoryPane() {
   const selectedId = historySelection?.id ?? null;
   // Snapshot refreshes replace the branch array even when nothing changed, so
   // key the revs by content to keep the search from re-running.
-  const searchRevsKey = expandHistoryRevs(historyRevs, snapshot?.branches.local).join("\0");
+  const searchRevsKey = useMemo(
+    () => expandHistoryRevs(historyRevs, snapshot?.branches.local).join("\0"),
+    [historyRevs, snapshot?.branches.local],
+  );
   const searchRevs = useMemo(() => (searchRevsKey ? searchRevsKey.split("\0") : []), [searchRevsKey]);
   const searchGeneration = useRef(0);
   const searchReader = useRef<ReturnType<typeof gitApi.openHistorySearch> | null>(null);

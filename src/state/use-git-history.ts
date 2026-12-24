@@ -58,9 +58,9 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
           tabId,
         );
         if (!isCurrent()) return;
-        const latest = sessionsRef.current[tabId];
+        const previous = sessionsRef.current[tabId]?.commits ?? [];
         patchSession(tabId, {
-          commits: reset ? page : [...(latest?.commits ?? []), ...page],
+          commits: reset ? page : page.length ? previous.concat(page) : previous,
           commitsLoaded: true,
           commitsHasMore: page.length === COMMIT_PAGE,
           commitsLoading: false,

@@ -59,10 +59,12 @@ export function isRemoteTrackingBranch(name: string, remotes: string[] = []) {
 
 export function expandHistoryRevs(revs: string[] | null | undefined, locals?: BranchInfo[]): string[] {
   if (!revs?.length) return [];
-  const extra = (locals ?? [])
-    .filter((branch) => revs.includes(branch.name) && branch.upstream)
-    .map((branch) => branch.upstream as string);
-  return [...new Set([...revs, ...extra])];
+  const selected = new Set(revs);
+  const expanded = new Set(selected);
+  for (const branch of locals ?? []) {
+    if (branch.upstream && selected.has(branch.name)) expanded.add(branch.upstream);
+  }
+  return [...expanded];
 }
 
 export function emptyBinaryDiff(path: string, oldPath: string | null = null): FileDiff {

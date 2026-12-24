@@ -22,6 +22,11 @@ describe("isRemoteTrackingBranch", () => {
 describe("expandHistoryRevs", () => {
   const locals = [branch("main", "origin/main"), branch("topic", null), branch("other", "fork/other")];
 
+  it("does not recursively expand an upstream matching another local name", () => {
+    const branches = [branch("topic", "main"), branch("main", "origin/main")];
+    expect(expandHistoryRevs(["topic", "topic"], branches)).toEqual(["topic", "main"]);
+  });
+
   it("adds the upstream of each selected local branch once", () => {
     expect(expandHistoryRevs(null)).toEqual([]);
     expect(expandHistoryRevs(["main", "topic"], locals)).toEqual(["main", "topic", "origin/main"]);
