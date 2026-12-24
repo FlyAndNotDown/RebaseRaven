@@ -113,91 +113,66 @@ export function useGitRefresh({
     }
   }, [invalidateHistory, operations, patchSession, refetchStaleHistory, requestChangeDiff, sessionsRef, stashPatchFor]);
 
-  // One worker per repository. A refresh in one repo does not hold up the others,
-  // and hints for the same repo still collapse into a single follow-up pass.
-  const refreshFlight = useRef({
-    running: new Set<string>(),
-    queued: new Map<string, RefreshHint>(),
-  });
-
-  const refreshRepo = useCallback(
-    (path: string, hint?: RefreshHint) => {
-      const flight = refreshFlight.current;
-      const incoming = hint ?? { paths: [], overflow: true };
-      const existing = flight.queued.get(path);
-      if (existing) mergeRefreshHint(existing, incoming);
-      else {
-        flight.queued.set(path, {
-          overflow: incoming.overflow,
-          paths: incoming.overflow ? [] : [...incoming.paths],
-        });
-      }
-      if (flight.running.has(path)) return;
-      flight.running.add(path);
-      void (async () => {
-        try {
-          for (;;) {
-            const job = flight.queued.get(path);
-            if (!job) break;
-            const tab = findRepoTab(tabsRef.current, path, "git");
-            const pending = tab && operations.pendingWrite(tab.id);
-            if (pending) {
-              // Fold events from the index, HEAD and worktree into one refresh
-              // after Git finishes or pauses for conflict resolution.
-              await pending;
-              continue;
-            }
-            flight.queued.delete(path);
-            if (!tab) continue;
-            const current = sessionsRef.current[tab.id];
-            const valid = operations.read(tab.id);
-            try {
-              const previous = current?.snapshot;
-              const statusOnly = previous && isStatusRefresh(job, path);
-              const result = statusOnly ? await gitApi.refreshStatus(path)
-                : await gitApi.refreshWorkspace(path, Boolean(previous?.branches.remoteLoaded));
-              if (!valid()) continue;
-              applySnapshot(tab.id, path, result, { kind: "watch", hint: job });
-            } catch {
-              // Watch refreshes stay quiet when a repo is mid-write.
-            }
+  // Manual refreshes and watcher hints share one worker per tab. A status-only
+  // event cannot supersede a full read that also contains HEAD and branch data.
+  const flights = useRef(new Map<string, {
+    pending?: { hint: RefreshHint; manual: boolean };
+    done: Promise<void>;
+  }>());
+  const refreshRepo = useCallback((path: string, hint?: RefreshHint) => {
+    const tab = findRepoTab(tabsRef.current, path, "git");
+    if (!tab) return Promise.resolve();
+    const id = tab.id;
+    const incoming = hint ?? { paths: [], overflow: true };
+    const existing = flights.current.get(id);
+    const flight = existing ?? { pending: undefined, done: Promise.resolve() };
+    if (flight.pending) {
+      mergeRefreshHint(flight.pending.hint, incoming);
+      flight.pending.manual ||= !hint;
+    } else {
+      flight.pending = { hint: { ...incoming, paths: [...incoming.paths] }, manual: !hint };
+    }
+    if (existing) return flight.done;
+    flights.current.set(id, flight);
+    flight.done = (async () => {
+      try {
+        while (flight.pending) {
+          const write = operations.pendingWrite(id);
+          if (write) {
+            await write;
+            continue;
           }
-        } finally {
-          flight.running.delete(path);
-          if (flight.queued.has(path)) {
-            const job = flight.queued.get(path);
-            if (job) {
-              flight.queued.delete(path);
-              refreshRepo(path, job);
+          const job = flight.pending;
+          flight.pending = undefined;
+          if (!findRepoTab(tabsRef.current, path, "git")) break;
+          const valid = operations.read(id);
+          const previous = sessionsRef.current[id]?.snapshot;
+          try {
+            if (job.manual) {
+              const snapshot = await runActivity(t("operations.refreshing"), previous?.repo.name,
+                () => gitApi.refreshWorkspace(path, true), false, id);
+              if (valid()) applySnapshot(id, path, snapshot, { kind: "manual" });
+            } else {
+              const result = previous && isStatusRefresh(job.hint, path)
+                ? await gitApi.refreshStatus(path)
+                : await gitApi.refreshWorkspace(path, Boolean(previous?.branches.remoteLoaded));
+              if (valid()) applySnapshot(id, path, result, { kind: "watch", hint: job.hint });
             }
+          } catch (error) {
+            if (job.manual && valid()) reportError(error);
           }
         }
-      })();
-    },
-    [applySnapshot, operations, sessionsRef, tabsRef],
-  );
+      } finally {
+        flights.current.delete(id);
+      }
+    })();
+    return flight.done;
+  }, [applySnapshot, operations, runActivity, sessionsRef, tabsRef]);
 
   const refreshRepository = useCallback(async () => {
-    const tabId = activeTabIdRef.current;
-    const tab = tabsRef.current.find((item) => item.id === tabId);
-    const repoPath = tab?.kind === "repo" ? tab.path : null;
-    if (!repoPath) return;
-    const valid = operations.read(tabId);
-    const current = sessionsRef.current[tabId];
-    try {
-      const snapshot = await runActivity(
-        t("operations.refreshing"),
-        current?.snapshot?.repo.name,
-        () => gitApi.refreshWorkspace(repoPath, true),
-        false,
-        tabId,
-      );
-      if (!valid()) return;
-      applySnapshot(tabId, repoPath, snapshot, { kind: "manual" });
-    } catch (error) {
-      reportError(error);
-    }
-  }, [activeTabIdRef, applySnapshot, operations, runActivity, sessionsRef, tabsRef]);
+    const tab = tabsRef.current.find(item => item.id === activeTabIdRef.current);
+    if (tab?.kind === "repo" && tab.vcs === "git") await refreshRepo(tab.path);
+  }, [activeTabIdRef, refreshRepo, tabsRef]);
 
   const watchedKey = useMemo(
     () =>
