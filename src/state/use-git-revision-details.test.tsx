@@ -10,7 +10,7 @@ import { useGitRevisionDetails } from "./use-git-revision-details";
 const activity = { beginActivity: vi.fn(() => "read"), patchActivity: vi.fn(), endActivity: vi.fn() };
 vi.mock("./activity-context", () => ({ useActivityActions: () => activity }));
 vi.mock("./workspace-context", () => ({ useWorkspacePick: () => ({
-  activeTabIdRef: { current: "tab" }, prefsRef: { current: { diffIgnoreWhitespace: true } },
+  activeTabIdRef: { current: "tab" }, tabsRef: { current: [{id:"tab",kind:"repo",vcs:"git",path:"/repo"}] }, prefsRef: { current: { diffIgnoreWhitespace: true } },
 }) }));
 
 const commit = { id: "a1", shortId: "a1", summary: "", body: "", authorName: "", authorEmail: "",
@@ -79,4 +79,22 @@ it("keeps the stash index and skips binary reads while a previous file is loadin
   expect(session.stashSelection).toMatchObject({ id: stash.id, index: 3, path: "cover.png" });
   expect(diff).toHaveBeenCalledTimes(1);
   expect(activity.endActivity).toHaveBeenCalledTimes(1);
+});
+
+it("rejects a late commit diff after comparing two branches at the same path", async () => {
+  vi.spyOn(gitApi, "getCommitDetails").mockResolvedValue({ commit, message: "", files });
+  let finish!: () => void;
+  const diff = vi.spyOn(gitApi, "getCommitDiff").mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ ...emptyBinaryDiff("scene.txt"), binary: false });
+  }));
+  vi.spyOn(gitApi, "compareRevisions").mockResolvedValue(files);
+  const comparison = { ...emptyBinaryDiff("scene.txt"), binary: false, truncated: true };
+  vi.spyOn(gitApi, "compareFileDiff").mockResolvedValue(comparison);
+  const pending = actions.selectCommit(commit.id);
+  await vi.waitFor(() => expect(diff).toHaveBeenCalledOnce());
+  await actions.loadComparison({ rev: "base", label: "base" }, { rev: "head", label: "head" });
+  finish();
+  await pending;
+  expect(session.comparison?.head.rev).toBe("head");
+  expect(session.historyDiff).toBe(comparison);
 });

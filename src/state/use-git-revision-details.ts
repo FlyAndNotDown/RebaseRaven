@@ -1,5 +1,6 @@
 import { useWorkspacePick } from "./workspace-context";
 import type { GitSessionAccess } from "./repository-operations";
+import type { CompareRevision, RevisionComparison } from "@/types/git";
 import type { GitActions } from "./git-context";
 import { reportError } from "./repository-error";
 import { useActivityActions } from "./activity-context";
@@ -14,12 +15,15 @@ function afterPaint() {
   });
 }
 
-type DetailActions = Pick<GitActions, "selectCommit" | "selectCommitFile" | "selectStash" | "selectStashFile">;
+type DetailActions = Pick<GitActions,
+  "selectCommit" | "selectCommitFile" | "selectStash" | "selectStashFile" |
+  "openComparison" | "swapComparison" | "closeComparison" | "selectCompareFile"
+> & { loadComparison: (base: CompareRevision, head: CompareRevision, tab?: string) => Promise<void> };
 
 export function useGitRevisionDetails({
   activeRepoPath, operations, sessionsRef, patchSession,
 }: GitSessionAccess & { activeRepoPath: () => string | null }) {
-  const { activeTabIdRef, prefsRef } = useWorkspacePick(["activeTabIdRef", "prefsRef"]);
+  const { activeTabIdRef, prefsRef, tabsRef } = useWorkspacePick(["activeTabIdRef", "prefsRef", "tabsRef"]);
   const { beginActivity, patchActivity, endActivity } = useActivityActions();
 
   return useMemo<DetailActions>(() => {
@@ -85,6 +89,37 @@ export function useGitRevisionDetails({
       }
     }
 
+    // Commit previews and comparisons publish into the same history pane.
+    async function compare(tab: string, comparison: RevisionComparison) {
+      const owner = tabsRef.current.find(item => item.id === tab);
+      if (owner?.kind !== "repo" || owner.vcs !== "git") return;
+      const { base, head, path } = comparison;
+      const valid = operations.latestRead(tab, "history");
+      if (!comparison.files) patchSession(tab, { view: "history", comparison, historyDiff: null });
+      try {
+        const files = comparison.files ?? await gitApi.compareRevisions(owner.path, base.rev, head.rev);
+        if (!valid()) return;
+        const file = path === null ? files[0] : files.find(item => item.path === path);
+        patchSession(tab, {
+          comparison: { base, head, files, path: file?.path ?? null },
+          historyDiff: file?.binary ? emptyBinaryDiff(file.path, file.oldPath) : null,
+        });
+        if (!file || file.binary) return;
+        const historyDiff = await gitApi.compareFileDiff(
+          owner.path, base.rev, head.rev, file.path, prefsRef.current.diffIgnoreWhitespace,
+        );
+        if (valid()) patchSession(tab, { historyDiff });
+      } catch (error) {
+        if (!valid()) return;
+        patchSession(tab, { historyDiff: null, ...(!comparison.files ? { comparison: null } : {}) });
+        reportError(error);
+      }
+    }
+
+    function loadComparison(base: CompareRevision, head: CompareRevision, tab = activeTabIdRef.current) {
+      return compare(tab, { base, head, files: null, path: null });
+    }
+
     async function stash(id: string, requested?: string, index?: number) {
       const root = activeRepoPath();
       const tab = activeTabIdRef.current;
@@ -141,10 +176,31 @@ export function useGitRevisionDetails({
     }
 
     return {
+      loadComparison,
+      openComparison: (base, head) => void loadComparison(base, head),
+      swapComparison() {
+        const current = sessionsRef.current[activeTabIdRef.current]?.comparison;
+        if (current) void loadComparison(current.head, current.base);
+      },
+      closeComparison() {
+        const tab = activeTabIdRef.current;
+        operations.invalidateRead(tab, "history");
+        const selected = sessionsRef.current[tab]?.historySelection;
+        patchSession(tab, {
+          comparison: null, historyDiff: null,
+          historySelection: selected ? { type: "commit", id: selected.id } : null,
+        });
+        if (selected) void commit(selected.id);
+      },
+      async selectCompareFile(path) {
+        const tab = activeTabIdRef.current;
+        const current = sessionsRef.current[tab]?.comparison;
+        if (current?.files?.some(file => file.path === path)) await compare(tab, { ...current, path });
+      },
       selectCommit: id => commit(id),
       selectCommitFile: commit,
       selectStash: item => stash(item.id, undefined, item.index),
       selectStashFile: (id, path) => stash(id, path),
     };
-  }, [activeRepoPath, activeTabIdRef, beginActivity, endActivity, operations, patchActivity, patchSession, prefsRef, sessionsRef]);
+  }, [activeRepoPath, activeTabIdRef, beginActivity, endActivity, operations, patchActivity, patchSession, prefsRef, sessionsRef, tabsRef]);
 }

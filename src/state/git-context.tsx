@@ -23,7 +23,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import { t } from "@/i18n";
-import { emptyBinaryDiff, errorMessage, gitApi, isCancelled } from "@/lib/git";
+import { errorMessage, gitApi, isCancelled } from "@/lib/git";
 import type { SparseCheckoutRequest, SparseCheckoutOutcome, SparseCheckoutUpdate } from "@/types/sparse-checkout";
 import type { LfsAction, LfsOutcome, LfsUpdate } from "@/types/lfs";
 import { normalizeRepoPath, sameRepoPath } from "@/lib/format";
@@ -508,60 +508,12 @@ export function GitProvider({children}: {children: ReactNode}) {
     [activeRepoPath, activeTabIdRef, patchSession, requestChangeDiff],
   );
 
-  const { selectCommit, selectCommitFile, selectStash, selectStashFile } = useGitRevisionDetails({
+  const {
+    selectCommit, selectCommitFile, selectStash, selectStashFile,
+    loadComparison, openComparison, swapComparison, closeComparison, selectCompareFile,
+  } = useGitRevisionDetails({
     activeRepoPath, operations, sessionsRef, patchSession,
   });
-
-  const loadComparison = useCallback(
-    async (base: CompareRevision, head: CompareRevision, tabId = activeTabIdRef.current) => {
-      const tab = tabsRef.current.find(item => item.id === tabId);
-      const repoPath = tab?.kind === "repo" && tab.vcs === "git" ? tab.path : null;
-      if (!repoPath) return;
-      const isCurrent = operations.latestRead(tabId, "compare");
-      patchSession(tabId, {
-        view: "history",
-        comparison: { base, head, files: null, path: null },
-        historyDiff: null,
-      });
-      try {
-        const files = await gitApi.compareRevisions(repoPath, base.rev, head.rev);
-        if (!isCurrent()) return;
-        const first = files[0];
-        patchSession(tabId, {
-          comparison: { base, head, files, path: first?.path ?? null },
-          historyDiff: first?.binary ? emptyBinaryDiff(first.path, first.oldPath) : null,
-        });
-        if (!first || first.binary) return;
-        const historyDiff = await gitApi.compareFileDiff(
-          repoPath,
-          base.rev,
-          head.rev,
-          first.path,
-          prefsRef.current.diffIgnoreWhitespace,
-        );
-        if (!isCurrent()) return;
-        patchSession(tabId, { historyDiff });
-      } catch (error) {
-        if (!isCurrent()) return;
-        patchSession(tabId, { comparison: null, historyDiff: null });
-        reportError(error);
-      }
-    },
-    [activeTabIdRef, operations, patchSession, prefsRef, tabsRef],
-  );
-
-  const openComparison = useCallback(
-    (base: CompareRevision, head: CompareRevision) => {
-      void loadComparison(base, head);
-    },
-    [loadComparison],
-  );
-
-  const swapComparison = useCallback(() => {
-    const current = sessionsRef.current[activeTabIdRef.current]?.comparison;
-    if (!current) return;
-    void loadComparison(current.head, current.base);
-  }, [activeTabIdRef, loadComparison]);
 
   const closeFile = useCallback(
     (source: "changes" | "history" | "stash") => {
@@ -583,7 +535,7 @@ export function GitProvider({children}: {children: ReactNode}) {
         return;
       }
       operations.invalidateRead(tabId, "history");
-      operations.invalidateRead(tabId, "compare");
+
       if (current?.comparison) {
         patchSession(tabId, {
           comparison: { ...current.comparison, path: null },
@@ -610,7 +562,7 @@ export function GitProvider({children}: {children: ReactNode}) {
   const closeCommit = useCallback(() => {
     const tabId = activeTabIdRef.current;
     operations.invalidateRead(tabId, "history");
-    operations.invalidateRead(tabId, "compare");
+
     patchSession(tabId, {
       historySelection: null,
       historyDiff: null,
@@ -618,51 +570,6 @@ export function GitProvider({children}: {children: ReactNode}) {
       comparison: null,
     });
   }, [activeTabIdRef, operations, patchSession]);
-
-  const closeComparison = useCallback(() => {
-    const tabId = activeTabIdRef.current;
-    operations.invalidateRead(tabId, "compare");
-    const selected = sessionsRef.current[tabId]?.historySelection;
-    patchSession(tabId, {
-      comparison: null,
-      historyDiff: null,
-      historySelection: selected ? { type: "commit", id: selected.id } : null,
-    });
-    if (selected) void selectCommit(selected.id);
-  }, [activeTabIdRef, operations, patchSession, selectCommit]);
-
-  const selectCompareFile = useCallback(
-    async (path: string) => {
-      const repoPath = activeRepoPath();
-      const tabId = activeTabIdRef.current;
-      const current = sessionsRef.current[tabId]?.comparison;
-      if (!repoPath || !current?.files) return;
-      const file = current.files.find((item) => item.path === path);
-      if (!file) return;
-      const isCurrent = operations.latestRead(tabId, "compare");
-      patchSession(tabId, {
-        comparison: { ...current, path },
-        historyDiff: file.binary ? emptyBinaryDiff(path, file.oldPath) : null,
-      });
-      if (file.binary) return;
-      try {
-        const historyDiff = await gitApi.compareFileDiff(
-          repoPath,
-          current.base.rev,
-          current.head.rev,
-          path,
-          prefsRef.current.diffIgnoreWhitespace,
-        );
-        if (!isCurrent()) return;
-        patchSession(tabId, { historyDiff });
-      } catch (error) {
-        if (!isCurrent()) return;
-        patchSession(tabId, { historyDiff: null });
-        reportError(error);
-      }
-    },
-    [activeRepoPath, activeTabIdRef, operations, patchSession, prefsRef],
-  );
 
   const runMutation = useCallback<GitMutation>(
     async (label, action, success, options) => {
@@ -1245,7 +1152,7 @@ export function GitProvider({children}: {children: ReactNode}) {
     const comparison = current.comparison;
     const history = current.historySelection;
     if (comparison?.path) {
-      const isCurrent = operations.latestRead(tabId, "compare");
+      const isCurrent = operations.latestRead(tabId, "history");
       jobs.push(
         gitApi
           .compareFileDiff(repoPath, comparison.base.rev, comparison.head.rev, comparison.path, ws)
@@ -1253,7 +1160,7 @@ export function GitProvider({children}: {children: ReactNode}) {
             if (isCurrent()) patchSession(tabId, { historyDiff });
           }).catch(reportIfCurrent(isCurrent)),
       );
-    } else if (history?.path && current.historyDiff && !current.historyDiff.binary) {
+    } else if (!comparison && history?.path && current.historyDiff && !current.historyDiff.binary) {
       const isCurrent = operations.latestRead(tabId, "history");
       jobs.push(
         gitApi.getCommitDiff(repoPath, history.id, history.path, ws).then((historyDiff) => {
