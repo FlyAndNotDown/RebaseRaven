@@ -1,15 +1,15 @@
 {
-  "version": "0.1.30",
-  "notes": "- Show progress percentages for Perforce Get Latest and Get Revision when the file count is known.\n- Show progress consistently during long Git and Perforce operations, including cloning, rebasing, and checking workspace files.\n- Choose which files to submit from a Perforce changelist, with all files selected by default.\n- Submit selected shelved files in a new changelist while keeping the original shelf intact.\n- Scroll through large file lists in the submit dialogs while keeping the selection count visible.\n",
-  "pub_date": "2026-12-23T07:07:42.838Z",
+  "version": "0.1.31",
+  "notes": "- Restore missing files in large Perforce pending changelists and show the opened file count.\n- Handle large file selections in Perforce operations such as shelving, reverting, and moving files between changelists.\n- Retry only the interrupted group of Perforce operations after signing in again and refresh files after partial changes.\n- Load older Git and Perforce history automatically when scrolling stops at the bottom, with a compact loading placeholder.\n- Let users retry failed Perforce changelist and revision diff requests.\n- Keep Git branches and tags with the same name distinct when checking out, comparing, merging, or filtering history.\n- Keep Git refreshes and branch deletions tied to the original repository when switching tabs.\n- Make large branch lists, commit graphs, and Perforce file selections more responsive.\n- Preserve the latest Git settings when editing fields in quick succession.\n- Group diagnostic details under readable summaries and reduce memory use when exporting logs.",
+  "pub_date": "2026-12-24T08:40:42.271Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5REgvUEJMb2tFNVVKUUVwcHIySjd3U01Uek11MmhZK2o4VHZhdFd6eURFbHdyOG15VG1JSHZXaEdaRy9qdk1SYWRMMXRta2VlTUdBckMrWVF4K2EvOWc4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDA5NjQ2CWZpbGU6UmViYXNlUmF2ZW5fMC4xLjMwX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMzAKb21wTmx0bmVhb0EwbktEc1NWSGR6N01WM05OaTR6am56aWlhOURWbXdqUEcxU2NvaUhteXJmdC9wc0toUm9rM0Y3b1BkdUdWQTVuMzBmcDdMaGRYQUE9PQo=",
-      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.30/RebaseRaven_v0.1.30_windows_x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5RENLVjZ3ZlJzaUIwNTdON1ZHbHowUHFPTnZSWk1WOFp2M2pXN09icnBNNUI3M0M5UkVqZ0RIcXJpT2RUK04zWit1VlJlODdLbEZhVmN3M2NUQlNBandVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTAxNDY1CWZpbGU6UmViYXNlUmF2ZW5fMC4xLjMxX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMzEKTEQ0N2xkc3B0cWloVGZQMG1vV255S2IrVUFsZ2ZYektQT0d4NldLaG84ZmlNRTlnVEdHSk03ajdyLzBkOGVEREtvODF4MTQ2UXk3R1IwaTQ5RWtZQmc9PQo=",
+      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.31/RebaseRaven_v0.1.31_windows_x64.exe"
     },
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5REFzNUQzZHNaS3pTcEo0MDZqWkFSajV1T2luQlZRSHJFZWorb1FpcVZOOGFqbTM4QWhFZkR0TXA4LzN5R3lsd3dwWGNWY3Bmdmd4TlltR21HczRPSXc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDA5NDAyCWZpbGU6UmViYXNlUmF2ZW4uYXBwLnRhci5negl2ZXJzaW9uOjAuMS4zMApFTzZwTmVPa0FCSCtTeHFhWjlPV3JkVFBxZ3JIV1Z4dENqaDN3b2tHSEc2aHVac3VLZjhtdklvRTVmQVVhTFArbEUyTmpaKzQ2bDVOdG82ZmZqQ0NBZz09Cg==",
-      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.30/RebaseRaven_v0.1.30_macos_arm64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5REpvYlJNQ3ExWUhEZFhGNmFHWHVlWU9KbnRuTlV1d25iL3pQT2pTdXhPN1ExblhLTFB2TWRmQVFSakNYeVhyNzN5NjgxdmRaMWZDOGVsLzNFMUg0V0FRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTAxNjE0CWZpbGU6UmViYXNlUmF2ZW4uYXBwLnRhci5negl2ZXJzaW9uOjAuMS4zMQp6aHlBMzBoMWNKVmhpSHBZMDVocEhJUnk2THdiVXRNaEcrdVF1cWd6M1dhczA4Q2RGYTNzQldNZmhLdjBHTmJJd1ljUzBRY2lmTlNCVVpieUttRTdEUT09Cg==",
+      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.31/RebaseRaven_v0.1.31_macos_arm64.app.tar.gz"
     }
   }
 }
