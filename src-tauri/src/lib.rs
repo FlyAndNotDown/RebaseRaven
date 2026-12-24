@@ -30,7 +30,7 @@ use std::sync::Once;
 #[cfg(not(windows))]
 use tauri::image::Image;
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager};
+use tauri::Manager;
 
 #[cfg(not(windows))]
 const APP_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
@@ -103,7 +103,7 @@ unsafe fn dwm_set_color(hwnd: *mut std::ffi::c_void, attr: u32, color: u32) {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
+fn macos_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
     use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
     // Close Window is omitted. Command-W closes the repository tab.
     let app_menu = Submenu::with_items(
