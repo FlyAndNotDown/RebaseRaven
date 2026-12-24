@@ -10,7 +10,7 @@ import { pendingChangeDescription, savePendingDescription, type P4Session } from
 import type { P4SubmitSelection } from "@/types/p4";
 
 type ChangeOptions = Pick<ReturnType<typeof useP4Workspace>,
-  "sessionRef" | "mutate" | "guard" | "updateSession" | "reloadPending" | "refreshAfterMutation" | "report"
+  "bumpFiles" | "recoverFiles" | "sessionRef" | "mutate" | "guard" | "updateSession" | "reloadPending" | "refreshAfterMutation" | "report"
 >;
 
 type ChangeActions = Pick<P4ContextValue,
@@ -18,7 +18,7 @@ type ChangeActions = Pick<P4ContextValue,
 >;
 
 export function useP4Changelists({
-  sessionRef, mutate, guard, updateSession, reloadPending, refreshAfterMutation, report,
+  bumpFiles, recoverFiles, sessionRef, mutate, guard, updateSession, reloadPending, refreshAfterMutation, report,
 }: ChangeOptions) {
   return useMemo<ChangeActions>(() => {
     async function submit(command: typeof p4Api.submit, changeId: string, description: string, selection: P4SubmitSelection) {
@@ -29,7 +29,7 @@ export function useP4Changelists({
           await guard(current.connection, () => command(current.connection, changeId, description, selection));
         } catch (error) {
           // A rejected default submit can leave files in a new numbered changelist.
-          await reloadPending(current).catch(() => {});
+          await recoverFiles(current);
           report(error);
           return false;
         }
@@ -40,6 +40,8 @@ export function useP4Changelists({
         } catch (error) {
           if (error instanceof LoginCancelled) toast.success(t("p4.submitted"));
           else toast.warning(t("p4.submitted"), { description: t("p4.pendingRefreshFailed", { message: errorMessage(error) }) });
+        } finally {
+          bumpFiles(current);
         }
         return true;
       }, () => false);
@@ -99,5 +101,5 @@ export function useP4Changelists({
         toast.success(t("p4.deletedChange", { id }));
       }),
     };
-  }, [sessionRef, mutate, guard, reloadPending, refreshAfterMutation, updateSession, report]);
+  }, [sessionRef, mutate, guard, recoverFiles, report, reloadPending, bumpFiles, refreshAfterMutation, updateSession]);
 }

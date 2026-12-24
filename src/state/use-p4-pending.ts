@@ -24,7 +24,7 @@ interface PendingOptions {
   ignoreWhitespace: boolean;
   updateSession: (id: string, update: (current: Session) => Session) => Session | null;
   guard: <T>(connection: P4Connection, run: () => Promise<T>) => Promise<T>;
-  bumpFiles: (owner: Session) => void;
+  bumpFiles: (owner: Session, changedFiles?: string[]) => void;
   report: (error: unknown) => void;
 }
 
@@ -164,7 +164,21 @@ export function useP4Pending({
     }
   }, [reloadPending]);
 
+  const refreshFiles = useCallback(async (
+    owner: Session, { selectId, touched, changedFiles }: { selectId?: string; touched?: string[]; changedFiles?: string[] } = {},
+  ) => {
+    const refreshed = await refreshAfterMutation(owner, selectId, touched);
+    bumpFiles(owner, changedFiles);
+    return refreshed;
+  }, [refreshAfterMutation, bumpFiles]);
+
+  const recoverFiles = useCallback(async (owner: Session) => {
+    await reloadPending(owner).catch(() => {});
+    bumpFiles(owner);
+  }, [reloadPending, bumpFiles]);
+
   return {
+    refreshFiles, recoverFiles,
     connection, selectedChange, selectedFile, selectedShelved, diffKey, diffLoading, retryDiff,
     requestDiff, reloadPending, refresh, refreshAfterMutation, invalidatePending,
   };

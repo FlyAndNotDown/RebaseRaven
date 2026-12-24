@@ -350,3 +350,19 @@ it.each([
   expect(p4Api.refreshPending).toHaveBeenCalledOnce();
   expect(state.busy).toBe(false);
 });
+
+it.each(["submitChange", "submitShelf", "revertPaths", "revertUnchanged"] as const)(
+  "invalidates cached directory state after %s", async action => {
+    const epoch = state.filesEpoch;
+    vi.spyOn(p4Api, "submit").mockResolvedValue(undefined);
+    vi.spyOn(p4Api, "submitShelf").mockResolvedValue(undefined);
+    vi.spyOn(p4Api, "revert").mockResolvedValue(undefined);
+    vi.spyOn(p4Api, "revertUnchanged").mockResolvedValue(undefined);
+    await act(async () => {
+      if (action === "revertPaths") await state.revertPaths(selection.paths);
+      else if (action === "revertUnchanged") await state.revertUnchanged();
+      else await state[action]("42", "Update", selection);
+    });
+    expect(state.filesEpoch).toBe(epoch + 1);
+  },
+);

@@ -1,27 +1,20 @@
-import { useCallback, type RefObject } from "react";
+import { useCallback } from "react";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import { isCancelled } from "@/lib/git";
 import { p4Api } from "@/lib/p4";
 import { p4SyncNotice } from "@/lib/p4-output-notice";
-import type { P4Connection, P4GetRevision } from "@/types/p4";
-import type { P4Session as Session } from "./p4-session";
+import type { P4GetRevision } from "@/types/p4";
+import type { useP4Workspace } from "./use-p4-workspace";
 import { useActivityActions } from "./activity-context";
 
-interface SyncOptions {
-  sessionRef: RefObject<Session | null>;
-  autoResolve: boolean;
-  lockMutation: (owner: Session) => (() => void) | null;
-  guard: <T>(connection: P4Connection, run: () => Promise<T>) => Promise<T>;
-  refreshAfterMutation: (owner: Session) => Promise<boolean>;
-  reloadPending: (owner: Session, options?: { quiet?: boolean }) => Promise<unknown>;
-  bumpFiles: (owner: Session) => void;
-  report: (error: unknown) => void;
-}
+type SyncOptions = Pick<ReturnType<typeof useP4Workspace>,
+  "sessionRef" | "lockMutation" | "guard" | "refreshFiles" | "recoverFiles" | "reloadPending" | "bumpFiles" | "report"
+>;
 
 export function useP4Sync({
-  sessionRef, autoResolve, lockMutation, guard, refreshAfterMutation, reloadPending, bumpFiles, report,
-}: SyncOptions) {
+  sessionRef, lockMutation, guard, refreshFiles, recoverFiles, reloadPending, bumpFiles, report,
+}: SyncOptions, autoResolve: boolean) {
   const { runActivity } = useActivityActions();
   const run = useCallback(async (task:
     | { kind: "latest"; paths: string[] }
@@ -45,8 +38,7 @@ export function useP4Sync({
       if (!preview) {
         const notice = p4SyncNotice(output, resolved);
         toast[notice.kind](notice.message);
-        await refreshAfterMutation(current);
-        bumpFiles(current);
+        await refreshFiles(current);
       }
       return typeof output === "string" ? output : output.failed ? null : "";
     } catch (caught) {
@@ -60,17 +52,14 @@ export function useP4Sync({
         }
         return null;
       }
-      if (!preview) {
-        await reloadPending(current).catch(() => {});
-        bumpFiles(current);
-      }
+      if (!preview) await recoverFiles(current);
       report(caught);
       if (task.kind === "revision") throw caught;
       return null;
     } finally {
       release();
     }
-  }, [sessionRef, lockMutation, runActivity, bumpFiles, autoResolve, guard, reloadPending, refreshAfterMutation, report]);
+  }, [sessionRef, lockMutation, runActivity, bumpFiles, autoResolve, guard, reloadPending, refreshFiles, recoverFiles, report]);
 
   const sync = useCallback(async (paths: string[] = []) => {
     await run({ kind: "latest", paths });
