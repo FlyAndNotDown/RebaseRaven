@@ -8,7 +8,7 @@ import { useActivityActions } from "./activity-context";
 import { useCallback } from "react";
 import { toast } from "sonner";
 import { t } from "@/i18n";
-import { errorMessage, gitApi, isCancelled } from "@/lib/git";
+import { errorMessage, gitApi, historyRefs, isCancelled } from "@/lib/git";
 import { sameRepoPath } from "@/lib/format";
 import { DEFAULT_HISTORY_EXPANDED, renamedRemoteViews } from "@/lib/remote-refs";
 import type { BranchDeletionOwner } from "@/lib/branch-deletion";
@@ -93,6 +93,7 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
   const renameBranch = useCallback(
     async (name: string, newName: string) => {
       const tabId = activeTabIdRef.current;
+      const branches = sessionsRef.current[tabId]?.snapshot?.branches;
       const ok = await runMutation(
         t("git.branch.renaming", { name }),
         (repoPath) => gitApi.renameBranch(repoPath, name, newName),
@@ -101,8 +102,10 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
       );
       if (!ok) return false;
       const current = sessionsRef.current[tabId];
-      if (current?.historyRevs.includes(name)) {
-        setHistoryRevs([...new Set(current.historyRevs.map((rev) => rev === name ? newName : rev))], tabId);
+      const revs = historyRefs(current?.historyRevs ?? [], branches);
+      const ref = "refs/heads/" + name;
+      if (revs.includes(ref)) {
+        setHistoryRevs(revs.map(rev => rev === ref ? "refs/heads/" + newName : rev), tabId);
       } else {
         patchSession(tabId, { commitsLoaded: false, commitsHasMore: true });
         refetchStaleHistory(tabId);
@@ -134,6 +137,7 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
   const deleteTag = useCallback(
     async (name: string) => {
       const tabId = activeTabIdRef.current;
+      const branches = sessionsRef.current[tabId]?.snapshot?.branches;
       const ok = await runMutation(
         t("operations.deleting_tag", { value: name }),
         (repoPath) => gitApi.deleteTag(repoPath, name),
@@ -141,8 +145,9 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
         { tabId },
       );
       if (!ok) return false;
-      const revs = sessionsRef.current[tabId]?.historyRevs ?? [];
-      if (revs.includes(name)) setHistoryRevs(revs.filter((rev) => rev !== name), tabId);
+      const revs = historyRefs(sessionsRef.current[tabId]?.historyRevs ?? [], branches);
+      const ref = "refs/tags/" + name;
+      if (revs.includes(ref)) setHistoryRevs(revs.filter(rev => rev !== ref), tabId);
       return true;
     },
     [activeTabIdRef, runMutation, sessionsRef, setHistoryRevs],
@@ -172,8 +177,9 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
           if (!ownsSession()) return true;
           patchSession(tabId, { snapshot });
           const next = sessionsRef.current[tabId];
-          if (next?.historyRevs.includes(name)) {
-            setHistoryRevs(next.historyRevs.filter((rev) => rev !== name), tabId);
+          const revs = historyRefs(next?.historyRevs ?? [], current?.snapshot?.branches);
+          if (revs.includes(fullRef)) {
+            setHistoryRevs(revs.filter(rev => rev !== fullRef), tabId);
           } else {
             invalidateHistory(tabId, next?.view === "history");
           }
@@ -228,7 +234,7 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
     if (!ok) return false;
     const current = sessionsRef.current[tabId];
     if (current) {
-      const next = renamedRemoteViews(current.historyRevs,current.historyExpanded ?? DEFAULT_HISTORY_EXPANDED,name,newName,previous?.branches.remote.map(branch => branch.name) ?? [],previous?.branches.local.map(branch => branch.name) ?? []);
+      const next = renamedRemoteViews(historyRefs(current.historyRevs, previous?.branches),current.historyExpanded ?? DEFAULT_HISTORY_EXPANDED,name,newName,previous?.branches.remote.map(branch => branch.name) ?? [],previous?.branches.local.map(branch => branch.name) ?? []);
       if (current.comparison) {
         const comparison = current.comparison;
         const base = {rev:next.renameRef(comparison.base.rev),label:next.renameRef(comparison.base.label)};
@@ -247,6 +253,7 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
   const deleteRemote = useCallback(
     async (name: string) => {
       const tabId = activeTabIdRef.current;
+      const branches = sessionsRef.current[tabId]?.snapshot?.branches;
       const removed = await runMutation(
         t("operations.removing", { value: name }),
         (repoPath) => gitApi.deleteRemote(repoPath, name),
@@ -269,12 +276,9 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
         });
       }
       const next = sessionsRef.current[tabId];
-      if (next?.historyRevs.some((rev) => rev === name || rev.startsWith(prefix))) {
-        setHistoryRevs(
-          next.historyRevs.filter((rev) => rev !== name && !rev.startsWith(prefix)),
-          tabId,
-        );
-      }
+      const revs = historyRefs(next?.historyRevs ?? [], branches);
+      const kept = revs.filter(rev => !rev.startsWith("refs/remotes/" + prefix) && rev !== name && !rev.startsWith(prefix));
+      if (kept.length !== revs.length) setHistoryRevs(kept, tabId);
       const expanded = next?.historyExpanded;
       if (expanded) {
         const folder = `remote:${name}`;

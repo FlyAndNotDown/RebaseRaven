@@ -39,7 +39,7 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
 
       const isCurrent = operations.latestRead(tabId, "commits");
       const skip = reset ? 0 : current.commits.length;
-      const revs = expandHistoryRevs(current.historyRevs, current.snapshot?.branches.local);
+      const revs = expandHistoryRevs(current.historyRevs, current.snapshot?.branches);
       patchSession(tabId, { commitsLoading: true });
       try {
         const page = await runActivity(

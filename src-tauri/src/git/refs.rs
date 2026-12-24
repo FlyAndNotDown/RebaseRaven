@@ -4,10 +4,10 @@ pub(super) struct RefRecord {
     pub(super) name: String,
     pub(super) oid: String,
     pub(super) peeled: String,
-    short: String,
+
     target: String,
     upstream: String,
-    upstream_short: String,
+
     head: bool,
 }
 
@@ -17,11 +17,24 @@ pub(super) struct RefCatalog {
     include_remote: bool,
 }
 
+fn branch_name(full_ref: &str) -> &str {
+    full_ref
+        .strip_prefix("refs/heads/")
+        .or_else(|| full_ref.strip_prefix("refs/remotes/"))
+        .unwrap_or(full_ref)
+}
+
+impl RefRecord {
+    fn upstream_name(&self) -> Option<String> {
+        (!self.upstream.is_empty()).then(|| branch_name(&self.upstream).to_owned())
+    }
+}
+
 impl RefCatalog {
     pub(super) fn read(repo: &Repository, include_remote: bool) -> AppResult<Self> {
         let mut args = vec![
             "for-each-ref",
-            "--format=%(refname)%00%(refname:short)%00%(objectname)%00%(*objectname)%00%(symref)%00%(upstream)%00%(upstream:short)%00%(HEAD)",
+            "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00%(upstream)%00%(HEAD)",
             "refs/heads",
             "refs/tags",
         ];
@@ -35,12 +48,12 @@ impl RefCatalog {
                 let mut fields = line.split('\0');
                 Some(RefRecord {
                     name: fields.next()?.into(),
-                    short: fields.next()?.into(),
+
                     oid: fields.next()?.into(),
                     peeled: fields.next()?.into(),
                     target: fields.next()?.into(),
                     upstream: fields.next()?.into(),
-                    upstream_short: fields.next()?.into(),
+
                     head: fields.next()? == "*",
                 })
             })
@@ -87,8 +100,7 @@ impl RefCatalog {
     }
 
     pub(super) fn upstream_name(&self) -> Option<String> {
-        let name = &self.current()?.upstream_short;
-        (!name.is_empty()).then(|| name.clone())
+        self.current()?.upstream_name()
     }
 
     pub(super) fn current_branch(
@@ -125,24 +137,20 @@ impl RefCatalog {
                 continue;
             }
             let is_remote = entry.name.starts_with("refs/remotes/");
+            let name = branch_name(&entry.name);
             if is_remote
-                && (!entry.target.is_empty()
-                    || !is_remote_branch_name(
-                        entry.name.trim_start_matches("refs/remotes/"),
-                        &self.remotes,
-                    )
-                    || !is_remote_branch_name(&entry.short, &self.remotes))
+                && (!entry.target.is_empty() || !is_remote_branch_name(name, &self.remotes))
             {
                 continue;
             }
             let branch = BranchInfo {
                 full_ref: entry.name.clone(),
-                name: entry.short.clone(),
+                name: name.to_owned(),
                 oid: entry.oid.clone(),
                 is_head: entry.head && !is_remote,
                 is_remote,
                 upstream_ref: (!entry.upstream.is_empty()).then(|| entry.upstream.clone()),
-                upstream: (!entry.upstream_short.is_empty()).then(|| entry.upstream_short.clone()),
+                upstream: entry.upstream_name(),
             };
             if is_remote {
                 remote.push(branch);

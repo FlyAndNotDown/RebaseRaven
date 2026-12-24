@@ -120,7 +120,7 @@ export function HistoryPane() {
   const selectedId = historySelection?.id ?? null;
   const repoPath = snapshot?.repo.path;
   const { setApplied, searchingMode, searching, results, searchHasMore, loadMoreSearch } =
-    useHistorySearch(repoPath, historyRevs, snapshot?.branches.local);
+    useHistorySearch(repoPath, historyRevs, snapshot?.branches);
   const visible = searchingMode ? (results ?? NO_COMMITS) : commits;
   const graphSource = searchingMode || !visible.length ? NO_COMMITS : visible;
   const [layout, setLayout] = useState(() => updateCommitGraph(graphSource));

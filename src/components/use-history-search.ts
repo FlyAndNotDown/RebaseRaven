@@ -1,11 +1,11 @@
-import type { BranchInfo } from "@/types/git";
+import type { BranchList } from "@/types/git";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage, expandHistoryRevs, gitApi } from "@/lib/git";
 import { COMMIT_PAGE } from "@/state/git-context";
 import type { CommitSummary } from "@/types/git";
 import { toast } from "sonner";
 
-export function useHistorySearch(repoPath: string | undefined, historyRevs: string[], locals?: BranchInfo[]) {
+export function useHistorySearch(repoPath: string | undefined, historyRevs: string[], branches?: BranchList) {
   const [applied, setApplied] = useState("");
   // A result records which query it answers, so a new query shows as searching
   // without resetting state first.
@@ -17,8 +17,8 @@ export function useHistorySearch(repoPath: string | undefined, historyRevs: stri
   // Snapshot refreshes replace the branch array even when nothing changed, so
   // key the revs by content to keep the search from re-running.
   const searchRevsKey = useMemo(
-    () => expandHistoryRevs(historyRevs, locals).join("\0"),
-    [historyRevs, locals],
+    () => expandHistoryRevs(historyRevs, branches).join("\0"),
+    [historyRevs, branches],
   );
   const searchRevs = useMemo(() => (searchRevsKey ? searchRevsKey.split("\0") : []), [searchRevsKey]);
   const searchGeneration = useRef(0);

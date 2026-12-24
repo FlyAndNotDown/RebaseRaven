@@ -3236,5 +3236,28 @@ fn checkout_uses_the_selected_namespace_for_ambiguous_refs() {
     assert_eq!(symbolic_branch(&repo).as_deref(), Some("release"));
     assert_eq!(head_id(&repo), tip);
     assert!(checkout_ref(&repo, "release").is_err());
+    rename_branch(&repo, &branch.name, "renamed").unwrap();
+    assert_eq!(head_id(&repo), tip);
+    assert_eq!(symbolic_branch(&repo).as_deref(), Some("renamed"));
+    assert_eq!(rev_parse(&repo, "refs/tags/release"), Some(base));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tracking_branch_names_do_not_include_namespace_hints() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "a", "a", "base");
+    run_git_stdout(&root, &["remote", "add", "origin", "."]).unwrap();
+    run_git_stdout(&root, &["update-ref", "refs/remotes/origin/topic", "HEAD"]).unwrap();
+    run_git_stdout(&root, &["tag", "origin/topic"]).unwrap();
+    let branch = symbolic_branch(&repo).unwrap();
+    set_branch_upstream(&repo, &branch, Some("origin/topic")).unwrap();
+    let list = branches(&repo, true).unwrap();
+    assert_eq!(list.remote[0].name, "origin/topic");
+    assert_eq!(list.local[0].upstream.as_deref(), Some("origin/topic"));
+    assert_eq!(
+        list.local[0].upstream_ref.as_deref(),
+        Some("refs/remotes/origin/topic")
+    );
     fs::remove_dir_all(root).unwrap();
 }

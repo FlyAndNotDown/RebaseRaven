@@ -24,7 +24,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { groupRemoteBranches, shortRemoteName } from "@/lib/branches";
-import { isRemoteTrackingBranch } from "@/lib/git";
+import { historyRefs, isRemoteTrackingBranch } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import { DEFAULT_HISTORY_EXPANDED } from "@/lib/remote-refs";
 import { useGitPick } from "@/state/git-context";
@@ -94,7 +94,7 @@ export function HistoryBranches() {
   const branches = snapshot?.branches;
   const repoPath = snapshot?.repo.path ?? "";
   const sidebarReady = Boolean(branches);
-  const watched = useMemo(() => new Set(historyRevs), [historyRevs]);
+  const watched = useMemo(() => new Set(historyRefs(historyRevs, branches)), [historyRevs, branches]);
   const expanded = useMemo(
     () => new Set(historyExpanded ?? DEFAULT_HISTORY_EXPANDED),
     [historyExpanded],
@@ -182,10 +182,10 @@ export function HistoryBranches() {
 
   function toggleWatch(name: string) {
     if (watched.has(name)) {
-      setHistoryRevs(historyRevs.filter((rev) => rev !== name));
+      setHistoryRevs([...watched].filter((rev) => rev !== name));
       return;
     }
-    setHistoryRevs([...historyRevs, name]);
+    setHistoryRevs([...watched, name]);
   }
 
   const { requestDelete, requestBatch, deletionBusy, dialog } = useBranchDeletion(
@@ -295,16 +295,16 @@ export function HistoryBranches() {
             onCompareBranches={(branches) => {
               const [base, head] = branches;
               if (!base || !head) return;
-              openComparison({ rev: base.name, label: base.name }, { rev: head.name, label: head.name });
+              openComparison({ rev: base.fullRef, label: base.name }, { rev: head.fullRef, label: head.name });
             }}
             onShowBranches={(names) => {
-              const next = new Set(historyRevs);
+              const next = new Set(watched);
               for (const name of names) next.add(name);
               setHistoryRevs([...next]);
             }}
             onHideBranches={(names) => {
               const hide = new Set(names);
-              setHistoryRevs(historyRevs.filter((rev) => !hide.has(rev)));
+              setHistoryRevs([...watched].filter((rev) => !hide.has(rev)));
             }}
             onDeleteBranches={requestBatch}
           />
@@ -314,7 +314,7 @@ export function HistoryBranches() {
         </div>
       </ScrollArea>
       <MergeDialog
-        target={merging ? { onto: merging.name, label: merging.name } : null}
+        target={merging ? { onto: merging.fullRef, label: merging.name } : null}
         onOpenChange={(open) => {
           if (!open) setMerging(null);
         }}

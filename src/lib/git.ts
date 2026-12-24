@@ -4,7 +4,6 @@ import type { LfsState, LfsAction, LfsOutcome } from "@/types/lfs";
 import type { SparseCheckoutState, SparseCheckoutRequest, SparseCheckoutPreview, SparseCheckoutOutcome } from "@/types/sparse-checkout";
 import type { FileDiff, ImagePair } from "@/types/diff";
 import type {
-  BranchInfo,
   BranchList,
   CommitDetails,
   GitRepositorySettings,
@@ -57,12 +56,28 @@ export function isRemoteTrackingBranch(name: string, remotes: string[] = []) {
   return !remotes.some((remote) => remote.toLowerCase() === trimmed.toLowerCase());
 }
 
-export function expandHistoryRevs(revs: string[] | null | undefined, locals?: BranchInfo[]): string[] {
+// Older preferences contain short names, including Git's disambiguated
+// "heads/topic" form. New selections always store the exact ref.
+export function historyRefs(revs: string[], branches?: BranchList): string[] {
+  if (!branches || revs.every(rev => rev.startsWith("refs/"))) return revs;
+  const names = new Map<string, string>();
+  for (const group of [branches.remote, branches.local]) {
+    for (const { name, fullRef } of group) names.set(name, fullRef);
+  }
+  for (const { name } of branches.tags) names.set(name, "refs/tags/" + name);
+  return revs.map(rev => {
+    if (rev.startsWith("refs/")) return rev;
+    return names.get(rev) ?? (/^(heads|remotes|tags)\//.test(rev) ? "refs/" + rev : rev);
+  });
+}
+
+export function expandHistoryRevs(revs: string[] | null | undefined, branches?: BranchList): string[] {
   if (!revs?.length) return [];
-  const selected = new Set(revs);
+  const selected = new Set(historyRefs(revs, branches));
   const expanded = new Set(selected);
-  for (const branch of locals ?? []) {
-    if (branch.upstream && selected.has(branch.name)) expanded.add(branch.upstream);
+  for (const branch of branches?.local ?? []) {
+    const upstream = branch.upstreamRef ?? branch.upstream;
+    if (upstream && selected.has(branch.fullRef)) expanded.add(upstream);
   }
   return [...expanded];
 }

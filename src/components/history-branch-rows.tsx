@@ -105,7 +105,8 @@ export function BranchRows({
       {rows.map(({ node, depth }) => {
         if (node.tag) {
           const name = node.tag;
-          const active = watched.has(name);
+          const fullRef = "refs/tags/" + name;
+          const active = watched.has(fullRef);
           return (
             <ContextMenu key={node.id}>
               <ContextMenuTrigger asChild>
@@ -121,12 +122,12 @@ export function BranchRows({
                   <WatchButton
                     active={active}
                     title={active ? t("git.sidebar.hideTag") : t("git.sidebar.showTag")}
-                    onClick={() => onToggleWatch(name)}
+                    onClick={() => onToggleWatch(fullRef)}
                   />
                 </div>
               </ContextMenuTrigger>
               <ContextMenuContent className="min-w-44">
-                <ContextMenuItem onClick={() => onCheckout({ name, fullRef: `refs/tags/${name}`, isHead: false, isRemote: false, upstream: null })}>
+                <ContextMenuItem onClick={() => onCheckout({ name, fullRef, isHead: false, isRemote: false, upstream: null })}>
                   <ArrowDownToLineIcon />{t("git.sidebar.checkout")}</ContextMenuItem>
                 {onPushTag && remotes && remotes.length > 0 ? (
                   <ContextMenuSub>
@@ -152,7 +153,7 @@ export function BranchRows({
         }
         if (node.branch) {
           const branch = node.branch;
-          const active = watched.has(branch.name);
+          const active = watched.has(branch.fullRef);
           const picked =
             selectedRefs?.has(branch.fullRef) && (selectedBranches?.length ?? 0) > 1
               ? selectedBranches ?? null
@@ -208,7 +209,7 @@ export function BranchRows({
                     title={active ? t("git.sidebar.hideBranch") : t("git.sidebar.showBranch")}
                     onClick={(event) => {
                       event.stopPropagation();
-                      onToggleWatch(branch.name);
+                      onToggleWatch(branch.fullRef);
                     }}
                   />
                 </div>
@@ -373,7 +374,7 @@ function MultiBranchMenu({
   onDelete: (branches: BranchInfo[]) => void;
 }) {
   const { t } = useTranslation();
-  const names = branches.map((branch) => branch.name);
+  const names = branches.map((branch) => branch.fullRef);
   const hidden = names.filter((name) => !watched.has(name));
   const shown = names.filter((name) => watched.has(name));
   const deletable = branches.filter((branch) => !branch.isHead);
