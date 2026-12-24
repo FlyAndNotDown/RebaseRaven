@@ -1,30 +1,11 @@
+import { AppPicker, FieldGroup, ToolPicker, SelectField, type GuiTool } from "./settings-fields";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ExecutablePicker, useExecutableSetting } from "./executable-picker";
-import {
-  CheckIcon,
-  ChevronDownIcon,
-  CircleAlertIcon,
-  ActivityIcon,
-  GlobeIcon,
-  InfoIcon,
-  KeyRoundIcon,
-  ListIcon,
-  Loader2Icon,
-  SlidersHorizontalIcon,
-  XIcon,
-} from "lucide-react";
+import { ActivityIcon, GlobeIcon, InfoIcon, KeyRoundIcon, Loader2Icon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import {
   Dialog,
   DialogContent,
@@ -55,7 +36,6 @@ import type { AppPrefs, TerminalOption, ToolConfig } from "@/types/git";
 import { t, type LanguagePreference , useTranslation} from "@/i18n";
 
 type SettingsSection = "git" | "perforce" | "ssh" | "general" | "network" | "diagnostics" | "about";
-type GuiTool = { id: string; name: string; installed: boolean };
 type ThemeChoice = "dark" | "light" | "system";
 
 const themeOptions: { id: ThemeChoice; label: string }[] = [
@@ -88,11 +68,7 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
   useTranslation();
   const { theme, setTheme } = useTheme();
   const { prefs, updatePrefs } = useGitPick(["prefs", "updatePrefs"]);
-  const analyticsAllowed = useAnalyticsSessionAllowed();
-  const [analyticsSaving, setAnalyticsSaving] = useState(false);
-  const [analyticsSaveFailed, setAnalyticsSaveFailed] = useState(false);
-  const analyticsSaveBusy = useRef(false);
-  const analyticsFeedback = analyticsSaving ? t("analytics.saving") : analyticsSaveFailed ? t("analytics.saveFailed") : null;
+  const analytics = useAnalyticsPreference(persistPrefs);
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [route, setRoute] = useState({ open, initialSection });
   if (route.open !== open || route.initialSection !== initialSection) {
@@ -205,22 +181,6 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
     }
   }
 
-  async function changeAnalytics(enabled: boolean) {
-    if (analyticsSaveBusy.current) return;
-    analyticsSaveBusy.current = true;
-    setAnalyticsSaving(true);
-    setAnalyticsSaveFailed(false);
-    if (!enabled) setAnalyticsSessionAllowed(false);
-    try {
-      const saved = await persistPrefs({ analyticsEnabled: enabled });
-      if (saved) setAnalyticsSessionAllowed(enabled);
-      else setAnalyticsSaveFailed(true);
-    } finally {
-      analyticsSaveBusy.current = false;
-      setAnalyticsSaving(false);
-    }
-  }
-
   async function commitIdentity() {
     if (!identityReadyRef.current) return;
     const nextName = nameRef.current.trim();
@@ -254,27 +214,22 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
     queueTools(next, known);
   }
 
+  const sections: { id: SettingsSection; icon: ReactNode; label: string }[] = [
+    { id: "general", icon: <SlidersHorizontalIcon />, label: t("desktop.settingsDialog.general") },
+    { id: "network", icon: <GlobeIcon />, label: t("desktop.settingsDialog.network") },
+    { id: "git", icon: <GitLogo />, label: "Git" },
+    { id: "perforce", icon: <PerforceMark />, label: "Perforce" },
+    { id: "ssh", icon: <KeyRoundIcon />, label: "SSH" },
+    { id: "diagnostics", icon: <ActivityIcon />, label: t("desktop.settingsDialog.diagnostics") },
+    { id: "about", icon: <InfoIcon />, label: t("desktop.appMenu.about") },
+  ];
   return (
     <>
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-44 shrink-0 flex-col gap-1 border-r p-4">
-          <NavButton active={section === "general"} icon={<SlidersHorizontalIcon />} onClick={() => setSection("general")}>
-            {t("desktop.settingsDialog.general")}</NavButton>
-          <NavButton active={section === "network"} icon={<GlobeIcon />} onClick={() => setSection("network")}>
-            {t("desktop.settingsDialog.network")}</NavButton>
-          <NavButton active={section === "git"} icon={<GitLogo />} onClick={() => setSection("git")}>
-            Git
-          </NavButton>
-          <NavButton active={section === "perforce"} icon={<PerforceMark />} onClick={() => setSection("perforce")}>
-            Perforce
-          </NavButton>
-          <NavButton active={section === "ssh"} icon={<KeyRoundIcon />} onClick={() => setSection("ssh")}>
-            SSH
-          </NavButton>
-          <NavButton active={section === "diagnostics"} icon={<ActivityIcon />} onClick={() => setSection("diagnostics")}>
-            {t("desktop.settingsDialog.diagnostics")}</NavButton>
-          <NavButton active={section === "about"} icon={<InfoIcon />} onClick={() => setSection("about")}>
-            {t("desktop.appMenu.about")}</NavButton>
+          {sections.map(({ id, icon, label }) => (
+            <NavButton key={id} active={section === id} icon={icon} onClick={() => setSection(id)}>{label}</NavButton>
+          ))}
         </aside>
         <ScrollArea key={section} className="min-w-0 flex-1" scrollbars="vertical">
         <div className="p-6">
@@ -450,24 +405,24 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                   <div className="flex items-center gap-2">
                     <label className="flex flex-1 items-center gap-2 text-sm">
                       {loaded ? <Checkbox
-                        checked={prefs.analyticsEnabled && analyticsAllowed}
-                        disabled={analyticsSaving}
-                        onCheckedChange={(checked) => { void changeAnalytics(checked === true); }}
+                        checked={prefs.analyticsEnabled && analytics.allowed}
+                        disabled={analytics.saving}
+                        onCheckedChange={(checked) => { void analytics.change(checked === true); }}
                       /> : <Skeleton className="size-4" />}
                       <span>{t("analytics.enabled")}</span>
                     </label>
-                    <HoverTip label={analyticsFeedback ?? undefined}>
+                    <HoverTip label={analytics.feedback ?? undefined}>
                       <span
                         className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                        tabIndex={analyticsSaveFailed ? 0 : -1}
-                        role={analyticsFeedback ? "img" : undefined}
-                        aria-label={analyticsFeedback ?? undefined}
+                        tabIndex={analytics.failed ? 0 : -1}
+                        role={analytics.feedback ? "img" : undefined}
+                        aria-label={analytics.feedback ?? undefined}
                       >
-                        {analyticsSaving ? <Loader2Icon className="size-3.5 motion-safe:animate-spin" /> : analyticsSaveFailed ? <XIcon className="size-3.5 text-destructive" /> : null}
+                        {analytics.saving ? <Loader2Icon className="size-3.5 motion-safe:animate-spin" /> : analytics.failed ? <XIcon className="size-3.5 text-destructive" /> : null}
                       </span>
                     </HoverTip>
                   </div>
-                  <span role="status" className="sr-only">{analyticsFeedback}</span>
+                  <span role="status" className="sr-only">{analytics.feedback}</span>
                 </FieldGroup>
               </div>
             </>
@@ -549,295 +504,6 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
   );
 }
 
-function AppPicker({
-  id,
-  options,
-  catalog,
-  value,
-  fallback,
-  onChange,
-  ready,
-}: {
-  id: string;
-  options: TerminalOption[];
-  catalog: TerminalOption[];
-  value: string;
-  fallback: string;
-  onChange: (value: string) => void;
-  ready: boolean;
-}) {
-  useTranslation();
-  if (!ready) return <PickerSkeleton id={id} label={t("desktop.settingsDialog.application")} accessory />;
-  return (
-    <div className="grid gap-2">
-      <Label htmlFor={id}>{t("desktop.settingsDialog.application")}</Label>
-      <div className="flex items-center gap-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button id={id} type="button" variant="outline" className="min-w-0 flex-1 justify-between font-normal">
-              <span className="truncate">{value === "system" ? t("desktop.settingsDialog.system_default_app") : value === "auto" ? t("desktop.settingsDialog.system_default") : options.find((item) => item.id === value)?.name ?? catalog.find((item) => item.id === value)?.name ?? (value || fallback)}</span>
-              <ChevronDownIcon />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-(--radix-dropdown-menu-trigger-width)">
-            {options.map((option) => (
-              <DropdownMenuItem key={option.id} onClick={() => onChange(option.id)}>
-                <span className="min-w-4">{option.id === value ? <CheckIcon className="size-3.5" /> : null}</span>
-                <span className="truncate">{option.id === "system" ? t("desktop.settingsDialog.system_default_app") : option.id === "auto" ? t("desktop.settingsDialog.system_default") : option.name}</span>
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <SupportList items={catalog} />
-      </div>
-    </div>
-  );
-}
-
-function SupportList({ items }: { items: { id: string; name: string; available: boolean }[] }) {
-  useTranslation();
-  const installed = items.filter((item) => item.available);
-  const missing = items.filter((item) => !item.available);
-  return (
-    <DropdownMenu>
-      <HoverTip label={t("desktop.settingsDialog.supported_tools")}>
-        <DropdownMenuTrigger asChild>
-          <Button type="button" variant="outline" size="icon" className="shrink-0" aria-label={t("desktop.settingsDialog.supported_tools")}>
-            <ListIcon />
-          </Button>
-        </DropdownMenuTrigger>
-      </HoverTip>
-      <DropdownMenuContent align="end" className="w-64">
-        <SupportGroup title={t("desktop.settingsDialog.installed")} items={installed} />
-        <DropdownMenuSeparator />
-        <SupportGroup title={t("desktop.settingsDialog.not_installed")} items={missing} muted />
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function SupportGroup({
-  title,
-  items,
-  muted = false,
-}: {
-  title: string;
-  items: { id: string; name: string }[];
-  muted?: boolean;
-}) {
-  useTranslation();
-  return (
-    <>
-      <DropdownMenuLabel>{title}</DropdownMenuLabel>
-      {items.length === 0 ? (
-        <p className="px-1.5 py-1 text-xs text-muted-foreground">{t("desktop.settingsDialog.none")}</p>
-      ) : (
-        items.map((item) => (
-          <div key={item.id} className={cn("truncate px-1.5 py-1 text-sm", muted && "text-muted-foreground")}>
-            {item.name}
-          </div>
-        ))
-      )}
-    </>
-  );
-}
-
-function FieldGroup({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
-  useTranslation();
-  return (
-    <section className="grid gap-4">
-      <h3 className="flex items-center gap-3 text-sm font-semibold tracking-wide text-foreground">
-        <span>{title}</span>
-        {hint ? (
-          <HoverTip label={hint}>
-            <Button variant="ghost" size="icon-xs" aria-label={t("common.aboutNamed", { name: title })} className="text-muted-foreground">
-              <InfoIcon />
-            </Button>
-          </HoverTip>
-        ) : null}
-        <span className="h-px flex-1 bg-border" />
-      </h3>
-      {children}
-    </section>
-  );
-}
-
-const CUSTOM_TOOL = "__custom__";
-
-function ToolPicker({
-  id,
-  label,
-  value,
-  tools,
-  ready,
-  onChange,
-  emptyLabel,
-}: {
-  emptyLabel?: string;
-  id: string;
-  label: string;
-  value: string;
-  tools: GuiTool[];
-  ready: boolean;
-  onChange: (value: string) => void;
-}) {
-  useTranslation();
-  const [customOverride, setCustomOverride] = useState<boolean | null>(null);
-  const [probe, setProbe] = useState<{ value: string; found: boolean } | null>(null);
-  const known = tools.some((tool) => tool.id === value);
-  const choices = tools.filter((tool) => tool.installed);
-  const custom = customOverride ?? (ready && value !== "" && !known);
-  const trimmed = value.trim();
-  const missing = custom && trimmed !== "" && probe?.value === trimmed && !probe.found;
-
-  useEffect(() => {
-    if (!custom || !trimmed) return;
-    let cancelled = false;
-    const handle = window.setTimeout(() => {
-      void gitApi
-        .guiToolFound(trimmed)
-        .then((found) => {
-          if (!cancelled) setProbe({ value: trimmed, found });
-        })
-        .catch(() => {
-          if (!cancelled) setProbe({ value: trimmed, found: true });
-        });
-    }, 250);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(handle);
-    };
-  }, [custom, trimmed]);
-
-  const selected = custom ? CUSTOM_TOOL : value;
-  const selectedLabel = custom
-    ? t("desktop.settingsDialog.custom_executable")
-    : (tools.find((tool) => tool.id === value)?.name ?? (value ? value : (emptyLabel ?? t("desktop.settingsDialog.none"))));
-
-  if (!ready) {
-    return <PickerSkeleton id={id} label={label} accessory />;
-  }
-
-  return (
-    <div className="grid gap-2">
-      <Label htmlFor={id}>{label}</Label>
-      <div className="flex items-center gap-2">
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button id={id} type="button" variant="outline" className="min-w-0 flex-1 justify-between font-normal">
-            <span className="truncate">{selectedLabel}</span>
-            <ChevronDownIcon />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-(--radix-dropdown-menu-trigger-width)">
-          <DropdownMenuItem
-            onClick={() => {
-              setCustomOverride(false);
-              onChange("");
-            }}
-          >
-            <span className="min-w-4">{selected === "" ? <CheckIcon className="size-3.5" /> : null}</span>
-            {(emptyLabel ?? t("desktop.settingsDialog.none"))}</DropdownMenuItem>
-          {choices.map((tool) => (
-            <DropdownMenuItem
-              key={tool.id}
-              onClick={() => {
-                setCustomOverride(false);
-                onChange(tool.id);
-              }}
-            >
-              <span className="min-w-4">{selected === tool.id ? <CheckIcon className="size-3.5" /> : null}</span>
-              {tool.name}
-            </DropdownMenuItem>
-          ))}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onClick={() => {
-              setCustomOverride(true);
-              if (tools.some((tool) => tool.id === value)) onChange("");
-            }}
-          >
-            <span className="min-w-4">{selected === CUSTOM_TOOL ? <CheckIcon className="size-3.5" /> : null}</span>
-            {t("desktop.settingsDialog.custom_executable")}</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <SupportList items={tools.map((tool) => ({ id: tool.id, name: tool.name, available: tool.installed }))} />
-      </div>
-      {custom ? (
-        <div className="flex gap-2">
-          <Input
-            aria-label={t("common.executablePath", { name: label })}
-            value={value}
-            onChange={(event) => onChange(event.target.value)}
-            placeholder={t("desktop.settingsDialog.path_to_an_executable")}
-            spellCheck={false}
-            className="min-w-0 flex-1"
-          />
-          <span className="size-8 shrink-0" />
-        </div>
-      ) : null}
-      {missing ? (
-        <p className="flex items-center gap-1.5 text-xs text-destructive" role="alert">
-          <CircleAlertIcon className="size-3.5 shrink-0" />
-          {t("desktop.settingsDialog.executable_not_found")}</p>
-      ) : null}
-    </div>
-  );
-}
-
-function SelectField<T extends string>({
-  id,
-  label,
-  value,
-  options,
-  onChange,
-  ready = true,
-}: {
-  id: string;
-  label: string;
-  value: T;
-  options: { id: T; label: string }[];
-  onChange: (value: T) => void;
-  ready?: boolean;
-}) {
-  if (!ready) return <PickerSkeleton id={id} label={label} />;
-  return (
-    <div className="grid gap-2">
-      <Label htmlFor={id}>{label}</Label>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            id={id}
-            type="button"
-            variant="outline"
-            className="w-full justify-between font-normal"
-          >
-            <span>{options.find((option) => option.id === value)?.label ?? options[0]?.label}</span>
-            <ChevronDownIcon />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-(--radix-dropdown-menu-trigger-width)">
-          {options.map((option) => (
-            <DropdownMenuItem key={option.id} onClick={() => onChange(option.id)}>
-              <span className="min-w-4">
-                {option.id === value ? <CheckIcon className="size-3.5" /> : null}
-              </span>
-              {option.label}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-  );
-}
-
-function PickerSkeleton({id, label, accessory = false}: {id:string; label:string; accessory?:boolean}) {
-  return <div className="grid gap-2" role="status" aria-label={t("common.loadingNamed", {name:label})}>
-    <Label htmlFor={id}>{label}</Label>
-    <div className="flex items-center gap-2"><Skeleton className="h-8 min-w-0 flex-1" />{accessory ? <Skeleton className="size-8 shrink-0" /> : null}</div>
-  </div>;
-}
-
 function NavButton({
   active,
   icon,
@@ -864,4 +530,30 @@ function NavButton({
       {children}
     </button>
   );
+}
+
+function useAnalyticsPreference(persistPrefs: (patch: Partial<AppPrefs>) => Promise<boolean>) {
+  const analyticsAllowed = useAnalyticsSessionAllowed();
+  const [analyticsSaving, setAnalyticsSaving] = useState(false);
+  const [analyticsSaveFailed, setAnalyticsSaveFailed] = useState(false);
+  const analyticsSaveBusy = useRef(false);
+  const analyticsFeedback = analyticsSaving ? t("analytics.saving") : analyticsSaveFailed ? t("analytics.saveFailed") : null;
+
+  async function changeAnalytics(enabled: boolean) {
+    if (analyticsSaveBusy.current) return;
+    analyticsSaveBusy.current = true;
+    setAnalyticsSaving(true);
+    setAnalyticsSaveFailed(false);
+    if (!enabled) setAnalyticsSessionAllowed(false);
+    try {
+      const saved = await persistPrefs({ analyticsEnabled: enabled });
+      if (saved) setAnalyticsSessionAllowed(enabled);
+      else setAnalyticsSaveFailed(true);
+    } finally {
+      analyticsSaveBusy.current = false;
+      setAnalyticsSaving(false);
+    }
+  }
+
+  return { allowed: analyticsAllowed, saving: analyticsSaving, failed: analyticsSaveFailed, feedback: analyticsFeedback, change: changeAnalytics };
 }
