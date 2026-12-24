@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act, useLayoutEffect } from "react";
+import { P4DialogContext, type P4Dialogs } from "./p4-dialogs";
+import { act, useContext, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { setLanguagePreference } from "@/i18n";
-import { p4Api } from "@/lib/p4";
+import { P4_LOGIN, p4Api } from "@/lib/p4";
 import { defaultPrefs } from "@/lib/prefs";
 import { P4Provider, useP4, useP4Pick } from "./p4-context";
 import type { P4Changelist } from "@/types/p4";
@@ -28,7 +29,10 @@ function HistorySubscriber() {
   useLayoutEffect(() => { historyRender(); });
   return null;
 }
+let loginDialog: P4Dialogs["login"];
 function Capture() {
+  const dialogs = useContext(P4DialogContext)!;
+  useLayoutEffect(() => { loginDialog = dialogs.login; });
   const value = useP4();
   useLayoutEffect(() => { state = value; });
   return null;
@@ -403,4 +407,33 @@ it("lets a manual refresh replace a stale background read with a large default c
   expect(refresh.mock.calls.map(call => call[3])).toEqual([false, true]);
   expect(state.pending[0].files).toHaveLength(files.length);
   expect(state.pending[0].files.at(-1)).toEqual(files.at(-1));
+});
+
+const groupedFiles = [
+  { change: "10", path: "//depot/a", shelved: false },
+  { change: "20", path: "//depot/b", shelved: false },
+];
+
+it("reloads pending shelves after a later group fails without reporting success", async () => {
+  vi.spyOn(p4Api, "shelve").mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Busy"));
+  await act(async () => { expect(await state.shelveFiles(groupedFiles)).toBe(false); });
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(state.busy).toBe(false);
+});
+
+it.each(["shelve", "restoreShelf"] as const)("only retries the interrupted %s group after login", async command => {
+  vi.spyOn(p4Api, "login").mockResolvedValue(undefined);
+  const fail = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(P4_LOGIN).mockResolvedValue(undefined);
+  vi.spyOn(p4Api, "shelve").mockImplementation(async (_, id) => fail(id));
+  vi.spyOn(p4Api, "restoreShelf").mockImplementation(async (_, { changeId }) => { await fail(changeId); return []; });
+  let run!: Promise<unknown>;
+  await act(async () => {
+    run = command === "shelve" ? state.shelveFiles(groupedFiles)
+      : state.placeFiles(groupedFiles.map(file => ({ ...file, shelved: true })), "30", false);
+  });
+  expect(loginDialog.open).toBe(true);
+  await act(async () => { loginDialog.finish("example"); await run; });
+  expect(fail.mock.calls.flat()).toEqual(["10", "20", "20"]);
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
 });

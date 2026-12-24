@@ -18,12 +18,12 @@ import { filePlacement, type PendingDragFile } from "@/state/p4-mutations";
 import type { P4UnshelveRequest, P4Connection, P4OperationPreview } from "@/types/p4";
 
 type FileOptions = Pick<ReturnType<typeof useP4Workspace>,
-  "sessionRef" | "guard" | "mutate" | "report" | "bumpFiles" | "cache" | "updateSession" |
+  "sessionRef" | "guard" | "mutate" | "report" | "cache" | "updateSession" |
   "requestDiff" | "refreshAfterMutation" | "refreshFiles" | "recoverFiles"
 >;
 
 export function useP4FileActions({
-  sessionRef, guard, mutate, report, bumpFiles, cache, updateSession, requestDiff,
+  sessionRef, guard, mutate, report, cache, updateSession, requestDiff,
   refreshAfterMutation, refreshFiles, recoverFiles,
 }: FileOptions) {
   const { patchActivity } = useActivityActions();
@@ -142,6 +142,7 @@ export function useP4FileActions({
 
   const runFileGroups = useCallback(async (
     id: string,
+    connection: P4Connection,
     files: { change: string; path: string }[],
     run: (change: string, paths: string[]) => Promise<void>,
   ) => {
@@ -150,13 +151,14 @@ export function useP4FileActions({
     try {
       for (const [change, paths] of groups) {
         if (groups.size > 1) patchActivity(id, { progress: Math.floor(completed * 100 / files.length) });
-        await run(change, paths);
+        // A renewed login must not replay earlier successful writes.
+        await guard(connection, () => run(change, paths));
         completed += paths.length;
       }
     } finally {
       if (groups.size > 1) patchActivity(id, { progress: undefined });
     }
-  }, [patchActivity]);
+  }, [guard, patchActivity]);
 
   const lockFiles = useCallback(async (files: { change: string; path: string }[], locked: boolean) => {
     const current = sessionRef.current;
@@ -164,8 +166,8 @@ export function useP4FileActions({
     const label = t(locked ? "p4.lock.locking" : "p4.lock.unlocking");
     return mutate(current, label, undefined, async (id) => {
       try {
-        await runFileGroups(id, files, (changeId, paths) =>
-          guard(current.connection, () => p4Api.fileAction(current.connection, locked ? "lock" : "unlock", paths, changeId)),
+        await runFileGroups(id, current.connection, files, (changeId, paths) =>
+          p4Api.fileAction(current.connection, locked ? "lock" : "unlock", paths, changeId),
         );
         toast.success(t(locked ? "p4.lock.locked" : "p4.lock.unlocked"));
       } catch (caught) {
@@ -175,7 +177,7 @@ export function useP4FileActions({
         await refreshFiles(current);
       }
     }, () => undefined);
-  }, [sessionRef, mutate, runFileGroups, guard, report, refreshFiles]);
+  }, [sessionRef, mutate, runFileGroups, report, refreshFiles]);
 
   const placeFiles = useCallback(
     async (
@@ -190,47 +192,36 @@ export function useP4FileActions({
       return mutate(current, label, targetChange, async (id) => {
         let movedPaths: string[] | undefined;
         try {
-          await guard(current.connection, async () => {
-            if (placement === "move") {
-              const paths = files.filter((file) => file.change !== targetChange).map((file) => file.path);
-              await p4Api.reopen(current.connection, targetChange, paths);
-              movedPaths = paths;
-              return;
-            }
+          const { connection } = current;
+          const moving = files.filter(file => file.change !== targetChange);
+          if (placement === "move" || placement === "shelve") {
+            const paths = moving.map(file => file.path);
+            if (paths.length) await guard(connection, () => p4Api.reopen(connection, targetChange, paths));
             if (placement === "shelve") {
-              const moving = files.filter((file) => file.change !== targetChange).map((file) => file.path);
-              if (moving.length > 0) await p4Api.reopen(current.connection, targetChange, moving);
-              await p4Api.shelve(
-                current.connection,
-                targetChange,
-                files.map((file) => file.path),
-              );
-              return;
+              await guard(connection, () => p4Api.shelve(connection, targetChange, files.map(file => file.path)));
+            } else {
+              movedPaths = paths;
             }
-            const moving = shelf ? files.filter((file) => file.change !== targetChange) : files;
+          } else {
             const restored: string[] = [];
-            await runFileGroups(id, moving, async (source, paths) => {
-              const targets = await p4Api.restoreShelf(current.connection, { changeId: source, target: targetChange, files: paths, stream: "" });
+            await runFileGroups(id, connection, shelf ? moving : files, async (source, paths) => {
+              const targets = await p4Api.restoreShelf(connection, { changeId: source, target: targetChange, files: paths, stream: "" });
               for (const path of targets) restored.push(path);
             });
-            if (shelf) {
-              await p4Api.shelve(
-                current.connection,
-                targetChange,
-                restored,
-              );
+            if (shelf && restored.length) {
+              await guard(connection, () => p4Api.shelve(connection, targetChange, restored));
             }
-          });
+          }
           toast.success(placement === "move" ? t("p4.moved") : placement === "restore" ? t("p4.unshelved") : t("p4.shelved"));
         } catch (caught) {
           report(caught);
         } finally {
-          await refreshAfterMutation(current, targetChange, movedPaths);
-          if (files[0].shelved) bumpFiles(current);
+          if (files[0].shelved) await refreshFiles(current, { selectId: targetChange });
+          else await refreshAfterMutation(current, targetChange, movedPaths);
         }
       }, () => undefined);
     },
-    [sessionRef, mutate, guard, runFileGroups, report, refreshAfterMutation, bumpFiles],
+    [sessionRef, mutate, guard, runFileGroups, report, refreshAfterMutation, refreshFiles],
   );
 
   const revertPaths = useCallback(
@@ -260,20 +251,21 @@ export function useP4FileActions({
       if (!current || numbered.length === 0) return false;
       return mutate(current, t("p4.shelving"), undefined, async (id) => {
         try {
-          await guard(current.connection, () =>
-            runFileGroups(id, numbered, (change, paths) => p4Api.shelve(current.connection, change, paths)),
+          await runFileGroups(id, current.connection, numbered, (change, paths) =>
+            p4Api.shelve(current.connection, change, paths),
           );
           const skipped = files.length - numbered.length;
           toast.success(skipped > 0 ? t("p4.shelvedTheFilesInNumberedChangelists") : t("p4.shelved"));
-          await refreshAfterMutation(current, numbered[0]?.change);
           return true;
         } catch (caught) {
           report(caught);
           return false;
+        } finally {
+          await refreshAfterMutation(current, numbered[0].change);
         }
       }, () => false);
     },
-    [sessionRef, mutate, guard, refreshAfterMutation, runFileGroups, report],
+    [sessionRef, mutate, refreshAfterMutation, runFileGroups, report],
   );
 
   const revertUnchanged = useCallback(async (scope: {changeId?:string;paths?:string[]} = {}) => {
@@ -300,11 +292,12 @@ export function useP4FileActions({
           await guard(current.connection, () => p4Api.fileAction(current.connection, action, paths));
           await refreshFiles(current, { selectId: "default", touched: paths, changedFiles: paths });
         } catch (caught) {
+          await recoverFiles(current);
           report(caught);
         }
       }, () => undefined);
     },
-    [sessionRef, mutate, guard, refreshFiles, report],
+    [sessionRef, mutate, guard, refreshFiles, recoverFiles, report],
   );
 
   return {
