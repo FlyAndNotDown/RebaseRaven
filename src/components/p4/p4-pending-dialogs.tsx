@@ -9,10 +9,27 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { t, useTranslation } from "@/i18n";
+import type { P4File } from "@/types/p4";
 
-export type RevertRequest = { paths: string[]; wipe: string[]; changeId?: string };
+export type RevertFile = { path: string; action: string } | Pick<P4File, "depotPath" | "action" | "shelved">;
+
+export function createRevertRequest(files: readonly RevertFile[], changeId?: string) {
+  const paths: string[] = [];
+  const added: string[] = [];
+  for (const file of files) {
+    if ("shelved" in file && file.shelved) continue;
+    const path = "depotPath" in file ? file.depotPath : file.path;
+    if (file.action === "add") added.push(path);
+    else paths.push(path);
+  }
+  return { paths, added, changeId };
+}
+
+export type RevertRequest = ReturnType<typeof createRevertRequest>;
 
 export function NewChangeDialog({
   open,
@@ -99,53 +116,68 @@ export function DeleteShelfDialog({
 export function RevertDialog({
   request,
   busy,
-  onOpenChange,
+  onClose,
   onConfirm,
 }: {
-  request: RevertRequest | null;
+  request: RevertRequest;
   busy: boolean;
-  onOpenChange: (open: boolean) => void;
-  onConfirm: () => Promise<boolean>;
+  onClose: () => void;
+  onConfirm: (paths: string[], wipe: string[]) => Promise<boolean>;
 }) {
   useTranslation();
   const [working, setWorking] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [deleteAdded, setDeleteAdded] = useState(false);
   const running = useRef(false);
-  const restored = request?.paths.length ?? 0;
-  const wiped = request?.wipe.length ?? 0;
-  const count = restored + wiped;
+  const { paths, added, changeId } = request;
+  const count = paths.length + added.length;
+
+  async function confirm() {
+    if (busy || running.current || count === 0) return;
+    running.current = true;
+    setWorking(true);
+    setFailed(false);
+    try {
+      const ok = deleteAdded
+        ? await onConfirm(paths, added)
+        : await onConfirm(paths.concat(added), []);
+      if (!ok) setFailed(true);
+    } finally {
+      running.current = false;
+      setWorking(false);
+    }
+  }
+
   return (
-    <Dialog open={request !== null} onOpenChange={(open) => !running.current && onOpenChange(open)}>
+    <Dialog open onOpenChange={(open) => !open && !running.current && onClose()}>
       <DialogContent className="sm:max-w-md" showCloseButton={!working}>
         <DialogHeader>
-          <DialogTitle>{request?.changeId
-            ? t("p4.changeDialog.revertTitle", { id: request.changeId === "default" ? t("p4.defaultChange") : request.changeId })
+          <DialogTitle>{changeId
+            ? t("p4.changeDialog.revertTitle", { id: changeId === "default" ? t("p4.defaultChange") : changeId })
             : t("p4.revertTitle", { count })}</DialogTitle>
           <DialogDescription>
-            {request?.changeId
-              ? t("p4.changeDialog.revertDescription", { count })
-              : wiped === 0
-              ? t("p4.thisDiscardsTheOpenedChangesAndRestoresTheHaveRevisionAShelfOnTheServerIsLeftInPlace")
-              : restored === 0
-                ? t("p4.thisRemovesTheAddedFilesFromTheChangelistAndDeletesThemFromDisk")
-                : t("p4.addedFilesAreDeletedFromDiskOtherOpenedFilesGoBackToTheRevisionYouHave")}
+            {paths.length === 0
+              ? t("p4.changeDialog.revertAdds", { count })
+              : t("p4.changeDialog.revertDescription", { count })}
           </DialogDescription>
         </DialogHeader>
+        {added.length > 0 ? (
+          <Label className="w-fit leading-5">
+            <Checkbox
+              checked={deleteAdded}
+              disabled={busy || working}
+              onCheckedChange={(checked) => setDeleteAdded(checked === true)}
+            />
+            {t("p4.changeDialog.deleteAdded")}
+          </Label>
+        ) : null}
         {failed ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.revertFailed")}</p> : null}
         <DialogFooter>
-          <Button type="button" variant="outline" disabled={working} onClick={() => onOpenChange(false)}>{t("p4.cancel")}</Button>
-          <Button type="button" variant="destructive" disabled={busy || working || count === 0} onClick={async () => {
-            if (busy || running.current || count === 0) return;
-            running.current = true;
-            setWorking(true);
-            setFailed(false);
-            try {
-              if (!await onConfirm()) setFailed(true);
-            } finally {
-              running.current = false;
-              setWorking(false);
-            }
-          }}>{working ? <Loader2Icon className="animate-spin" /> : null}{t(working ? "p4.reverting" : "p4.revert")}</Button>
+          <Button type="button" variant="outline" disabled={working} onClick={onClose}>{t("p4.cancel")}</Button>
+          <Button type="button" variant="destructive" disabled={busy || working || count === 0} onClick={confirm}>
+            {working ? <Loader2Icon className="animate-spin" /> : null}
+            {t(working ? "p4.reverting" : "p4.revert")}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

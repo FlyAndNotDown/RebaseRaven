@@ -1,5 +1,5 @@
 import { usePendingSelection } from "./use-pending-selection";
-import { NewChangeDialog, DeleteShelfDialog, RevertDialog, type RevertRequest } from "./p4-pending-dialogs";
+import { createRevertRequest, NewChangeDialog, DeleteShelfDialog, RevertDialog, type RevertFile, type RevertRequest } from "./p4-pending-dialogs";
 import { type PendingDragFile } from "@/state/p4-mutations";
 import { DiffReadError } from "@/components/diff-read-error";
 import { PendingRestoreShelfDialog } from "./p4-restore-shelf-dialog";
@@ -32,7 +32,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { changeSummary, p4ActionStatus } from "@/lib/p4";
+import { changeSummary } from "@/lib/p4";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
 import { useP4PendingExpansion } from "@/state/use-p4-pending-expansion";
@@ -58,7 +58,7 @@ export function P4Pending() {
   const [deleteFailed, setDeleteFailed] = useState(false);
   const expansion = useP4PendingExpansion(p4.connection?.root ?? "", p4.selectedChange);
   const { openChanges, shelvedOpen, setExpanded, setShelvedOpen } = expansion;
-  const [revertRequest, setRevertRequest] = useState<RevertRequest | null>(null);
+  const [revertRequest, setRevertRequest] = useState<(RevertRequest & { connection: string }) | null>(null);
   const [restore, setRestore] = useState<{id: string; files?: string[]; detail?: P4Changelist; connection: string} | null>(null);
   const connectionKey = JSON.stringify(p4.connection);
   const restoring = restore?.connection === connectionKey ? restore : null;
@@ -88,6 +88,10 @@ export function P4Pending() {
   useEffect(() => {
     if (shelfId && !dialogShelf) void loadPendingShelf(shelfId);
   }, [loadPendingShelf, shelfId, dialogShelf]);
+
+  function openRevert(files: RevertFile[], changeId?: string) {
+    setRevertRequest({ ...createRevertRequest(files, changeId), connection: connectionKey });
+  }
 
   function openRestore(id: string, files?: string[]) {
     const shelf = p4.pendingShelves[id];
@@ -167,12 +171,7 @@ export function P4Pending() {
         <ContextMenuItem
           variant="destructive"
           disabled={p4.busy}
-          onClick={() => {
-            setRevertRequest({
-              paths: targets.filter((item) => p4ActionStatus(item.action) !== "add").map((item) => item.path),
-              wipe: targets.filter((item) => p4ActionStatus(item.action) === "add").map((item) => item.path),
-            });
-          }}
+          onClick={() => openRevert(targets)}
         >
           <Undo2Icon />{t("p4.revert")}</ContextMenuItem>
         {canShelve ? (
@@ -296,11 +295,7 @@ export function P4Pending() {
                         <ContextMenuItem
                           variant="destructive"
                           disabled={p4.busy || changeOpened.length === 0}
-                          onClick={() => setRevertRequest({
-                            changeId: change.id,
-                            paths: changeOpened.map((file) => file.depotPath),
-                            wipe: [],
-                          })}
+                          onClick={() => openRevert(changeOpened, change.id)}
                         >
                           <Undo2Icon />{t("p4.revert")}
                         </ContextMenuItem>
@@ -466,22 +461,21 @@ export function P4Pending() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <RevertDialog
-        key={revertRequest ? JSON.stringify(revertRequest) : "closed"}
-        request={revertRequest}
-        busy={p4.busy}
-        onOpenChange={(open) => !open && setRevertRequest(null)}
-        onConfirm={async () => {
-          const request = revertRequest;
-          if (!request) return false;
-          const reverted = await p4.revertPaths(request.paths, request.wipe);
-          if (reverted) {
-            setRevertRequest(null);
-            setPicked(new Set());
-          }
-          return reverted;
-        }}
-      />
+      {revertRequest?.connection === connectionKey ? (
+        <RevertDialog
+          request={revertRequest}
+          busy={p4.busy}
+          onClose={() => setRevertRequest(null)}
+          onConfirm={async (paths, wipe) => {
+            const reverted = await p4.revertPaths(paths, wipe);
+            if (reverted) {
+              setRevertRequest(null);
+              setPicked(new Set());
+            }
+            return reverted;
+          }}
+        />
+      ) : null}
       <DeleteShelfDialog
         open={deletingShelf}
         changeId={p4.selectedChange}
