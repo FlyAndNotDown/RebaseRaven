@@ -45,10 +45,7 @@ export function useSubmittedSearch(query: string, scope: string, model: Pick<Sub
         const before = merged.scannedThrough;
         const next = await searchSubmitted(query, before, 40, 400);
         if (current.current !== request) return;
-        if (!next) {
-          merged = { ...merged, hasMore: false };
-          break;
-        }
+        if (!next) break;
         merged = mergeChangePage(merged.changes, next, before);
         if (merged.changes.length > page.changes.length) break;
       }

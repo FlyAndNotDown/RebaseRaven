@@ -27,7 +27,6 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
-import { HistorySkeleton } from "@/components/skeletons";
 import { graphWidth, laneColor, type GraphRow } from "@/lib/commit-graph";
 import { cn } from "@/lib/utils";
 import type { CommitRef, CommitSummary } from "@/types/git";
@@ -66,9 +65,6 @@ export const CommitList = memo(function CommitList({
   end,
   before,
   after,
-  loading,
-  searchingMode,
-  hasMore,
   canResetBranch,
   canRebase,
   onSelect,
@@ -83,16 +79,12 @@ export const CommitList = memo(function CommitList({
   end: number;
   before: number;
   after: number;
-  loading: boolean;
-  searchingMode: boolean;
-  hasMore: boolean;
   canResetBranch: boolean;
   canRebase: boolean;
   onSelect: (id: string, mode: "single" | "toggle" | "range") => void;
   onAction: (action: CommitRowAction) => void;
   getSelectedCommits: () => CommitSummary[];
 }) {
-  useTranslation();
   const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
   const multi = selectedIds.length > 1;
 
@@ -115,14 +107,6 @@ export const CommitList = memo(function CommitList({
         />
       ))}
       <div style={{ height: after }} />
-      {loading ? (
-        <HistorySkeleton
-          rows={3}
-          label={searchingMode ? t("git.ui.searching") : t("git.ui.loading_history")}
-        />
-      ) : hasMore ? (
-        <div className="px-3 py-2 text-center text-[11px] text-muted-foreground">{t("git.ui.scroll_for_earlier_commits")}</div>
-      ) : null}
     </>
   );
 });

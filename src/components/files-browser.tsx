@@ -1,3 +1,5 @@
+import { useHistoryPaging } from "@/lib/use-history-paging";
+import { HistoryFooter } from "@/components/history-footer";
 import { FileViewSwitch, type FileView } from "@/components/file-view-switch";
 import { PathLabel } from "@/components/path-label";
 import { DiffReadError } from "@/components/diff-read-error";
@@ -690,7 +692,8 @@ function FileHistory({
   useTranslation();
   const rowHeight = 32;
   const { viewportRef, viewport, start, end, before, after } = useWindowedRows(commits.length, rowHeight);
-  const selected = commits.findIndex(commit => commit.id === selectedId);
+  useHistoryPaging(viewport, commits, !!onLoadMore && !loading && !error, () => onLoadMore?.());
+  const selected = useMemo(() => commits.findIndex(commit => commit.id === selectedId), [commits, selectedId]);
   const focusSelection = useRef(false);
   useLayoutEffect(() => {
     if (!viewport || selected < 0) return;
@@ -740,13 +743,8 @@ function FileHistory({
       ))}
       <div aria-hidden style={{ height: after }} />
       {error ? <p role="alert" className="break-words p-2 text-xs text-destructive">{error}</p> : null}
-      {loading && commits.length > 0 ? <p role="status" className="p-2 text-center text-xs text-muted-foreground">{t("git-files.loading")}</p> : null}
-      {onLoadMore ? (
-        <div className="px-3 py-2 text-center">
-          <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={onLoadMore}>
-            {t(error ? "common.retry" : "git-files.loadEarlier")}
-          </Button>
-        </div>
+      {onLoadMore || (commits.length > 0 && !error) ? (
+        <HistoryFooter loading={loading} hasMore={!!onLoadMore} onRetry={error ? onLoadMore : undefined} />
       ) : null}
     </ScrollArea>
   );

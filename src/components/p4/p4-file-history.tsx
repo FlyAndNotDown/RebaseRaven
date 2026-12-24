@@ -1,6 +1,8 @@
+import { HistoryFooter } from "@/components/history-footer";
+import { useHistoryPaging } from "@/lib/use-history-paging";
 import { appendRevisions } from "@/lib/p4-pages";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DownloadIcon, ExternalLinkIcon, LoaderCircleIcon } from "lucide-react";
+import { DownloadIcon, ExternalLinkIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { HistoryMetadata } from "@/components/revision-meta";
 import { ChangeNumber, SubmittedHistoryMarker } from "@/components/p4/change-badge";
@@ -36,7 +38,7 @@ export function P4FileHistory({ path }: { path: string }) {
   const mounted = useRef(false);
   const loadingRef = useRef(false);
   const detailToken = useRef(0);
-  const { viewportRef, start, end, before, after } = useWindowedRows(revisions?.length ?? 0, 32);
+  const { viewportRef, viewport, start, end, before, after } = useWindowedRows(revisions?.length ?? 0, 32);
 
   const showRevision = useCallback(async (revision: P4Revision) => {
     const token = ++detailToken.current;
@@ -83,6 +85,7 @@ export function P4FileHistory({ path }: { path: string }) {
   }, [detail, selected]);
   const file = useMemo(() => change?.files.find(item => item.depotPath === picked) ?? change?.files[0], [change, picked]);
   const { result, loading: diffLoading, retry, diff } = useP4RevisionDiff(file);
+  useHistoryPaging(viewport, revisions, !!next && !error && !loading, () => load(next));
   const loadingRevisions = loading && !revisions;
 
   function openChange(change: string) { setView("submitted"); void selectSubmitted(change); }
@@ -91,7 +94,7 @@ export function P4FileHistory({ path }: { path: string }) {
     <ResizablePanel id="p4-file-history" defaultSize="48%" minSize="22%" maxSize="75%">
       <div className="absolute inset-0 flex min-h-0 flex-col">
         <div className="flex h-8 shrink-0 items-center gap-2 border-b px-3 text-xs text-muted-foreground"><span>{t("p4.history.revisions")}</span><span className="tabular-nums">{revisions?.length ?? 0}</span></div>
-        <div ref={viewportRef} className="@container relative min-h-0 flex-1 overflow-auto p-1" onScroll={(event) => { const node = event.currentTarget; if (next && !error && node.scrollTop + node.clientHeight >= node.scrollHeight - 100) void load(next); }}>
+        <div ref={viewportRef} className="@container relative min-h-0 flex-1 overflow-auto p-1">
           {loadingRevisions ? <HistorySkeleton fill label={t("p4.loadingHistory")} /> : revisions?.length === 0 ? <p className="p-3 text-xs text-muted-foreground">{t("p4.noRevisions")}</p> : <>
             <div aria-hidden style={{ height: before }} />
             {revisions?.slice(start, end).map((revision, index) => <ContextMenu key={`${revision.depotPath}#${revision.rev}`}><ContextMenuTrigger asChild>
@@ -104,7 +107,9 @@ export function P4FileHistory({ path }: { path: string }) {
             <div aria-hidden style={{ height: after }} />
           </>}
           {error ? <p role="alert" className="break-words p-2 text-xs text-destructive">{error}</p> : null}
-          {next || error ? <Button variant="ghost" size="sm" className="w-full" disabled={loading} onClick={() => void load(revisions ? next : null)}>{loading ? <LoaderCircleIcon className="animate-spin" /> : null}{t(error ? "common.retry" : "p4.history.loadMore")}</Button> : null}
+          {error || next || revisions?.length ? (
+            <HistoryFooter loading={loading} hasMore={!!next} onRetry={error ? () => load(revisions ? next : null) : undefined} />
+          ) : null}
         </div>
       </div>
     </ResizablePanel>

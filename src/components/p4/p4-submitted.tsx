@@ -1,3 +1,5 @@
+import { HistoryFooter } from "@/components/history-footer";
+import { useHistoryPaging } from "@/lib/use-history-paging";
 import { Button } from "@/components/ui/button";
 import { useP4FilterOptions } from "./use-p4-filter-options";
 import { useSubmittedSearch } from "./use-submitted-search";
@@ -5,7 +7,7 @@ import { P4FilterMenu as FilterMenu, withCurrent } from "@/components/p4/p4-filt
 import { P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { t, useTranslation } from "@/i18n";
-import { memo, useEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { DownloadIcon, HistoryIcon } from "lucide-react";
 import { HistoryMetadata } from "@/components/revision-meta";
 import { ChangeNumber, SubmittedHistoryMarker } from "@/components/p4/change-badge";
@@ -30,7 +32,7 @@ import { cn } from "@/lib/utils";
 import { type useP4, useP4Pick } from "@/state/p4-context";
 import type { P4Changelist } from "@/types/p4";
 
-export type SubmittedHistoryModel = Pick<ReturnType<typeof useP4>, "submitted" | "submittedHasMore" | "submittedUser" | "submittedClient" | "selectedSubmitted" | "submittedDetail" | "submittedLoading" | "loadSubmitted" | "selectSubmitted" | "setSubmittedFilter" | "searchSubmitted">;
+export type SubmittedHistoryModel = Pick<ReturnType<typeof useP4>, "submitted" | "submittedHasMore" | "submittedUser" | "submittedClient" | "selectedSubmitted" | "submittedDetail" | "submittedLoading" | "submittedDescribing" | "loadSubmitted" | "selectSubmitted" | "setSubmittedFilter" | "searchSubmitted">;
 
 export function P4Submitted({history, historyScope, layout = "columns"}: {history?: SubmittedHistoryModel; historyScope?: string; layout?: "columns" | "stacked"} = {}) {
   const stacked = layout === "stacked";
@@ -39,7 +41,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     "busy", "connection", "getRevision",
     "loadSubmitted", "searchSubmitted", "selectSubmitted", "selectedSubmitted",
     "setSubmittedFilter", "submitted", "submittedClient", "submittedDetail", "submittedError", "submittedHasMore",
-    "submittedLoading", "submittedUser",
+    "submittedLoading", "submittedDescribing", "submittedUser",
   ]);
   const p4 = history ? {...context, ...history} : context;
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
@@ -64,8 +66,8 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   const selectedSubmitted = p4.selectedSubmitted;
   const submitted = p4.submitted;
   const submittedLoading = p4.submittedLoading;
-  const selectedRow = submitted.find((change) => change.id === selectedSubmitted) ?? null;
-  const meta = detail ?? selectedRow;
+  const meta = useMemo(() => detail ?? submitted.find(change => change.id === selectedSubmitted) ?? null,
+    [detail, submitted, selectedSubmitted]);
   const fileItem = useMemo(() => detail?.files.find(item => item.depotPath === picked) ?? detail?.files[0], [detail, picked]);
   const file = fileItem?.depotPath ?? null;
   const { result, loading: diffLoading, retry, diff } = useP4RevisionDiff(fileItem);
@@ -85,7 +87,6 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     void selectSubmitted(submitted[0].id);
   }, [selectSubmitted, selectedSubmitted, submitted, submittedLoading]);
 
-  const { submittedUser, submittedClient } = p4;
   async function loadMore() {
     if (needle) return loadSearchPage();
     if (paging.current) return;
@@ -98,33 +99,11 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     }
   }
 
-  const loadMoreRef = useRef(loadMore);
-  const autoLoads = useRef({ key: "", count: 0 });
-  useEffect(() => {
-    loadMoreRef.current = loadMore;
-  });
-
-  useEffect(() => {
-    const node = viewport;
-    if (!node || !hasMore || searching || p4.submittedLoading) return;
-    if (!needle && changes.length === 0) return;
-    if (node.scrollHeight > node.clientHeight + 48) return;
-    const key = `${needle}\n${submittedUser}\n${submittedClient}`;
-    if (autoLoads.current.key !== key) autoLoads.current = { key, count: 0 };
-    if (autoLoads.current.count >= 4) return;
-    autoLoads.current.count += 1;
-    void loadMoreRef.current();
-  }, [viewport, changes.length, hasMore, needle, p4.submittedLoading, search?.scannedThrough, searching, submittedClient, submittedUser]);
-
-  function onScroll(event: UIEvent<HTMLDivElement>) {
-    const node = event.currentTarget;
-    if (node.scrollHeight - node.scrollTop - node.clientHeight > 240) return;
-    void loadMoreRef.current();
-  }
+  useHistoryPaging(viewport, search ?? changes, hasMore && !searching && !submittedLoading && (!!search || changes.length > 0), loadMore);
 
   const detailError = history ? null : context.submittedError;
-  const describing = Boolean(selectedSubmitted) && !detail && !detailError && submittedLoading;
-  const listBusy = needle ? searching : submittedLoading && !describing;
+  const describing = p4.submittedDescribing && !detail && !detailError;
+  const listBusy = needle ? searching : submittedLoading;
 
   return (
     <ResizablePanelGroup orientation={stacked ? "vertical" : "horizontal"} className="min-h-0 min-w-0 flex-1">
@@ -164,7 +143,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
               className="h-8"
             />
           </div>
-          <div ref={viewportRef} className="@container relative min-h-0 flex-1 overflow-auto px-1 py-1" onScroll={onScroll}>
+          <div ref={viewportRef} className="@container relative min-h-0 flex-1 overflow-auto px-1 py-1">
             {changes.length === 0 ? (
               listBusy ? (
                 <HistorySkeleton fill label={needle ? t("p4.searchingChangelists") : t("p4.loadingChangelists")} />
@@ -183,11 +162,9 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
                       selectSubmitted={selectSubmitted} setRevisionTarget={setRevisionTarget} />
                   ))}
                 </div>
-                {listBusy ? (
-                  <p className="px-2 py-2 text-center text-xs text-muted-foreground">
-                    {needle ? t("p4.searchingOlderChangelists") : t("p4.loading")}
-                  </p>
-                ) : null}
+                {(!needle || search || listBusy) && (
+                  <HistoryFooter loading={listBusy} hasMore={hasMore} />
+                )}
               </>
             )}
           </div>

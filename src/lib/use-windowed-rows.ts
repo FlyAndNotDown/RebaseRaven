@@ -41,8 +41,12 @@ export function useWindowedRows(
       ? viewport.getBoundingClientRect().top + viewport.clientTop - node.getBoundingClientRect().top
       : viewport.scrollTop;
     const height = viewport.clientHeight;
-    setView((current) => current.top === top && current.height === height ? current : { top, height });
-  }, [node, viewport, embedded]);
+    // Fixed rows already rendered in the overscan can absorb small scrolls.
+    // Keep at least half of the buffer for the next frame.
+    const slack = variable ? 0 : Math.floor(extra / 2) * rowHeight;
+    setView(current => current.height === height && Math.abs(current.top - top) <= slack
+      ? current : { top, height });
+  }, [node, viewport, embedded, variable, extra, rowHeight]);
 
   useLayoutEffect(() => {
     if (!node || !viewport) return;

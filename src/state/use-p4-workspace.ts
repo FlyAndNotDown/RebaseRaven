@@ -172,7 +172,7 @@ export function useP4Workspace() {
     remember({ ...current, ...update });
   }, [remember]);
 
-  const { loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, invalidateSubmitted } =
+  const { loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, submittedDescribing, invalidateSubmitted } =
     useP4Submitted({ activePerforceId, sessionRef, cache, updateSession, patch, guard, report });
 
   const pendingState = useP4Pending({
@@ -312,6 +312,6 @@ export function useP4Workspace() {
   return {
     activePerforceId, activeTabRef, reconnectTabs, cache, sessionRef, visibleSession, loading, error, busyTabs, lockMutation,
     ignoreWhitespace, guard, mutate, report, bumpFiles, updateSession, patch, reconnect, finishLogin, loginTarget, loginOpen,
-    ...pendingState, loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading,
+    ...pendingState, loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, submittedDescribing,
   };
 }

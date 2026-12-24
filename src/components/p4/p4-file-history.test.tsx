@@ -52,10 +52,23 @@ it("discards late changelist details and diffs after another revision is selecte
 it("pages across renames and shows the selected historical depot path", async () => {
   const cursor: P4HistoryCursor = { depotPath: "//depot/old.ts", beforeRevision: 8 };
   calls.filelog.mockResolvedValueOnce({ revisions: [revision("3")], next: cursor }).mockResolvedValueOnce({ revisions: [revision("7", "1", "//depot/old.ts")], next: null });
-  await render(); await act(async () => button("Load older revisions").click());
+  await render();
+  const viewport = document.querySelector("button[aria-pressed]")!.closest(".overflow-auto")!;
+  Object.defineProperties(viewport, { scrollHeight: { value: 72 }, clientHeight: { value: 48 } });
+  viewport.scrollTop = 24;
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      viewport.dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(150);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
   expect(calls.filelog).toHaveBeenLastCalledWith("//depot/app.ts", cursor);
   await clickRevision(1); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/old.ts", "7");
   expect(button("old.ts")).toBeDefined();
+  expect(viewport.querySelector("[data-loading-placeholder]")).toBeNull();
 });
 
 it("keeps the selected revision usable when its changelist detail fails", async () => {

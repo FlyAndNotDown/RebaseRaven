@@ -261,11 +261,12 @@ it("keeps the newest submitted selection when delayed reads settle out of order"
   await act(async () => {
     for (let id = 1; id <= 20; id++) void state.selectSubmitted(String(id));
   });
-  expect(state.submittedLoading).toBe(true);
-  await act(async () => reads[0]());
-  expect(state.submittedLoading).toBe(true);
-  await act(async () => reads[19]());
   expect(state.submittedLoading).toBe(false);
+  expect(state.submittedDescribing).toBe(true);
+  await act(async () => reads[0]());
+  expect(state.submittedDescribing).toBe(true);
+  await act(async () => reads[19]());
+  expect(state.submittedDescribing).toBe(false);
   await act(async () => { for (const finish of reads.slice(1, 19)) finish(); });
   expect(state.submittedDetail?.id).toBe("20");
   expect(toast.error).not.toHaveBeenCalled();
@@ -375,7 +376,7 @@ it("ends detail loading on failure and retries the selected change", async () =>
   const change = { id: "42", user: "alice", client: "example", status: "submitted", description: "Review", time: 0, shelved: false, files: [] };
   vi.spyOn(p4Api, "describe").mockRejectedValueOnce(new Error("Offline")).mockResolvedValue({ change, diffs: [] });
   await act(async () => state.selectSubmitted("42"));
-  expect(state.submittedLoading).toBe(false);
+  expect(state.submittedDescribing).toBe(false);
   expect(state.submittedError).toContain("Offline");
   await act(async () => state.selectSubmitted("42"));
   expect(state.submittedDetail?.id).toBe("42");

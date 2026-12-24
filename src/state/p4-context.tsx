@@ -83,6 +83,7 @@ export interface P4ContextValue {
   retryDiff: () => void;
   submitted: P4Changelist[];
   submittedLoading: boolean;
+  submittedDescribing: boolean;
   submittedHasMore: boolean;
   selectedSubmitted: string | null;
   submittedError: string | null;
@@ -186,7 +187,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     activePerforceId, activeTabRef, reconnectTabs, cache, sessionRef, visibleSession, loading, error, busyTabs,
     ignoreWhitespace, guard, mutate, report, bumpFiles, patch, reconnect, finishLogin, loginTarget, loginOpen,
     selectedFile, selectedShelved, selectedChange, connection, diffKey, diffLoading, retryDiff, requestDiff,
-    refresh, reloadPending, refreshFiles, loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading,
+    refresh, reloadPending, refreshFiles, loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, submittedDescribing,
   } = workspace;
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [integrationInitial, setIntegrationInitial] = useState<P4IntegrationInitial|null>(null);
@@ -435,7 +436,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     diffError: diffKey && visibleSession?.diffFor === diffKey ? visibleSession.diffError ?? null : null,
     retryDiff,
     submitted: visibleSession?.submitted ?? NO_CHANGES,
-    submittedLoading,
+    submittedLoading, submittedDescribing,
     submittedHasMore: visibleSession?.submittedHasMore ?? true,
     selectedSubmitted: visibleSession?.selectedSubmitted ?? null,
     submittedError: visibleSession?.submittedError ?? null,

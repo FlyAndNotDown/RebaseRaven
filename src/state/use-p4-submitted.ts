@@ -18,7 +18,8 @@ interface SubmittedOptions {
 export function useP4Submitted({ activePerforceId, sessionRef, cache, updateSession, patch, guard, report }: SubmittedOptions) {
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const requests = useRef(new Map<string, symbol>());
-  const submittedLoading = busy.has(`${activePerforceId}:list`) || busy.has(`${activePerforceId}:detail`);
+  const submittedLoading = busy.has(`${activePerforceId}:list`);
+  const submittedDescribing = busy.has(`${activePerforceId}:detail`);
 
   const begin = useCallback((key: string) => {
     const token = Symbol();
@@ -128,7 +129,7 @@ export function useP4Submitted({ activePerforceId, sessionRef, cache, updateSess
     [begin, finish, guard, patch, sessionRef, updateSession],
   );
 
-  return { loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, invalidateSubmitted };
+  return { loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, submittedDescribing, invalidateSubmitted };
 }
 
 function withoutKey(values: ReadonlySet<string>, key: string) {

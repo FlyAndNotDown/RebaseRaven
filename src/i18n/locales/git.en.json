@@ -254,7 +254,6 @@
     "reset": "Reset",
     "moves_this_branch_to_the_selected_commit": "Moves this branch to the selected commit.",
     "hard_reset": "Hard reset",
-    "scroll_for_earlier_commits": "Scroll for earlier commits",
     "nothing_to_copy": "Nothing to copy",
     "no_message": "(no message)",
     "undo": "Undo",

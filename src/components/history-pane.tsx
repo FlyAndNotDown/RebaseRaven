@@ -1,7 +1,9 @@
+import { HistoryFooter } from "@/components/history-footer";
+import { useHistoryPaging } from "@/lib/use-history-paging";
 import { CommitList, ROW_HEIGHT, type CommitRowAction } from "./history-commit-list";
 import { useHistorySearch } from "./use-history-search";
 import { t, useTranslation } from "@/i18n";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FileClockIcon, SearchIcon } from "lucide-react";
 import { CommitLine, CreateBranchDialog, CreateTagDialog } from "@/components/create-ref-dialogs";
 import { Button } from "@/components/ui/button";
@@ -255,12 +257,8 @@ export function HistoryPane() {
     void ensureHistory();
   }, [ensureHistory]);
 
-  function onScroll(event: UIEvent<HTMLDivElement>) {
-    const node = event.currentTarget;
-    if (node.scrollHeight - node.scrollTop - node.clientHeight >= 240) return;
-    if (searchingMode) void loadMoreSearch();
-    else void loadMoreCommits();
-  }
+  const loadMore = searchingMode ? loadMoreSearch : loadMoreCommits;
+  useHistoryPaging(rows.viewport, visible, visible.length > 0 && hasMore && !loading, loadMore);
 
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
@@ -305,7 +303,7 @@ export function HistoryPane() {
           </Button>
         </HoverTip>
       </div>
-      <ScrollArea className="@container min-h-0 flex-1" viewportRef={rows.viewportRef} onScroll={onScroll}>
+      <ScrollArea className="@container min-h-0 flex-1" viewportRef={rows.viewportRef}>
         {visible.length === 0 ? (
           loading ? (
             <HistorySkeleton fill label={searchingMode ? t("git.ui.searching") : t("git.ui.loading_history")} />
@@ -320,24 +318,24 @@ export function HistoryPane() {
             </div>
           )
         ) : (
-          <CommitList
-            commits={visible}
-            graph={graph}
-            showGraph={!searchingMode}
-            selectedIds={effectiveSelection}
-            start={rows.start}
-            end={rows.end}
-            before={rows.before}
-            after={rows.after}
-            loading={loading}
-            searchingMode={searchingMode}
-            hasMore={hasMore}
-            canResetBranch={canResetBranch}
-            canRebase={canRebase}
-            onSelect={selectRows}
-            onAction={onRowAction}
-            getSelectedCommits={selectedCommits}
-          />
+          <>
+            <CommitList
+              commits={visible}
+              graph={graph}
+              showGraph={!searchingMode}
+              selectedIds={effectiveSelection}
+              start={rows.start}
+              end={rows.end}
+              before={rows.before}
+              after={rows.after}
+              canResetBranch={canResetBranch}
+              canRebase={canRebase}
+              onSelect={selectRows}
+              onAction={onRowAction}
+              getSelectedCommits={selectedCommits}
+            />
+            <HistoryFooter loading={loading} hasMore={hasMore} />
+          </>
         )}
       </ScrollArea>
       <CreateTagDialog
