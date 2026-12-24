@@ -388,6 +388,9 @@ export function P4Pending() {
                           >
                             <ChangeBadge id={change.id} opened={changeOpened.length > 0 || !!change.stream} shelved={change.shelved} conflict={changeOpened.some(file => file.status === "conflict")} />
                             <span className="min-w-0 flex-1 truncate text-xs">{summary || t("p4.noDescription")}</span>
+                            {changeOpened.length > 0 && (
+                              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{changeOpened.length}</span>
+                            )}
                           </button>
                         </div>
                       </ContextMenuTrigger>

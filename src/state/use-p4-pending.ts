@@ -34,8 +34,9 @@ export function useP4Pending({
   const { beginActivity, endActivity } = useActivityActions();
   const diffTokens = useRef(new Map<string, symbol>());
   const pendingTokens = useRef(new Map<string, symbol>());
-  const refreshing = useRef(new Set<string>());
+  const refreshing = useRef(new Map<string, { quiet: boolean }>());
   const invalidatePending = useCallback((id: string) => {
+    refreshing.current.delete(id);
     pendingTokens.current.delete(id);
     diffTokens.current.delete(id);
   }, []);
@@ -91,6 +92,7 @@ export function useP4Pending({
     quiet?: boolean;
     touched?: string[];
     activityId?: string;
+    fresh?: boolean;
   } = {}) => {
     const { selectId, quiet = false, touched, activityId } = options;
     const owner = cache.current.get(target.tabId);
@@ -125,7 +127,7 @@ export function useP4Pending({
       }
       const pending = await pendingRefreshRequest(
         target.connection, quiet, (request) => guard(target.connection, request),
-        (partial) => publish(partial, true), activityId,
+        (partial) => publish(partial, true), activityId, options.fresh,
       );
       publish(pending, false);
     } finally {
@@ -140,15 +142,19 @@ export function useP4Pending({
 
   const refresh = useCallback(async (quiet = false) => {
     const current = sessionRef.current;
-    if (!current || refreshing.current.has(current.tabId)) return;
-    refreshing.current.add(current.tabId);
+    if (!current) return;
+    const running = refreshing.current.get(current.tabId);
+    if (running && (quiet || !running.quiet)) return;
+    // A manual request supersedes a passive read, including its late preview.
+    const request = { quiet };
+    refreshing.current.set(current.tabId, request);
     const id = beginActivity(t("p4.refreshingWorkspace"), current.connection.client);
     try {
-      await reloadPending(current, { quiet, activityId: quiet ? undefined : id });
+      await reloadPending(current, { quiet, fresh: !quiet, activityId: quiet ? undefined : id });
     } catch (caught) {
       if (!quiet) report(caught);
     } finally {
-      refreshing.current.delete(current.tabId);
+      if (refreshing.current.get(current.tabId) === request) refreshing.current.delete(current.tabId);
       endActivity(id);
       if (!quiet) bumpFiles(current);
     }

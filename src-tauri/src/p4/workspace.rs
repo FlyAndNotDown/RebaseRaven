@@ -265,6 +265,7 @@ pub fn open_workspace(
     };
     match refresh_pending(
         &connection,
+        false,
         |pending| preview(&connection, pending),
         |_, _| {},
     ) {
@@ -279,10 +280,17 @@ pub fn open_workspace(
 
 pub fn refresh_pending(
     connection: &P4Connection,
+    fresh: bool,
     preview: impl FnOnce(&[P4Changelist]),
     progress: impl FnMut(&str, Option<u8>),
 ) -> AppResult<Vec<P4Changelist>> {
-    let mut changes = load_pending_summary(connection)?;
+    let mut changes = if fresh {
+        // Manual refreshes bypass the pooled reader.
+        let rows = pending_cli_rows(&env_for(connection), connection, true)?;
+        group_pending(connection, rows)
+    } else {
+        load_pending_summary(connection)?
+    };
     preview(&changes);
     annotate_pending(connection, &mut changes, progress);
     Ok(changes)
@@ -313,7 +321,7 @@ pub fn pending_files(connection: &P4Connection, paths: &[String]) -> AppResult<V
                 continue;
             }
             rows.push(OpenedFile {
-                change: field(&record, "change"),
+                change: opened_change(&record).to_owned(),
                 file: file_from_opened(connection, &record),
             });
         }
@@ -960,8 +968,22 @@ pub(super) fn connection_after_create(
 fn load_pending_summary(connection: &P4Connection) -> AppResult<Vec<P4Changelist>> {
     let env = env_for(connection);
     let rows = cli::read_session::pending(&env, connection.stream.as_deref(), || {
-        pending_cli_rows(&env, connection)
+        pending_cli_rows(&env, connection, false)
     })?;
+    Ok(group_pending(connection, rows))
+}
+
+fn opened_change(record: &ZtagRecord) -> &str {
+    match record.get("change").map(|value| value.trim()) {
+        None | Some("" | "0") => "default",
+        Some(id) => id,
+    }
+}
+
+fn group_pending(
+    connection: &P4Connection,
+    rows: cli::read_session::PendingRows,
+) -> Vec<P4Changelist> {
     let cli::read_session::PendingRows {
         pending,
         shelved,
@@ -969,35 +991,16 @@ fn load_pending_summary(connection: &P4Connection) -> AppResult<Vec<P4Changelist
         description: default_description,
     } = rows;
     let open_stream = opened.iter().find_map(|record| {
-        stream_from_record(record).map(|stream| {
-            let change = field(record, "change");
-            (
-                if change.is_empty() {
-                    "default".to_string()
-                } else {
-                    change
-                },
-                stream,
-            )
-        })
+        stream_from_record(record).map(|stream| (opened_change(record), stream))
     });
     let mut by_change: BTreeMap<String, Vec<P4File>> = BTreeMap::new();
     for record in &opened {
-        if !record.contains_key("depotFile") {
-            continue;
+        if record.contains_key("depotFile") {
+            by_change
+                .entry(opened_change(record).to_owned())
+                .or_default()
+                .push(file_from_opened(connection, record));
         }
-        let change = {
-            let value = field(record, "change");
-            if value.is_empty() {
-                "default".to_string()
-            } else {
-                value
-            }
-        };
-        by_change
-            .entry(change)
-            .or_default()
-            .push(file_from_opened(connection, record));
     }
     let mut changes = vec![P4Changelist {
         id: "default".to_string(),
@@ -1019,15 +1022,16 @@ fn load_pending_summary(connection: &P4Connection) -> AppResult<Vec<P4Changelist
             .sort_by_cached_key(|file| file.depot_path.to_lowercase());
         change.stream = open_stream
             .as_ref()
-            .filter(|(id, _)| id == &change.id)
+            .filter(|(id, _)| *id == change.id)
             .map(|(_, stream)| stream.clone());
     }
-    Ok(changes)
+    changes
 }
 
 fn pending_cli_rows(
     env: &P4Env,
     connection: &P4Connection,
+    fresh: bool,
 ) -> AppResult<cli::read_session::PendingRows> {
     let changes = |status| {
         run_ok(
@@ -1044,15 +1048,11 @@ fn pending_cli_rows(
             None,
         )
     };
-    let (pending_text, shelved_text, opened, default_description) = std::thread::scope(|scope| {
+    let (pending_text, shelved_text, opened, default_spec) = std::thread::scope(|scope| {
         let pending = scope.spawn(|| changes("pending"));
         let shelves = scope.spawn(|| super::review::allow_empty(changes("shelved")));
-        let description = scope.spawn(|| {
-            run_ok(env, &["change", "-o"], None)
-                .map(|spec| read_description(&spec))
-                .unwrap_or_default()
-        });
-        let opened = parse_ztag(&run_ok(env, &["-ztag", "opened"], None)?);
+        let description = scope.spawn(|| run_ok(env, &["change", "-o"], None).unwrap_or_default());
+        let opened = run_ok(env, &["-ztag", "opened"], None);
         Ok::<_, AppError>((
             pending
                 .join()
@@ -1064,12 +1064,118 @@ fn pending_cli_rows(
             description.join().unwrap_or_default(),
         ))
     })?;
+    let pending = parse_ztag(&pending_text);
+    let opened = complete_opened(
+        opened,
+        &pending,
+        &default_spec,
+        fresh,
+        |id| run_ok(env, &["change", "-o", id], None),
+        |id, paths| {
+            let args = ["-ztag", "opened", "-c", id];
+            if !paths.is_empty() {
+                return cli::run_p4_ok_files(env, &args, paths);
+            }
+            match run_ok(env, &args, None) {
+                Err(AppError::Message(text))
+                    if text.to_lowercase().contains("not opened on this client") =>
+                {
+                    Ok(String::new())
+                }
+                result => result,
+            }
+        },
+    )?;
     Ok(cli::read_session::PendingRows {
-        pending: parse_ztag(&pending_text),
+        pending,
         shelved: parse_ztag(&shelved_text),
         opened,
-        description: default_description,
+        description: read_description(&default_spec),
     })
+}
+
+fn opened_result_limit(error: &AppError) -> bool {
+    matches!(error, AppError::Message(text) if text.contains("MaxResults") || text.contains("Request too large"))
+}
+
+fn change_file_paths(spec: &str) -> impl Iterator<Item = &str> {
+    spec.lines()
+        .skip_while(|line| line.trim_end() != "Files:")
+        .skip(1)
+        .take_while(|line| line.is_empty() || line.starts_with([' ', '\t']))
+        .filter_map(|line| line.split('#').next().map(str::trim))
+        .filter(|path| valid_depot_path(path) && !path.contains("..."))
+}
+
+// The default change has no numbered row. Cross-check the form already read
+// for its description, but only publish files confirmed by the opened command.
+fn complete_opened(
+    result: AppResult<String>,
+    pending: &[ZtagRecord],
+    spec: &str,
+    fresh: bool,
+    mut numbered_form: impl FnMut(&str) -> AppResult<String>,
+    mut read: impl FnMut(&str, &[String]) -> AppResult<String>,
+) -> AppResult<Vec<ZtagRecord>> {
+    let mut opened = match result {
+        Ok(text) => parse_ztag(&text),
+        // Retry smaller scopes only for result limits, never for login or transport failures.
+        Err(error) if opened_result_limit(&error) => {
+            let mut rows = Vec::new();
+            for change in pending {
+                let id = require_numbered(&field(change, "change"))?;
+                match read(&id, &[]) {
+                    Ok(text) => rows.extend(parse_ztag(&text)),
+                    Err(error) if opened_result_limit(&error) => {
+                        let form = numbered_form(&id)?;
+                        let paths: Vec<_> = change_file_paths(&form).map(str::to_owned).collect();
+                        if paths.is_empty() || form.lines().any(|line| line.starts_with("Stream:"))
+                        {
+                            return Err(error);
+                        }
+                        for chunk in cli::file_batches(&paths) {
+                            rows.extend(parse_ztag(&read(&id, chunk)?));
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if change_file_paths(spec).next().is_none()
+                || spec.lines().any(|line| line.starts_with("Stream:"))
+            {
+                rows.extend(parse_ztag(&read("default", &[])?));
+                return Ok(rows);
+            }
+            rows
+        }
+        Err(error) => return Err(error),
+    };
+    let seen: std::collections::HashSet<_> = opened
+        .iter()
+        .filter_map(|row| row.get("depotFile").map(String::as_str))
+        .collect();
+    let missing: Vec<_> = change_file_paths(spec)
+        .filter(|path| !seen.contains(*path))
+        .map(str::to_owned)
+        .collect();
+    let empty = !opened
+        .iter()
+        .any(|row| row.contains_key("depotFile") && opened_change(row) == "default");
+    let mut extra = Vec::new();
+    if fresh && empty && missing.is_empty() {
+        extra = parse_ztag(&read("default", &[])?);
+    }
+    for chunk in cli::file_batches(&missing) {
+        extra.extend(parse_ztag(&read("default", chunk)?));
+    }
+    extra.retain(|row| {
+        opened_change(row) == "default"
+            && row
+                .get("depotFile")
+                .is_some_and(|path| !seen.contains(path.as_str()))
+    });
+    opened.append(&mut extra);
+    Ok(opened)
 }
 
 fn pending_summaries(

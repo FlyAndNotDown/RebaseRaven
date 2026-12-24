@@ -36,6 +36,7 @@ pub(crate) async fn p4_open(
 #[tauri::command]
 pub(crate) async fn p4_refresh_pending(
     connection: p4::P4Connection,
+    fresh: bool,
     app: AppHandle,
     activity_id: Option<String>,
     preview: Option<tauri::ipc::JavaScriptChannelId>,
@@ -45,6 +46,7 @@ pub(crate) async fn p4_refresh_pending(
     blocking(move || {
         p4::refresh_pending(
             &connection,
+            fresh,
             |pending| {
                 if let Some(channel) = preview {
                     let _ = channel.send(pending.to_vec());

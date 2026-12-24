@@ -377,3 +377,30 @@ it("ends detail loading on failure and retries the selected change", async () =>
   expect(state.submittedDetail?.id).toBe("42");
   expect(state.submittedError).toBeNull();
 });
+
+it("lets a manual refresh replace a stale background read with a large default changelist", async () => {
+  const files = Array.from({ length: 4096 }, (_, i) => ({
+    depotPath: "//depot/example/item-" + i, localPath: "", action: "delete", rev: "3",
+    binary: true, shelved: false, detail: "", status: "delete",
+  }));
+  const change = {
+    id: "default", user: "alice", client: "example", status: "pending", description: "",
+    time: 0, shelved: false, files,
+  };
+  let finish!: () => void;
+  const refresh = vi.mocked(p4Api.refreshPending);
+  refresh.mockImplementationOnce(async (_, preview) => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    preview?.([]);
+    return [];
+  }).mockResolvedValueOnce([change]);
+  vi.spyOn(p4Api, "openedDiff").mockRejectedValue(new Error("File removed"));
+  let background!: Promise<void>;
+  await act(async () => { background = state.refresh(true); });
+  await act(async () => state.refresh());
+  await act(async () => { finish(); await background; });
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(refresh.mock.calls.map(call => call[3])).toEqual([false, true]);
+  expect(state.pending[0].files).toHaveLength(files.length);
+  expect(state.pending[0].files.at(-1)).toEqual(files.at(-1));
+});

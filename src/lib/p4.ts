@@ -97,8 +97,8 @@ export const p4Api = {
   open: (path: string, onPreview?: (partial: Extract<P4OpenResult, {status: "ready"}>) => void) =>
     readWithPreview<P4OpenResult, Extract<P4OpenResult, {status: "ready"}>>("p4_open", { path }, onPreview),
   pendingFiles: (connection: P4Connection, paths: string[]) => call<{ change: string; file: P4File }[]>("p4_pending_files", { connection, paths }),
-  refreshPending: (connection: P4Connection, onPreview?: (partial: P4Changelist[]) => void, activityId?: string) =>
-    readWithPreview<P4Changelist[], P4Changelist[]>("p4_refresh_pending", { connection, activityId: activityId ?? null }, onPreview),
+  refreshPending: (connection: P4Connection, onPreview?: (partial: P4Changelist[]) => void, activityId?: string, fresh = false) =>
+    readWithPreview<P4Changelist[], P4Changelist[]>("p4_refresh_pending", { connection, fresh, activityId: activityId ?? null }, onPreview),
   submitted: (
     connection: P4Connection,
     user: string,

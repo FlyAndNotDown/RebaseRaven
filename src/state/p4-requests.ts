@@ -33,8 +33,9 @@ export function pendingRefreshRequest(
   interactive: (request: () => Promise<P4Changelist[]>) => Promise<P4Changelist[]>,
   preview?: (partial: P4Changelist[]) => void,
   activityId?: string,
+  fresh = false,
 ) {
-  return p4ReadRequest(() => p4Api.refreshPending(connection, preview, activityId), quiet, interactive);
+  return p4ReadRequest(() => p4Api.refreshPending(connection, preview, activityId, fresh), quiet, interactive);
 }
 
 export class LoginCancelled extends Error {
