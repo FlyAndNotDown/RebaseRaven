@@ -119,10 +119,10 @@ export function useGitRefresh({
     pending?: { hint: RefreshHint; manual: boolean };
     done: Promise<void>;
   }>());
-  const refreshRepo = useCallback((path: string, hint?: RefreshHint) => {
-    const tab = findRepoTab(tabsRef.current, path, "git");
+  const refreshRepo = useCallback((requestedPath: string, hint?: RefreshHint) => {
+    const tab = findRepoTab(tabsRef.current, requestedPath, "git");
     if (!tab) return Promise.resolve();
-    const id = tab.id;
+    const { id, path } = tab;
     const incoming = hint ?? { paths: [], overflow: true };
     const existing = flights.current.get(id);
     const flight = existing ?? { pending: undefined, done: Promise.resolve() };
@@ -144,7 +144,7 @@ export function useGitRefresh({
           }
           const job = flight.pending;
           flight.pending = undefined;
-          if (!findRepoTab(tabsRef.current, path, "git")) break;
+          if (findRepoTab(tabsRef.current, path, "git")?.id !== id) break;
           const valid = operations.read(id);
           const previous = sessionsRef.current[id]?.snapshot;
           try {
