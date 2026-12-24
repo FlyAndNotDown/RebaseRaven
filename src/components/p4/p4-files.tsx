@@ -678,21 +678,29 @@ function isVersioned(status: string) {
 }
 
 function includeVersionedParents(entries: Record<string, P4TreeEntry[]>) {
+  // A listing contains immediate children. One versioned file is enough
+  // to make its entire chain of parent directories visible.
   const parents = new Set<string>();
   const separator = pathsIgnoreCase() ? "\\" : "/";
   for (const children of Object.values(entries)) {
-    for (const entry of children) {
-      if (entry.dir || !isVersioned(entry.p4Status)) continue;
-      let path = normalizeRepoPath(entry.path);
-      for (let slash = path.lastIndexOf(separator); slash > 0; slash = path.lastIndexOf(separator)) {
-        path = path.slice(0, slash);
-        parents.add(path);
-      }
+    const file = children.find(entry => !entry.dir && isVersioned(entry.p4Status));
+    if (!file) continue;
+    let path = normalizeRepoPath(file.path);
+    for (let slash = path.lastIndexOf(separator); slash > 0; slash = path.lastIndexOf(separator)) {
+      path = path.slice(0, slash);
+      if (parents.has(path)) break;
+      parents.add(path);
     }
   }
-  return Object.fromEntries(Object.entries(entries).map(([directory, children]) => [directory, children.map(entry =>
-    entry.dir && entry.ignored && parents.has(normalizeRepoPath(entry.path)) ? { ...entry, ignored: false } : entry,
-  )]));
+  if (!parents.size) return entries;
+  let displayed = entries;
+  for (const [directory, children] of Object.entries(entries)) {
+    const reveal = (entry: P4TreeEntry) => entry.dir && entry.ignored && parents.has(normalizeRepoPath(entry.path));
+    if (!children.some(reveal)) continue;
+    if (displayed === entries) displayed = { ...entries };
+    displayed[directory] = children.map(entry => reveal(entry) ? { ...entry, ignored: false } : entry);
+  }
+  return displayed;
 }
 
 function decorateSearchEntry(node: SearchNode, entry: FileTreeEntry): FileTreeEntry {
