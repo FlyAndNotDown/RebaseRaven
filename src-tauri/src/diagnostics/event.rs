@@ -1,37 +1,14 @@
-use std::fmt::Write;
+use std::fmt;
 
 use chrono::{DateTime, Local};
-use serde::{Deserialize, Serialize};
 
 use crate::error::AppResult;
 
-use super::command::{write_output_lines, CommandReport};
+use super::command::{write_detail, CommandReport};
 use super::MAX_TIMESTAMP_MS;
 
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.3f %:z";
 const MAX_LINE_BYTES: usize = 16 * 1024;
-
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Level {
-    Error,
-    Warning,
-    #[default]
-    Info,
-    Verbose,
-}
-
-impl Level {
-    fn from_header(value: &str) -> Option<Self> {
-        match value {
-            "ERROR" => Some(Self::Error),
-            "WARN" => Some(Self::Warning),
-            "INFO" => Some(Self::Info),
-            "VERBOSE" => Some(Self::Verbose),
-            _ => None,
-        }
-    }
-}
 
 /// Internal event identifiers for filtering and rate limits.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -173,15 +150,37 @@ impl Code {
             Self::GitSnapshot => "Refresh workspace",
             Self::GitSnapshotWait => "Wait for workspace refresh",
             Self::GitHistory => "Load commit history",
-            Self::GitMetadata => "Read repository metadata",
+            Self::GitMetadata => "Repository metadata",
             Self::GitOperation => "Repository operation",
+            Self::GitStatus => "Read working tree status",
+            Self::GitDiff | Self::PerforceDiff => "Read diff",
+            Self::GitFetch => "Fetch",
+            Self::GitBackgroundFetch => "Background fetch",
+            Self::GitPull => "Pull",
+            Self::GitPush => "Push",
+            Self::GitClone => "Clone repository",
+            Self::GitCommit => "Commit",
+            Self::GitStage => "Update index",
+            Self::GitWorkspace => "Update workspace",
+            Self::GitStash => "Update stash",
+            Self::PerforceOperation => "Workspace command",
+            Self::PerforceInfo => "Read server information",
+            Self::PerforceLogin => "Log in",
+            Self::PerforceStatus => "Read file status",
+            Self::PerforceHistory => "Read file history",
+            Self::PerforceSync => "Sync workspace",
+            Self::PerforceSyncPreview => "Preview sync",
+            Self::PerforceSubmit => "Submit changelist",
+            Self::PerforceChange => "Update changelist",
+            Self::PerforceShelf => "Update shelf",
+            Self::PerforceRevert => "Revert files",
+            Self::PerforceOpen => "Open files",
             Self::PerforceResolve => "Verify conflict resolution",
             Self::PerforceSyncPlan => "Prepare sync targets",
             Self::PerforceSyncFirstFile => "Receive first sync file update",
             Self::PerforceGetLatest => "Get latest workspace revisions",
             Self::DiagnosticsExport => "Export diagnostics",
             Self::DiagnosticsDropped => "Diagnostic queue overflow",
-            _ => "Repository command",
         }
     }
 }
@@ -196,79 +195,130 @@ pub(super) struct Event {
     pub(super) command: Option<CommandReport>,
 }
 
-impl Event {
-    pub(super) fn line(&self) -> String {
+impl fmt::Display for Event {
+    fn fmt(&self, log: &mut fmt::Formatter<'_>) -> fmt::Result {
         let time = DateTime::from_timestamp_millis(self.time_unix_ms as i64)
             .expect("bounded diagnostic timestamp")
             .with_timezone(&Local);
-        let time = time.format(TIME_FORMAT).to_string();
-        let mut line = format!(
-            "[{time}][{}][{:?}] ",
-            self.status.level(),
-            self.code.category()
-        );
-        if matches!(self.code, Code::AppStarted | Code::UiReady) {
-            line.push_str(self.code.label());
-        } else {
-            if let Some(command) = &self.command {
-                line.push_str(&command.invocation);
-                command
-                    .write_context(&mut line)
-                    .expect("writing to a string");
-                if self.code == Code::GitBackgroundFetch {
-                    line.push_str(" (background)");
-                }
+        write!(
+            log,
+            "{}  {:<5}  [{:?}] {}",
+            time.format(TIME_FORMAT),
+            self.status.level().as_str(),
+            self.code.category(),
+            self.code.label()
+        )?;
+        if !matches!(self.code, Code::AppStarted | Code::UiReady) {
+            write!(log, ": {}", self.status.message())?;
+        }
+        if let Some(ms) = self.duration_ms {
+            if ms < 1000 {
+                write!(log, " in {ms} ms")?;
             } else {
-                line.push_str(self.code.label());
-            }
-            write!(line, ": {}", self.status.message()).expect("writing to a string");
-            if let Some(duration) = self.duration_ms {
-                write!(line, " in {duration} ms").expect("writing to a string");
-            }
-            if let Some(command) = &self.command {
-                command.write_exit(&mut line).expect("writing to a string");
-                if let Some(reason) = &self.reason {
-                    write!(line, " error={reason:?}").expect("writing to a string");
-                }
+                write!(log, " in {}.{:03} s", ms / 1000, ms % 1000)?;
             }
         }
-        line.push('\n');
         if let Some(command) = &self.command {
-            command
-                .write_output(&time, &mut line)
-                .expect("writing to a string");
-        } else if let Some(reason) = &self.reason {
-            // An outer repository error can contain a subprocess's output.
-            write_output_lines(&mut line, &time, "error", reason).expect("writing to a string");
+            command.write_exit(log)?;
+            if let Some(id) = &command.id {
+                write!(log, "  #{id}")?;
+            }
         }
-        line
+        writeln!(log)?;
+        if let Some(command) = &self.command {
+            // A trace records its invocation at start. Keep failures self-contained.
+            if command.id.is_none()
+                || matches!(
+                    self.status,
+                    Status::Started | Status::Failure | Status::Cancelled
+                )
+            {
+                command.write_context(log)?;
+            }
+        }
+        if let Some(reason) = &self.reason {
+            let stderr = self
+                .command
+                .as_ref()
+                .and_then(|command| command.stderr.as_deref());
+            if stderr.map(str::trim) != Some(reason.trim()) {
+                write_detail(log, "error", reason)?;
+            }
+        }
+        if let Some(command) = &self.command {
+            command.write_output(log)?;
+        }
+        Ok(())
     }
+}
 
-    // Text is redacted before storage. Check the header and complete line when
-    // pruning or exporting without interpreting command output as log headers.
-    pub(super) fn retained_line(line: &[u8], cutoff: u64) -> Option<(Level, &str)> {
-        if line.len() > MAX_LINE_BYTES {
-            return None;
-        }
-        let line = std::str::from_utf8(line).ok()?;
-        let (time, rest) = line.strip_prefix('[')?.split_once("][")?;
-        let (level, rest) = rest.split_once("][")?;
-        let level = Level::from_header(level)?;
-        let (category, message) = rest.split_once("] ")?;
-        if !(match level {
-            Level::Verbose => category == "Commands",
-            _ => matches!(category, "UI" | "Git" | "P4" | "Update" | "Diagnostics"),
-        }) || message.is_empty()
-            || message
-                .chars()
-                .any(|character| character.is_control() && character != '\t')
-        {
-            return None;
-        }
-        DateTime::parse_from_str(time, TIME_FORMAT)
-            .ok()
-            .and_then(|time| u64::try_from(time.timestamp_millis()).ok())
-            .filter(|time| (cutoff..=MAX_TIMESTAMP_MS).contains(time))
-            .map(|_| (level, line))
+#[derive(Clone, Copy, PartialEq)]
+enum LineKind {
+    Legacy,
+    Header,
+    Detail,
+}
+
+// A detail inherits the timestamp of its header. Invalid, expired and legacy
+// lines must never authorize a following indented block.
+fn retained_line(line: &[u8], cutoff: u64, previous: Option<LineKind>) -> Option<LineKind> {
+    if line.len() > MAX_LINE_BYTES {
+        return None;
     }
+    let line = std::str::from_utf8(line.strip_suffix(b"\n")?).ok()?;
+    if line.chars().any(|ch| ch.is_control() && ch != '\t') {
+        return None;
+    }
+    if let Some(detail) = line.strip_prefix("    ") {
+        let (label, _) = detail.split_once(" | ")?;
+        if label.len() != 7 {
+            return None;
+        }
+        return match (previous, label.trim_end_matches(' ')) {
+            (
+                Some(LineKind::Header | LineKind::Detail),
+                "command" | "cwd" | "error" | "stderr" | "stdout",
+            )
+            | (Some(LineKind::Detail), "") => Some(LineKind::Detail),
+            _ => None,
+        };
+    }
+    let (kind, time, level, rest) = if let Some(legacy) = line.strip_prefix('[') {
+        let (time, rest) = legacy.split_once("][")?;
+        let (level, rest) = rest.split_once("][")?;
+        (LineKind::Legacy, time, level, rest)
+    } else {
+        let (time, rest) = line.split_once("  ")?;
+        let (level, rest) = rest.split_once("  [")?;
+        (LineKind::Header, time, level.trim_end(), rest)
+    };
+    let (category, message) = rest.split_once("] ")?;
+    let valid = match level {
+        "INFO" | "WARN" | "ERROR" => {
+            matches!(category, "UI" | "Git" | "P4" | "Update" | "Diagnostics")
+        }
+        "VERBOSE" => kind == LineKind::Legacy && category == "Commands",
+        _ => false,
+    };
+    if !valid || message.is_empty() {
+        return None;
+    }
+    let time = DateTime::parse_from_str(time, TIME_FORMAT).ok()?;
+    let ms = u64::try_from(time.timestamp_millis()).ok()?;
+    (cutoff..=MAX_TIMESTAMP_MS).contains(&ms).then_some(kind)
+}
+
+pub(super) fn sanitize(contents: &[u8], cutoff: u64) -> (Vec<u8>, usize) {
+    let mut output = Vec::new();
+    let mut skipped = 0;
+    let mut previous = None;
+    for line in contents.split_inclusive(|byte| *byte == b'\n') {
+        previous = retained_line(line, cutoff, previous);
+        if previous.is_some() {
+            output.extend_from_slice(line);
+        } else {
+            skipped += 1;
+        }
+    }
+    (output, skipped)
 }

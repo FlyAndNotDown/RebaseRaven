@@ -6,7 +6,7 @@ pub(crate) use process::{Capture, CommandTrace, LoggedChild, LoggedReader};
 
 pub use command::CommandOutput;
 use command::{excerpt, CommandReport};
-use event::Event;
+use event::{sanitize, Event};
 pub use event::{Code, Status};
 
 use std::fs::{self, File, OpenOptions};
@@ -474,12 +474,8 @@ impl Store {
         }
         let path = self.directory.join(LOG_NAMES[0]);
         let (length, needs_newline) = prepare_active_log(&path)?;
-        let mut line = event.line();
-        if needs_newline {
-            // Keep an interrupted write from swallowing the next complete record.
-            line.insert(0, '\n');
-        }
-        if length + line.len() as u64 > FILE_BYTES as u64 {
+        let mut entry = event.to_string();
+        if length + entry.len() as u64 + u64::from(needs_newline) > FILE_BYTES as u64 {
             // The roller can fall back to copying if a rename fails.
             for name in &LOG_NAMES[1..] {
                 if self.metadata(name)?.is_some() {
@@ -496,7 +492,9 @@ impl Store {
                 .and_then(|roller| roller.roll(&path))
                 .map_err(|_| invalid_store())?;
             prepare_active_log(&path)?;
-            line = event.line();
+        } else if needs_newline {
+            // Keep an interrupted write from swallowing the next complete record.
+            entry.insert(0, '\n');
         }
         // Keep this appender private: only typed diagnostic events enter the file.
         FileAppender::builder()
@@ -506,7 +504,7 @@ impl Store {
             .append(
                 &Record::builder()
                     .level(event.status.level())
-                    .args(format_args!("{line}"))
+                    .args(format_args!("{entry}"))
                     .build(),
             )
             .map_err(|_| invalid_store())
@@ -544,7 +542,7 @@ impl Store {
         }
         let file_count = entries.len();
         let manifest = serde_json::json!({
-            "schemaVersion": 5,
+            "schemaVersion": 6,
             "encrypted": false,
             "appVersion": env!("CARGO_PKG_VERSION"),
             "os": std::env::consts::OS,
@@ -553,7 +551,19 @@ impl Store {
             "skippedEntries": skipped_entries,
         });
         entries.push(("manifest.json", serde_json::to_vec_pretty(&manifest)?));
-        entries.push(("README.txt", b"RebaseRaven local diagnostics\n\nEach line contains the local time and UTC offset, level, module, and message. Command entries include working directories, command arguments, timing, exit status, and captured output. Large outputs are explicitly truncated. This ZIP is not encrypted and does not need a password. Sharing it gives recipients access to local command records, project paths, server addresses, and potentially file contents.\n".to_vec()));
+        let readme = "RebaseRaven local diagnostics
+
+Each event starts with local time, UTC offset, level, module and a summary.
+Match command events by #process-sequence. The command and working directory
+appear at the start and again on failure or cancellation. Indented lines show
+details and captured output. Large outputs are explicitly truncated.
+Older entries repeat the timestamp on every line.
+
+This ZIP is not encrypted and does not need a password. Sharing it gives
+recipients access to local command records, project paths, server addresses,
+and potentially file contents.
+";
+        entries.push(("README.txt", readme.as_bytes().to_vec()));
         let contents = archive::stored_zip(&entries)?;
         crate::fsutil::write_atomic(&destination, &contents)?;
         Ok(ExportResult {
@@ -637,23 +647,6 @@ fn invalid_store() -> io::Error {
     io::Error::other("Local diagnostics are unavailable.")
 }
 
-fn sanitize(contents: &[u8], cutoff: u64) -> (Vec<u8>, usize) {
-    let mut output = Vec::new();
-    let mut skipped = 0;
-    for line in contents.split_inclusive(|byte| *byte == b'\n') {
-        if line
-            .strip_suffix(b"\n")
-            .and_then(|line| Event::retained_line(line, cutoff))
-            .is_some()
-        {
-            output.extend_from_slice(line);
-        } else {
-            skipped += 1;
-        }
-    }
-    (output, skipped)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,8 +678,8 @@ mod tests {
         let rolled = directory.join(LOG_NAMES[7]);
         let previous_log = previous.join(LOG_NAMES[0]);
         let jsonl_log = jsonl.join("events.31.jsonl");
-        fs::write(&rolled, event().line()).unwrap();
-        fs::write(&previous_log, event().line()).unwrap();
+        fs::write(&rolled, event().to_string()).unwrap();
+        fs::write(&previous_log, event().to_string()).unwrap();
         fs::write(&jsonl_log, b"{}\n").unwrap();
 
         let (sender, receiver) = mpsc::sync_channel(4);
@@ -752,13 +745,13 @@ mod tests {
         assert!(rotated.total_bytes <= rotated.max_bytes as u64);
         assert_eq!(
             store.read(LOG_NAMES[0]).unwrap().unwrap(),
-            entry.line().as_bytes()
+            entry.to_string().as_bytes()
         );
     }
 
     #[test]
     fn export_filters_bad_headers_controls_and_incomplete_lines() {
-        let valid = event().line();
+        let valid = event().to_string();
         let contents = format!(
             "{valid}[2026-01-01 12:00:00.000 +08:00][DEBUG][Git] Unexpected level\n\
              [2026-01-01 12:00:00.000 +08:00][ERROR][Other] Unexpected module\n\
@@ -770,14 +763,87 @@ mod tests {
         assert_eq!(sanitized, valid.as_bytes());
         let mut invalid = event();
         invalid.time_unix_ms = MAX_TIMESTAMP_MS + 1;
-        assert_eq!(sanitize(invalid.line().as_bytes(), 0).1, 1);
+        assert_eq!(sanitize(invalid.to_string().as_bytes(), 0).1, 1);
+    }
+
+    #[test]
+    fn command_trace_links_compact_results_and_keeps_failures_self_contained() {
+        let mut command = std::process::Command::new("git");
+        command
+            .current_dir("/work")
+            .args(["-C", "demo project", "fetch", "--prune"]);
+        let mut fetch = Event {
+            code: Code::GitBackgroundFetch,
+            status: Status::Started,
+            duration_ms: None,
+            command: Some(CommandReport::for_command(
+                Code::GitBackgroundFetch.category(),
+                &command,
+                "42-7".into(),
+            )),
+            ..event()
+        };
+        let context = "    command | git -C \"demo project\" fetch --prune\n    cwd     | /work\n";
+        let start = fetch.to_string();
+        assert!(start.ends_with(&format!(
+            "  INFO   [Git] Background fetch: Started  #42-7\n{context}"
+        )));
+
+        fetch.status = Status::Success;
+        fetch.duration_ms = Some(1025);
+        fetch.command.as_mut().unwrap().set_output(CommandOutput {
+            status: Some(std::process::ExitStatus::default()),
+            ..Default::default()
+        });
+        let completed = fetch.to_string();
+        assert!(completed
+            .ends_with("  INFO   [Git] Background fetch: Completed in 1.025 s (exit 0)  #42-7\n"));
+
+        fetch.status = Status::Failure;
+        fetch.reason = Some("fatal: unavailable".into());
+        fetch.command.as_mut().unwrap().set_output(CommandOutput {
+            stderr: b"fatal: unavailable\n",
+            ..Default::default()
+        });
+        let failed = fetch.to_string();
+        assert!(failed.ends_with(&format!(
+            "  ERROR  [Git] Background fetch: Failed in 1.025 s  #42-7\n{context}    stderr  | fatal: unavailable\n"
+        )));
+        let log = format!("{start}{completed}{failed}");
+        assert_eq!(sanitize(log.as_bytes(), 0), (log.into_bytes(), 0));
+    }
+
+    #[test]
+    fn only_details_belonging_to_retained_headers_survive() {
+        let legacy = concat!(
+            "[2026-01-01 12:00:00.000 +08:00][INFO][Git] Started\n",
+            "[2026-01-01 12:00:00.000 +08:00][VERBOSE][Commands] stdout: example\n",
+        );
+        let mut expired = event();
+        expired.time_unix_ms = 1;
+        expired.reason = Some("expired\nmore expired".into());
+        let mut recent = event();
+        recent.code = Code::PerforceSync;
+        recent.status = Status::Cancelled;
+        recent.reason =
+            Some("cancelled\n[2026-01-01 12:00:00.000 +08:00][INFO][Git] Nested text".into());
+        let valid = recent.to_string();
+        assert!(valid.contains("  WARN   [P4] Sync workspace: Cancelled"));
+        assert!(valid.contains("\n            | [2026-01-01"));
+        let orphan = "    stdout  | orphan\n";
+        let contents = format!(
+            "{orphan}{legacy}{orphan}{expired}{valid}    unknown | bad\n{orphan}{valid}    stdout  | incomplete"
+        );
+        let (retained, skipped) = sanitize(contents.as_bytes(), 2);
+        assert_eq!(skipped, 8);
+        assert_eq!(retained, format!("{legacy}{valid}{valid}").as_bytes());
     }
 
     #[test]
     fn command_output_is_retained_in_the_exportable_store() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::new(&temp.path().join("logs")).unwrap();
-        let ui = event().line();
+        let ui = event().to_string();
         fs::write(store.directory.join(LOG_NAMES[1]), &ui).unwrap();
         let mut fetch = event();
         fetch.code = Code::GitFetch;
@@ -794,24 +860,28 @@ mod tests {
         store.append(&fetch).unwrap();
 
         assert_eq!(store.read(LOG_NAMES[1]).unwrap().unwrap(), ui.as_bytes());
-        let verbose = String::from_utf8(store.read(LOG_NAMES[0]).unwrap().unwrap()).unwrap();
-        let output: Vec<_> = verbose
-            .lines()
-            .filter_map(|line| line.split_once("][VERBOSE][Commands] "))
-            .map(|(_, body)| body)
-            .collect();
+        let log = String::from_utf8(store.read(LOG_NAMES[0]).unwrap().unwrap()).unwrap();
+        let (header, output) = log.split_once('\n').unwrap();
+        assert!(header.ends_with("  ERROR  [Git] Fetch: Failed in 42 ms"));
         assert_eq!(
             output,
-            [
-                "stderr: remote: unavailable",
-                "stderr: \ttry again later",
-                "stdout: first line",
-                "stdout: ",
-                "stdout: last line",
-            ]
+            concat!(
+                "    command | git fetch --prune\n",
+                "    stderr  | remote: unavailable\n",
+                "            | \ttry again later\n",
+                "    stdout  | first line\n",
+                "            | \n",
+                "            | last line\n",
+            )
         );
-        let stored = store.read(LOG_NAMES[0]).unwrap().unwrap();
-        assert_eq!(sanitize(&stored, 0), (stored, 0));
+        let destination = temp.path().join("diagnostics.zip");
+        let export = store.export(&destination).unwrap();
+        assert_eq!(export.file_count, 2);
+        assert_eq!(export.skipped_entries, 0);
+        let archive = fs::read(destination).unwrap();
+        assert!(archive
+            .windows(log.len())
+            .any(|bytes| bytes == log.as_bytes()));
     }
 
     #[test]
@@ -820,7 +890,7 @@ mod tests {
         let store = Store::new(&temp.path().join("logs")).unwrap();
         let first = event();
         let path = store.directory.join(LOG_NAMES[0]);
-        fs::write(&path, format!("{}interrupted", first.line())).unwrap();
+        fs::write(&path, format!("{first}interrupted")).unwrap();
         let mut reader = File::open(&path).unwrap();
         let mut second = event();
         second.code = Code::PerforceResolve;
@@ -833,13 +903,10 @@ mod tests {
         reader.read_to_end(&mut contents).unwrap();
         let (retained, skipped) = sanitize(&contents, 0);
         assert_eq!(skipped, 1);
-        assert_eq!(
-            retained,
-            format!("{}{}", first.line(), second.line()).as_bytes()
-        );
+        assert_eq!(retained, format!("{first}{second}").as_bytes());
         assert!(second
-            .line()
-            .contains("][ERROR][P4] Verify conflict resolution: Failed in 42 ms"));
+            .to_string()
+            .contains("  ERROR  [P4] Verify conflict resolution: Failed in 42 ms\n    error   | Automatic merge left conflicts"));
     }
 
     #[test]
@@ -866,7 +933,7 @@ mod tests {
         let mut expired = event();
         expired.time_unix_ms = 1;
         store.append(&expired).unwrap();
-        fs::write(store.directory.join(LOG_NAMES[1]), expired.line()).unwrap();
+        fs::write(store.directory.join(LOG_NAMES[1]), expired.to_string()).unwrap();
         let mut recent = event();
         recent.code = Code::PerforceSync;
         store.append(&recent).unwrap();
@@ -875,14 +942,14 @@ mod tests {
 
         assert!(store.read(LOG_NAMES[1]).unwrap().is_none());
         let retained = store.read(LOG_NAMES[0]).unwrap().unwrap();
-        assert_eq!(retained, recent.line().as_bytes());
+        assert_eq!(retained, recent.to_string().as_bytes());
     }
 
     #[test]
     fn rotation_keeps_logs_within_the_total_budget() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::new(&temp.path().join("logs")).unwrap();
-        let line = event().line();
+        let line = event().to_string();
         let full = line.as_bytes().repeat(FILE_BYTES / line.len());
         for name in LOG_NAMES {
             fs::write(store.directory.join(name), &full).unwrap();

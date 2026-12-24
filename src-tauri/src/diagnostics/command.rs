@@ -24,13 +24,13 @@ impl<'a> From<&'a Output> for CommandOutput<'a> {
 
 #[derive(Clone, Debug)]
 pub(super) struct CommandReport {
-    pub invocation: String,
-    pub(super) status: Option<ExitStatus>,
-    pub(super) stdout: Option<String>,
+    invocation: String,
+    status: Option<ExitStatus>,
+    stdout: Option<String>,
     pub(super) stderr: Option<String>,
     credentials: bool,
     pub(super) id: Option<String>,
-    pub(super) cwd: Option<String>,
+    cwd: Option<String>,
 }
 impl CommandReport {
     pub(super) fn new(category: Category, args: &[&str], output: CommandOutput<'_>) -> Self {
@@ -83,16 +83,15 @@ impl CommandReport {
             self.stderr = excerpt(output.stderr);
         }
     }
-    pub(super) fn write_context(&self, line: &mut String) -> fmt::Result {
-        if let Some(id) = &self.id {
-            write!(line, " [command={id}]")?;
-        }
+    pub(super) fn write_context(&self, log: &mut impl Write) -> fmt::Result {
+        write_detail(log, "command", &self.invocation)?;
         if let Some(cwd) = &self.cwd {
-            write!(line, " cwd={:?}", redact(cwd))?;
+            let path = redact(cwd).replace('\r', "\\r").replace('\n', "\\n");
+            write_detail(log, "cwd", &path)?;
         }
         Ok(())
     }
-    pub(super) fn write_exit(&self, line: &mut String) -> fmt::Result {
+    pub(super) fn write_exit(&self, line: &mut impl Write) -> fmt::Result {
         if let Some(status) = self.status {
             if let Some(code) = status.code() {
                 write!(line, " (exit {code})")?;
@@ -102,21 +101,31 @@ impl CommandReport {
         }
         Ok(())
     }
-    pub(super) fn write_output(&self, time: &str, log: &mut String) -> fmt::Result {
+    pub(super) fn write_output(&self, log: &mut impl Write) -> fmt::Result {
         for (stream, output) in [("stderr", &self.stderr), ("stdout", &self.stdout)] {
             if let Some(output) = output {
-                let stream = self.id.as_ref().map_or_else(
-                    || stream.to_owned(),
-                    |id| format!("{stream} [command={id}]"),
-                );
-                write_output_lines(log, time, &stream, output)?;
+                write_detail(log, stream, output)?;
             }
         }
         Ok(())
     }
 }
+
+fn write_argument(out: &mut String, value: &str) {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '"' | '\'' | '\\'))
+    {
+        write!(out, "{value:?}").expect("writing to a string");
+    } else {
+        out.push_str(value);
+    }
+}
+
 fn invocation(program: &str, args: &[&str]) -> String {
-    let mut out = format!("{program:?}");
+    let mut out = String::new();
+    write_argument(&mut out, &redact(program));
     let mut secret = false;
     for arg in args {
         let value = if secret {
@@ -124,7 +133,8 @@ fn invocation(program: &str, args: &[&str]) -> String {
         } else {
             redact(arg)
         };
-        write!(out, " {value:?}").expect("writing to a string");
+        out.push(' ');
+        write_argument(&mut out, &value);
         secret = matches!(*arg, "-P" | "--password" | "--token" | "--access-token");
         if out.len() > 8 * 1024 {
             out.truncate(out.floor_char_boundary(8 * 1024));
@@ -134,19 +144,16 @@ fn invocation(program: &str, args: &[&str]) -> String {
     }
     out
 }
-pub(super) fn write_output_lines(
-    log: &mut String,
-    time: &str,
-    stream: &str,
-    output: &str,
-) -> fmt::Result {
+
+pub(super) fn write_detail(log: &mut impl Write, label: &str, output: &str) -> fmt::Result {
     const MAX_LINES: usize = 4000;
     let count = output.lines().count();
+    let mut prefix = label;
     for (index, line) in output.lines().enumerate() {
         if count > MAX_LINES && index == MAX_LINES / 2 {
             writeln!(
                 log,
-                "[{time}][VERBOSE][Commands] {stream}: [{} output lines omitted]",
+                "            | [{} output lines omitted]",
                 count - MAX_LINES
             )?;
         }
@@ -159,19 +166,17 @@ pub(super) fn write_output_lines(
                 .char_indices()
                 .nth(2000)
                 .map_or(rest.len(), |(index, _)| index);
-            writeln!(
-                log,
-                "[{time}][VERBOSE][Commands] {stream}: {}",
-                &rest[..stop]
-            )?;
-            if stop == rest.len() {
+            writeln!(log, "    {prefix:<7} | {}", &rest[..stop])?;
+            prefix = "";
+            rest = &rest[stop..];
+            if rest.is_empty() {
                 break;
             }
-            rest = &rest[stop..];
         }
     }
     Ok(())
 }
+
 pub(super) fn excerpt(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
         return None;
@@ -312,23 +317,11 @@ mod tests {
         let text = excerpt(&vec![b'x'; OUTPUT_BYTES * 2]).unwrap();
         assert!(text.contains("output bytes omitted"));
         let mut lines = String::new();
-        write_output_lines(
-            &mut lines,
-            "2026-01-01 00:00:00.000 +00:00",
-            "stdout",
-            &"x".repeat(50_000),
-        )
-        .unwrap();
+        write_detail(&mut lines, "stdout", &"x".repeat(50_000)).unwrap();
         assert!(lines.lines().all(|line| line.len() < 16 * 1024));
         let output = "x\n".repeat(OUTPUT_BYTES / 2) + "final error\n";
         let mut lines = String::new();
-        write_output_lines(
-            &mut lines,
-            "2026-01-01 00:00:00.000 +00:00",
-            "stdout",
-            &output,
-        )
-        .unwrap();
+        write_detail(&mut lines, "stdout", &output).unwrap();
         assert!(lines.len() < 1024 * 1024);
         assert!(lines.contains("output lines omitted"));
         assert!(lines.ends_with("final error\n"));
