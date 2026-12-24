@@ -18,11 +18,11 @@ import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4Changelist, P4File, P4HistoryCursor, P4Revision } from "@/types/p4";
 import { DiffReadError } from "@/components/diff-read-error";
-import { useDiffRequest } from "@/state/use-diff-request";
+import { useP4RevisionDiff } from "./use-p4-revision-diff";
 
 export function P4FileHistory({ path }: { path: string }) {
   const { t } = useTranslation();
-  const { filelog, revisionDiff, describeSubmitted, selectSubmitted, setView } = useP4Pick(["filelog", "revisionDiff", "describeSubmitted", "selectSubmitted", "setView"]);
+  const { filelog, describeSubmitted, selectSubmitted, setView } = useP4Pick(["filelog", "describeSubmitted", "selectSubmitted", "setView"]);
   const [revisions, setRevisions] = useState<P4Revision[] | null>(null);
   const [next, setNext] = useState<P4HistoryCursor | null>(null);
   const [loading, setLoading] = useState(true);
@@ -82,13 +82,8 @@ export function P4FileHistory({ path }: { path: string }) {
     };
   }, [detail, selected]);
   const file = useMemo(() => change?.files.find(item => item.depotPath === picked) ?? change?.files[0], [change, picked]);
-  const diffPath = file?.depotPath ?? "", diffRev = file?.rev ?? "";
-  const loadDiff = useMemo(() => diffPath && diffRev
-    ? () => revisionDiff(diffPath, diffRev)
-    : null, [diffPath, diffRev, revisionDiff]);
-  const { result, loading: diffLoading, retry } = useDiffRequest(loadDiff);
+  const { result, loading: diffLoading, retry, diff } = useP4RevisionDiff(file);
   const loadingRevisions = loading && !revisions;
-  const diff = result?.status === "ready" ? result.diff : null;
 
   function openChange(change: string) { setView("submitted"); void selectSubmitted(change); }
 

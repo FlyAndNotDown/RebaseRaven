@@ -21,13 +21,13 @@ import {
 } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { notifyP4Error } from "@/lib/p4-output-notice";
-import { errorMessage } from "@/lib/git";
+import { p4DisplayError } from "@/lib/p4-operation-preview";
+import { DiffReadError } from "@/components/diff-read-error";
+import { useP4RevisionDiff } from "./use-p4-revision-diff";
 import { changeSummary } from "@/lib/p4";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { type useP4, useP4Pick } from "@/state/p4-context";
-import type { FileDiff } from "@/types/diff";
 import type { P4Changelist } from "@/types/p4";
 
 export type SubmittedHistoryModel = Pick<ReturnType<typeof useP4>, "submitted" | "submittedHasMore" | "submittedUser" | "submittedClient" | "selectedSubmitted" | "submittedDetail" | "submittedLoading" | "loadSubmitted" | "selectSubmitted" | "setSubmittedFilter" | "searchSubmitted">;
@@ -37,7 +37,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   useTranslation();
   const context = useP4Pick([
     "busy", "connection", "getRevision",
-    "loadSubmitted", "revisionDiff", "searchSubmitted", "selectSubmitted", "selectedSubmitted",
+    "loadSubmitted", "searchSubmitted", "selectSubmitted", "selectedSubmitted",
     "setSubmittedFilter", "submitted", "submittedClient", "submittedDetail", "submittedError", "submittedHasMore",
     "submittedLoading", "submittedUser",
   ]);
@@ -68,13 +68,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   const meta = detail ?? selectedRow;
   const fileItem = useMemo(() => detail?.files.find(item => item.depotPath === picked) ?? detail?.files[0], [detail, picked]);
   const file = fileItem?.depotPath ?? null;
-  const diffPath = fileItem?.depotPath ?? "";
-  const diffRev = fileItem?.rev ?? "";
-  const [loadedDiff, setLoadedDiff] = useState<{ key: string; diff: FileDiff | null } | null>(null);
-  const revisionDiff = p4.revisionDiff;
-  const diffKey = diffPath && diffRev ? `${diffPath}\0${diffRev}` : "";
-  const diff = loadedDiff?.key === diffKey ? loadedDiff.diff : null;
-  const diffLoading = diffKey !== "" && loadedDiff?.key !== diffKey;
+  const { result, loading: diffLoading, retry, diff } = useP4RevisionDiff(fileItem);
   const loadSubmitted = p4.loadSubmitted;
   const currentUser = connection?.user ?? "";
   const loaded = useRef("");
@@ -90,25 +84,6 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     if (selectedSubmitted || submittedLoading || submitted.length === 0) return;
     void selectSubmitted(submitted[0].id);
   }, [selectSubmitted, selectedSubmitted, submitted, submittedLoading]);
-
-  useEffect(() => {
-    if (!diffPath || !diffRev) return;
-    const key = `${diffPath}\0${diffRev}`;
-    let live = true;
-    void revisionDiff(diffPath, diffRev)
-      .then((next) => {
-        if (live) setLoadedDiff({ key, diff: next });
-      })
-      .catch((caught) => {
-        if (!live) return;
-        setLoadedDiff({ key, diff: null });
-        const message = errorMessage(caught);
-        if (message && message !== "Login cancelled") notifyP4Error(message);
-      });
-    return () => {
-      live = false;
-    };
-  }, [diffPath, diffRev, revisionDiff]);
 
   const { submittedUser, submittedClient } = p4;
   async function loadMore() {
@@ -236,6 +211,8 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
                   {t("common.retry")}
                 </Button>
               </div>
+            ) : result?.status === "error" ? (
+              <DiffReadError message={p4DisplayError(result.error)} retry={retry} />
             ) : (
               <P4Diff
                 fileSource={fileItem ? { kind: "revision", path: fileItem.depotPath, revision: fileItem.rev } : undefined}
