@@ -166,7 +166,7 @@ export function CommandCenter() {
           label: t("desktop.commandPalette.switchBranch", { name: local.name }),
           group: t("desktop.commandPalette.branches"),
           dynamic: true,
-          run: () => void git.checkoutBranch(local.name),
+          run: () => void git.checkoutBranch(local.fullRef),
         });
       }
       for (const remote of snapshot.branches.remote) {
@@ -175,7 +175,7 @@ export function CommandCenter() {
           label: t("desktop.commandPalette.checkoutBranch", { name: remote.name }),
           group: t("desktop.appHeader.remote_branches"),
           dynamic: true,
-          run: () => void git.checkoutBranch(remote.name),
+          run: () => void git.checkoutBranch(remote.fullRef),
         });
       }
     }

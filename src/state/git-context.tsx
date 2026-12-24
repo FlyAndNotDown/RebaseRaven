@@ -177,7 +177,7 @@ interface GitContextValue {
   checkoutDetached: (oid: string) => Promise<boolean>;
   updateSubmodules: (paths: string[], options?: SubmoduleUpdateOptions) => Promise<boolean>;
   changeSubmodule: (change: SubmoduleChange) => Promise<boolean>;
-  checkoutBranch: (name: string) => Promise<void>;
+  checkoutBranch: (fullRef: string) => Promise<void>;
   fetchRemote: (remote?: string) => Promise<void>;
   fetchAllRemotes: () => Promise<void>;
   pullRemote: (remote?: string, rebase?: boolean) => Promise<void>;
@@ -698,12 +698,13 @@ export function GitProvider({children}: {children: ReactNode}) {
   );
 
   const checkoutBranch = useCallback(
-    async (name: string) => {
+    async (fullRef: string) => {
+      const name = fullRef.replace(/^refs\/(heads|tags|remotes)\//, "");
       const tabId = activeTabIdRef.current;
       const ownsSession = operations.owner(tabId);
       const ok = await runMutation(
         t("operations.checking_out", { value: name }),
-        (repoPath) => gitApi.checkoutBranch(repoPath, name),
+        (repoPath) => gitApi.checkoutBranch(repoPath, fullRef),
         t("operations.checked_out", { value: name }),
       );
       if (!ok || !ownsSession()) return;

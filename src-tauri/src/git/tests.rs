@@ -3211,3 +3211,30 @@ fn remote_deletion_targets_the_reviewed_ref_even_when_a_local_name_matches() {
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(remote).unwrap();
 }
+
+#[test]
+fn checkout_uses_the_selected_namespace_for_ambiguous_refs() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "a", "a", "base");
+    let base = head_id(&repo);
+    run_git_stdout(&root, &["tag", "release"]).unwrap();
+    commit_file(&repo, &root, "a", "b", "tip");
+    let tip = head_id(&repo);
+    run_git_stdout(&root, &["branch", "release"]).unwrap();
+    let list = branches(&repo, true).unwrap();
+    let tag = &list.tags[0];
+    assert_eq!(tag.name, "release");
+    checkout_ref(&repo, &format!("refs/tags/{}", tag.name)).unwrap();
+    assert_eq!(symbolic_branch(&repo), None);
+    assert_eq!(head_id(&repo), base);
+    let branch = list
+        .local
+        .iter()
+        .find(|b| b.full_ref == "refs/heads/release")
+        .unwrap();
+    checkout_ref(&repo, &branch.full_ref).unwrap();
+    assert_eq!(symbolic_branch(&repo).as_deref(), Some("release"));
+    assert_eq!(head_id(&repo), tip);
+    assert!(checkout_ref(&repo, "release").is_err());
+    fs::remove_dir_all(root).unwrap();
+}

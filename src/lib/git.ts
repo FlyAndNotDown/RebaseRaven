@@ -175,8 +175,8 @@ export const gitApi = {
     call<StatusSnapshot>("discard_paths", { repoPath, paths }),
   commit: (repoPath: string, message: string, amend = false) =>
     call<WorkspaceSnapshot>("commit_changes", { repoPath, message, amend }),
-  checkoutBranch: (repoPath: string, name: string) =>
-    call<WorkspaceSnapshot>("checkout_branch", { repoPath, name }),
+  checkoutBranch: (repoPath: string, fullRef: string) =>
+    call<WorkspaceSnapshot>("checkout_branch", { repoPath, fullRef }),
   checkoutDetached: (repoPath: string, oid: string) =>
     call<WorkspaceSnapshot>("checkout_detached", { repoPath, oid }),
   headReflog: (repoPath: string, limit = 200) => call<ReflogEntry[]>("head_reflog", { repoPath, limit }),

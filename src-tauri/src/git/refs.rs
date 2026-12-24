@@ -117,9 +117,9 @@ impl RefCatalog {
         let mut remote = Vec::new();
         let mut tags = Vec::new();
         for entry in &self.entries {
-            if entry.name.starts_with("refs/tags/") {
+            if let Some(tag) = entry.name.strip_prefix("refs/tags/") {
                 tags.push(TagInfo {
-                    name: entry.short.clone(),
+                    name: tag.to_owned(),
                     oid: entry.oid.clone(),
                 });
                 continue;
@@ -197,20 +197,23 @@ fn switch(repo: &Repository, args: &[&str]) -> AppResult<()> {
     Ok(())
 }
 
-pub fn checkout_branch(repo: &Repository, name: &str) -> AppResult<()> {
-    let name = name.trim();
-    if ref_exists(repo, &format!("refs/heads/{name}")) {
-        return switch(repo, &["--", name]);
-    }
+pub(super) fn checkout_branch(repo: &Repository, name: &str) -> AppResult<()> {
+    switch(repo, &["--", name])
+}
 
-    let tag_ref = format!("refs/tags/{name}");
-    if ref_exists(repo, &tag_ref) {
-        return switch(repo, &["--detach", &tag_ref]);
+pub fn checkout_ref(repo: &Repository, full_ref: &str) -> AppResult<()> {
+    if !ref_exists(repo, full_ref) {
+        return Err(AppError::msg(format!("Ref not found: {full_ref}")));
     }
-
-    if !ref_exists(repo, &format!("refs/remotes/{name}")) {
-        return Err(AppError::msg(format!("Branch not found: {name}")));
+    if let Some(name) = full_ref.strip_prefix("refs/heads/") {
+        return checkout_branch(repo, name);
     }
+    if full_ref.starts_with("refs/tags/") {
+        return switch(repo, &["--detach", full_ref]);
+    }
+    let Some(name) = full_ref.strip_prefix("refs/remotes/") else {
+        return Err(AppError::msg("Cannot check out that ref"));
+    };
     let local_name = split_remote_branch(repo, name)
         .map(|(_, branch)| branch)
         .unwrap_or_else(|_| {
@@ -223,10 +226,9 @@ pub fn checkout_branch(repo: &Repository, name: &str) -> AppResult<()> {
         return Err(AppError::msg("Cannot check out that remote ref"));
     }
     if ref_exists(repo, &format!("refs/heads/{local_name}")) {
-        return switch(repo, &["--", &local_name]);
+        return checkout_branch(repo, &local_name);
     }
-    let remote_ref = format!("refs/remotes/{name}");
-    switch(repo, &["--create", &local_name, "--track", &remote_ref])
+    switch(repo, &["--create", &local_name, "--track", full_ref])
 }
 
 pub fn create_tag(

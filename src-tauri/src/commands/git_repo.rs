@@ -398,10 +398,10 @@ pub(crate) async fn checkout_detached(
 #[tauri::command]
 pub(crate) async fn checkout_branch(
     repo_path: String,
-    name: String,
+    full_ref: String,
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::checkout_branch(repo, &name)?;
+        git::checkout_ref(repo, &full_ref)?;
         git::snapshot(repo)
     })
     .await

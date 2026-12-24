@@ -339,7 +339,7 @@ export function HistoryBranches() {
             watched={watched}
             onToggleFolder={toggleFolder}
             onToggleWatch={toggleWatch}
-            onCheckout={(branch) => void checkoutBranch(branch.name)}
+            onCheckout={(branch) => void checkoutBranch(branch.fullRef)}
             onDelete={requestDelete}
             onRename={(branch) => setRenaming({ repoPath, branch })}
             onSetUpstream={(branch) => setUpstreamBranch({ repoPath, branch })}
