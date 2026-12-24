@@ -40,6 +40,13 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
 
   for (let i = rows.length; i < commits.length; i++) {
     const commit = commits[i];
+    // A linear continuation has neither pass-through lanes nor merge edges.
+    if (lanes.length === 1 && lanes[0] === commit.id && commit.parents.length === 1 && !seen.has(commit.parents[0])) {
+      lanes[0] = commit.parents[0];
+      rows.push({ lane: 0, laneCount: 1, lines: [{ from: 0, to: 0, color: 0 }], merges: [] });
+      seen.add(commit.id);
+      continue;
+    }
     const reserved: number[] = [];
     for (let index = 0; index < lanes.length; index += 1) {
       if (lanes[index] === commit.id) reserved.push(index);

@@ -133,3 +133,12 @@ it("continues merge lanes over pages and invalidates replaced prefixes", () => {
   expect(updateCommitGraph(changed, full).rows).toEqual(layoutCommitGraph(changed));
   expect(updateCommitGraph(first.commits, full).rows).toEqual(first.rows);
 });
+
+it("keeps a linear prefix immutable and stops at an already visited parent", () => {
+  const first = { id: "a", parents: ["b"] };
+  const page = updateCommitGraph([first]);
+  const next = updateCommitGraph([first, { id: "b", parents: ["c"] }, { id: "c", parents: ["a"] }], page);
+  expect(next.rows.map(row => row.lines.length)).toEqual([1, 1, 0]);
+  expect(page.lanes).toEqual(["b"]);
+  expect(page.seen).toEqual(new Set(["a"]));
+});
