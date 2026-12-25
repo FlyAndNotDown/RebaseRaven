@@ -1,9 +1,10 @@
 import { HistoryFooter } from "@/components/history-footer";
 import { useHistoryPaging } from "@/lib/use-history-paging";
 import { CommitList, ROW_HEIGHT, type CommitRowAction } from "./history-commit-list";
+import { useHistorySelection } from "./use-history-selection";
 import { useHistorySearch } from "./use-history-search";
 import { t, useTranslation } from "@/i18n";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { FileClockIcon, SearchIcon } from "lucide-react";
 import { CommitLine, CreateBranchDialog, CreateTagDialog } from "@/components/create-ref-dialogs";
 import { Button } from "@/components/ui/button";
@@ -108,8 +109,6 @@ export function HistoryPane() {
   const [confirm, setConfirm] = useState<{ kind: "revert" | "cherry-pick"; commits: CommitSummary[] } | null>(
     null,
   );
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const selectAnchor = useRef<string | null>(null);
   const [resetTarget, setResetTarget] = useState<CommitSummary | null>(null);
   const [resetMode, setResetMode] = useState<ResetMode>("mixed");
   const [rebaseTarget, setRebaseTarget] = useState<CommitSummary | null>(null);
@@ -131,14 +130,8 @@ export function HistoryPane() {
   const graph = layout.rows;
   const loading = searchingMode ? searching : commitsLoading;
   const hasMore = searchingMode ? searchHasMore : commitsHasMore;
-  const effectiveSelection = useMemo(
-    () => (selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : []),
-    [selectedId, selectedIds],
-  );
-  const selectionRef = useRef({ visible, effectiveSelection, selectedId });
-  useLayoutEffect(() => {
-    selectionRef.current = { visible, effectiveSelection, selectedId };
-  });
+  const { effectiveSelection, selectRows, selectedCommits } =
+    useHistorySelection(visible, historyRevs, selectedId, selectCommit);
   const rows = useWindowedRows(visible.length, ROW_HEIGHT);
   const onRowAction = useCallback(
     (action: CommitRowAction) => {
@@ -216,43 +209,6 @@ export function HistoryPane() {
     },
     [repoPath, createPatch, headPushed, openComparison, selectCommit, undoLastCommit],
   );
-
-  const selectRows = useCallback(
-    (id: string, mode: "single" | "toggle" | "range") => {
-      const { visible, effectiveSelection: base, selectedId } = selectionRef.current;
-      const ids = visible.map((commit) => commit.id);
-      if (mode === "toggle") {
-        const next = base.includes(id) ? base.filter((item) => item !== id) : [...base, id];
-        setSelectedIds(next);
-        if (next.length === 1) {
-          const only = next[0];
-          if (only) void selectCommit(only);
-        }
-        selectAnchor.current = id;
-        return;
-      }
-      const anchor = selectAnchor.current ?? selectedId;
-      if (mode === "range" && anchor) {
-        const start = ids.indexOf(anchor);
-        const end = ids.indexOf(id);
-        if (start >= 0 && end >= 0) {
-          const [from, to] = start < end ? [start, end] : [end, start];
-          setSelectedIds(ids.slice(from, to + 1));
-          return;
-        }
-      }
-      setSelectedIds([id]);
-      selectAnchor.current = id;
-      void selectCommit(id);
-    },
-    [selectCommit],
-  );
-
-  const selectedCommits = useCallback(() => {
-    const { visible, effectiveSelection } = selectionRef.current;
-    const chosen = new Set(effectiveSelection);
-    return visible.filter((commit) => chosen.has(commit.id));
-  }, []);
 
   useEffect(() => {
     void ensureHistory();
