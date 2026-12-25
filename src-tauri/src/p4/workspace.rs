@@ -973,7 +973,7 @@ pub(super) fn change_from_record(
                 status
             }
         },
-        description: clean_description(&field(record, "desc")),
+        description: clean_description(&field(record, "desc")).replace("\r\n", "\n"),
         time: field_i64(record, "time"),
         shelved,
         files,

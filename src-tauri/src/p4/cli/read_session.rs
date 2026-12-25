@@ -17,25 +17,6 @@ pub(in crate::p4) struct PendingRows {
     pub description: String,
 }
 
-/// Pending summaries also come from tagged CLI output. Interpret continuation
-/// lines identically so a refresh cannot change a draft's saved description.
-fn change_row(mut row: ZtagRecord) -> Option<ZtagRecord> {
-    if let Some(desc) = row.get_mut("desc") {
-        let text = desc.trim_end_matches(['\r', '\n']);
-        if text.contains('\n') {
-            let mut parsed = crate::p4::parse::parse_ztag(&format!("... desc {text}"));
-            let [record] = parsed.as_mut_slice() else {
-                return None;
-            };
-            if record.len() != 1 {
-                return None;
-            }
-            *desc = record.remove("desc")?;
-        }
-    }
-    Some(row)
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Query<'a> {
@@ -301,10 +282,7 @@ pub(in crate::p4) fn pending(
             }
             _ => return false,
         };
-        let Some(record) = change_row(raw) else {
-            return false;
-        };
-        changes.push(record);
+        changes.push(raw);
         true
     });
     if read.is_some() {
@@ -369,11 +347,13 @@ mod tests {
     }
 
     #[test]
-    fn multiline_change_descriptions_match_cli_continuations() {
-        let desc = "First line\n\n  Next line\r\n";
-        let raw = ZtagRecord::from([("desc".into(), desc.into())]);
-        let row = change_row(raw).unwrap();
-        assert_eq!(row["desc"], "First line\nNext line");
+    fn pending_reads_request_unabridged_descriptions() {
+        let script = include_str!("read_session.lua");
+        for status in ["pending", "shelved"] {
+            assert!(script.contains(&format!(
+                r#""changes", "-s", "{status}", "-c", p.client, "-l""#
+            )));
+        }
     }
 
     #[cfg(unix)]

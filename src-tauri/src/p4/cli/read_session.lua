@@ -27,8 +27,8 @@ local function records(key, ...)
 end
 local function read(request)
     if request == "pending" then
-        records("pending", "changes", "-s", "pending", "-c", p.client, "-L")
-        records("shelved", "changes", "-s", "shelved", "-c", p.client, "-L")
+        records("pending", "changes", "-s", "pending", "-c", p.client, "-l")
+        records("shelved", "changes", "-s", "shelved", "-c", p.client, "-l")
         records("opened", "opened")
         p:reset()
         local spec = p:run("change", "-o")

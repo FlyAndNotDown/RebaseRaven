@@ -119,6 +119,22 @@ fn group_pending(
     changes
 }
 
+// Descriptions are written back on save or submit. Keep embedded blank lines,
+// indentation and text that looks like a ztag field intact.
+fn pending_changes(text: &str) -> AppResult<Vec<ZtagRecord>> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let row: ZtagRecord = serde_json::from_str(line)
+                .map_err(|_| AppError::msg("Could not read changelist details."))?;
+            if !row.contains_key("change") {
+                return Err(AppError::msg("Missing changelist number."));
+            }
+            Ok(row)
+        })
+        .collect()
+}
+
 fn pending_cli_rows(
     env: &P4Env,
     connection: &P4Connection,
@@ -128,13 +144,14 @@ fn pending_cli_rows(
         run_ok(
             env,
             &[
+                "-Mj",
                 "-ztag",
                 "changes",
                 "-s",
                 status,
                 "-c",
                 &connection.client,
-                "-L",
+                "-l",
             ],
             None,
         )
@@ -155,7 +172,7 @@ fn pending_cli_rows(
             description.join().unwrap_or_default(),
         ))
     })?;
-    let pending = parse_ztag(&pending_text);
+    let pending = pending_changes(&pending_text)?;
     let opened = complete_opened(
         opened,
         &pending,
@@ -179,7 +196,7 @@ fn pending_cli_rows(
     )?;
     Ok(cli::read_session::PendingRows {
         pending,
-        shelved: parse_ztag(&shelved_text),
+        shelved: pending_changes(&shelved_text)?,
         opened,
         description: read_description(&default_spec),
     })
@@ -342,6 +359,38 @@ fn file_from_opened(connection: &P4Connection, record: &ZtagRecord) -> P4File {
 mod tests {
     use super::super::tests::mutation_connection;
     use super::*;
+
+    #[test]
+    fn long_descriptions_survive_pending_and_shelf_review() {
+        let description = format!(
+            "{}\n\n  ... change 99\n  \u{6587}\u{4ef6}",
+            "abc".repeat(120)
+        );
+        let rows = |id: &str| {
+            pending_changes(
+                &serde_json::json!({
+                    "change": id, "desc": description, "status": "pending"
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let changes = pending_summaries(
+            &mutation_connection(root.path()),
+            rows("11"),
+            rows("12"),
+            BTreeMap::new(),
+        );
+        assert_eq!(changes.len(), 2);
+        for change in changes {
+            assert_eq!(change.description, description);
+            let spec =
+                crate::p4::parse::set_description("Description:\n\tOld\n", &change.description);
+            assert!(spec.contains("\n\t\n\t  ... change 99\n"));
+        }
+        assert!(pending_changes("broken").is_err());
+    }
 
     #[test]
     fn pending_lists_every_shelf_without_reading_its_files() {
