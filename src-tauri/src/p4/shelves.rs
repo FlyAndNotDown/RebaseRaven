@@ -182,6 +182,36 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "scans synthetic shelf metadata without a server"]
+    fn bench_shelf_pages() {
+        let records = (1..=10_000).rev().map(|id|
+            format!("... change {id}\n... user alice\n... client sample\n... desc Update file {id}\n\n")
+        ).collect::<Vec<_>>();
+        let mut before = None;
+        let mut loaded = 0;
+        let mut calls = 0;
+        let mut rows = 0;
+        let start = std::time::Instant::now();
+        while loaded < 5000 {
+            let page = list_shelves_with("", "", before, loaded, &mut |args| {
+                let limit = args.last().unwrap().parse::<usize>().unwrap();
+                calls += 1;
+                rows += limit;
+                Ok(records[..limit].concat())
+            })
+            .unwrap();
+            assert!(page.has_more && !page.changes.is_empty());
+            for item in &page.changes {
+                assert_eq!(item.id, (10_000 - loaded).to_string());
+                loaded += 1;
+            }
+            before = page.scanned_through.map(|id| id as u64);
+        }
+        println!("First 5k shelves: {calls} scans, {rows} requested rows, {loaded} including read-ahead in {:?}", start.elapsed());
+        assert!(calls <= 14 && rows < 32_000);
+    }
+
+    #[test]
     fn rejects_invalid_shelf_filters_before_running_a_command() {
         for (user, client) in [
             ("-alice", ""),

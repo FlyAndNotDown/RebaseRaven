@@ -56,9 +56,25 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked --lib bench_ -- --ignor
 The synthetic workloads use temporary data. They time the first 80, 800 and
 4,000 revisions of one file across a rename in a 100,000-commit history,
 cold and warm searches of a 100,000-entry index, and parsing 10,000 Git status
-rows or Perforce opened files. Timings exclude fixture setup, rendering and
-server latency. The optional existing-repository benchmark runs only when
+rows or Perforce opened files. They also measure opening a working tree with
+1,001 changes, previewing a large diff and 20 individual files, and scanning
+the first 5,000 shelves from synthetic Perforce output. The shelf workload
+reports CLI call counts and requested rows including read-ahead. Timings
+exclude fixture setup, rendering and server latency. The optional existing-repository
+benchmark runs only when
 `REBASERAVEN_BENCH_REPO` points to a local Git repository.
+
+For browser rendering measurements, run `npm run vite` and open
+[`/scripts/bench-workspace.html`](../scripts/bench-workspace.html) on the local
+Vite server. Keep the tab foregrounded at a fixed window size. Reload for each
+run and compare several runs on the same browser. The page mounts the Git
+workspace with mocked native responses, switches repository tabs, previews
+4,000 lines, changes files rapidly, scrolls 100,000 preloaded commits and
+selects from 10,000 pending Perforce files. Results include the wait for the
+next animation frame. The browser performance timeline records each phase.
+Browsers exposing JS heap statistics also log approximate samples to the
+console. These measurements exclude native startup, CLI work and real IPC.
+The benchmark entry point is separate from the desktop and website builds.
 
 ## Repository layout
 

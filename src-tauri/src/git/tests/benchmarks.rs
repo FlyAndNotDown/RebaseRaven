@@ -83,3 +83,42 @@ fn bench_large_index() {
     assert_eq!(status.unstaged.len(), 10_000);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+#[ignore = "opens a synthetic working tree and reads real Git diffs"]
+fn bench_workspace_reads() {
+    let (root, repo) = temp_repo();
+    let large = (0..10_000)
+        .map(|i| format!("line {i}\n"))
+        .collect::<String>();
+    commit_file(&repo, &root, "large.txt", &large, "Add sample lines");
+    fs::write(root.join("large.txt"), large.replace("line", "edited")).unwrap();
+    for i in 0..1000 {
+        fs::write(root.join(format!("item-{i}.txt")), "sample\n").unwrap();
+    }
+    let start = Instant::now();
+    let mut opened = open_at(&root).unwrap();
+    let initial = snapshot(&mut opened).unwrap();
+    println!("Open and snapshot 1,001 changes: {:?}", start.elapsed());
+    assert_eq!(initial.status.unstaged.len(), 1001);
+
+    let start = Instant::now();
+    let preview = workdir_diff(&opened, "large.txt", false, false).unwrap();
+    println!(
+        "10k edited lines: {:?}, {} preview lines, truncated={}",
+        start.elapsed(),
+        preview.diff.lines.len(),
+        preview.diff.truncated
+    );
+    assert!(!preview.diff.lines.is_empty());
+
+    let start = Instant::now();
+    for i in 0..20 {
+        let path = format!("item-{i}.txt");
+        let preview = workdir_diff(&opened, &path, false, false).unwrap();
+        assert_eq!(preview.diff.path, path);
+        assert!(!preview.diff.lines.is_empty());
+    }
+    println!("20 sequential file previews: {:?}", start.elapsed());
+    fs::remove_dir_all(root).unwrap();
+}
