@@ -71,7 +71,7 @@ it("places a shelf selection at its drop target once and ignores cancelled drags
 });
 
 it("browses shelves without selecting restore files and moves restoration into a modal", async () => {
-  await render();expect(calls.listShelves).toHaveBeenCalledWith("","",null);
+  await render();expect(calls.listShelves).toHaveBeenCalledWith("","",null,0,expect.any(AbortSignal));
   await act(async () => (document.querySelector('button[aria-pressed]') as HTMLButtonElement).click());
   expect(document.querySelectorAll('[role="checkbox"]')).toHaveLength(0);
   expect(document.querySelector('[aria-label="Pending changelist"]')).toBeNull();
@@ -82,15 +82,18 @@ it("browses shelves without selecting restore files and moves restoration into a
 
 it("passes user and workspace filters together and resets the workspace when the user changes", async () => {
   await render();await field('select[aria-label="User"]',"alice",true);await field('select[aria-label="Workspace"]',"main",true);
-  expect(calls.listShelves).toHaveBeenLastCalledWith("alice","main",null);
-  await field('select[aria-label="User"]',"",true);expect(calls.listShelves).toHaveBeenLastCalledWith("","",null);
+  expect(calls.listShelves).toHaveBeenLastCalledWith("alice","main",null,0,expect.any(AbortSignal));
+  await field('select[aria-label="User"]',"",true);expect(calls.listShelves).toHaveBeenLastCalledWith("","",null,0,expect.any(AbortSignal));
 });
 
 it("ignores an earlier shelf response after the filters change", async () => {
   let finish!: (page: {changes:P4Changelist[];hasMore:boolean;scannedThrough:null}) => void;
   calls.listShelves.mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
   calls.listShelves.mockResolvedValueOnce({changes:[{...shelf,id:"200",description:"Filtered shelf"}],hasMore:false,scannedThrough:null});
-  await render();await field('select[aria-label="User"]',"alice",true);
+  await render();
+  const signal = calls.listShelves.mock.calls[0][4];
+  await field('select[aria-label="User"]',"alice",true);
+  expect(signal.aborted).toBe(true);
   expect(document.body.textContent).toContain("Filtered shelf");
   await act(async () => finish({changes:[shelf],hasMore:false,scannedThrough:null}));
   expect(document.body.textContent).toContain("Filtered shelf");expect(document.body.textContent).not.toContain("Improve settings");
@@ -241,4 +244,17 @@ it("distinguishes a failed shelf diff from an empty diff and retries only that f
   expect(calls.shelfDetail).toHaveBeenCalledOnce();
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(container.textContent).toContain("No text differences");
+});
+
+it("looks beyond the first page without treating an incomplete scan as empty", async () => {
+  calls.listShelves.mockResolvedValueOnce({changes:[shelf],hasMore:true,scannedThrough:120})
+    .mockResolvedValueOnce({changes:[{...shelf,id:"90"}],hasMore:true,scannedThrough:90})
+    .mockResolvedValueOnce({changes:[{...shelf,id:"60",description:"Older fix"}],hasMore:false,scannedThrough:60});
+  await render();
+  await field("form input", "older");
+  await vi.waitFor(() => expect(calls.listShelves).toHaveBeenCalledTimes(2));
+  expect(container.textContent).toContain("No matches in loaded shelves");
+  await click("Load more");
+  expect(container.textContent).toContain("Older fix");
+  expect(calls.listShelves).toHaveBeenLastCalledWith("", "", 90, 2, expect.any(AbortSignal));
 });

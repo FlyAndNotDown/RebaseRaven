@@ -207,7 +207,8 @@ export const p4Api = {
     call<P4SyncResult>("p4_sync", { connection, paths, autoResolve, activityId: activityId ?? null }),
   getRevision: (connection: P4Connection, request: P4GetRevision, activityId?: string) =>
     call<string | P4SyncSummary>("p4_get_revision", { connection, request, activityId: activityId ?? null }),
-  listShelves: (connection: P4Connection, user: string, client: string, before: number | null) => call<P4ChangePage>("p4_list_shelves", { connection, user, client, before }),
+  listShelves: (connection: P4Connection, user: string, client: string, before: number | null, loaded: number, activityId: string) =>
+    call<P4ChangePage>("p4_list_shelves", { connection, user, client, before, loaded, activityId }),
   shelfDetail: (connection: P4Connection, changeId: string, pending = false) => call<P4Changelist>("p4_shelf_detail", { connection, changeId, pending }),
   previewUnshelve: (connection: P4Connection, request: P4UnshelveRequest) => call<P4OperationPreview>("p4_preview_unshelve", { connection, request }),
   restoreShelf: (connection: P4Connection, request: P4UnshelveRequest, fingerprint?: string) =>

@@ -1,5 +1,7 @@
 import { useCallback, useMemo, type RefObject } from "react";
 import { t } from "@/i18n";
+import { activityApi } from "@/lib/activity";
+import { abortableScan } from "@/lib/p4-workspace-scan";
 import { p4Api } from "@/lib/p4";
 import type { P4Connection } from "@/types/p4";
 import type { P4ContextValue } from "./p4-context";
@@ -38,7 +40,16 @@ export function useP4Queries(
     describeSubmitted: async id => (await read(c => p4Api.describe(c, id))).change,
     annotate: (path, revision) => read(c => p4Api.annotate(c, path, revision)),
     manualResolveView: path => read(c => p4Api.manualResolveView(c, path)),
-    listShelves: (user, client, before) => read(c => p4Api.listShelves(c, user, client, before)),
+    listShelves: (user, client, before, loaded, signal) => read(async connection => {
+      signal.throwIfAborted();
+      const id = crypto.randomUUID();
+      const reservation = await activityApi.reserve(id);
+      try {
+        return await abortableScan(signal, id, () => p4Api.listShelves(connection, user, client, before, loaded, id));
+      } finally {
+        await reservation.close();
+      }
+    }),
     shelfDetail: id => read(c => p4Api.shelfDetail(c, id)),
     workspaceSettings: () => read(p4Api.workspaceSettings),
     previewUnshelve: request => read(c => p4Api.previewUnshelve(c, request)),

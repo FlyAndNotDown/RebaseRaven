@@ -15,17 +15,31 @@ pub fn list_shelves(
     user: &str,
     client: &str,
     before: Option<u64>,
+    loaded: usize,
 ) -> AppResult<P4ChangePage> {
-    list_shelves_with(user, client, before, &mut |args| run(connection, args))
+    list_shelves_with(user, client, before, loaded, &mut |args| {
+        run(connection, args)
+    })
 }
 
 fn list_shelves_with(
     user: &str,
     client: &str,
     before: Option<u64>,
+    loaded: usize,
     run: &mut impl FnMut(&[&str]) -> AppResult<String>,
 ) -> AppResult<P4ChangePage> {
-    let mut limit = 51usize;
+    // The client keeps the extra rows for its next 50-row pages. The count
+    // only sizes the first scan. Concurrent shelf changes can shift offsets,
+    // so the changelist number remains the exclusive cursor.
+    const MAX_SCAN: usize = 100_000;
+    let loaded = if before.is_some() {
+        loaded.min(MAX_SCAN)
+    } else {
+        0
+    };
+    let batch = loaded.clamp(50, 500);
+    let mut limit = (loaded + batch + 1).min(MAX_SCAN);
     if [user, client]
         .iter()
         .any(|value| value.starts_with('-') || value.chars().any(char::is_whitespace))
@@ -52,20 +66,24 @@ fn list_shelves_with(
         // scans metadata and filters by the changelist id instead.
         let output = allow_empty(run(&args))?;
         let records = parse_ztag(&output);
-        let rows = records
-            .iter()
-            .filter(|record| record.contains_key("change"))
-            .collect::<Vec<_>>();
-        let mut changes = rows
-            .iter()
-            .map(|record| change_from_record(record, Vec::new(), true))
-            .filter(|change| {
-                before.is_none_or(|id| change.id.parse::<u64>().is_ok_and(|change| change < id))
-            })
-            .collect::<Vec<_>>();
-        if changes.len() > 50 || rows.len() < limit {
-            let has_more = changes.len() > 50;
-            changes.truncate(50);
+        let mut rows = 0;
+        let mut changes = Vec::new();
+        for record in &records {
+            let Some(value) = record.get("change") else {
+                continue;
+            };
+            rows += 1;
+            if before.is_some_and(|id| value.parse::<u64>().map_or(true, |change| change >= id)) {
+                continue;
+            }
+            changes.push(change_from_record(record, Vec::new(), true));
+            if changes.len() > batch {
+                break;
+            }
+        }
+        if changes.len() > batch || rows < limit {
+            let has_more = changes.len() > batch;
+            changes.truncate(batch);
             let scanned_through = changes.last().and_then(|change| change.id.parse().ok());
             return Ok(P4ChangePage {
                 changes,
@@ -73,12 +91,12 @@ fn list_shelves_with(
                 scanned_through,
             });
         }
-        limit = limit
-            .checked_mul(2)
-            .filter(|limit| *limit <= 100_000)
-            .ok_or_else(|| {
-                AppError::msg("Too many shelves. Filter by user or workspace, or open a changelist by number.")
-            })?;
+        if limit >= MAX_SCAN {
+            return Err(AppError::msg(
+                "Too many shelves. Filter by user or workspace, or open a changelist by number.",
+            ));
+        }
+        limit = (limit * 2).min(MAX_SCAN);
     }
 }
 
@@ -113,7 +131,7 @@ mod tests {
     #[test]
     fn pages_shelves_by_metadata_without_submitted_file_revision_ranges() {
         let mut limits = Vec::new();
-        let page = list_shelves_with("alice", "workstation", Some(60), &mut |args| {
+        let page = list_shelves_with("alice", "workstation", Some(60), 50, &mut |args| {
             assert!(!args.iter().any(|arg| arg.starts_with("//")));
             assert!(args.windows(2).any(|pair| pair == ["-u", "alice"]));
             assert!(args.windows(2).any(|pair| pair == ["-c", "workstation"]));
@@ -121,7 +139,7 @@ mod tests {
             limits.push(limit);
             Ok((1..=120).rev().take(limit).map(|id| format!("... change {id}\n... user alice\n... client dev-pc\n... status pending\n\n")).collect())
         }).unwrap();
-        assert_eq!(limits, [51, 102, 204]);
+        assert_eq!(limits, [101, 202]);
         assert_eq!(page.changes.len(), 50);
         assert_eq!(page.changes.first().unwrap().id, "59");
         assert_eq!(page.scanned_through, Some(10));
@@ -129,17 +147,38 @@ mod tests {
     }
 
     #[test]
+    fn deep_scan_uses_the_known_prefix_once_and_caps_the_returned_batch() {
+        let mut calls = 0;
+        let page = list_shelves_with("", "", Some(5001), 5000, &mut |args| {
+            calls += 1;
+            assert_eq!(args.last(), Some(&"5501"));
+            Ok((4500..=10000)
+                .rev()
+                .map(|id| format!("... change {id}\n"))
+                .collect())
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(page.changes.len(), 500);
+        assert_eq!(page.changes[0].id, "5000");
+        assert_eq!(page.scanned_through, Some(4501));
+        assert!(page.has_more);
+    }
+
+    #[test]
     fn returns_the_last_page_and_propagates_permission_errors() {
-        let page = list_shelves_with("", "", Some(3), &mut |_| {
+        let page = list_shelves_with("", "", Some(3), 0, &mut |_| {
             Ok("... change 8\n\n... change 2\n\n".into())
         })
         .unwrap();
         assert_eq!(page.changes.len(), 1);
         assert!(!page.has_more);
-        assert!(list_shelves_with("", "", None, &mut |_| Err(AppError::msg(
-            "Permission denied"
-        )))
-        .is_err());
+        assert!(
+            list_shelves_with("", "", None, 0, &mut |_| Err(AppError::msg(
+                "Permission denied"
+            )))
+            .is_err()
+        );
     }
 
     #[test]
@@ -150,7 +189,7 @@ mod tests {
             ("a b", ""),
             ("", "a\nb"),
         ] {
-            assert!(list_shelves_with(user, client, None, &mut |_| {
+            assert!(list_shelves_with(user, client, None, 0, &mut |_| {
                 panic!("Invalid filters must not reach Perforce")
             })
             .is_err());

@@ -97,7 +97,7 @@ export interface P4ContextValue {
   createChange: (description: string) => Promise<boolean>;
   deleteChange: (changeId: string) => Promise<boolean>;
   renameFile: (source: string, destination: string) => Promise<boolean>;
-  listShelves: (user: string, client: string, before: number | null) => Promise<P4ChangePage>;
+  listShelves: (user: string, client: string, before: number | null, loaded: number, signal: AbortSignal) => Promise<P4ChangePage>;
   shelfDetail: (changeId: string) => Promise<P4Changelist>;
   shelfDiff: (path: string, changeId: string) => Promise<FileDiff>;
   previewUnshelve: (request: P4UnshelveRequest) => Promise<P4OperationPreview>;

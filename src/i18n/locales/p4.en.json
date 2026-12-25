@@ -430,6 +430,7 @@
     "number": "Changelist # · optional",
     "search": "Search",
     "loading": "Loading shelves…",
+    "noLoadedMatches": "No matches in loaded shelves.",
     "empty": "No shelves found.",
     "more": "Load more",
     "select": "Select a shelf to review its files.",
