@@ -1,3 +1,4 @@
+import { withP4Read } from "./p4-workspace-scan";
 import { joinRoot } from "./file-search";
 import { compareP4Text } from "./compare-p4-text";
 import type { P4Comparison } from "@/lib/p4-comparison";
@@ -129,11 +130,11 @@ export const p4Api = {
     call<string[]>("p4_list_clients", { connection, user }),
   describe: (connection: P4Connection, changeId: string) =>
     call<P4Describe>("p4_describe", { connection, changeId }),
-  openedDiff: (connection: P4Connection, path: string, ignoreWhitespace = false) =>
-    call<P4OpenedDiff>("p4_opened_diff", { connection, path, ignoreWhitespace }),
+  openedDiff: (connection: P4Connection, path: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
+    withP4Read(signal, activityId => call<P4OpenedDiff>("p4_opened_diff", { connection, path, ignoreWhitespace, activityId })),
   revisionTargets: (connection: P4Connection, changeId: string) => call<string[]>("p4_revision_targets", { connection, changeId }),
-  shelfDiff: (connection: P4Connection, depotPath: string, changeId: string, ignoreWhitespace = false) =>
-    call<FileDiff>("p4_shelf_diff", { connection, depotPath, changeId, ignoreWhitespace }),
+  shelfDiff: (connection: P4Connection, depotPath: string, changeId: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
+    withP4Read(signal, activityId => call<FileDiff>("p4_shelf_diff", { connection, depotPath, changeId, ignoreWhitespace, activityId })),
   imagePair: (connection: P4Connection, source: P4FileSource) => call<ImagePair>("p4_image_pair", {connection, source}),
   annotate: (connection: P4Connection, depotPath: string, revision: string) => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision }),
   compareFiles: (connection: P4Connection, request: P4CompareRequest, ignoreWhitespace = false) =>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FileDiff } from "@/types/diff";
 
-type Load = () => Promise<FileDiff | null>;
+type Load = (signal: AbortSignal) => Promise<FileDiff | null>;
 type Result =
   | { status: "ready"; diff: FileDiff | null }
   | { status: "error"; error: unknown };
@@ -12,15 +12,15 @@ export function useDiffRequest(load: Load | null) {
   const [completed, setCompleted] = useState<{ load: Load; attempt: number; result: Result } | null>(null);
   useEffect(() => {
     if (!load) return;
-    let live = true;
+    const controller = new AbortController();
     function finish(result: Result) {
-      if (live && load) setCompleted({ load, attempt, result });
+      if (!controller.signal.aborted && load) setCompleted({ load, attempt, result });
     }
-    void load().then(
+    void load(controller.signal).then(
       diff => finish({ status: "ready", diff }),
       error => finish({ status: "error", error }),
     );
-    return () => { live = false; };
+    return () => controller.abort();
   }, [attempt, load]);
 
   const result = completed?.load === load && completed.attempt === attempt ? completed.result : null;

@@ -39,14 +39,17 @@ pub(crate) async fn p4_shelf_diff(
     depot_path: String,
     change_id: String,
     ignore_whitespace: Option<bool>,
+    activity_id: String,
 ) -> AppResult<diff::FileDiff> {
     blocking(move || {
-        p4::shelf_diff(
-            &connection,
-            &depot_path,
-            &change_id,
-            ignore_whitespace.unwrap_or(false),
-        )
+        crate::activity::with_cancel(Some(&activity_id), || {
+            p4::shelf_diff(
+                &connection,
+                &depot_path,
+                &change_id,
+                ignore_whitespace.unwrap_or(false),
+            )
+        })
     })
     .await
 }

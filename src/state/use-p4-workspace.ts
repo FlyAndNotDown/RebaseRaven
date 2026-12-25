@@ -81,16 +81,6 @@ export function useP4Workspace() {
     setAttempt((value) => value + 1);
   }, []);
 
-  useEffect(() => {
-    const open = new Set(tabs.filter((tab) => tab.kind === "repo" && tab.vcs === "perforce").map((tab) => tab.id));
-    for (const tabId of cache.current.keys()) {
-      if (!open.has(tabId)) cache.current.delete(tabId);
-    }
-    for (const tabId of reconnectTabs.current) {
-      if (!open.has(tabId)) reconnectTabs.current.delete(tabId);
-    }
-  }, [tabs]);
-
   useLayoutEffect(() => {
     activeTabRef.current = activeTab;
     const candidate = session?.tabId === activePerforceId ? session : cache.current.get(activePerforceId) ?? null;
@@ -179,6 +169,19 @@ export function useP4Workspace() {
     sessionRef, cache, visibleSession, ignoreWhitespace, updateSession, guard, bumpFiles, report,
   });
   const { invalidatePending, requestDiff, refresh } = pendingState;
+
+  useEffect(() => {
+    const open = new Set(tabs.filter((tab) => tab.kind === "repo" && tab.vcs === "perforce").map((tab) => tab.id));
+    for (const tabId of cache.current.keys()) {
+      if (!open.has(tabId)) {
+        invalidatePending(tabId);
+        cache.current.delete(tabId);
+      }
+    }
+    for (const tabId of reconnectTabs.current) {
+      if (!open.has(tabId)) reconnectTabs.current.delete(tabId);
+    }
+  }, [tabs, invalidatePending]);
 
   useLayoutEffect(() => {
     if (!activePerforceId) return;

@@ -4,6 +4,7 @@ import { P4_LOGIN, p4Api } from "@/lib/p4";
 import type { P4Connection } from "@/types/p4";
 import { p4ReadRequest, pendingDiffRequest, pendingRefreshRequest, withP4Login } from "./p4-requests";
 
+const signal = new AbortController().signal;
 const connection: P4Connection = {
   root: "C:\\work\\client", port: "ssl:perforce.example.com:1666", user: "alice", client: "dev-pc",
   charset: "utf8", stream: null, server: "",
@@ -15,7 +16,7 @@ describe("Perforce credential retries", () => {
   it.each([false, true])("keeps a resumed workspace diff non-interactive (shelved: %s)", async (shelved) => {
     const read = vi.spyOn(p4Api, shelved ? "shelfDiff" : "openedDiff").mockRejectedValue(P4_LOGIN);
     const interactive = vi.fn();
-    const request = pendingDiffRequest(connection, "42", "//depot/main/a.bin", shelved);
+    const request = pendingDiffRequest(connection, "42", "//depot/main/a.bin", shelved, false, signal);
     await expect(p4ReadRequest(request, true, interactive)).rejects.toBe(P4_LOGIN);
     expect(read).toHaveBeenCalledOnce();
     expect(interactive).not.toHaveBeenCalled();
@@ -43,21 +44,21 @@ describe("Perforce credential retries", () => {
     const diff = emptyBinaryDiff("a.bin");
     const opened = vi.spyOn(p4Api, "openedDiff").mockRejectedValueOnce(new Error(P4_LOGIN)).mockResolvedValueOnce(diff);
     const login = vi.fn(async () => { expect(opened).toHaveBeenCalledTimes(1); });
-    const request = pendingDiffRequest(connection, "42", "//depot/main/a.bin", false);
+    const request = pendingDiffRequest(connection, "42", "//depot/main/a.bin", false, false, signal);
 
     expect(opened).not.toHaveBeenCalled();
     expect(await withP4Login(request, login)).toBe(diff);
     expect(login).toHaveBeenCalledOnce();
     expect(opened).toHaveBeenCalledTimes(2);
-    expect(opened).toHaveBeenLastCalledWith(connection, "//depot/main/a.bin", false);
+    expect(opened).toHaveBeenLastCalledWith(connection, "//depot/main/a.bin", false, signal);
   });
 
   it("retries a shelved-file diff with its original changelist", async () => {
     const diff = emptyBinaryDiff("a.bin");
     const shelved = vi.spyOn(p4Api, "shelfDiff").mockRejectedValueOnce(P4_LOGIN).mockResolvedValueOnce(diff);
-    expect(await withP4Login(pendingDiffRequest(connection, "42", "//depot/main/a.bin", true, true), async () => {})).toBe(diff);
+    expect(await withP4Login(pendingDiffRequest(connection, "42", "//depot/main/a.bin", true, true, signal), async () => {})).toBe(diff);
     expect(shelved).toHaveBeenCalledTimes(2);
-    expect(shelved).toHaveBeenLastCalledWith(connection, "//depot/main/a.bin", "42", true);
+    expect(shelved).toHaveBeenLastCalledWith(connection, "//depot/main/a.bin", "42", true, signal);
   });
 
   it("does not retry unrelated failures or a cancelled login", async () => {

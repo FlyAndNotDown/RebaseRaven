@@ -593,16 +593,6 @@ pub(super) fn unified_diff(ignore_whitespace: bool) -> &'static str {
     }
 }
 
-/// `p4 diff` can exit non-zero when the files differ. A diff body is still a result.
-pub fn run_p4_diff(env: &P4Env, args: &[&str]) -> AppResult<String> {
-    let output = run_once(env, args, None)?;
-    finish_diff(
-        output.status.success(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
-}
-
 /// File previews are bounded independently of normal command and progress output.
 pub fn read_file_prefix(env: &P4Env, spec: &str, limit: usize) -> AppResult<(Vec<u8>, bool)> {
     read_p4_prefix(env, &["print", "-q", spec], limit, None)
@@ -613,12 +603,6 @@ pub(super) fn preview_diff(
     args: &[&str],
     path: &str,
 ) -> AppResult<crate::diff::FileDiff> {
-    if activity::current_cancel().is_some() {
-        return Ok(super::parse::parse_single_diff(
-            &run_p4_diff(env, args)?,
-            path,
-        ));
-    }
     let (mut bytes, truncated) = read_p4_prefix(
         env,
         args,
@@ -680,60 +664,108 @@ fn read_p4_prefix(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut trace = CommandTrace::new(diagnostic_code(args), &command);
-    let mut child = command
-        .spawn()
-        .map_err(|err| trace.failed(p4_start_error(command.get_program(), err)))?;
-    let stderr = child.stderr.take();
-    let errors = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = stderr {
-            let _ = pipe.by_ref().take(65_536).read_to_end(&mut bytes);
-            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-        }
-        bytes
-    });
-    let read = read_prefix(
-        BufReader::new(child.stdout.take().expect("piped stdout")),
-        limit,
-        line_limit,
-    );
-    let truncated = matches!(&read, Ok((_, true)));
-    if truncated || read.is_err() {
-        kill_pid(child.id());
-    }
-    let status = child.wait();
-    let stderr = errors.join().unwrap_or_default();
-    let native_status = status.as_ref().ok().copied();
-    let (bytes, _) = read?;
-    let status = status?;
+    let (output, truncated) =
+        collect_preview(&mut command, limit, line_limit).map_err(|error| trace.failed(error))?;
+    let std::process::Output {
+        stdout: bytes,
+        status,
+        stderr,
+    } = output;
     let is_diff = line_limit.is_some();
-    let valid_patch = is_diff && looks_like_diff(&String::from_utf8_lossy(&bytes));
-    let success = status.success() || valid_patch || truncated && !is_diff;
+    let result = if status.success() || truncated && !is_diff {
+        Ok(())
+    } else if is_diff {
+        finish_diff(
+            false,
+            decode_p4_text(&bytes).into_owned(),
+            decode_p4_text(&stderr).into_owned(),
+        )
+        .map(drop)
+    } else {
+        finish_parts(false, String::new(), decode_p4_text(&stderr).into_owned()).map(drop)
+    };
     trace.finish(
-        if success {
-            Status::Success
-        } else {
-            Status::Failure
-        },
+        Status::of(&result),
         CommandOutput {
-            status: native_status,
+            status: Some(status),
             stdout: &bytes,
             stderr: &stderr,
         },
         None,
     );
-    if !success {
-        finish_parts(
-            false,
-            if is_diff {
-                decode_p4_text(&bytes).into_owned()
-            } else {
-                String::new()
-            },
-            decode_p4_text(&stderr).into_owned(),
-        )?;
-    }
+    result?;
     Ok((bytes, truncated))
+}
+
+// Keep cancellation responsive while either pipe is silent. The same byte and
+// line caps apply to normal and cancellable reads, including p4 print.
+fn collect_preview(
+    command: &mut Command,
+    limit: usize,
+    line_limit: Option<usize>,
+) -> AppResult<(std::process::Output, bool)> {
+    activity::check_cancelled()?;
+    let (child, tree) = crate::platform::spawn_probe_command(command)
+        .map_err(|err| p4_start_error(command.get_program(), err))?;
+    let mut process = OwnedChild::new(child, Some(tree));
+    let (sender, receiver) = mpsc::channel();
+    for (stdout, mut pipe) in process.pipes() {
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let result = if stdout {
+                read_prefix(BufReader::new(pipe), limit, line_limit)
+            } else {
+                let mut bytes = Vec::new();
+                let _ = pipe.by_ref().take(65_536).read_to_end(&mut bytes);
+                let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                Ok((bytes, false))
+            };
+            let _ = sender.send((stdout, result));
+        });
+    }
+    drop(sender);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut truncated = false;
+    let mut streams = 2;
+    while streams > 0 {
+        activity::check_cancelled()?;
+        match receiver.recv_timeout(Duration::from_millis(25)) {
+            Ok((is_stdout, result)) => {
+                let (bytes, clipped) = result?;
+                if is_stdout {
+                    stdout = bytes;
+                    if clipped {
+                        truncated = true;
+                        process.terminate();
+                    }
+                } else {
+                    stderr = bytes;
+                }
+                streams -= 1;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(AppError::msg("Could not read Perforce preview."))
+            }
+        }
+    }
+    let status = loop {
+        activity::check_cancelled()?;
+        if let Some(status) = process.try_wait()? {
+            break status;
+        }
+        thread::sleep(Duration::from_millis(2));
+    };
+    process.disarm()?;
+    Ok((
+        std::process::Output {
+            status,
+            stdout,
+            stderr,
+        },
+        truncated,
+    ))
 }
 
 fn finish_diff(ok: bool, stdout: String, stderr: String) -> AppResult<String> {
@@ -1351,6 +1383,41 @@ mod tests {
         assert!(!activity::cancel_activity(id));
         std::thread::sleep(Duration::from_millis(1100));
         assert!(!survived.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_can_cancel_before_output_and_stop_at_the_byte_limit() {
+        let command = |script: &str| {
+            let mut command = crate::platform::background_command("/bin/sh");
+            command
+                .args(["-c", script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            command
+        };
+        let id = "test-cancel-preview";
+        let started = Instant::now();
+        let cancelled = activity::with_cancel(Some(id), || {
+            let cancel = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                activity::cancel_activity(id);
+            });
+            let result = super::collect_preview(&mut command("sleep 6"), 32, None);
+            cancel.join().unwrap();
+            result
+        });
+        assert!(cancelled.unwrap_err().is_cancelled());
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "silent preview was not cancelled"
+        );
+        let (output, truncated) =
+            super::collect_preview(&mut command("yes abcdef"), 3, None).unwrap();
+        assert!(truncated);
+        assert_eq!(output.stdout, b"abc");
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[cfg(unix)]

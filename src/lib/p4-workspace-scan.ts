@@ -31,3 +31,15 @@ export async function abortableScan<T>(signal: AbortSignal, id: string, read: ()
     signal.removeEventListener("abort", abort);
   }
 }
+
+/** Reserve before dispatch so cancellation can win even while the worker is queued. */
+export async function withP4Read<T>(signal: AbortSignal, read: (id: string) => Promise<T>) {
+  signal.throwIfAborted();
+  const id = crypto.randomUUID();
+  const reservation = await activityApi.reserve(id);
+  try {
+    return await abortableScan(signal, id, () => read(id));
+  } finally {
+    await reservation.close();
+  }
+}

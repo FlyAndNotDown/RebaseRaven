@@ -59,7 +59,7 @@ function ShelfBrowser() {
   const detailId = detail?.id ?? "";
   const { viewportRef, visible, padding } = useFileWindow(detail?.files ?? [], 28);
   const directory = useMemo(() => sharedDepotDirectory(detail?.files ?? []), [detail?.files]);
-  const loadDiff = useMemo(() => detailId && file ? () => shelfDiff(file, detailId) : null,
+  const loadDiff = useMemo(() => detailId && file ? (signal: AbortSignal) => shelfDiff(file, detailId, signal) : null,
     [detailId, file, shelfDiff]);
   const { result, loading: diffLoading, retry } = useDiffRequest(loadDiff);
   const needle = query.trim().replace(/^#(?=\d+$)/, "").toLowerCase();

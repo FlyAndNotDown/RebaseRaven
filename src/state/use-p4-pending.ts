@@ -1,3 +1,4 @@
+import { LatestPreview } from "./latest-preview";
 import { useActivityActions } from "./activity-context";
 import { t } from "@/i18n";
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
@@ -32,17 +33,27 @@ export function useP4Pending({
   sessionRef, cache, visibleSession, ignoreWhitespace, updateSession, guard, bumpFiles, report,
 }: PendingOptions) {
   const { beginActivity, endActivity } = useActivityActions();
-  const diffTokens = useRef(new Map<string, symbol>());
+  const previews = useRef(new Map<string, LatestPreview>());
+  useEffect(() => {
+    const jobs = previews.current;
+    return () => {
+      for (const job of jobs.values()) job.cancel();
+      jobs.clear();
+    };
+  }, []);
   const pendingTokens = useRef(new Map<string, symbol>());
   const refreshing = useRef(new Map<string, { quiet: boolean }>());
   const invalidatePending = useCallback((id: string) => {
     refreshing.current.delete(id);
     pendingTokens.current.delete(id);
-    diffTokens.current.delete(id);
+    previews.current.get(id)?.cancel();
+    previews.current.delete(id);
   }, []);
   const whitespaceRef = useRef(ignoreWhitespace);
   useLayoutEffect(() => { whitespaceRef.current = ignoreWhitespace; }, [ignoreWhitespace]);
   const requestDiff = useCallback((current: Session, quiet = false) => {
+    const preview = previews.current.get(current.tabId) ?? new LatestPreview();
+    preview.cancel();
     if (current.view !== "pending") return;
     const file = current.selectedFile;
     if (!file || (current.selectedShelved && current.pendingShelves?.[current.selectedChange]?.status !== "ready")) return;
@@ -52,21 +63,26 @@ export function useP4Pending({
     if (current.diffError) {
       updateSession(current.tabId, value => ({ ...value, diffFor: "", diffError: undefined }));
     }
-    const token = Symbol();
-    diffTokens.current.set(current.tabId, token);
+    previews.current.set(current.tabId, preview);
     function finish(diff: P4OpenedDiff | null, diffError?: string) {
-      if (token !== diffTokens.current.get(current.tabId)) return;
-      diffTokens.current.delete(current.tabId);
+      if (previews.current.get(current.tabId) !== preview) return;
       const latest = cache.current.get(current.tabId);
       if (!latest || !sameP4Connection(latest.connection, current.connection) ||
         fileKey(latest.selectedChange, latest.selectedFile, latest.selectedShelved, whitespaceRef.current) !== key) return;
       updateSession(current.tabId, value => ({ ...value, diff, diffFor: key, diffError }));
     }
-    void p4ReadRequest(
-      pendingDiffRequest(current.connection, current.selectedChange, file, current.selectedShelved, whitespace),
-      quiet,
-      (request) => guard(current.connection, request),
-    ).then(diff => finish(diff), caught => finish(null, p4DisplayError(caught) || t("common.retry")));
+    void preview.run(async signal => {
+      try {
+        const diff = await p4ReadRequest(
+          pendingDiffRequest(current.connection, current.selectedChange, file, current.selectedShelved, whitespace, signal),
+          quiet,
+          request => guard(current.connection, request),
+        );
+        if (!signal.aborted) finish(diff);
+      } catch (caught) {
+        if (!signal.aborted) finish(null, p4DisplayError(caught) || t("common.retry"));
+      }
+    });
   }, [cache, guard, updateSession]);
 
   const retryDiff = useCallback(() => {
@@ -104,7 +120,7 @@ export function useP4Pending({
       if (pendingTokens.current.get(target.tabId) !== token) return;
       const latest = cache.current.get(target.tabId);
       if (!latest || !sameP4Connection(latest.connection, target.connection)) return;
-      if (!enriching) diffTokens.current.delete(target.tabId);
+      if (!enriching) previews.current.get(target.tabId)?.cancel();
       const next = updateSession(target.tabId, (current) => ({
         ...refreshPendingSession(current, pending, selectId, target.selectedChange, enriching),
         ...(partial ? { pendingShelves: current.pendingShelves } : {}),

@@ -438,3 +438,17 @@ it.each(["shelve", "restoreShelf"] as const)("only retries the interrupted %s gr
   expect(fail.mock.calls.flat()).toEqual(["10", "20", "20"]);
   expect(p4Api.refreshPending).toHaveBeenCalledOnce();
 });
+
+it("cancels the previous pending diff and coalesces rapid selections", async () => {
+  const diff = { path: "//depot/old", oldPath: null, binary: false, truncated: false, lines: [] };
+  const read = vi.spyOn(p4Api, "openedDiff").mockImplementationOnce((_, _path, _mode, signal) =>
+    new Promise(resolve => signal.addEventListener("abort", () => resolve(diff))))
+    .mockImplementation(async (_, path) => ({ ...diff, path }));
+  await act(async () => state.selectFile(diff.path));
+  await act(async () => {
+    for (let i = 0; i < 20; i++) state.selectFile("//depot/file-" + i);
+  });
+  expect(read.mock.calls[0][3].aborted).toBe(true);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(state.diff).toEqual({ ...diff, path: "//depot/file-19" });
+});

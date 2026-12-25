@@ -99,7 +99,7 @@ export interface P4ContextValue {
   renameFile: (source: string, destination: string) => Promise<boolean>;
   listShelves: (user: string, client: string, before: number | null, loaded: number, signal: AbortSignal) => Promise<P4ChangePage>;
   shelfDetail: (changeId: string) => Promise<P4Changelist>;
-  shelfDiff: (path: string, changeId: string) => Promise<FileDiff>;
+  shelfDiff: (path: string, changeId: string, signal: AbortSignal) => Promise<FileDiff>;
   previewUnshelve: (request: P4UnshelveRequest) => Promise<P4OperationPreview>;
   restoreShelf: (request: P4UnshelveRequest, preview?: P4OperationPreview) => Promise<void>;
   setStreamOpen: (open: boolean) => void;

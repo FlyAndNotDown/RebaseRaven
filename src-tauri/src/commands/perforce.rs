@@ -112,8 +112,14 @@ pub(crate) async fn p4_opened_diff(
     connection: p4::P4Connection,
     path: String,
     ignore_whitespace: Option<bool>,
+    activity_id: String,
 ) -> AppResult<p4::P4OpenedDiff> {
-    blocking(move || p4::opened_diff(&connection, &path, ignore_whitespace.unwrap_or(false))).await
+    blocking(move || {
+        crate::activity::with_cancel(Some(&activity_id), || {
+            p4::opened_diff(&connection, &path, ignore_whitespace.unwrap_or(false))
+        })
+    })
+    .await
 }
 
 #[tauri::command]

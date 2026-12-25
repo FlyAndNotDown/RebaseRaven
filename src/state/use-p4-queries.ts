@@ -1,7 +1,6 @@
 import { useCallback, useMemo, type RefObject } from "react";
 import { t } from "@/i18n";
-import { activityApi } from "@/lib/activity";
-import { abortableScan } from "@/lib/p4-workspace-scan";
+import { withP4Read } from "@/lib/p4-workspace-scan";
 import { p4Api } from "@/lib/p4";
 import type { P4Connection } from "@/types/p4";
 import type { P4ContextValue } from "./p4-context";
@@ -40,16 +39,8 @@ export function useP4Queries(
     describeSubmitted: async id => (await read(c => p4Api.describe(c, id))).change,
     annotate: (path, revision) => read(c => p4Api.annotate(c, path, revision)),
     manualResolveView: path => read(c => p4Api.manualResolveView(c, path)),
-    listShelves: (user, client, before, loaded, signal) => read(async connection => {
-      signal.throwIfAborted();
-      const id = crypto.randomUUID();
-      const reservation = await activityApi.reserve(id);
-      try {
-        return await abortableScan(signal, id, () => p4Api.listShelves(connection, user, client, before, loaded, id));
-      } finally {
-        await reservation.close();
-      }
-    }),
+    listShelves: (user, client, before, loaded, signal) => read(connection =>
+      withP4Read(signal, id => p4Api.listShelves(connection, user, client, before, loaded, id))),
     shelfDetail: id => read(c => p4Api.shelfDetail(c, id)),
     workspaceSettings: () => read(p4Api.workspaceSettings),
     previewUnshelve: request => read(c => p4Api.previewUnshelve(c, request)),
@@ -63,7 +54,7 @@ export function useP4Queries(
     compareFiles: request => read(c => p4Api.compareFiles(c, request, ignoreWhitespace)),
     revisionDiff: (path, rev) => read(c => p4Api.revisionDiff(c, path, rev, ignoreWhitespace), null),
     resolveView: path => read(c => p4Api.resolveView(c, path, ignoreWhitespace), null),
-    shelfDiff: (path, id) => read(c => p4Api.shelfDiff(c, path, id, ignoreWhitespace)),
+    shelfDiff: (path, id, signal) => read(c => p4Api.shelfDiff(c, path, id, ignoreWhitespace, signal)),
   }), [read, ignoreWhitespace]);
 
   return { read, queries, diffQueries };

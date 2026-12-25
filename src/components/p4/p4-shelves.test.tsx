@@ -240,7 +240,7 @@ it("distinguishes a failed shelf diff from an empty diff and retries only that f
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("Read failed");
   expect(container.textContent).not.toContain("No text differences");
   await click("Retry");
-  expect(calls.shelfDiff.mock.calls).toEqual([["//depot/app.ts", "120"], ["//depot/app.ts", "120"]]);
+  expect(calls.shelfDiff.mock.calls).toEqual([["//depot/app.ts", "120", expect.any(AbortSignal)], ["//depot/app.ts", "120", expect.any(AbortSignal)]]);
   expect(calls.shelfDetail).toHaveBeenCalledOnce();
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(container.textContent).toContain("No text differences");
