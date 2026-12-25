@@ -126,7 +126,7 @@ export function sameDiff(left: FileDiff | null, right: FileDiff | null) {
   return true;
 }
 
-function sameRefs(previous: WorkspaceSnapshot["branches"], next: WorkspaceSnapshot["branches"]) {
+export function sameRefs(previous: WorkspaceSnapshot["branches"], next: WorkspaceSnapshot["branches"]) {
   if (previous === next) return true;
   if (previous.current !== next.current || previous.remoteLoaded !== next.remoteLoaded) return false;
   for (const group of ["local", "remote"] as const) {

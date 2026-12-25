@@ -2696,6 +2696,11 @@ fn history_search_filters_by_author_path_and_content() {
     );
     assert_eq!(summaries("path:b.txt"), vec!["alice edits b", "bob adds b"]);
     assert_eq!(summaries("content:needle"), vec!["bob adds b"]);
+    assert_eq!(summaries(r#"content:"the needle""#), vec!["bob adds b"]);
+    assert!(matches!(
+        commits(&repo, 20, 0, Some("content:needle REGEX:more"), &[], |_| {}),
+        Err(AppError::ConflictingHistoryFilters)
+    ));
     assert_eq!(summaries("author:alice edits"), vec!["alice edits b"]);
     let search = HistoryReader::search();
     let first = read_commits(&search, &repo, 1, 0, Some("alice"), &[], |_| {}).unwrap();

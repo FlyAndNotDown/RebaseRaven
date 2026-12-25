@@ -237,6 +237,7 @@
     "reflog": "Reflog",
     "searching": "Searching",
     "loading_history": "Loading history",
+    "conflicting_history_filters": "Use either content: or regex: in a history search.",
     "no_matching_commits": "No matching commits",
     "no_commits_yet": "No commits yet",
     "clear_filter": "Clear filter",

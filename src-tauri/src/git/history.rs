@@ -97,6 +97,13 @@ pub fn read_commits(
 ) -> AppResult<Vec<CommitSummary>> {
     reader.processes.active()?;
     let query = query.map(str::trim).filter(|value| !value.is_empty());
+    let parsed = query.map(parse_search_query);
+    if parsed
+        .as_ref()
+        .is_some_and(|filters| filters.content.is_some() && filters.regex.is_some())
+    {
+        return Err(AppError::ConflictingHistoryFilters);
+    }
     let root = workdir(repo)?;
     let selected = normalize_revs(revs);
     let cached = history_stream_refs(reader, skip, &selected, query);
@@ -112,8 +119,7 @@ pub fn read_commits(
             catalog.branch_list(current, detached),
         ));
     }
-    let (args, needle) = if let Some(query) = query {
-        let parsed = parse_search_query(query);
+    let (args, needle) = if let Some(parsed) = parsed {
         (
             git_search_log_args(&revs, &parsed),
             parsed.text.to_lowercase(),

@@ -10,6 +10,8 @@ pub enum AppError {
     Message(String),
     #[error("{CANCELLED}")]
     Cancelled,
+    #[error("Use either content: or regex: in a history search.")]
+    ConflictingHistoryFilters,
     #[error("{GIT_MISSING}")]
     GitMissing,
     #[error("{P4_MISSING}")]
@@ -51,6 +53,7 @@ impl Serialize for AppError {
         use serde::ser::SerializeStruct;
         let code = match self {
             Self::Cancelled => "cancelled",
+            Self::ConflictingHistoryFilters => "conflictingHistoryFilters",
             Self::GitMissing => "gitMissing",
             Self::P4Missing => "p4Missing",
             Self::P4Login => "p4LoginRequired",

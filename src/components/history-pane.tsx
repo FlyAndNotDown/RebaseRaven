@@ -121,8 +121,8 @@ export function HistoryPane() {
   const currentBranch = snapshot?.repo.currentBranch;
   const selectedId = historySelection?.id ?? null;
   const repoPath = snapshot?.repo.path;
-  const { setApplied, searchingMode, searching, results, searchHasMore, loadMoreSearch } =
-    useHistorySearch(repoPath, historyRevs, snapshot?.branches);
+  const { setApplied, searchingMode, searching, results, searchHasMore, loadMoreSearch, searchError, retry } =
+    useHistorySearch(repoPath, historyRevs, snapshot?.branches, snapshot?.repo.headId);
   const visible = searchingMode ? (results ?? NO_COMMITS) : commits;
   const graphSource = searchingMode || !visible.length ? NO_COMMITS : visible;
   const [layout, setLayout] = useState(() => updateCommitGraph(graphSource));
@@ -258,7 +258,7 @@ export function HistoryPane() {
   }, [ensureHistory]);
 
   const loadMore = searchingMode ? loadMoreSearch : loadMoreCommits;
-  useHistoryPaging(rows.viewport, visible, visible.length > 0 && hasMore && !loading, loadMore);
+  useHistoryPaging(rows.viewport, visible, visible.length > 0 && hasMore && !loading && !searchError, loadMore);
 
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
@@ -309,7 +309,12 @@ export function HistoryPane() {
             <HistorySkeleton fill label={searchingMode ? t("git.ui.searching") : t("git.ui.loading_history")} />
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
-              <p role="status">{searchingMode ? t("git.ui.no_matching_commits") : t("git.ui.no_commits_yet")}</p>
+              {searchError ? (
+                <>
+                  <p role="alert" className="max-w-full break-words text-destructive">{searchError}</p>
+                  <Button variant="outline" size="sm" onClick={retry}>{t("common.retry")}</Button>
+                </>
+              ) : <p role="status">{searchingMode ? t("git.ui.no_matching_commits") : t("git.ui.no_commits_yet")}</p>}
               {searchingMode ? (
                 <Button variant="outline" size="sm" onClick={() => { setQuery(""); setApplied(""); }}>{t("git.ui.clear_filter")}</Button>
               ) : (
@@ -334,7 +339,8 @@ export function HistoryPane() {
               onAction={onRowAction}
               getSelectedCommits={selectedCommits}
             />
-            <HistoryFooter loading={loading} hasMore={hasMore} />
+            {searchError ? <p role="alert" className="px-3 pt-2 text-xs break-words text-destructive">{searchError}</p> : null}
+            <HistoryFooter loading={loading} hasMore={hasMore} onRetry={searchError ? loadMoreSearch : undefined} />
           </>
         )}
       </ScrollArea>

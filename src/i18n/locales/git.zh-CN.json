@@ -237,6 +237,7 @@
     "reflog": "引用日志",
     "searching": "正在搜索",
     "loading_history": "正在加载历史",
+    "conflicting_history_filters": "搜索提交时，content: 和 regex: 只能使用其中一个。",
     "no_matching_commits": "没有匹配的提交",
     "no_commits_yet": "尚无提交",
     "clear_filter": "清除筛选",
