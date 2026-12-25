@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { FileClockIcon, SearchIcon } from "lucide-react";
 import { CommitLine, CreateBranchDialog, CreateTagDialog } from "@/components/create-ref-dialogs";
 import { Button } from "@/components/ui/button";
-import { HoverTip } from "@/components/ui/tooltip";
+import { HoverTip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -102,6 +102,7 @@ export function HistoryPane() {
     "undoLastCommit",
   ]);
   const [query, setQuery] = useState("");
+  const [showHelp, setShowHelp] = useState(false);
   const [branchCommit, setBranchCommit] = useState<CommitSummary | null>(null);
   const [tagCommit, setTagCommit] = useState<CommitSummary | null>(null);
   const [confirm, setConfirm] = useState<{ kind: "revert" | "cherry-pick"; commits: CommitSummary[] } | null>(
@@ -265,31 +266,33 @@ export function HistoryPane() {
       <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
         <div className="relative min-w-0 flex-1">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <HoverTip
-            label={
-              t("git.dynamic.searchHelp") + "\n" +
+          <Tooltip open={showHelp} onOpenChange={setShowHelp}>
+            <TooltipTrigger asChild>
+              <Input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  setShowHelp(false);
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    setApplied(query.trim());
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setQuery("");
+                    setApplied("");
+                  }
+                }}
+                placeholder={t("git.ui.search_commits_author_path_content_since")}
+                className="h-7 pl-7"
+              />
+            </TooltipTrigger>
+            <TooltipContent align="start" className="max-w-sm whitespace-pre-line">
+              {t("git.dynamic.searchHelp") + "\n" +
               "author:name  path:src/file.cs  content:\"text added or removed\"\n" +
-              "regex:pattern  since:2.weeks  until:2026-01-01"
-            }
-          >
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  setApplied(query.trim());
-                }
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  setQuery("");
-                  setApplied("");
-                }
-              }}
-              placeholder={t("git.ui.search_commits_author_path_content_since")}
-              className="h-7 pl-7"
-            />
-          </HoverTip>
+              "regex:pattern  since:2.weeks  until:2026-01-01"}
+            </TooltipContent>
+          </Tooltip>
         </div>
         <HoverTip label={t("git.ui.reflog")}>
           <Button
@@ -310,13 +313,15 @@ export function HistoryPane() {
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
               {searchError ? (
-                <>
-                  <p role="alert" className="max-w-full break-words text-destructive">{searchError}</p>
-                  <Button variant="outline" size="sm" onClick={retry}>{t("common.retry")}</Button>
-                </>
-              ) : <p role="status">{searchingMode ? t("git.ui.no_matching_commits") : t("git.ui.no_commits_yet")}</p>}
+                <p role="alert" className="max-w-full break-words text-destructive">{searchError}</p>
+              ) : (
+                <p role="status">{searchingMode ? t("git.ui.no_matching_commits") : t("git.ui.no_commits_yet")}</p>
+              )}
               {searchingMode ? (
-                <Button variant="outline" size="sm" onClick={() => { setQuery(""); setApplied(""); }}>{t("git.ui.clear_filter")}</Button>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {searchError && retry ? <Button variant="outline" size="sm" onClick={retry}>{t("common.retry")}</Button> : null}
+                  <Button variant="outline" size="sm" onClick={() => { setQuery(""); setApplied(""); }}>{t("git.ui.clear_filter")}</Button>
+                </div>
               ) : (
                 <Button variant="outline" size="sm" onClick={() => setView("changes")}>{t("git.ui.review_changes")}</Button>
               )}

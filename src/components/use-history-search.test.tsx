@@ -3,6 +3,7 @@ import { Resource } from "@tauri-apps/api/core";
 import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { t } from "@/i18n";
 import { gitApi } from "@/lib/git";
 import { COMMIT_PAGE } from "@/state/session";
 import { snapshot } from "@/state/snapshot-fixture";
@@ -47,7 +48,7 @@ it("allows repeating failed queries and reloads only for real ref changes", asyn
 });
 
 it("keeps earlier pages and retries a failed next page at its original offset", async () => {
-  const items = Array.from({length: COMMIT_PAGE}, (_, i) => ({ id: String(i) } as CommitSummary));
+  const items = Array.from({ length: COMMIT_PAGE }, (_, i) => ({ id: String(i) } as CommitSummary));
   const read = vi.spyOn(gitApi, "getCommits").mockResolvedValueOnce(items)
     .mockRejectedValueOnce(new Error("Page failed")).mockResolvedValueOnce([items[0]]);
   await act(async () => search.setApplied("topic"));
@@ -70,4 +71,15 @@ it("discards late failures from a replaced reader", async () => {
   expect(close).toHaveBeenCalledOnce();
   expect(search.searchError).toBeUndefined();
   expect(search.results).toEqual([]);
+});
+
+it("asks for a corrected filter instead of offering to retry conflicting arguments", async () => {
+  vi.spyOn(gitApi, "getCommits").mockRejectedValueOnce({ code: "conflictingHistoryFilters", message: "Invalid" });
+  await act(async () => search.setApplied("regex:fix content:bug"));
+  expect(search.searchError).toBe(t("git.ui.conflicting_history_filters"));
+  expect(search.retry).toBeUndefined();
+  await act(async () => search.setApplied(""));
+  expect(search.searchingMode).toBe(false);
+  expect(search.results).toBeNull();
+  expect(close).toHaveBeenCalledOnce();
 });

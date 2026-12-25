@@ -17,6 +17,7 @@ type Page = {
   items: CommitSummary[];
   hasMore: boolean;
   error?: string;
+  invalidFilters?: boolean;
 };
 
 export function useHistorySearch(repoPath: string | undefined, historyRevs: string[], branches?: BranchList, headId?: string | null) {
@@ -54,9 +55,8 @@ export function useHistorySearch(repoPath: string | undefined, historyRevs: stri
       if (active.current === owner) setPage({ request, items, hasMore: items.length === COMMIT_PAGE });
     }).catch(error => {
       if (active.current !== owner) return;
-      const message = errorCode(error) === "conflictingHistoryFilters"
-        ? t("git.ui.conflicting_history_filters") : errorMessage(error);
-      setPage({ request, items: [], hasMore: false, error: message });
+      const invalidFilters = errorCode(error) === "conflictingHistoryFilters";
+      setPage({ request, items: [], hasMore: false, invalidFilters, error: errorMessage(error) });
     });
     return () => {
       active.current = null;
@@ -88,10 +88,14 @@ export function useHistorySearch(repoPath: string | undefined, historyRevs: stri
   }
 
   return {
-    setApplied: (query: string) => submit({ query }),
-    retry: () => submit({ ...submission }),
+    setApplied(query: string) {
+      setPage(null);
+      submit({ query });
+    },
+    retry: answered?.invalidFilters ? undefined : () => submit({ ...submission }),
     searchingMode: Boolean(request), searching,
     results: answered?.items ?? null, searchHasMore: answered?.hasMore ?? false,
-    searchError: searching ? null : answered?.error, loadMoreSearch,
+    searchError: searching ? null : answered?.invalidFilters ? t("git.ui.conflicting_history_filters") : answered?.error,
+    loadMoreSearch,
   };
 }
