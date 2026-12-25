@@ -43,6 +43,7 @@ mockIPC((command, args) => {
       data.repo.path = path!;
       return data;
     }
+    case "open_git_diff": return 1;
     case "get_workdir_diff": return {
       path, oldPath: null, binary: false, truncated: true,
       lines: [{ ...lines[0], content: `Preview of ${path}` }, ...lines.slice(1)],

@@ -2,7 +2,7 @@
  * starts only its last read. Wait for native cleanup before starting another. */
 export class LatestPreview {
   private owner?: AbortController;
-  private running?: Promise<unknown>;
+  private running?: Promise<void>;
 
   cancel() {
     this.owner?.abort();
@@ -17,7 +17,8 @@ export class LatestPreview {
       await this.running;
       if (owner.signal.aborted) return;
       const task = read(owner.signal);
-      this.running = task.catch(() => {});
+      // A cancelled reader may finish late. Keep only its completion signal.
+      this.running = task.then(() => {}, () => {});
       const value = await task;
       if (!owner.signal.aborted) return value;
     } catch (error) {
