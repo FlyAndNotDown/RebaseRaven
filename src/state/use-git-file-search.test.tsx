@@ -51,3 +51,53 @@ it("reuses the listing across terms, drops late rows and reopens it after extern
   }
   expect(close).toHaveBeenCalledTimes(2);
 });
+
+it("keeps previous hits on failure and resumes with a new index without duplicate rows", async () => {
+  vi.useFakeTimers();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const close = vi.fn(async () => {});
+  const read = vi.fn().mockResolvedValueOnce(page("a", true)).mockRejectedValueOnce(new Error("Unavailable"))
+    .mockResolvedValueOnce(page("a", true)).mockResolvedValueOnce(page("b"));
+  const open = vi.spyOn(gitApi, "openFileSearch").mockResolvedValue({ page: read, close });
+  try {
+    await act(async () => root.render(<Search term="test" />));
+    await act(async () => vi.advanceTimersByTimeAsync(201));
+    await act(async () => host.querySelector("button")!.click());
+    expect(host.textContent).toBe("a");
+    expect(close).toHaveBeenCalledOnce();
+    await act(async () => host.querySelector("button")!.click());
+    expect(host.textContent).toBe("a,b");
+    expect(open).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});
+
+it("does not present a failed index as an empty result and retries on focus", async () => {
+  vi.useFakeTimers();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  vi.spyOn(gitApi, "openFileSearch").mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValue({ page: async () => page("recovered"), close: async () => {} });
+  function Probe() {
+    const query = useGitFileSearch("/repo", "file");
+    return <span>{query.searching ? "busy" : query.result ? query.result.hits.length : "failed"}</span>;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    await act(async () => vi.advanceTimersByTimeAsync(201));
+    expect(host.textContent).toBe("failed");
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await act(async () => vi.advanceTimersByTimeAsync(201));
+    expect(host.textContent).toBe("1");
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});

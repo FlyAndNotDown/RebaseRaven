@@ -3283,3 +3283,16 @@ fn a_closed_diff_reader_does_not_start_another_preview() {
         .is_cancelled());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn removed_directories_can_be_distinguished_from_transient_read_errors() {
+    let (root, repo) = temp_repo();
+    let missing = list_directory(&repo, "removed").unwrap_err();
+    assert_eq!(
+        serde_json::to_value(missing).unwrap()["code"],
+        "folderMissing"
+    );
+    let denied = AppError::Io(std::io::ErrorKind::PermissionDenied.into());
+    assert_eq!(serde_json::to_value(denied).unwrap()["code"], "io");
+    fs::remove_dir_all(root).unwrap();
+}

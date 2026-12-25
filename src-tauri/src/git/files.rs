@@ -43,7 +43,11 @@ pub fn list_directory(repo: &Repository, path: &str) -> AppResult<Vec<DirEntry>>
     let rel = safe_repo_path(path)?;
     let dir = ensure_inside_workdir(repo, &rel)?;
     let mut pending = Vec::new();
-    for item in std::fs::read_dir(&dir).map_err(|_| AppError::msg("Folder not found"))? {
+    let listing = std::fs::read_dir(&dir).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => AppError::FolderMissing,
+        _ => AppError::Io(error),
+    })?;
+    for item in listing {
         let item = item?;
         let name = item.file_name().to_string_lossy().to_string();
         if name == ".git" {

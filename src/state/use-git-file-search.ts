@@ -4,7 +4,7 @@ import { errorMessage, gitApi, isCancelled } from "@/lib/git";
 import type { FileSearch } from "@/types/git";
 
 type Index = Awaited<ReturnType<typeof gitApi.openFileSearch>>;
-type View = { key: string; result: FileSearch; next?: () => void };
+type View = { key: string; result?: FileSearch; next?: () => void };
 
 export function useGitFileSearch(repoPath: string, query: string) {
   const term = query.trim();
@@ -35,6 +35,7 @@ export function useGitFileSearch(repoPath: string, query: string) {
     let busy = false;
     const token = ++generation.current;
     let hits: FileSearch["hits"] = [];
+    let restart = false;
     async function next() {
       if (!live || busy) return;
       busy = true;
@@ -43,9 +44,18 @@ export function useGitFileSearch(repoPath: string, query: string) {
       try {
         const handle = await resource;
         if (!live) return;
-        const page = await handle.page(term, token);
+        // A failed reader has no reliable cursor. Rebuild the prefix on retry
+        // and publish it atomically so previously loaded hits cannot duplicate.
+        let page = await handle.page(term, token);
         if (!live) return;
-        hits = hits.concat(page.hits);
+        const updated = restart ? [...page.hits] : hits.concat(page.hits);
+        while (restart && updated.length <= hits.length && page.truncated && page.hits.length) {
+          page = await handle.page(term, token);
+          if (!live) return;
+          updated.push(...page.hits);
+        }
+        restart = false;
+        hits = updated;
         setView({ key, result: { ...page, hits }, next: page.truncated ? next : undefined });
       } catch (error) {
         if (!live) return;
@@ -54,7 +64,8 @@ export function useGitFileSearch(repoPath: string, query: string) {
           void resource.then(handle => handle.close()).catch(() => {});
         }
         if (!isCancelled(error)) toast.error(errorMessage(error));
-        setView({ key, result: { hits, truncated: false } });
+        restart = true;
+        setView(hits.length ? { key, result: { hits, truncated: true }, next } : { key });
       } finally { busy = false; }
     }
     const timer = window.setTimeout(next, 200);

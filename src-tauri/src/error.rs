@@ -12,6 +12,8 @@ pub enum AppError {
     Cancelled,
     #[error("Use either content: or regex: in a history search.")]
     ConflictingHistoryFilters,
+    #[error("Folder not found")]
+    FolderMissing,
     #[error("{GIT_MISSING}")]
     GitMissing,
     #[error("{P4_MISSING}")]
@@ -54,6 +56,7 @@ impl Serialize for AppError {
         let code = match self {
             Self::Cancelled => "cancelled",
             Self::ConflictingHistoryFilters => "conflictingHistoryFilters",
+            Self::FolderMissing => "folderMissing",
             Self::GitMissing => "gitMissing",
             Self::P4Missing => "p4Missing",
             Self::P4Login => "p4LoginRequired",

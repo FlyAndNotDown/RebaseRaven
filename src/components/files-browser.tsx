@@ -26,6 +26,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { textColumns, type TokenRange } from "@/lib/diff-text";
 import { formatAbsoluteTime, formatBlameWhen } from "@/lib/format";
+import { errorCode } from "@/lib/native-error";
 import { errorMessage, gitApi } from "@/lib/git";
 import { directoryListing } from "@/lib/file-tree-rows";
 import { type SearchNode } from "@/lib/file-search";
@@ -100,7 +101,8 @@ export function FilesBrowser() {
           toast.error(errorMessage(error));
           return;
         }
-        // The folder was deleted while it was expanded.
+        // A transient I/O failure is not evidence that an expanded directory disappeared.
+        if (errorCode(error) !== "folderMissing") return;
         setEntries((current) => {
           const { [dir]: _gone, ...rest } = current;
           return rest;
@@ -213,7 +215,7 @@ export function FilesBrowser() {
             {fileQuery.active ? (
               fileQuery.searching ? (
                 <FileTreeSkeleton />
-              ) : (
+              ) : fileQuery.result ? (
                 <>
                   <FilteredFileTree
                     key={JSON.stringify([repoPath, query.trim()])}
@@ -247,7 +249,7 @@ export function FilesBrowser() {
                     </Button>
                   )}
                 </>
-              )
+              ) : null
             ) : null}
           </div>
         </div>
