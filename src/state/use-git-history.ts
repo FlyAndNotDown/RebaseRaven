@@ -67,7 +67,11 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
         });
       } catch (error) {
         if (!isCurrent()) return;
-        patchSession(tabId, { commitsLoading: false });
+        // A preview is not a complete page and must never advance the cursor.
+        patchSession(tabId, {
+          commitsLoading: false,
+          ...(reset ? { commits: [], commitsLoaded: false, commitsHasMore: true } : {}),
+        });
         reportError(error);
       }
     },
@@ -118,17 +122,28 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
     (revs: string[], tabId = activeTabIdRef.current) => {
       const current = sessionsRef.current[tabId];
       const next = [...new Set(revs.map((rev) => rev.trim()).filter(Boolean))];
-      if (!current || sameRevs(current.historyRevs, next)) return;
+      if (!current) return;
+      if (sameRevs(current.historyRevs, next)) {
+        if (!current.commitsLoaded && !current.commitsLoading) refetchStaleHistory(tabId);
+        return;
+      }
 
+      // A changed filter owns a new list. A separately opened comparison can
+      // stay visible, but an old commit read must not repopulate the details.
+      if (!current.comparison) operations.invalidateRead(tabId, "history");
       patchSession(tabId, {
         historyRevs: next,
+        commits: [],
+        historySelection: null,
+        commitDetails: null,
+        ...(!current.comparison ? { historyDiff: null, historyDiffError: null } : {}),
         commitsLoaded: false,
         commitsHasMore: true,
       });
       saveHistory(current.path, "revs", next);
       refetchStaleHistory(tabId);
     },
-    [activeTabIdRef, patchSession, saveHistory, refetchStaleHistory, sessionsRef],
+    [activeTabIdRef, operations, patchSession, saveHistory, refetchStaleHistory, sessionsRef],
   );
 
   const setHistoryExpanded = useCallback(

@@ -102,6 +102,10 @@ function useModel() {
     "selectChange",
     "changeDiff",
     "changeDiffError",
+    "commits",
+    "commitsLoading",
+    "setHistoryRevs",
+    "loadMoreCommits",
     "setActiveTab",
     "setView",
     "setCommitEditor",
@@ -920,4 +924,31 @@ it("removes the old diff when an explicit refresh fails to read the selected fil
   await act(async () => model.refreshRepository());
   expect(model.changeDiff).toEqual(diff);
   expect(model.changeDiffError).toBeNull();
+});
+
+it("drops old branch rows on filter changes and retries the failed filter on manual refresh", async () => {
+  const original = snapshots[A].headCommit!;
+  const other = { ...original, id: "other" };
+  const read = vi.mocked(gitApi.getCommits).mockResolvedValueOnce([original])
+    .mockRejectedValueOnce(new Error("Read failed")).mockResolvedValueOnce([other]);
+  await act(async () => model.setView("history"));
+  expect(model.commits).toEqual([original]);
+  await act(async () => model.setHistoryRevs(["refs/heads/other"]));
+  expect(model.commits).toEqual([]);
+  expect(model.commitsLoading).toBe(false);
+  await act(async () => model.refreshRepository());
+  expect(read.mock.calls.at(-1)?.[4]).toEqual(["refs/heads/other"]);
+  expect(model.commits).toEqual([other]);
+});
+
+it("keeps a complete page after a failed append and retries at the same offset", async () => {
+  const page = Array.from({ length: 80 }, (_, i) => ({ ...snapshots[A].headCommit!, id: String(i) }));
+  const read = vi.mocked(gitApi.getCommits).mockResolvedValueOnce(page)
+    .mockRejectedValueOnce(new Error("Page failed")).mockResolvedValueOnce([snapshots[A].headCommit!]);
+  await act(async () => model.setView("history"));
+  await act(async () => model.loadMoreCommits());
+  expect(model.commits).toEqual(page);
+  await act(async () => model.loadMoreCommits());
+  expect(read.mock.calls.map(call => call[2])).toEqual([0, 80, 80]);
+  expect(model.commits).toHaveLength(81);
 });

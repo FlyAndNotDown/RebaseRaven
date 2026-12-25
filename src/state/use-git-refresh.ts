@@ -109,7 +109,9 @@ export function useGitRefresh({
       }
     }
     if (moved) refetchStaleHistory(tabId);
-    if (source.kind !== "mutation" && historyGraphChanged(base, snapshot)) {
+    const retryHistory = source.kind === "manual" && latest?.view === "history" &&
+      !latest.commitsLoaded && !latest.commitsLoading;
+    if (retryHistory || (source.kind !== "mutation" && historyGraphChanged(base, snapshot))) {
       invalidateHistory(tabId, latest?.view === "history");
     }
   }, [invalidateHistory, operations, patchSession, refetchStaleHistory, requestChangeDiff, sessionsRef, stashPatchFor]);
