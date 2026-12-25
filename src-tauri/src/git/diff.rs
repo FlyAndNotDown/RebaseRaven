@@ -45,21 +45,23 @@ pub(super) fn diff_fingerprint(path: &str, staged: bool, bytes: &[u8]) -> String
     format!("{:x}", digest.finalize())
 }
 
-pub fn workdir_diff(
+pub(super) fn workdir_diff(
     repo: &Repository,
     path: &str,
     staged: bool,
     ignore_whitespace: bool,
+    processes: &ReadProcesses,
 ) -> AppResult<WorkdirDiff> {
+    processes.active()?;
     let rel = to_git_path(path);
-    let mut preview = tracked_diff_preview(repo, &[], staged, ignore_whitespace, &rel)?;
+    let mut preview = tracked_diff_preview(repo, &[], staged, ignore_whitespace, &rel, processes)?;
     if !staged
         && !preview.diff.truncated
         && !preview.diff.binary
         && preview.diff.lines.is_empty()
         && is_untracked(repo, &rel)
     {
-        let (bytes, truncated) = untracked_diff_bytes(repo, &rel, ignore_whitespace)?;
+        let (bytes, truncated) = untracked_diff_bytes(repo, &rel, ignore_whitespace, processes)?;
         let mut diff = file_diff_from_parsed(&parse_unified_diff(&bytes, &rel), &rel);
         diff.truncated |= truncated;
         let fingerprint =
@@ -75,18 +77,22 @@ pub(super) fn untracked_diff_bytes(
     repo: &Repository,
     path: &str,
     ignore_whitespace: bool,
+    processes: &ReadProcesses,
 ) -> AppResult<(Vec<u8>, bool)> {
+    processes.active()?;
     ensure_inside_workdir(repo, path)?;
     let mut args = diff_args(ignore_whitespace);
     args.extend(["--no-index", "--", "/dev/null", path]);
     let mut child = spawn_git_stdout(repo.workdir(), &args)?;
     let mut bytes = Vec::new();
-    child
+    let reader = child
         .stdout
         .take()
-        .ok_or_else(|| AppError::msg("Could not read Git diff"))?
-        .take(MAX_TEXT_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+        .ok_or_else(|| AppError::msg("Could not read Git diff"))?;
+    let child = processes.track(child)?;
+    reader.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes)?;
+    processes.active()?;
+    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
     let truncated = bytes.len() as u64 > MAX_TEXT_BYTES;
     if truncated {
         stop_child(&mut child);
@@ -228,7 +234,7 @@ pub fn commit_file_diff(
         "--",
         &path,
     ]);
-    Ok(patch_preview(root, &args, &path, false, false)?.diff)
+    Ok(patch_preview(root, &args, &path, false, false, &ReadProcesses::default())?.diff)
 }
 
 pub(super) fn diff_between(
@@ -239,7 +245,15 @@ pub(super) fn diff_between(
     ignore_whitespace: bool,
 ) -> AppResult<FileDiff> {
     let rel = to_git_path(path);
-    Ok(tracked_diff_preview(repo, &[base, head], false, ignore_whitespace, &rel)?.diff)
+    Ok(tracked_diff_preview(
+        repo,
+        &[base, head],
+        false,
+        ignore_whitespace,
+        &rel,
+        &ReadProcesses::default(),
+    )?
+    .diff)
 }
 
 fn tracked_diff_preview(
@@ -248,6 +262,7 @@ fn tracked_diff_preview(
     staged: bool,
     ignore_whitespace: bool,
     path: &str,
+    processes: &ReadProcesses,
 ) -> AppResult<WorkdirDiff> {
     let args = tracked_diff_args(revisions, staged, ignore_whitespace, path);
     patch_preview(
@@ -256,6 +271,7 @@ fn tracked_diff_preview(
         path,
         staged,
         revisions.is_empty() && !ignore_whitespace,
+        processes,
     )
 }
 
@@ -265,13 +281,17 @@ fn patch_preview(
     path: &str,
     staged: bool,
     fingerprint: bool,
+    processes: &ReadProcesses,
 ) -> AppResult<WorkdirDiff> {
     let mut child = spawn_git_stdout(root, args)?;
     let reader = child
         .stdout
         .take()
         .ok_or_else(|| AppError::msg("Could not read Git diff"))?;
+    let child = processes.track(child)?;
     let (result, stopped_early) = read_diff_preview(reader, path, staged, fingerprint)?;
+    processes.active()?;
+    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
     if stopped_early {
         child.finish_preview();
     } else {

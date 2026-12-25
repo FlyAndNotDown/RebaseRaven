@@ -269,6 +269,7 @@ pub fn run() {
             git::browse_commands::open_git_history_search,
             git::browse_commands::get_commits,
             git::browse_commands::get_branches,
+            git::browse_commands::open_git_diff,
             git::browse_commands::get_workdir_diff,
             git::browse_commands::get_commit_details,
             git::browse_commands::get_commit_message,

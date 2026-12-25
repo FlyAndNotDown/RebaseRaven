@@ -1,3 +1,4 @@
+import { LatestPreview } from "./latest-preview";
 import type { RefObject } from "react";
 import type { RepoSession } from "./session";
 
@@ -12,20 +13,21 @@ type ReadScope = "commits" | "history" | "stash" | "change";
 // A tab can close and reopen at the same path while a native command is running.
 // Keep its write queue until it drains, but revoke the old tab's publication rights.
 export class RepositoryOperations {
-  private sessions = new Map<string, { revision: number; writing: boolean; reads: Map<ReadScope, symbol> }>();
+  private sessions = new Map<string, { revision: number; writing: boolean; preview: LatestPreview; reads: Map<ReadScope, symbol> }>();
   private writes = new Map<string, Promise<void>>();
   private background = new Map<string, AbortController>();
 
   private session(id: string) {
     let session = this.sessions.get(id);
     if (!session) {
-      session = { revision: 0, writing: false, reads: new Map() };
+      session = { revision: 0, writing: false, preview: new LatestPreview(), reads: new Map() };
       this.sessions.set(id, session);
     }
     return session;
   }
 
   close(id: string) {
+    this.sessions.get(id)?.preview.cancel();
     this.sessions.delete(id);
     this.background.get(id)?.abort();
   }
@@ -42,7 +44,12 @@ export class RepositoryOperations {
     return () => this.sessions.get(id)?.reads.get(scope) === request;
   }
 
+  changePreview(id: string) {
+    return this.session(id).preview;
+  }
+
   invalidateRead(id: string, scope: ReadScope) {
+    if (scope === "change") this.sessions.get(id)?.preview.cancel();
     this.sessions.get(id)?.reads.delete(scope);
   }
 

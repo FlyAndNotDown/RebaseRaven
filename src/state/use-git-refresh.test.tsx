@@ -51,6 +51,7 @@ it("keeps unrelated diffs, follows staging changes and invalidates history only 
     expect(diff).not.toHaveBeenCalled();
     apply("repo", session.path, { staged: [{ ...file, staged: true }], unstaged: [] }, source);
     expect(session.changeSelection?.staged).toBe(true);
+    await Promise.resolve();
     expect(diff).toHaveBeenCalledTimes(1);
     expect(refetch).not.toHaveBeenCalled();
     apply("repo", session.path, snapshot({ repo: { ...base.repo, headId: "b2" } }), source);

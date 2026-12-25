@@ -1179,9 +1179,15 @@ fn status_and_search_keep_literal_backslashes_through_file_actions() {
         .unwrap();
     assert!(search.hits.iter().any(|hit| hit.path == literal));
     assert!(search.hits.iter().any(|hit| hit.path == nested));
-    let diff = workdir_diff(&repo, &selected.path, false, false)
-        .unwrap()
-        .diff;
+    let diff = workdir_diff(
+        &repo,
+        &selected.path,
+        false,
+        false,
+        &ReadProcesses::default(),
+    )
+    .unwrap()
+    .diff;
     assert_eq!(diff.path, literal);
     assert!(diff.lines.iter().any(|line| line.content == "literal edit"));
 
@@ -2215,7 +2221,7 @@ fn pick_lines(
     staged: bool,
     pick: impl Fn(&str) -> bool,
 ) -> (Vec<LineRef>, String) {
-    let review = workdir_diff(repo, path, staged, false).unwrap();
+    let review = workdir_diff(repo, path, staged, false, &ReadProcesses::default()).unwrap();
     let lines = review
         .diff
         .lines
@@ -2307,7 +2313,7 @@ fn part_of_a_new_file_can_be_staged() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "base.txt", "base\n", "base");
     fs::write(root.join("new.txt"), "alpha\nbeta\ngamma\n").unwrap();
-    let diff = workdir_diff(&repo, "new.txt", false, false).unwrap();
+    let diff = workdir_diff(&repo, "new.txt", false, false, &ReadProcesses::default()).unwrap();
     assert_eq!(diff.diff.lines[0].kind, "hunk");
     assert_eq!(diff.diff.lines.len(), 4);
 
@@ -2377,9 +2383,9 @@ fn hiding_whitespace_drops_indentation_only_changes() {
         "base",
     );
     fs::write(root.join("file.txt"), "fn main() {\n    body();\n}\n").unwrap();
-    let shown = workdir_diff(&repo, "file.txt", false, false).unwrap();
+    let shown = workdir_diff(&repo, "file.txt", false, false, &ReadProcesses::default()).unwrap();
     assert!(shown.diff.lines.iter().any(|line| line.kind == "add"));
-    let hidden = workdir_diff(&repo, "file.txt", false, true).unwrap();
+    let hidden = workdir_diff(&repo, "file.txt", false, true, &ReadProcesses::default()).unwrap();
     assert!(!hidden
         .diff
         .lines
@@ -3264,5 +3270,16 @@ fn tracking_branch_names_do_not_include_namespace_hints() {
         list.local[0].upstream_ref.as_deref(),
         Some("refs/remotes/origin/topic")
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_closed_diff_reader_does_not_start_another_preview() {
+    let (root, repo) = temp_repo();
+    let reader = ReadProcesses::default();
+    reader.close();
+    assert!(workdir_diff(&repo, "file.txt", false, false, &reader)
+        .unwrap_err()
+        .is_cancelled());
     fs::remove_dir_all(root).unwrap();
 }

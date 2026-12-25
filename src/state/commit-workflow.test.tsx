@@ -952,3 +952,14 @@ it("keeps a complete page after a failed append and retries at the same offset",
   expect(read.mock.calls.map(call => call[2])).toEqual([0, 80, 80]);
   expect(model.commits).toHaveLength(81);
 });
+
+it("coalesces rapid worktree selections into the last native preview", async () => {
+  const read = vi.spyOn(gitApi, "getWorkdirDiff").mockImplementation(async (_, path) => ({
+    path, oldPath: null, binary: false, truncated: false, lines: [],
+  }));
+  await act(async () => {
+    await Promise.all(Array.from({ length: 20 }, (_, index) => model.selectChange("item-" + index, false)));
+  });
+  expect(read).toHaveBeenCalledOnce();
+  expect(model.changeDiff?.path).toBe("item-19");
+});

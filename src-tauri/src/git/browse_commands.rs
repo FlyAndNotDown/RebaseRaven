@@ -78,16 +78,35 @@ pub(crate) async fn get_branches(repo_path: String) -> AppResult<BranchList> {
     .await
 }
 
+impl tauri::Resource for super::ReadProcesses {
+    fn close(self: std::sync::Arc<Self>) {
+        super::ReadProcesses::close(&self);
+    }
+}
+
+#[tauri::command]
+pub(crate) fn open_git_diff(webview: tauri::Webview) -> tauri::ResourceId {
+    webview
+        .resources_table()
+        .add(super::ReadProcesses::default())
+}
+
 #[tauri::command]
 pub(crate) async fn get_workdir_diff(
+    webview: tauri::Webview,
+    rid: tauri::ResourceId,
     repo_path: String,
     path: String,
     staged: bool,
     ignore_whitespace: Option<bool>,
 ) -> AppResult<git::WorkdirDiff> {
+    let processes = webview
+        .resources_table()
+        .get::<super::ReadProcesses>(rid)
+        .map_err(|_| AppError::cancelled())?;
     let ignore_whitespace = ignore_whitespace.unwrap_or(false);
     with_repo_async(repo_path, move |repo| {
-        git::workdir_diff(repo, &path, staged, ignore_whitespace)
+        git::workdir_diff(repo, &path, staged, ignore_whitespace, &processes)
     })
     .await
 }

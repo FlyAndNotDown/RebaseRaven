@@ -103,7 +103,14 @@ fn bench_workspace_reads() {
     assert_eq!(initial.status.unstaged.len(), 1001);
 
     let start = Instant::now();
-    let preview = workdir_diff(&opened, "large.txt", false, false).unwrap();
+    let preview = workdir_diff(
+        &opened,
+        "large.txt",
+        false,
+        false,
+        &ReadProcesses::default(),
+    )
+    .unwrap();
     println!(
         "10k edited lines: {:?}, {} preview lines, truncated={}",
         start.elapsed(),
@@ -115,7 +122,8 @@ fn bench_workspace_reads() {
     let start = Instant::now();
     for i in 0..20 {
         let path = format!("item-{i}.txt");
-        let preview = workdir_diff(&opened, &path, false, false).unwrap();
+        let preview =
+            workdir_diff(&opened, &path, false, false, &ReadProcesses::default()).unwrap();
         assert_eq!(preview.diff.path, path);
         assert!(!preview.diff.lines.is_empty());
     }

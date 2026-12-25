@@ -55,13 +55,14 @@ export function useGitRefresh({
     const isCurrent = operations.latestRead(tabId, "change");
     if (sessionsRef.current[tabId]?.changeDiffError) patchSession(tabId, { changeDiffError: null });
     try {
-      const changeDiff = await gitApi.getWorkdirDiff(
+      const changeDiff = await operations.changePreview(tabId).run(signal => gitApi.getWorkdirDiff(
         repoPath,
         selection.path,
         selection.staged,
         sessionsRef.current[tabId]?.diffWhitespace ?? prefsRef.current.diffIgnoreWhitespace,
-      );
-      if (!isCurrent()) return;
+        signal,
+      ));
+      if (!isCurrent() || !changeDiff) return;
       if ((refreshBinary && changeDiff.binary) || !sameDiff(sessionsRef.current[tabId]?.changeDiff ?? null, changeDiff)) {
         patchSession(tabId, { changeDiff });
       }

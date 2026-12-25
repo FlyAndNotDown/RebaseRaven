@@ -141,8 +141,21 @@ export const gitApi = {
     }
   },
   getBranches: (repoPath: string) => call<BranchList>("get_branches", { repoPath }),
-  getWorkdirDiff: (repoPath: string, path: string, staged: boolean, ignoreWhitespace = false) =>
-    call<FileDiff>("get_workdir_diff", { repoPath, path, staged, ignoreWhitespace }),
+  getWorkdirDiff: async (repoPath: string, path: string, staged: boolean, ignoreWhitespace: boolean, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    const reader = new Resource(await call<number>("open_git_diff"));
+    let closing: Promise<void> | undefined;
+    const close = () => { closing ??= reader.close().catch(() => {}); };
+    signal.addEventListener("abort", close, { once: true });
+    try {
+      signal.throwIfAborted();
+      return await call<FileDiff>("get_workdir_diff", { repoPath, path, staged, ignoreWhitespace, rid: reader.rid });
+    } finally {
+      signal.removeEventListener("abort", close);
+      close();
+      await closing;
+    }
+  },
   listDirectory: (repoPath: string, path: string) =>
     call<DirEntry[]>("list_directory", { repoPath, path }),
   openFileSearch: async (repoPath: string) => {
