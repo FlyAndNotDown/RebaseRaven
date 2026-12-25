@@ -4,6 +4,12 @@ export function repositoryUndoAction(tabId: string, undo: (tabId: string) => Pro
   return { label: t("operations.undo"), onClick: () => { void undo(tabId); } };
 }
 
+/** The history list supplies selected rows in Git order, descendant first. */
+export function comparisonPair<T>(rows: readonly T[]) {
+  const [head, base] = rows;
+  return { base, head };
+}
+
 /** Git date-order keeps children before parents, even when author timestamps tie or move backwards. */
 export function orderReplayCommits<T>(commits: readonly T[], operation: "revert" | "cherry-pick"): T[] {
   return operation === "cherry-pick" ? [...commits].reverse() : [...commits];

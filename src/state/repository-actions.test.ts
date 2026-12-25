@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { orderReplayCommits, replayCommitBatch, repositoryUndoAction } from "./repository-actions";
+import { comparisonPair, orderReplayCommits, replayCommitBatch, repositoryUndoAction } from "./repository-actions";
 
 describe("repository-owned delayed actions", () => {
   it("undoes the repository that created a notification after switching tabs", () => {
@@ -73,4 +73,10 @@ describe("commit replay order", () => {
     expect(execution).not.toBe(displayed);
     expect(displayed.map((commit) => commit.id)).toEqual(["child", "parent"]);
   });
+});
+
+it.each([100, 200])("compares from parent to child even with parent author time %i", parentTime => {
+  const parent = { id: "parent", timestamp: parentTime };
+  const child = { id: "child", timestamp: 100 };
+  expect(comparisonPair([child, parent])).toEqual({ base: parent, head: child });
 });

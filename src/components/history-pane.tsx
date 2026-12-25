@@ -26,7 +26,7 @@ import { updateCommitGraph } from "@/lib/commit-graph";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { useGitPick, type ResetMode } from "@/state/git-context";
-import { orderReplayCommits, replayCommitBatch } from "@/state/repository-actions";
+import { comparisonPair, orderReplayCommits, replayCommitBatch } from "@/state/repository-actions";
 import type { CommitSummary } from "@/types/git";
 import { toast } from "sonner";
 
@@ -159,11 +159,11 @@ export function HistoryPane() {
           }).catch(() => toast.error(t("git.ui.could_not_copy")));
           break;
         case "compare": {
-          const [older, newer] = [...action.commits].sort((left, right) => left.timestamp - right.timestamp);
-          if (!older || !newer) break;
+          const { base, head } = comparisonPair(action.commits);
+          if (!base || !head) break;
           openComparison(
-            { rev: older.id, label: older.shortId },
-            { rev: newer.id, label: newer.shortId },
+            { rev: base.id, label: base.shortId },
+            { rev: head.id, label: head.shortId },
           );
           break;
         }
