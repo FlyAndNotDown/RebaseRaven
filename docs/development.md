@@ -64,6 +64,11 @@ exclude fixture setup, rendering and server latency. The optional existing-repos
 benchmark runs only when
 `REBASERAVEN_BENCH_REPO` points to a local Git repository.
 
+Run `npx vitest bench --run --reporter=verbose src/lib/commit-graph.bench.ts` to measure
+appending and laying out 40,000 synthetic linear commits using the history
+page size. Each sample starts with an empty history and excludes Git I/O and
+rendering.
+
 For browser rendering measurements, run `npm run vite` and open
 [`/scripts/bench-workspace.html`](../scripts/bench-workspace.html) on the local
 Vite server. Keep the tab foregrounded at a fixed window size. Reload for each

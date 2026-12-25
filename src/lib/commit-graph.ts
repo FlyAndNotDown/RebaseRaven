@@ -17,7 +17,7 @@ interface GraphLayout {
   commits: GraphCommit[];
   rows: GraphRow[];
   lanes: (string | null)[];
-  seen: Set<string>;
+  seen: ReadonlySet<string>[];
 }
 
 export function layoutCommitGraph(commits: GraphCommit[]): GraphRow[] {
@@ -34,17 +34,23 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
   const prefix = previous && previous.commits.length <= commits.length &&
     previous.commits.every((commit, index) => commit === commits[index]) ? previous : undefined;
   if (prefix?.commits.length === commits.length) return { ...prefix, commits };
-  const rows = prefix?.rows.slice() ?? [];
+  const rows: GraphRow[] = [];
   let lanes = prefix?.lanes.slice() ?? [];
-  const seen = new Set(prefix?.seen);
+  const seen = prefix?.seen.slice() ?? [];
+  const added = new Set<string>();
+  function visited(id: string) {
+    if (added.has(id)) return true;
+    for (const chunk of seen) if (chunk.has(id)) return true;
+    return false;
+  }
 
-  for (let i = rows.length; i < commits.length; i++) {
+  for (let i = prefix?.rows.length ?? 0; i < commits.length; i++) {
     const commit = commits[i];
     // A linear continuation has neither pass-through lanes nor merge edges.
-    if (lanes.length === 1 && lanes[0] === commit.id && commit.parents.length === 1 && !seen.has(commit.parents[0])) {
+    if (lanes.length === 1 && lanes[0] === commit.id && commit.parents.length === 1 && !visited(commit.parents[0])) {
       lanes[0] = commit.parents[0];
       rows.push({ lane: 0, laneCount: 1, lines: [{ from: 0, to: 0, color: 0 }], merges: [] });
-      seen.add(commit.id);
+      added.add(commit.id);
       continue;
     }
     const reserved: number[] = [];
@@ -83,7 +89,7 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
     let reuse = 1;
 
     commit.parents.forEach((parent, parentIndex) => {
-      if (seen.has(parent)) return;
+      if (visited(parent)) return;
       if (parentIndex === 0) {
         next[lane] = parent;
         lines.push({ from: lane, to: lane, color: lane });
@@ -129,10 +135,16 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
       merges,
     });
     lanes = next;
-    seen.add(commit.id);
+    added.add(commit.id);
   }
 
-  return { commits, rows, lanes, seen };
+  // Share earlier sets across renders. With fixed-size pages, merging equal
+  // chunks keeps logarithmically many lookups without copying all IDs per page.
+  while (seen.length && seen[seen.length - 1].size <= added.size) {
+    for (const id of seen.pop()!) added.add(id);
+  }
+  if (added.size) seen.push(added);
+  return { commits, rows: prefix ? prefix.rows.concat(rows) : rows, lanes, seen };
 }
 
 function firstEmpty(lanes: (string | null)[]): number {

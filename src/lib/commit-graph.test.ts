@@ -140,5 +140,22 @@ it("keeps a linear prefix immutable and stops at an already visited parent", () 
   const next = updateCommitGraph([first, { id: "b", parents: ["c"] }, { id: "c", parents: ["a"] }], page);
   expect(next.rows.map(row => row.lines.length)).toEqual([1, 1, 0]);
   expect(page.lanes).toEqual(["b"]);
-  expect(page.seen).toEqual(new Set(["a"]));
+  const fork = updateCommitGraph([first, { id: "b", parents: ["c"] }], page);
+  expect(fork.rows[1].lines).toEqual(next.rows[1].lines);
+});
+
+it("recognizes earlier parents across many small pages without mutating the cached prefix", () => {
+  const commits = Array.from({ length: 35 }, (_, i) => ({
+    id: String(i), parents: i === 34 ? ["0", "17", "32"] : [String(i + 1)],
+  }));
+  let layout = updateCommitGraph(commits.slice(0, 2));
+  for (let end = 4; end <= 34; end += 2) {
+    const previous = layout;
+    layout = updateCommitGraph(commits.slice(0, end), previous);
+    expect(layout.rows[end - 3]).toBe(previous.rows[end - 3]);
+    expect(previous.rows).toHaveLength(end - 2);
+  }
+  const full = updateCommitGraph(commits, layout);
+  expect(full.rows).toEqual(layoutCommitGraph(commits));
+  expect(full.rows.at(-1)?.lines).toEqual([]);
 });
