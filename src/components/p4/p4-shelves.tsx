@@ -21,7 +21,8 @@ import { changeSummary, p4ActionStatus, sharedDepotDirectory } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
-import type { FileDiff } from "@/types/diff";
+import { useDiffRequest } from "@/state/use-diff-request";
+import { DiffReadError } from "@/components/diff-read-error";
 import type { P4ChangePage, P4Changelist } from "@/types/p4";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 
@@ -42,7 +43,6 @@ function ShelfBrowser() {
   const [page, setPage] = useState<P4ChangePage | null>(null);
   const [detail, setDetail] = useState<P4Changelist | null>(null);
   const [file, setFile] = useState<string | null>(null);
-  const [diffResult, setDiffResult] = useState<{ key: string; value: FileDiff | null }>({ key: "", value: null });
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -54,8 +54,9 @@ function ShelfBrowser() {
   const detailId = detail?.id ?? "";
   const { viewportRef, visible, padding } = useFileWindow(detail?.files ?? [], 28);
   const directory = useMemo(() => sharedDepotDirectory(detail?.files ?? []), [detail?.files]);
-  const diffKey = detailId && file ? JSON.stringify([detailId, file]) : "";
-  const diff = diffResult.key === diffKey ? diffResult.value : null;
+  const loadDiff = useMemo(() => detailId && file ? () => shelfDiff(file, detailId) : null,
+    [detailId, file, shelfDiff]);
+  const { result, loading: diffLoading, retry } = useDiffRequest(loadDiff);
   const needle = query.trim().replace(/^#(?=\d+$)/, "").toLowerCase();
   const changes = useMemo(() => (page?.changes ?? []).filter(entry => !needle || [entry.id, entry.description, entry.user, entry.client].some(value => value.toLowerCase().includes(needle))), [page, needle]);
 
@@ -94,14 +95,6 @@ function ShelfBrowser() {
     } catch (caught) { if (mounted.current && token === detailGeneration.current) setError(p4DisplayError(caught)); }
     finally { if (mounted.current && token === detailGeneration.current) setDetailLoading(false); }
   }
-
-  useEffect(() => {
-    if (!detailId || !file) return;
-    let live = true;
-    void shelfDiff(file, detailId).then(value => { if (live) setDiffResult({ key: diffKey, value }); })
-      .catch((caught: unknown) => { if (live) { setError(p4DisplayError(caught)); setDiffResult({ key: diffKey, value: null }); } });
-    return () => { live = false; };
-  }, [file, detailId, diffKey, shelfDiff]);
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
     <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
@@ -169,7 +162,12 @@ function ShelfBrowser() {
             </ResizablePanel>
             <ResizableHandle withHandle />
             <ResizablePanel id="p4-shelf-diff" defaultSize="68%" minSize="24%">
-              <P4Diff fileSource={file ? {kind:"shelf",path:file,changeId:detail.id} : undefined} diff={diff} loading={Boolean(diffKey && diffResult.key !== diffKey)} empty={t("p4.noTextDifferences")} />
+              {result?.status === "error" ? (
+                <DiffReadError message={p4DisplayError(result.error)} retry={retry} />
+              ) : (
+                <P4Diff fileSource={file ? {kind:"shelf",path:file,changeId:detail.id} : undefined}
+                  diff={result?.diff ?? null} loading={diffLoading} empty={t("p4.noTextDifferences")} />
+              )}
             </ResizablePanel>
           </ResizablePanelGroup> : <p className="p-8 text-center text-sm text-muted-foreground">{t("p4.shelves.select")}</p>}
         </div>

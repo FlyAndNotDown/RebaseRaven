@@ -17,7 +17,7 @@ vi.mock("@/state/p4-context", () => {
   return {useP4Pick:model};
 });
 vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({p4PendingExpanded:{"/workspace":["change:120","shelf:120"]}})}));
-vi.mock("@/components/p4/p4-diff", () => ({P4Diff:() => <div>Diff</div>}));
+vi.mock("@/components/p4/p4-diff", () => ({P4Diff:({empty}:{empty:string}) => <div>{empty}</div>}));
 vi.mock("@/components/p4/p4-stream-work", () => ({P4StreamDiffDialog:() => null}));
 vi.mock("@/components/revision-meta", () => ({AuthorName:({name}:{name:string}) => <span>{name}</span>}));
 vi.mock("@/components/ui/resizable", () => ({ResizablePanelGroup:({children}:{children:ReactNode}) => <div>{children}</div>,ResizablePanel:({children}:{children:ReactNode}) => <div>{children}</div>,ResizableHandle:() => null}));
@@ -228,4 +228,17 @@ it.each(["submit", "submitShelf"] as const)("reviews all files by default and se
   expect(submit).toHaveBeenLastCalledWith(shelf.description, {
     paths: ["//depot/app.ts", "//depot/theme.ts"], total: 2, stream: false,
   });
+});
+
+it("distinguishes a failed shelf diff from an empty diff and retries only that file", async () => {
+  calls.shelfDiff.mockRejectedValueOnce(new Error("Read failed"));
+  await render();
+  await act(async () => container.querySelector<HTMLButtonElement>("button[aria-pressed]")!.click());
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Read failed");
+  expect(container.textContent).not.toContain("No text differences");
+  await click("Retry");
+  expect(calls.shelfDiff.mock.calls).toEqual([["//depot/app.ts", "120"], ["//depot/app.ts", "120"]]);
+  expect(calls.shelfDetail).toHaveBeenCalledOnce();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.textContent).toContain("No text differences");
 });
