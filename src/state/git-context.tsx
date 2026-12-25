@@ -589,13 +589,15 @@ export function GitProvider({children}: {children: ReactNode}) {
     await Promise.all(jobs);
   }, [activeRepoPath, activeTabIdRef, sessionsRef, requestChangeDiff, retryRevision]);
 
-  const previousWhitespace = useRef<boolean | undefined>(undefined);
-  useEffect(() => {
-    if (!prefsReady) return;
-    const previous = previousWhitespace.current;
-    previousWhitespace.current = prefs.diffIgnoreWhitespace;
-    if (previous !== undefined && previous !== prefs.diffIgnoreWhitespace) void reloadDiffs();
-  }, [prefs.diffIgnoreWhitespace, prefsReady, reloadDiffs]);
+  // Revalidate cached panes on activation without eagerly loading background tabs.
+  const hasSession = !!session;
+  useLayoutEffect(() => {
+    if (!prefsReady || !hasSession || activeTabIdRef.current !== activeTabId) return;
+    const previous = sessionsRef.current[activeTabId]?.diffWhitespace;
+    if (previous === prefs.diffIgnoreWhitespace) return;
+    patchSession(activeTabId, { diffWhitespace: prefs.diffIgnoreWhitespace });
+    if (previous !== undefined) void reloadDiffs();
+  }, [activeTabId, activeTabIdRef, hasSession, sessionsRef, patchSession, prefsReady, prefs.diffIgnoreWhitespace, reloadDiffs]);
 
   const store = usePublishedStore<GitContextValue>({
     recents,

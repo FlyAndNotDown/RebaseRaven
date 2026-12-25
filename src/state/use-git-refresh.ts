@@ -59,7 +59,7 @@ export function useGitRefresh({
         repoPath,
         selection.path,
         selection.staged,
-        prefsRef.current.diffIgnoreWhitespace,
+        sessionsRef.current[tabId]?.diffWhitespace ?? prefsRef.current.diffIgnoreWhitespace,
       );
       if (!isCurrent()) return;
       if ((refreshBinary && changeDiff.binary) || !sameDiff(sessionsRef.current[tabId]?.changeDiff ?? null, changeDiff)) {
@@ -105,7 +105,7 @@ export function useGitRefresh({
         : source.kind === "manual" || !source.paths || source.paths.includes(selection.path);
       if (changed || touched) {
         const binary = source.kind !== "watch" || shouldRefreshBinaryDiff(source.hint, path, selection.path);
-        void requestChangeDiff(tabId, path, selection, true, binary);
+        void requestChangeDiff(tabId, path, selection, source.kind === "watch", binary);
       }
     }
     if (moved) refetchStaleHistory(tabId);

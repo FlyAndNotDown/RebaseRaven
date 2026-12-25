@@ -891,3 +891,33 @@ it("lets the same working file be retried after a diff error", async () => {
   expect(model.changeDiffError).toBeNull();
   expect(model.changeDiff).toEqual(diff);
 });
+
+it("revalidates cached diffs only when their tab resumes with a different whitespace mode", async () => {
+  vi.spyOn(workspaceApi, "setPrefs").mockImplementation(async prefs => prefs);
+  const read = vi.spyOn(gitApi, "getWorkdirDiff").mockResolvedValue({
+    path: "file.txt", oldPath: null, binary: false, truncated: false, lines: [],
+  });
+  await act(async () => model.selectChange("file.txt", true));
+  await open(B);
+  await act(async () => model.selectChange("file.txt", true));
+  const mode = !model.prefs.diffIgnoreWhitespace;
+  await act(async () => model.updatePrefs({ ...model.prefs, diffIgnoreWhitespace: mode }));
+  expect(read.mock.calls.map(([repo]) => repo)).toEqual([A, B, B]);
+  await switchTo(A);
+  expect(read.mock.calls.at(-1)?.slice(0, 4)).toEqual([A, "file.txt", true, mode]);
+  await switchTo(B);
+  expect(read).toHaveBeenCalledTimes(4);
+});
+
+it("removes the old diff when an explicit refresh fails to read the selected file", async () => {
+  const diff = { path: "file.txt", oldPath: null, binary: false, truncated: false, lines: [] };
+  vi.spyOn(gitApi, "getWorkdirDiff").mockResolvedValueOnce(diff).mockRejectedValueOnce(new Error("Unavailable"))
+    .mockResolvedValue(diff);
+  await act(async () => model.selectChange(diff.path, true));
+  await act(async () => model.refreshRepository());
+  expect(model.changeDiff).toBeNull();
+  expect(model.changeDiffError).toBe("Unavailable");
+  await act(async () => model.refreshRepository());
+  expect(model.changeDiff).toEqual(diff);
+  expect(model.changeDiffError).toBeNull();
+});

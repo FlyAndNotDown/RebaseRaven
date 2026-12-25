@@ -84,6 +84,8 @@ export interface RepoSession {
   view: View;
   changeSelection: ChangeSelection | null;
   historySelection: HistorySelection | null;
+  /** Whitespace mode used when this tab last owned the diff panes. */
+  diffWhitespace?: boolean;
   changeDiff: FileDiff | null;
   changeDiffError: string | null;
   historyDiff: FileDiff | null;

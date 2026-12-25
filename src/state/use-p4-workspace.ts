@@ -195,6 +195,8 @@ export function useP4Workspace() {
       setLoading(false);
       if (!mutationOwners.current.has(tab.id) && Date.now() - (resumed.pendingRefreshedAt ?? 0) > PENDING_REUSE_MS) {
         void refresh(true);
+      } else {
+        requestDiff(resumed, true);
       }
     } else {
       invalidatePending(tab.id);
