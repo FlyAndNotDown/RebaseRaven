@@ -9,7 +9,8 @@ import { useGitPick } from "@/state/git-context";
 
 export function StashFiles() {
   useTranslation();
-  const { stashSelection, stashDetails, stashes, selectStashFile, stashApply, stashPop, closeStash } = useGitPick([
+  const { stashDiffError, stashSelection, stashDetails, stashes, selectStashFile, stashApply, stashPop, closeStash } = useGitPick([
+    "stashDiffError",
     "stashSelection",
     "stashDetails",
     "stashes",
@@ -82,7 +83,7 @@ export function StashFiles() {
         </HoverTip>
       </div>
       {!ready ? (
-        <FileRowsSkeleton label={t("git-files.loadingStash")} />
+        stashDiffError ? null : <FileRowsSkeleton label={t("git-files.loadingStash")} />
       ) : ready.files.length === 0 ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-4 text-center text-sm text-muted-foreground">
           {t("git-files.emptyStash")}

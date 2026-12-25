@@ -14,6 +14,7 @@ import { useGitPick } from "@/state/git-context";
 export function CommitFiles() {
   useTranslation();
   const {
+    historyDiffError,
     commitDetails,
     historySelection,
     selectCommitFile,
@@ -23,6 +24,7 @@ export function CommitFiles() {
     selectCompareFile,
     closeCommit,
   } = useGitPick([
+    "historyDiffError",
     "commitDetails",
     "historySelection",
     "selectCommitFile",
@@ -81,7 +83,7 @@ export function CommitFiles() {
           </HoverTip>
         </div>
         {comparison.files === null ? (
-          <FileRowsSkeleton className="border-t" />
+          historyDiffError ? null : <FileRowsSkeleton className="border-t" />
         ) : comparison.files.length === 0 ? (
           <div className="flex min-h-0 flex-1 items-center justify-center border-t p-4 text-sm text-muted-foreground">
             {t("git-files.noDifferences")}
@@ -95,7 +97,7 @@ export function CommitFiles() {
   if (!commitDetails) {
     return (
       historySelection ? (
-        <CommitFilesSkeleton />
+        historyDiffError ? null : <CommitFilesSkeleton />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center p-4 text-sm text-muted-foreground">
           {t("git-files.selectCommitFiles")}

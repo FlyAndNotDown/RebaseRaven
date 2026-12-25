@@ -5,6 +5,7 @@ import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
 import { DiffCode, type DiffLineActions } from "@/components/diff-code";
 import { ConflictEditor } from "@/components/conflict-editor";
 import { ImageDiff, isImagePath } from "@/components/image-diff";
+import { DiffReadError } from "@/components/diff-read-error";
 import { DiffSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -35,6 +36,11 @@ export function DiffViewer({ source }: { source: DiffSource }) {
     comparison,
     prefs,
     applyLines,
+    retryRevision,
+    selectChange,
+    historyDiffError,
+    stashDiffError,
+    changeDiffError,
     closeFile,
   } = useGitPick([
     "changeSelection",
@@ -49,6 +55,11 @@ export function DiffViewer({ source }: { source: DiffSource }) {
     "comparison",
     "prefs",
     "applyLines",
+    "retryRevision",
+    "selectChange",
+    "historyDiffError",
+    "stashDiffError",
+    "changeDiffError",
     "closeFile",
   ]);
   const ignoreWhitespace = prefs.diffIgnoreWhitespace;
@@ -109,6 +120,14 @@ export function DiffViewer({ source }: { source: DiffSource }) {
     }
   }
   const imageSource = diff?.binary && isImagePath(diff.path) ? fileSource : null;
+
+  const readError = source === "changes" ? changeDiffError : source === "history" ? historyDiffError : stashDiffError;
+  if (readError && !conflicted && (selection || comparing)) {
+    return <DiffReadError message={readError} retry={() => {
+      if (source !== "changes") void retryRevision(source);
+      else if (changeSelection) void selectChange(changeSelection.path, changeSelection.staged);
+    }} />;
+  }
 
   if (source === "stash") {
     if (!stashSelection) {

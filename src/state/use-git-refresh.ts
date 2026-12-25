@@ -5,7 +5,7 @@ import { useActivityActions } from "./activity-context";
 import { startTransition, useCallback, useEffect, useMemo, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { t } from "@/i18n";
-import { gitApi } from "@/lib/git";
+import { errorMessage, gitApi } from "@/lib/git";
 import { findRepoTab, type ChangeSelection, type RepoSession } from "@/state/session";
 import { reconcileChangeSelection } from "@/state/change-selection";
 import {
@@ -43,7 +43,7 @@ export function useGitRefresh({
     const match = stashes.find((stash) => stash.id === selection.id);
     if (!match) {
       operations.invalidateRead(tabId, "stash");
-      return { stashSelection: null, stashDetails: null, stashDiff: null };
+      return { stashSelection: null, stashDetails: null, stashDiff: null, stashDiffError: null };
     }
     if (match.index !== selection.index) {
       return { stashSelection: { ...selection, index: match.index } };
@@ -53,6 +53,7 @@ export function useGitRefresh({
 
   const requestChangeDiff = useCallback(async (tabId: string, repoPath: string, selection: ChangeSelection, quiet = false, refreshBinary = true) => {
     const isCurrent = operations.latestRead(tabId, "change");
+    if (sessionsRef.current[tabId]?.changeDiffError) patchSession(tabId, { changeDiffError: null });
     try {
       const changeDiff = await gitApi.getWorkdirDiff(
         repoPath,
@@ -65,9 +66,9 @@ export function useGitRefresh({
         patchSession(tabId, { changeDiff });
       }
     } catch (error) {
-      if (!isCurrent() || quiet) return;
-      patchSession(tabId, { changeDiff: null });
-      reportError(error);
+      if (!isCurrent()) return;
+      if (quiet && sessionsRef.current[tabId]?.changeDiff) return;
+      patchSession(tabId, { changeDiff: null, changeDiffError: errorMessage(error) });
     }
   }, [operations, patchSession, prefsRef, sessionsRef]);
 
@@ -91,7 +92,7 @@ export function useGitRefresh({
       const updateStash = !same && (source.kind !== "mutation" || base?.stashes !== snapshot.stashes);
       patchSession(tabId, {
         ...(!same ? { snapshot } : {}),
-        ...(changed ? { changeDiff: null, changeSelection: selection } : {}),
+        ...(changed ? { changeDiff: null, changeDiffError: null, changeSelection: selection } : {}),
         ...(updateStash ? stashPatchFor(tabId, snapshot.stashes) : {}),
         ...(moved ? { commitsLoaded: false, commitsHasMore: true } : {}),
       });

@@ -85,12 +85,15 @@ export interface RepoSession {
   changeSelection: ChangeSelection | null;
   historySelection: HistorySelection | null;
   changeDiff: FileDiff | null;
+  changeDiffError: string | null;
   historyDiff: FileDiff | null;
+  historyDiffError: string | null;
   commitDetails: CommitDetails | null;
   comparison: RevisionComparison | null;
   stashSelection: StashSelection | null;
   stashDetails: StashDetails | null;
   stashDiff: FileDiff | null;
+  stashDiffError: string | null;
   fileFocus: FileFocus | null;
   commitDraft: CommitDraft | null;
   commitEditor: CommitEditorState | null;
@@ -122,12 +125,15 @@ export function emptySession(
     changeSelection: null,
     historySelection: null,
     changeDiff: null,
+    changeDiffError: null,
     historyDiff: null,
+    historyDiffError: null,
     commitDetails: null,
     comparison: null,
     stashSelection: null,
     stashDetails: null,
     stashDiff: null,
+    stashDiffError: null,
     fileFocus: null,
     commitDraft: null,
     commitEditor: null,

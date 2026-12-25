@@ -101,6 +101,7 @@ function useModel() {
     "updatePanelLayout",
     "selectChange",
     "changeDiff",
+    "changeDiffError",
     "setActiveTab",
     "setView",
     "setCommitEditor",
@@ -879,4 +880,14 @@ it("counts a partially staged path once and navigates its two scopes independent
   expect(diff.mock.calls.map(([, path, staged]) => [path, staged])).toEqual([
     ["file.txt", false], ["file.txt", true], ["file.txt", false],
   ]);
+});
+
+it("lets the same working file be retried after a diff error", async () => {
+  const diff = { path: "file.txt", oldPath: null, binary: false, truncated: false, lines: [] };
+  vi.spyOn(gitApi, "getWorkdirDiff").mockRejectedValueOnce(new Error("Read failed")).mockResolvedValue(diff);
+  await act(async () => model.selectChange(diff.path, true));
+  expect(model.changeDiffError).toBe("Read failed");
+  await act(async () => model.selectChange(diff.path, true));
+  expect(model.changeDiffError).toBeNull();
+  expect(model.changeDiff).toEqual(diff);
 });

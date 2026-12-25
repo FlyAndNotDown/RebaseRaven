@@ -98,3 +98,49 @@ it("rejects a late commit diff after comparing two branches at the same path", a
   expect(session.comparison?.head.rev).toBe("head");
   expect(session.historyDiff).toBe(comparison);
 });
+
+it("retries commit metadata and then only the failed diff without stealing the current view", async () => {
+  const details = vi.spyOn(gitApi, "getCommitDetails").mockRejectedValueOnce(new Error("List failed"))
+    .mockResolvedValue({ commit, message: "", files });
+  const diff = vi.spyOn(gitApi, "getCommitDiff").mockRejectedValueOnce(new Error("Diff failed"))
+    .mockResolvedValue({ ...emptyBinaryDiff("scene.txt"), binary: false });
+  await actions.selectCommit(commit.id);
+  expect(session.historyDiffError).toBe("List failed");
+  await actions.retryRevision("history");
+  expect(session.historyDiffError).toBe("Diff failed");
+  expect(session.commitDetails?.files).toBe(files);
+  session.view = "changes";
+  await actions.retryRevision("history");
+  expect(session.view).toBe("changes");
+  expect(session.historyDiffError).toBeNull();
+  expect(session.historyDiff?.path).toBe("scene.txt");
+  expect(details).toHaveBeenCalledTimes(2);
+  expect(diff).toHaveBeenCalledTimes(2);
+});
+
+it("retains both comparison endpoints when reads fail and retries the selected path", async () => {
+  const list = vi.spyOn(gitApi, "compareRevisions").mockRejectedValueOnce(new Error("List failed")).mockResolvedValue(files);
+  const diff = vi.spyOn(gitApi, "compareFileDiff").mockRejectedValueOnce(new Error("Diff failed"))
+    .mockResolvedValue({ ...emptyBinaryDiff("scene.txt"), binary: false });
+  await actions.loadComparison({ rev: "base", label: "base" }, { rev: "head", label: "head" });
+  expect(session.historyDiffError).toBe("List failed");
+  await actions.retryRevision("history");
+  expect(session.historyDiffError).toBe("Diff failed");
+  await actions.retryRevision("history");
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(diff).toHaveBeenLastCalledWith("/repo", "base", "head", "scene.txt", true);
+  expect(session.historyDiffError).toBeNull();
+});
+
+it("retains the stash after a failed diff and retries only the selected file", async () => {
+  const stash = { id: "s1", index: 1, message: "preview" };
+  const list = vi.spyOn(gitApi, "getStashDetails").mockResolvedValue({ ...stash, files });
+  vi.spyOn(gitApi, "getStashDiff").mockRejectedValueOnce(new Error("Diff failed"))
+    .mockResolvedValue({ ...emptyBinaryDiff("scene.txt"), binary: false });
+  await actions.selectStash(stash);
+  expect(session.stashDiffError).toBe("Diff failed");
+  await actions.retryRevision("stash");
+  expect(list).toHaveBeenCalledOnce();
+  expect(session.stashDiffError).toBeNull();
+  expect(session.stashDiff?.path).toBe("scene.txt");
+});
