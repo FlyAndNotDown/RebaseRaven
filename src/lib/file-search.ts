@@ -1,4 +1,5 @@
 import type { GitFileKind } from "@/types/git";
+import { parentPath } from "@/lib/format";
 
 export interface SearchNode {
   kind?: GitFileKind;
@@ -28,38 +29,46 @@ export function nestSearchNodes(nodes: SearchNode[]): {
     return map;
   }
 
-  function addDir(relative: string, expand: boolean) {
-    const parts = relative.split("/").filter(Boolean);
-    let parent = "";
-    for (let index = 0; index < parts.length; index += 1) {
-      const path = parent ? `${parent}/${parts[index]}` : parts[index];
-      const map = bucket(parent);
-      const existing = map.get(path);
-      if (!existing) {
-        map.set(path, { relative: path, dir: true });
-      }
-      const last = index === parts.length - 1;
-      if (!last || expand) open.add(path);
-      parent = path;
+  function directory(parent: string, relative: string) {
+    const children = bucket(parent);
+    let entry = children.get(relative);
+    if (!entry) {
+      entry = { relative, dir: true };
+      children.set(relative, entry);
+    }
+    return entry;
+  }
+
+  function expandParents(parent: string) {
+    if (!parent || open.has(parent)) return;
+    // Sibling hits share the whole chain above their first open ancestor.
+    const missing = [];
+    while (parent && !open.has(parent)) {
+      missing.push(parent);
+      parent = parentPath(parent);
+    }
+    for (let index = missing.length - 1; index >= 0; index -= 1) {
+      const relative = missing[index];
+      directory(parent, relative);
+      open.add(relative);
+      parent = relative;
     }
   }
 
   for (const node of nodes) {
-    const relative = node.relative.replace(/^\/+|\/+$/g, "");
-    if (!relative || relative.split("/").includes("..")) continue;
+    let relative = node.relative;
+    if (relative.includes("//")) relative = relative.replace(/\/{2,}/g, "/");
+    if (relative.startsWith("/")) relative = relative.slice(1);
+    if (relative.endsWith("/")) relative = relative.slice(0, -1);
+    if (!relative || /(^|\/)\.\.(\/|$)/.test(relative)) continue;
+    const parent = parentPath(relative);
+    expandParents(parent);
     if (node.dir) {
-      addDir(relative, false);
-      const slash = relative.lastIndexOf("/");
-      const existing = bucket(slash >= 0 ? relative.slice(0, slash) : "").get(relative);
-      if (existing) {
-        if (node.kind) existing.kind = node.kind;
-        if (node.ignored !== undefined) existing.ignored = node.ignored;
-      }
+      const entry = directory(parent, relative);
+      if (node.kind) entry.kind = node.kind;
+      if (node.ignored !== undefined) entry.ignored = node.ignored;
       continue;
     }
-    const slash = relative.lastIndexOf("/");
-    const parent = slash >= 0 ? relative.slice(0, slash) : "";
-    if (parent) addDir(parent, true);
     bucket(parent).set(relative, {
       relative,
       kind: node.kind,
@@ -72,23 +81,19 @@ export function nestSearchNodes(nodes: SearchNode[]): {
 
   const entries: Record<string, SearchNode[]> = Object.create(null);
   for (const [parent, map] of buckets) {
+    const prefixLength = parent ? parent.length + 1 : 0;
     entries[parent] = [...map.values()].sort((left, right) => {
       if (left.dir !== right.dir) return left.dir ? -1 : 1;
-      return byName(baseName(left.relative), baseName(right.relative));
+      return byName(left.relative.slice(prefixLength), right.relative.slice(prefixLength));
     });
   }
   return { entries, open: [...open] };
-}
-
-function baseName(relative: string) {
-  const slash = relative.lastIndexOf("/");
-  return slash >= 0 ? relative.slice(slash + 1) : relative;
 }
 
 export function joinRoot(root: string, relative: string) {
   if (!relative) return root;
   // A POSIX absolute root may contain backslashes, even as its final character.
   const windows = !root.startsWith("/") && root.includes("\\");
-  const separator = windows ? "\\" : "/";
-  return `${root.replace(windows ? /[/\\]+$/ : /\/+$/, "")}${separator}${relative.split("/").join(separator)}`;
+  if (windows) return `${root.replace(/[/\\]+$/, "")}\\${relative.replace(/\//g, "\\")}`;
+  return `${root.replace(/\/+$/, "")}/${relative}`;
 }

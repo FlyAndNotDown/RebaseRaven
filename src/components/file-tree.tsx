@@ -8,6 +8,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { HoverTip } from "@/components/ui/tooltip";
 import { nestSearchNodes, type SearchNode } from "@/lib/file-search";
 import { directoryListing, fileTreeRows } from "@/lib/file-tree-rows";
+import { fileName } from "@/lib/format";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 
@@ -217,7 +218,7 @@ function treeEntry(node: SearchNode, toPath: (relative: string) => string): File
   return {
     kind: node.kind,
     path: toPath(node.relative),
-    name: node.relative.split("/").pop() ?? node.relative,
+    name: fileName(node.relative),
     dir: node.dir,
     ignored: node.ignored,
   };
