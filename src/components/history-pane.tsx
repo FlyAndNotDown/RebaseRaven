@@ -5,11 +5,11 @@ import { CommitList, ROW_HEIGHT, type CommitRowAction } from "./history-commit-l
 import { useHistorySelection } from "./use-history-selection";
 import { useHistorySearch } from "./use-history-search";
 import { t, useTranslation } from "@/i18n";
-import { useCallback, useEffect, useState } from "react";
-import { FileClockIcon, SearchIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FileClockIcon } from "lucide-react";
 import { CommitLine, CreateBranchDialog, CreateTagDialog } from "@/components/create-ref-dialogs";
 import { Button } from "@/components/ui/button";
-import { HoverTip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { HoverTip } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -18,7 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { HistoryFilter, type HistoryFilterHandle } from "./history-filter";
 import { InteractiveRebaseDialog } from "@/components/lazy-dialogs";
 import { MergeDialog, RebaseOntoDialog } from "@/components/rebase-dialog";
 import { HistorySkeleton } from "@/components/skeletons";
@@ -107,8 +107,7 @@ export function HistoryPane() {
     "setView",
     "undoLastCommit",
   ]);
-  const [query, setQuery] = useState("");
-  const [showHelp, setShowHelp] = useState(false);
+  const filter = useRef<HistoryFilterHandle>(null);
   const [branchCommit, setBranchCommit] = useState<CommitSummary | null>(null);
   const [tagCommit, setTagCommit] = useState<CommitSummary | null>(null);
   const [confirm, setConfirm] = useState<{ kind: "revert" | "cherry-pick"; commits: CommitSummary[] } | null>(
@@ -226,36 +225,15 @@ export function HistoryPane() {
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
-        <div className="relative min-w-0 flex-1">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Tooltip open={showHelp} onOpenChange={setShowHelp}>
-            <TooltipTrigger asChild>
-              <Input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  setShowHelp(false);
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    setApplied(query.trim());
-                  }
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    setQuery("");
-                    setApplied("");
-                  }
-                }}
-                placeholder={t("git.ui.search_commits_author_path_content_since")}
-                className="h-7 pl-7"
-              />
-            </TooltipTrigger>
-            <TooltipContent align="start" className="max-w-sm whitespace-pre-line">
-              {t("git.dynamic.searchHelp") + "\n" +
-              "author:name  path:src/file.cs  content:\"text added or removed\"\n" +
-              "regex:pattern  since:2.weeks  until:2026-01-01"}
-            </TooltipContent>
-          </Tooltip>
-        </div>
+        <HistoryFilter
+          ref={filter}
+          className="min-w-0 flex-1"
+          placeholder={t("git.ui.search_commits_author_path_content_since")}
+          help={t("git.dynamic.searchHelp") + "\n" +
+            "author:name  path:src/file.cs  content:\"text added or removed\"\n" +
+            "regex:pattern  since:2.weeks  until:2026-01-01"}
+          onApply={setApplied}
+        />
         <HoverTip label={t("git.ui.reflog")}>
           <Button
             type="button"
@@ -285,7 +263,7 @@ export function HistoryPane() {
               {searchingMode ? (
                 <div className="flex flex-wrap justify-center gap-2">
                   {searchError && retry ? <Button variant="outline" size="sm" onClick={retry}>{t("common.retry")}</Button> : null}
-                  <Button variant="outline" size="sm" onClick={() => { setQuery(""); setApplied(""); }}>{t("git.ui.clear_filter")}</Button>
+                  <Button variant="outline" size="sm" onClick={() => filter.current?.clear()}>{t("git.ui.clear_filter")}</Button>
                 </div>
               ) : (
                 <Button variant="outline" size="sm" onClick={() => setView("changes")}>{t("git.ui.review_changes")}</Button>

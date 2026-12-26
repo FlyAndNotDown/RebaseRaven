@@ -4,7 +4,7 @@ import { BranchRows } from "./history-branch-rows";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { buildBranchTree, folderIdsForPath, indexBranchTree, markTagNodes, type BranchTreeNode } from "@/lib/branch-tree";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { SearchIcon } from "lucide-react";
+import { HistoryFilter } from "./history-filter";
 import { AddRemoteDialog } from "@/components/lazy-dialogs";
 import { BranchUpstreamDialog, EditRemoteDialog, RemotePushUrlsDialog, RenameRemoteDialog, RenameBranchDialog } from "@/components/branch-management-dialogs";
 import { useTranslation } from "@/i18n";
@@ -12,11 +12,9 @@ import { CreateTagDialog } from "@/components/create-ref-dialogs";
 import { MergeDialog, RebaseOntoDialog } from "@/components/rebase-dialog";
 import { RepoStructure } from "@/components/repo-structure";
 import { BranchSidebarSkeleton } from "@/components/skeletons";
-import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { indexRemoteBranches, shortRemoteName } from "@/lib/branches";
 import { historyRefs } from "@/lib/git";
-import { isComposingKey } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DEFAULT_HISTORY_EXPANDED } from "@/lib/remote-refs";
 import { useGitPick } from "@/state/git-context";
@@ -59,7 +57,6 @@ export function HistoryBranches() {
     "pushTag",
     "openComparison",
   ]);
-  const [query, setQuery] = useState("");
   const [needle, setNeedle] = useState("");
   const [addingRemote, setAddingRemote] = useState<{ repoPath: string } | null>(null);
   const [renaming, setRenaming] = useState<{ repoPath: string; branch: BranchInfo } | null>(null);
@@ -204,27 +201,7 @@ export function HistoryBranches() {
       aria-busy={!sidebarReady || deletionBusy}
     >
       <div className="shrink-0 border-b px-2 py-1.5">
-        <div className="relative">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (isComposingKey(event.nativeEvent)) return;
-              if (event.key === "Enter") {
-                event.preventDefault();
-                setNeedle(query.trim().toLowerCase());
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setQuery("");
-                setNeedle("");
-              }
-            }}
-            placeholder={t("git.sidebar.filter")}
-            className="h-7 pl-7"
-          />
-        </div>
+        <HistoryFilter placeholder={t("git.sidebar.filter")} onApply={value => setNeedle(value.toLowerCase())} />
       </div>
       <ScrollArea viewportRef={viewportRef} className="min-h-0 flex-1 py-1">
         {sidebarReady ? null : <BranchSidebarSkeleton />}
