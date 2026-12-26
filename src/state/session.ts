@@ -1,4 +1,5 @@
 import { normalizeRepoPath, pathSegments, sameRepoPath } from "@/lib/format";
+import { moveRelative } from "@/lib/reorder";
 import type { CommitDraft, CommitEditorState } from "./commit-editor";
 export type { CommitDraft } from "./commit-editor";
 import type { FileDiff } from "@/types/diff";
@@ -270,13 +271,6 @@ export function reorderAppTabs(
 ): AppTab[] {
   const from = tabs.findIndex((tab) => tab.id === fromId);
   if (from < 0) return tabs;
-  const next = [...tabs];
-  const [item] = next.splice(from, 1);
-  let insert = next.findIndex((tab) => tab.id === toId);
-  if (insert < 0) return tabs;
-  if (place === "after") insert += 1;
-  next.splice(insert, 0, item);
-  const unchanged =
-    next.length === tabs.length && next.every((tab, index) => tab.id === tabs[index].id);
-  return unchanged ? tabs : next;
+  const target = tabs.findIndex((tab) => tab.id === toId);
+  return moveRelative(tabs, from, target, place);
 }

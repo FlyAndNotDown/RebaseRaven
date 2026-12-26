@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { SettingsDialog } from "@/components/lazy-dialogs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { normalizeP4SidebarOrder, normalizeSidebarOrder } from "@/lib/prefs";
+import { moveRelative } from "@/lib/reorder";
 import { cn } from "@/lib/utils";
 import { useGitPick, type View } from "@/state/git-context";
 import { useP4Pick, type P4View } from "@/state/p4-context";
@@ -126,17 +127,10 @@ function SidebarViews<V extends string>({meta, savedOrder, selected, enabled, on
 
     function moveItem(from: V, to: V, place: "before" | "after") {
       const current = orderRef.current;
-      const fromIndex = current.indexOf(from);
-      if (fromIndex < 0) return current;
-      const next = current.filter((item) => item !== from);
-      let insert = next.indexOf(to);
-      if (insert < 0) return current;
-      if (place === "after") insert += 1;
-      next.splice(insert, 0, from);
-      if (next.every((item, index) => item === current[index])) return current;
+      const next = moveRelative(current, current.indexOf(from), current.indexOf(to), place);
+      if (next === current) return;
       orderRef.current = next;
       setOrder(next);
-      return next;
     }
 
     function onPointerMove(event: PointerEvent) {
