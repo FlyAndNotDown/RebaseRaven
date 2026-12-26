@@ -3,11 +3,7 @@ use super::*;
 /// Staging goes through `git add` so clean filters such as Git LFS store a
 /// pointer instead of the file contents.
 pub fn stage_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
-    let specs: Vec<String> = paths
-        .iter()
-        .map(|path| to_git_path(path))
-        .filter(|path| !path.is_empty())
-        .collect();
+    let specs = selected_repo_paths(paths)?;
     if specs.is_empty() {
         return Ok(());
     }
@@ -16,11 +12,7 @@ pub fn stage_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
 }
 
 pub fn unstage_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
-    let specs: Vec<String> = paths
-        .iter()
-        .map(|path| to_git_path(path))
-        .filter(|path| !path.is_empty())
-        .collect();
+    let specs = selected_repo_paths(paths)?;
     if specs.is_empty() {
         return Ok(());
     }
@@ -58,7 +50,6 @@ pub(super) fn is_untracked(repo: &Repository, rel: &str) -> bool {
 /// Resolve parent directories for containment, but preserve the final entry so
 /// discarding a symlink removes the link instead of the file it points to.
 fn discard_entry_path(root: &Path, relative: &str) -> AppResult<PathBuf> {
-    safe_repo_path(relative)?;
     let candidate = root.join(relative);
     let mut parent = candidate.parent();
     while let Some(path) = parent {
@@ -181,11 +172,7 @@ fn reject_case_aliases(root: &Path, head: Option<&str>, paths: &[String]) -> App
 }
 
 pub fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
-    let paths: Vec<String> = paths
-        .iter()
-        .map(|path| to_git_path(path))
-        .filter(|path| !path.is_empty())
-        .collect();
+    let paths = selected_repo_paths(paths)?;
     if paths.is_empty() {
         return Ok(());
     }

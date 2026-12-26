@@ -34,6 +34,7 @@ pub fn stash_save(
     include_untracked: bool,
     paths: &[String],
 ) -> AppResult<()> {
+    let specs = selected_repo_paths(paths)?;
     if !identity_configured(repo) {
         return Err(AppError::msg(
             "Set user.name and user.email in Settings before stashing",
@@ -46,16 +47,11 @@ pub fn stash_save(
     if include_untracked {
         args.push("--include-untracked");
     }
-    let root = workdir_owned(repo)?;
-    let specs: Vec<String> = paths
-        .iter()
-        .map(|path| to_git_path(path))
-        .filter(|path| !path.is_empty())
-        .collect();
+    let root = workdir(repo)?;
     if specs.is_empty() {
-        run_git_stdout(&root, &args)?;
+        run_git_stdout(root, &args)?;
     } else {
-        run_git_pathspecs(&root, &args, &specs)?;
+        run_git_pathspecs(root, &args, &specs)?;
     }
     // `git stash push` exits cleanly when there is nothing to save.
     if top_stash(repo) == before {
@@ -78,7 +74,7 @@ fn stash_index(repo: &mut Repository, id: &str) -> AppResult<usize> {
 fn run_stash(repo: &mut Repository, action: &str, id: &str) -> AppResult<()> {
     let index = stash_index(repo, id)?;
     let spec = format!("stash@{{{index}}}");
-    run_git_stdout(&workdir_owned(repo)?, &["stash", action, &spec])?;
+    run_git_stdout(workdir(repo)?, &["stash", action, &spec])?;
     Ok(())
 }
 
@@ -91,10 +87,7 @@ pub fn stash_pop(repo: &mut Repository, id: &str) -> AppResult<()> {
 }
 
 pub fn stash_drop(repo: &mut Repository, id: &str) -> AppResult<()> {
-    let index = stash_index(repo, id)?;
-    let spec = format!("stash@{{{index}}}");
-    run_git_stdout(workdir(repo)?, &["stash", "drop", &spec])?;
-    Ok(())
+    run_stash(repo, "drop", id)
 }
 
 #[derive(Debug, Clone, Serialize)]

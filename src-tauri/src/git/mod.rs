@@ -282,12 +282,11 @@ fn strip_verbatim_path(path: PathBuf) -> PathBuf {
 }
 
 fn to_git_path(path: &str) -> String {
-    let path = if cfg!(windows) {
-        path.replace('\\', "/")
+    if cfg!(windows) {
+        path.trim_matches(['/', '\\']).replace('\\', "/")
     } else {
-        path.to_string()
-    };
-    path.trim_matches('/').to_string()
+        path.trim_matches('/').to_owned()
+    }
 }
 
 fn looks_binary_path(path: &str) -> bool {
@@ -378,22 +377,31 @@ pub fn canonical_workdir(repo: &Repository) -> AppResult<PathBuf> {
 }
 
 fn safe_repo_path(path: &str) -> AppResult<String> {
-    let path = if cfg!(windows) {
-        path.replace('\\', "/")
-    } else {
-        path.to_string()
-    };
-    let path = path.trim_matches('/');
+    let path = to_git_path(path);
     if path.is_empty() {
-        return Ok(String::new());
+        return Ok(path);
     }
     let invalid_part = |part: &str| {
         part.is_empty() || part == "." || part == ".." || (cfg!(windows) && part.contains(':'))
     };
-    if path.split('/').any(invalid_part) || Path::new(path).has_root() {
+    if path.contains('\0') || path.split('/').any(invalid_part) || Path::new(&path).has_root() {
         return Err(AppError::msg("Path is invalid"));
     }
-    Ok(path.to_string())
+    Ok(path)
+}
+
+// An empty list can mean "all changes". Never silently drop an invalid entry.
+fn selected_repo_paths(paths: &[String]) -> AppResult<Vec<String>> {
+    paths
+        .iter()
+        .map(|path| {
+            let path = safe_repo_path(path)?;
+            if path.is_empty() {
+                return Err(AppError::msg("Path is invalid"));
+            }
+            Ok(path)
+        })
+        .collect()
 }
 
 fn is_full_oid(id: &str) -> bool {

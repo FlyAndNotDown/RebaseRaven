@@ -2204,6 +2204,33 @@ fn stash_round_trip_runs_both_filters() {
 }
 
 #[test]
+fn invalid_path_selections_leave_the_index_worktree_and_stashes_untouched() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "a", "old\n", "base");
+    fs::write(root.join("a"), "new\n").unwrap();
+    fs::write(root.join("b"), "extra\n").unwrap();
+    let stage = stage_paths(&repo, &["a\0b".into()]);
+    let staged = run_git_stdout(&root, &["diff", "--cached", "--name-only"]).unwrap();
+    stage_paths(&repo, &["a".into()]).unwrap();
+    let unstage = unstage_paths(&repo, &["a".into(), "".into()]);
+    let index = run_git_stdout(&root, &["show", ":a"]).unwrap();
+    let discard = discard_paths(&repo, &["b".into(), "/".into()]);
+    let stash = stash_save(&mut repo, "partial", true, &["/".into()]);
+    let stashes = list_stashes(&repo).unwrap();
+    let a = fs::read(root.join("a")).ok();
+    let b = fs::read(root.join("b")).ok();
+    fs::remove_dir_all(root).unwrap();
+
+    assert!(stash.is_err() && stashes.is_empty());
+    assert!(stage.is_err() && staged.is_empty());
+    assert!(unstage.is_err());
+    assert_eq!(index, b"new\n");
+    assert!(discard.is_err());
+    assert_eq!(a.as_deref(), Some(b"new\n".as_slice()));
+    assert_eq!(b.as_deref(), Some(b"extra\n".as_slice()));
+}
+
+#[test]
 fn stashing_nothing_is_an_error_and_paths_limit_the_stash() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "a.txt", "a\n", "a");
