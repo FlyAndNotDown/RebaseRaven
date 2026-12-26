@@ -4,10 +4,10 @@ import { useMemo, type RefObject } from "react";
 import { t } from "@/i18n";
 import { gitApi } from "@/lib/git";
 import { errorCode } from "@/lib/native-error";
-import type { StatusSnapshot, WorkspaceSnapshot } from "@/types/git";
+import type { ReviewedHead, StatusSnapshot, WorkspaceSnapshot } from "@/types/git";
 import { commitEditorSubmission } from "./commit-editor";
 import { replayCommitBatch } from "./repository-actions";
-import { reviewedCheckout, type HeadScope } from "./use-head-scope";
+import { reviewedCheckout, reviewedHead, type HeadScope } from "./use-head-scope";
 import type { GitActions } from "./git-context";
 import type { RepoSession } from "./session";
 
@@ -101,6 +101,19 @@ export function useGitReplay(
       return runWithRecovery(label, action, success, { tabId });
     }
 
+    function integrate(
+      scope: HeadScope,
+      label: string,
+      action: (repo: string, expected: ReviewedHead) => Promise<WorkspaceSnapshot>,
+      success: string,
+    ) {
+      return replay(label, async repo => {
+        const expected = reviewedHead(scope, scope.tabId, sessions.current[scope.tabId]?.snapshot);
+        if (!expected) throw new Error(t("operations.checkout_changed"));
+        return reviewedWrite(action(repo, expected), "operations.checkout_changed");
+      }, success, scope.tabId);
+    }
+
     async function resume(rebase: boolean, message?: string) {
       const tabId = active.current;
       const session = sessions.current[tabId];
@@ -135,12 +148,12 @@ export function useGitReplay(
           tabId,
         ));
       },
-      mergeRef: (onto, value) => replay(t("operations.merging", { value }),
-        repo => gitApi.mergeRef(repo, onto), t("operations.merged", { value })),
-      rebaseOnto: (onto, value, upstream) => replay(t("operations.rebasing_onto", { value }),
-        repo => gitApi.rebaseOnto(repo, onto, upstream), t("operations.rebased_onto", { value })),
-      rebaseInteractive: (onto, steps) => replay(t("operations.rebasing_commits"),
-        repo => gitApi.rebaseInteractive(repo, onto, steps), t("operations.rebased_commits")),
+      mergeRef: (onto, value, scope) => integrate(scope, t("operations.merging", { value }),
+        (repo, expected) => gitApi.mergeRef(repo, onto, expected), t("operations.merged", { value })),
+      rebaseOnto: (onto, value, upstream, scope) => integrate(scope, t("operations.rebasing_onto", { value }),
+        (repo, expected) => gitApi.rebaseOnto(repo, onto, upstream, expected), t("operations.rebased_onto", { value })),
+      rebaseInteractive: (onto, steps, scope) => integrate(scope, t("operations.rebasing_commits"),
+        (repo, expected) => gitApi.rebaseInteractive(repo, onto, steps, expected), t("operations.rebased_commits")),
       rebaseSkip: () => replay(t("operations.skipping_commit"), repo => gitApi.rebaseSkip(repo), t("operations.skipped_commit")),
       rebaseContinue: () => resume(true),
       operationContinue: message => resume(false, message),

@@ -393,7 +393,9 @@ fn rebase_onto_replays_commits() {
     commit_file(&repo, &root, "feature.txt", "two\n", "feature-two");
 
     let onto = main_tip(&repo);
-    rebase_onto(&mut repo, &onto, None).unwrap();
+    review_head(&repo)
+        .rebase_onto(&mut repo, &onto, None)
+        .unwrap();
     assert_eq!(head_summary(&repo), "feature-two");
     assert!(root.join("main.txt").exists());
     assert!(rebase_progress(&repo).is_none());
@@ -452,7 +454,9 @@ fn selected_rebase_refs_match_native_git_with_ambiguous_names_and_equivalent_pat
         assert_eq!(plan[0].id, topic);
         assert_eq!(plan[0].summary, "topic change");
         assert_eq!(plan[0].message, message);
-        let result = rebase_onto(&mut repo, target, None).unwrap();
+        let result = review_head(&repo)
+            .rebase_onto(&mut repo, target, None)
+            .unwrap();
         assert_eq!(result.repo.current_branch.as_deref(), Some(branch.as_str()));
         assert_eq!(rev_parse(&repo, "HEAD^").as_ref(), Some(expected_parent));
         assert_eq!(rev_parse(&repo, "HEAD^{tree}"), Some(expected_tree));
@@ -476,7 +480,9 @@ fn rebase_onto_transplants_only_the_topic_commits_after_the_selected_old_base() 
     run_git_stdout(&dir, &["switch", "-c", "topic"]).unwrap();
     commit_file(&repo, &dir, "work", "one", "first topic change");
     commit_file(&repo, &dir, "work", "two", "second topic change");
-    rebase_onto(&mut repo, &target, Some("refs/heads/parent")).unwrap();
+    review_head(&repo)
+        .rebase_onto(&mut repo, &target, Some("refs/heads/parent"))
+        .unwrap();
     assert_eq!(symbolic_branch(&repo).as_deref(), Some("topic"));
     assert_eq!(rev_parse(&repo, "HEAD~2"), Some(target));
     assert_eq!(rev_parse(&repo, "refs/heads/parent"), Some(old_base));
@@ -497,10 +503,14 @@ fn rebase_honors_native_autostash_and_preserves_worktree_changes() {
     let before = head_id(&repo);
     fs::write(dir.join("notes"), "unsaved").unwrap();
     config_set_local(&repo, "rebase.autoStash", "false").unwrap();
-    assert!(rebase_onto(&mut repo, &target, None).is_err());
+    assert!(review_head(&repo)
+        .rebase_onto(&mut repo, &target, None)
+        .is_err());
     assert_eq!(head_id(&repo), before);
     config_set_local(&repo, "rebase.autoStash", "true").unwrap();
-    rebase_onto(&mut repo, &target, None).unwrap();
+    review_head(&repo)
+        .rebase_onto(&mut repo, &target, None)
+        .unwrap();
     assert_eq!(rev_parse(&repo, "HEAD^"), Some(target));
     assert_eq!(fs::read(dir.join("notes")).unwrap(), b"unsaved");
     fs::remove_dir_all(dir).unwrap();
@@ -528,7 +538,9 @@ fn rebase_onto_fast_forwards_to_fetched_targets_without_a_local_branch() {
         ] {
             let branch = format!("{name}-{ending}");
             run_git_stdout(&root, &["switch", "-c", &branch, &base]).unwrap();
-            let result = rebase_onto(&mut repo, onto, None).unwrap();
+            let result = review_head(&repo)
+                .rebase_onto(&mut repo, onto, None)
+                .unwrap();
             assert_eq!(head_id(&repo), target);
             assert_eq!(symbolic_branch(&repo).as_deref(), Some(branch.as_str()));
             assert!(result.repo.operation.is_none());
@@ -558,7 +570,9 @@ fn rebase_onto_an_ancestor_preserves_a_long_history_and_is_not_a_reset() {
     }
     let original = head_id(&repo);
     for target in [&base, &original] {
-        let result = rebase_onto(&mut repo, target, None).unwrap();
+        let result = review_head(&repo)
+            .rebase_onto(&mut repo, target, None)
+            .unwrap();
         assert_eq!(head_id(&repo), original);
         assert!(result.repo.operation.is_none());
         assert_eq!(fs::read_to_string(root.join("change.txt")).unwrap(), "99\n");
@@ -578,7 +592,9 @@ fn interactive_rebase_plan_keeps_intentionally_empty_commits() {
     let plan = rebase_plan(&repo, &target).unwrap();
     assert_eq!(plan.len(), 1);
     assert_eq!(plan[0].id, head_id(&repo));
-    rebase_onto(&mut repo, &target, None).unwrap();
+    review_head(&repo)
+        .rebase_onto(&mut repo, &target, None)
+        .unwrap();
     assert_eq!(head_summary(&repo), "topic marker");
     assert_eq!(rev_parse(&repo, "HEAD^"), Some(target));
     fs::remove_dir_all(dir).unwrap();
@@ -636,7 +652,9 @@ fn paused_interactive_rebase(action: &str) {
         ],
     );
     let original = head_id(&repo);
-    assert!(rebase_interactive(&mut repo, &onto, &steps).is_err());
+    assert!(review_head(&repo)
+        .rebase_interactive(&mut repo, &onto, &steps)
+        .is_err());
     let paused = git_operation(&repo).unwrap();
     drop(repo);
     repo = open_at(&root).unwrap();
@@ -699,7 +717,9 @@ fn planned_messages_survive_a_second_interactive_rebase_conflict() {
             ("correction", "fixup", ""),
         ],
     );
-    assert!(rebase_interactive(&mut repo, &onto, &steps).is_err());
+    assert!(review_head(&repo)
+        .rebase_interactive(&mut repo, &onto, &steps)
+        .is_err());
     resolve_conflict(&mut repo, "one", "theirs").unwrap();
     assert!(rebase_continue(&mut repo).is_err());
     let second = git_operation(&repo).unwrap();
@@ -746,7 +766,7 @@ fn interactive_rebase_uses_one_final_message_per_squash_chain() {
             message: message.into(),
         });
     }
-    let result = rebase_interactive(&mut repo, &onto, &steps);
+    let result = review_head(&repo).rebase_interactive(&mut repo, &onto, &steps);
     let log = run_git_stdout(&root, &["log", "--format=%s"]).unwrap();
     fs::remove_dir_all(root).unwrap();
     result.unwrap();
@@ -775,28 +795,29 @@ fn interactive_rebase_can_reword_and_drop() {
     commit_file(&repo, &root, "file.txt", "d\n", "drop-me");
     let drop = head_id(&repo);
 
-    rebase_interactive(
-        &mut repo,
-        &onto,
-        &[
-            RebaseStep {
-                id: keep,
-                action: "pick".to_string(),
-                message: String::new(),
-            },
-            RebaseStep {
-                id: change,
-                action: "reword".to_string(),
-                message: "rewritten".to_string(),
-            },
-            RebaseStep {
-                id: drop,
-                action: "drop".to_string(),
-                message: String::new(),
-            },
-        ],
-    )
-    .unwrap();
+    review_head(&repo)
+        .rebase_interactive(
+            &mut repo,
+            &onto,
+            &[
+                RebaseStep {
+                    id: keep,
+                    action: "pick".to_string(),
+                    message: String::new(),
+                },
+                RebaseStep {
+                    id: change,
+                    action: "reword".to_string(),
+                    message: "rewritten".to_string(),
+                },
+                RebaseStep {
+                    id: drop,
+                    action: "drop".to_string(),
+                    message: String::new(),
+                },
+            ],
+        )
+        .unwrap();
     assert_eq!(head_summary(&repo), "rewritten");
     let log = run_git_stdout(&root, &["log", "--format=%s"]).unwrap();
     let text = String::from_utf8_lossy(&log);
@@ -816,7 +837,9 @@ fn rebase_conflict_can_abort() {
     commit_file(&repo, &root, "file.txt", "right\n", "right");
     let original = head_id(&repo);
     let onto = main_tip(&repo);
-    let err = rebase_onto(&mut repo, &onto, None).unwrap_err();
+    let err = review_head(&repo)
+        .rebase_onto(&mut repo, &onto, None)
+        .unwrap_err();
     assert!(err.to_string().contains("conflicts"), "{err}");
     assert!(rebase_progress(&repo).is_some());
     rebase_abort(&mut repo).unwrap();
@@ -835,7 +858,9 @@ fn rebase_skip_keeps_later_commits_after_a_conflict() {
     switch_to(&repo, "topic");
     commit_file(&repo, &dir, "shared", "topic", "conflicting edit");
     commit_file(&repo, &dir, "later", "keep", "later change");
-    assert!(rebase_onto(&mut repo, &target, None).is_err());
+    assert!(review_head(&repo)
+        .rebase_onto(&mut repo, &target, None)
+        .is_err());
     assert!(rebase_progress(&repo).is_some());
     let result = rebase_skip(&mut repo).unwrap();
     assert!(result.repo.operation.is_none());
@@ -872,7 +897,9 @@ fn check_rebase_comment_prefix(prefix: &str) {
         "local\n",
         "#42 Update\n\n# Details",
     );
-    assert!(rebase_onto(&mut repo, &onto, None).is_err());
+    assert!(review_head(&repo)
+        .rebase_onto(&mut repo, &onto, None)
+        .is_err());
     let message = git_operation(&repo).unwrap().message;
     resolve_conflict(&mut repo, "note.txt", "theirs").unwrap();
     let continued = operation_continue(&mut repo, message.as_deref());
@@ -892,7 +919,9 @@ fn rebase_conflict_can_continue() {
     switch_to(&repo, "other");
     commit_file(&repo, &root, "file.txt", "right\n", "right");
     let onto = main_tip(&repo);
-    assert!(rebase_onto(&mut repo, &onto, None).is_err());
+    assert!(review_head(&repo)
+        .rebase_onto(&mut repo, &onto, None)
+        .is_err());
     fs::write(root.join("file.txt"), "both\n").unwrap();
     run_git_stdout(&root, &["add", "file.txt"]).unwrap();
     rebase_continue(&mut repo).unwrap();
@@ -914,6 +943,52 @@ fn review_head(repo: &Repository) -> ReviewedHead {
         branch: symbolic_branch(repo).unwrap(),
         head_id: head_id(repo),
     }
+}
+
+#[test]
+fn merge_and_rebase_do_not_write_to_an_unreviewed_branch_with_the_same_tip() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "base", "base", "base");
+    branch_here(&repo, "topic");
+    commit_file(&repo, &root, "incoming", "incoming", "incoming");
+    let onto = head_id(&repo);
+    switch_to(&repo, "topic");
+    commit_file(&repo, &root, "local", "local", "local");
+    let review = review_head(&repo);
+    let steps = [RebaseStep {
+        id: review.head_id.clone(),
+        action: "pick".into(),
+        message: String::new(),
+    }];
+    branch_here(&repo, "different");
+    switch_to(&repo, "different");
+    assert!(matches!(
+        review.merge_ref(&mut repo, &onto),
+        Err(AppError::StaleReview(_))
+    ));
+    assert!(matches!(
+        review.rebase_onto(&mut repo, &onto, None),
+        Err(AppError::StaleReview(_))
+    ));
+    assert!(matches!(
+        review.rebase_interactive(&mut repo, &onto, &steps),
+        Err(AppError::StaleReview(_))
+    ));
+    assert_eq!(head_id(&repo), review.head_id);
+    assert!(git_operation(&repo).is_none());
+    assert!(!root.join("incoming").exists());
+    switch_to(&repo, "topic");
+    initial_commit(&root);
+    assert!(matches!(
+        review.merge_ref(&mut repo, &onto),
+        Err(AppError::StaleReview(_))
+    ));
+    assert!(matches!(
+        review.rebase_onto(&mut repo, &onto, None),
+        Err(AppError::StaleReview(_))
+    ));
+    assert!(!root.join("incoming").exists());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -990,7 +1065,8 @@ fn merge_conflict_can_take_ours_and_continue() {
     let incoming = head_id(&repo);
     switch_to(&repo, "other");
     commit_file(&repo, &root, "file.txt", "right\n", "right");
-    assert!(merge_ref(&mut repo, &incoming)
+    assert!(review_head(&repo)
+        .merge_ref(&mut repo, &incoming)
         .unwrap_err()
         .to_string()
         .contains("conflicts"));
@@ -1045,7 +1121,7 @@ fn merge_commit_lists_files_against_first_parent() {
     commit_file(&repo, &root, "side.txt", "side\n", "side");
     let side_tip = head_id(&repo);
     switch_to(&repo, &main_ref);
-    merge_ref(&mut repo, &side_tip).unwrap();
+    review_head(&repo).merge_ref(&mut repo, &side_tip).unwrap();
 
     let head = commit_info(&repo, "HEAD").unwrap();
     assert_eq!(head.parents.len(), 2);
@@ -2632,7 +2708,7 @@ fn committing_during_a_merge_records_both_parents() {
     let incoming = head_id(&repo);
     checkout_branch(&repo, "other").unwrap();
     commit_file(&repo, &root, "file.txt", "right\n", "right");
-    assert!(merge_ref(&mut repo, &incoming).is_err());
+    assert!(review_head(&repo).merge_ref(&mut repo, &incoming).is_err());
     resolve_conflict(&mut repo, "file.txt", "ours").unwrap();
 
     commit(&repo, "merge left", false).unwrap();
@@ -2693,7 +2769,7 @@ fn replay_supports_a_reviewed_detached_tip_and_merge_mainline() {
     let side = head_id(&repo);
     switch_to(&repo, "target");
     commit_file(&repo, &root, "target", "target", "target");
-    merge_ref(&mut repo, &side).unwrap();
+    review_head(&repo).merge_ref(&mut repo, &side).unwrap();
     let merge = head_id(&repo);
     assert_eq!(commit_info(&repo, "HEAD").unwrap().parents.len(), 2);
     checkout_detached(&repo, &base).unwrap();
@@ -3006,7 +3082,9 @@ fn continuing_a_rebase_with_an_edited_message_uses_it() {
     commit_file(&repo, &root, "file.txt", "main\n", "main change");
     checkout_branch(&repo, "feature").unwrap();
 
-    assert!(rebase_onto(&mut repo, &main, None).is_err());
+    assert!(review_head(&repo)
+        .rebase_onto(&mut repo, &main, None)
+        .is_err());
     assert_eq!(
         git_operation(&repo).unwrap().message.as_deref(),
         Some("feature change")

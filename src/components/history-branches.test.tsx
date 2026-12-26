@@ -108,7 +108,9 @@ it("keeps a typed rebase base on an unrelated refresh and submits the full ref",
   data = { ...data, status: { unstaged: [], staged: [] } };
   await render();
   await click("Rebase");
-  expect(actions.rebaseOnto).toHaveBeenCalledExactlyOnceWith("refs/heads/main", "main", "previous");
+  expect(actions.rebaseOnto).toHaveBeenCalledExactlyOnceWith("refs/heads/main", "main", "previous", {
+    tabId: "project", repoPath: data.repo.path, headId: data.repo.headId, branch: data.repo.currentBranch,
+  });
 });
 
 it("opens the current branch folders and the most specific configured remote only on first visit", async () => {

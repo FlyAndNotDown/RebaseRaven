@@ -36,6 +36,21 @@ describe("Git preview readers", () => {
     expect(invoke).toHaveBeenCalledExactlyOnceWith("replay_commit", { repoPath: "/project", oid, action, expected });
   });
 
+  it("keeps the checked-out branch distinct from the merge, rebase and old base refs", async () => {
+    const expected = { branch: "topic", headId: "a".repeat(40) };
+    const repoPath = "/project";
+    const onto = "refs/heads/main";
+    const upstream = "refs/heads/parent";
+    const steps = [{ id: expected.headId, action: "pick" as const, message: "note" }];
+    vi.mocked(invoke).mockResolvedValue({});
+    await gitApi.mergeRef(repoPath, onto, expected);
+    expect(invoke).toHaveBeenLastCalledWith("merge_ref", { repoPath, onto, expected });
+    await gitApi.rebaseOnto(repoPath, onto, upstream, expected);
+    expect(invoke).toHaveBeenLastCalledWith("rebase_onto", { repoPath, onto, upstream, expected });
+    await gitApi.rebaseInteractive(repoPath, onto, steps, expected);
+    expect(invoke).toHaveBeenLastCalledWith("rebase_interactive", { repoPath, onto, steps, expected });
+  });
+
   it("passes the reviewed tip separately from the requested reset target", async () => {
     const expected = { branch: "review/main", headId: "a".repeat(40) };
     const oid = "b".repeat(40);

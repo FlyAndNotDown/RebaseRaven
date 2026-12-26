@@ -183,12 +183,12 @@ interface GitContextValue {
   pushTag: (remote: string, name: string) => Promise<boolean>;
   deleteBranch: (fullRef: string, force?: boolean, owner?: RefDeletionOwner) => Promise<boolean | "unmerged">;
   replayCommits: (action: ReplayAction, commits: readonly { id: string }[], scope: HeadScope) => Promise<boolean>;
-  rebaseOnto: (onto: string, label: string, upstream?: string) => Promise<boolean>;
-  rebaseInteractive: (onto: string, steps: RebaseStep[]) => Promise<boolean>;
+  rebaseOnto: (onto: string, label: string, upstream: string | undefined, scope: HeadScope) => Promise<boolean>;
+  rebaseInteractive: (onto: string, steps: RebaseStep[], scope: HeadScope) => Promise<boolean>;
   rebaseContinue: () => Promise<boolean>;
   rebaseSkip: () => Promise<boolean>;
   rebaseAbort: () => Promise<boolean>;
-  mergeRef: (onto: string, label: string) => Promise<boolean>;
+  mergeRef: (onto: string, label: string, scope: HeadScope) => Promise<boolean>;
   operationContinue: (message?: string) => Promise<boolean>;
   operationAbort: () => Promise<boolean>;
   changeSparseCheckout: (repoPath: string, request: SparseCheckoutRequest, fingerprint: string, allowIgnoredRemoval: boolean, onActivity?: (id: string) => void) => Promise<SparseCheckoutUpdate | null>;

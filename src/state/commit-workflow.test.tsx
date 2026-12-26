@@ -137,6 +137,8 @@ function useModel() {
     "refreshRepository",
     "operationContinue",
     "rebaseOnto",
+    "rebaseInteractive",
+    "mergeRef",
     "updateSubmodules",
     "changeSubmodule",
     "applyPatch",
@@ -569,11 +571,34 @@ it.each(["git", "perforce"] as const)("persists one coherent session per %s tab 
   }));
 });
 
+it.each(["merge", "rebase", "interactive"] as const)("checks the reviewed tip when a queued %s starts", async operation => {
+  const merge = vi.spyOn(gitApi, "mergeRef").mockResolvedValue(snapshots[A]);
+  const rebase = vi.spyOn(gitApi, "rebaseOnto").mockResolvedValue(snapshots[A]);
+  const interactive = vi.spyOn(gitApi, "rebaseInteractive").mockResolvedValue(snapshots[A]);
+  const scope = captureHead(model.activeTabId, model.snapshot);
+  await type("Move HEAD");
+  const commit = await start();
+  let result!: Promise<boolean>;
+  await act(async () => {
+    result = operation === "merge" ? model.mergeRef("target", "target", scope)
+      : operation === "rebase" ? model.rebaseOnto("target", "target", undefined, scope)
+        : model.rebaseInteractive("target", [{ id: "first", action: "pick", message: "" }], scope);
+  });
+  await finish();
+  expect(await commit.result).toBe(true);
+  await act(async () => { expect(await result).toBe(false); });
+  expect(merge).not.toHaveBeenCalled();
+  expect(rebase).not.toHaveBeenCalled();
+  expect(interactive).not.toHaveBeenCalled();
+  expect(model.snapshot?.repo.headId).toBe("committed");
+  expect(toast.error).toHaveBeenCalledWith("The checked-out branch or its tip changed. Review the operation again.");
+});
+
 it("refreshes the original repository after a failed rebase finishes in the background", async () => {
   let fail!: (error: Error) => void;
   vi.spyOn(gitApi, "rebaseOnto").mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
   let rebasing!: Promise<boolean>;
-  await act(async () => { rebasing = model.rebaseOnto("refs/heads/target", "target"); });
+  await act(async () => { rebasing = model.rebaseOnto("refs/heads/target", "target", undefined, captureHead(model.activeTabId, model.snapshot)); });
   await open(B);
   vi.mocked(gitApi.refreshWorkspace).mockClear();
   await act(async () => {
@@ -585,7 +610,7 @@ it("refreshes the original repository after a failed rebase finishes in the back
 });
 
 it.each([
-  ["rebaseOnto", () => model.rebaseOnto("refs/heads/target", "target")],
+  ["rebaseOnto", () => model.rebaseOnto("refs/heads/target", "target", undefined, captureHead(model.activeTabId, model.snapshot))],
   ["updateSubmodules", () => model.updateSubmodules(["library"])],
   ["syncSubmodules", () => model.changeSubmodule({ kind: "sync", paths: ["library"], recursive: true })],
 ] as const)("does not refresh a new session when %s fails in the old one", async (method, run) => {
@@ -611,7 +636,7 @@ it("coalesces watcher events until the rebase has finished", async () => {
   const notify = vi.mocked(listen).mock.calls.slice().reverse().find(([event]) => event === "repo-changed")![1];
   let rebasing!: Promise<boolean>;
   await act(async () => {
-    rebasing = model.rebaseOnto("refs/heads/target", "target");
+    rebasing = model.rebaseOnto("refs/heads/target", "target", undefined, captureHead(model.activeTabId, model.snapshot));
   });
   vi.mocked(gitApi.refreshWorkspace).mockClear();
   await act(async () => {

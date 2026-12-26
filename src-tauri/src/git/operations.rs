@@ -102,47 +102,65 @@ pub fn rebase_plan(repo: &Repository, onto: &str) -> AppResult<Vec<RebaseCommit>
     commits_to_replay(repo, &onto_id)
 }
 
-pub fn rebase_onto(
-    repo: &mut Repository,
-    onto: &str,
-    upstream: Option<&str>,
-) -> AppResult<WorkspaceSnapshot> {
-    ensure_rebase_ready(repo)?;
-    let onto = onto.trim();
-    if onto.is_empty() {
-        return Err(AppError::msg("Choose a rebase target"));
+impl ReviewedHead {
+    fn verify_idle(&self, repo: &Repository) -> AppResult<()> {
+        ensure_idle(repo)?;
+        self.verify(repo)
     }
-    // Pass the selected ref to Git itself, including its identity for hooks.
-    // Git owns the dirty-worktree check and honors rebase.autoStash.
-    let root = workdir(repo)?;
-    let result = match upstream.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(old_base) => run_git_stdout(root, &["rebase", "--onto", onto, "--", old_base]),
-        None => run_git_stdout(root, &["rebase", "--", onto]),
-    };
-    if let Err(err) = result {
-        return Err(operation_stop_error(repo, err));
-    }
-    snapshot(repo)
-}
 
-pub fn rebase_interactive(
-    repo: &mut Repository,
-    onto: &str,
-    steps: &[RebaseStep],
-) -> AppResult<WorkspaceSnapshot> {
-    ensure_rebase_ready(repo)?;
-    let onto_id = peel_commit(repo, onto)?.id;
-    let commits = commits_to_replay(repo, &onto_id)?;
-    if commits.is_empty() {
-        return Err(AppError::msg("Nothing to rebase"));
+    pub fn rebase_onto(
+        &self,
+        repo: &mut Repository,
+        onto: &str,
+        upstream: Option<&str>,
+    ) -> AppResult<WorkspaceSnapshot> {
+        self.verify_idle(repo)?;
+        let onto = onto.trim();
+        if onto.is_empty() {
+            return Err(AppError::msg("Choose a rebase target"));
+        }
+        // Pass the selected ref to Git itself, including its identity for hooks.
+        // Git owns the dirty-worktree check and honors rebase.autoStash.
+        let root = workdir(repo)?;
+        let result = match upstream.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(old_base) => run_git_stdout(root, &["rebase", "--onto", onto, "--", old_base]),
+            None => run_git_stdout(root, &["rebase", "--", onto]),
+        };
+        if let Err(err) = result {
+            return Err(operation_stop_error(repo, err));
+        }
+        snapshot(repo)
     }
-    let todo = rebase_todo(&commits, steps)?;
-    let result = run_interactive_rebase(workdir(repo)?, &onto_id, &todo);
-    if let Err(err) = result {
-        rebase_messages::save_on_pause(repo, steps)?;
-        return Err(operation_stop_error(repo, err));
+
+    pub fn rebase_interactive(
+        &self,
+        repo: &mut Repository,
+        onto: &str,
+        steps: &[RebaseStep],
+    ) -> AppResult<WorkspaceSnapshot> {
+        let onto_id = peel_commit(repo, onto)?.id;
+        let commits = commits_to_replay(repo, &onto_id)?;
+        if commits.is_empty() {
+            return Err(AppError::msg("Nothing to rebase"));
+        }
+        let todo = rebase_todo(&commits, steps)?;
+        self.verify_idle(repo)?;
+        let result = run_interactive_rebase(workdir(repo)?, &onto_id, &todo);
+        if let Err(err) = result {
+            rebase_messages::save_on_pause(repo, steps)?;
+            return Err(operation_stop_error(repo, err));
+        }
+        snapshot(repo)
     }
-    snapshot(repo)
+
+    pub fn merge_ref(&self, repo: &mut Repository, spec: &str) -> AppResult<WorkspaceSnapshot> {
+        ensure_clean_for_replay(repo)?;
+        let target = peel_commit(repo, spec)?.id;
+        self.verify_idle(repo)?;
+        run_git_stdout(workdir(repo)?, &["merge", "--no-edit", &target])
+            .map_err(|err| operation_stop_error(repo, err))?;
+        snapshot(repo)
+    }
 }
 
 pub fn rebase_continue(repo: &mut Repository) -> AppResult<WorkspaceSnapshot> {
@@ -155,16 +173,6 @@ pub fn rebase_skip(repo: &mut Repository) -> AppResult<WorkspaceSnapshot> {
 
 pub fn rebase_abort(repo: &mut Repository) -> AppResult<WorkspaceSnapshot> {
     rebase_control(repo, "--abort")
-}
-
-pub fn merge_ref(repo: &mut Repository, spec: &str) -> AppResult<WorkspaceSnapshot> {
-    ensure_merge_ready(repo)?;
-    let target = peel_commit(repo, spec)?.id;
-    let root = workdir(repo)?.to_path_buf();
-    if let Err(err) = run_git_stdout(&root, &["merge", "--no-edit", &target]) {
-        return Err(operation_stop_error(repo, err));
-    }
-    snapshot(repo)
 }
 
 /// Finishes the current step. An edited `message` replaces the one git prepared.
@@ -236,16 +244,6 @@ fn run_operation(
         Ok(output) => Err(operation_stop_error(repo, git_output_error(output))),
         Err(err) => Err(operation_stop_error(repo, err)),
     }
-}
-
-pub(super) fn ensure_merge_ready(repo: &Repository) -> AppResult<()> {
-    if git_operation(repo).is_some() {
-        return Err(AppError::msg("Finish or abort the current operation first"));
-    }
-    if symbolic_branch(repo).is_none() || head_oid(repo).is_none() {
-        return Err(AppError::msg("Merge needs a checked-out branch"));
-    }
-    ensure_clean_for_replay(repo)
 }
 
 pub(super) fn rebase_control(repo: &mut Repository, flag: &str) -> AppResult<WorkspaceSnapshot> {
@@ -622,10 +620,15 @@ fn clean_prepared_message(text: &str, prefix: &str) -> Option<String> {
     (!message.is_empty()).then_some(message)
 }
 
-pub(super) fn ensure_rebase_ready(repo: &Repository) -> AppResult<()> {
+fn ensure_idle(repo: &Repository) -> AppResult<()> {
     if git_operation(repo).is_some() {
         return Err(AppError::msg("Finish or abort the current operation first"));
     }
+    Ok(())
+}
+
+fn ensure_rebase_ready(repo: &Repository) -> AppResult<()> {
+    ensure_idle(repo)?;
     if symbolic_branch(repo).is_none() || head_oid(repo).is_none() {
         return Err(AppError::msg("Rebase needs a checked-out branch"));
     }

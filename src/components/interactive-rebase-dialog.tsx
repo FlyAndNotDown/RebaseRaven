@@ -10,6 +10,7 @@ import { errorMessage, gitApi } from "@/lib/git";
 import { rebasePlanIssue, type RebasePlanStep } from "@/lib/rebase-plan";
 import { cn } from "@/lib/utils";
 import { useGitPick } from "@/state/git-context";
+import { useHeadScope } from "@/state/use-head-scope";
 import type { RebaseAction, RebaseCommit } from "@/types/git";
 
 const ACTIONS: { id: RebaseAction; labelKey: string; icon: typeof GitCommitHorizontalIcon }[] = [
@@ -34,7 +35,8 @@ export function InteractiveRebaseDialog({onto,onOpenChange}: {onto:{id:string;la
 
 function InteractiveRebaseForm({onto,onOpenChange}: {onto:{id:string;label:string};onOpenChange:(open:boolean)=>void}) {
   const {t}=useTranslation();
-  const {snapshot,rebaseInteractive}=useGitPick(["snapshot","rebaseInteractive"]);
+  const { activeTabId, snapshot, rebaseInteractive } = useGitPick(["activeTabId", "snapshot", "rebaseInteractive"]);
+  const scope = useHeadScope(activeTabId, snapshot);
   const repoPath=snapshot?.repo.path;
   const [steps,setSteps]=useState<RebasePlanStep[]>([]);
   const [original,setOriginal]=useState<RebaseCommit[]>([]);
@@ -42,9 +44,9 @@ function InteractiveRebaseForm({onto,onOpenChange}: {onto:{id:string;label:strin
   const [loading,setLoading]=useState(Boolean(repoPath));
   const [error,setError]=useState<string|null>(null);
   const [attempt,setAttempt]=useState(0);
-  const [planHead,setPlanHead]=useState(snapshot?.repo.headId);
+  const [planHead, setPlanHead] = useState(scope);
   const starting=useRef(false);
-  const stale=planHead !== snapshot?.repo.headId || Boolean(snapshot?.repo.operation);
+  const stale = planHead !== scope || Boolean(snapshot?.repo.operation);
   const problem=rebasePlanIssue(steps);
   const selected=steps.find(step => step.id === selectedId) ?? steps[0];
   const editable=selected?.action === "reword" || selected?.action === "squash";
@@ -65,7 +67,7 @@ function InteractiveRebaseForm({onto,onOpenChange}: {onto:{id:string;label:strin
     return () => {live=false;};
   },[repoPath,onto.id,attempt]);
 
-  function reload() {setPlanHead(snapshot?.repo.headId);setLoading(true);setAttempt(value => value+1);}
+  function reload() {setPlanHead(scope);setLoading(true);setAttempt(value => value+1);}
   function update(id:string,patch:Partial<RebasePlanStep>) {setSelectedId(id);setSteps(current => current.map(step => step.id === id ? {...step,...patch} : step));}
   function move(id:string,direction:-1|1) {
     setSelectedId(id);
@@ -95,6 +97,6 @@ function InteractiveRebaseForm({onto,onOpenChange}: {onto:{id:string;label:strin
         {selected ? editable ? <Textarea className="min-h-0 flex-1 resize-none font-mono text-xs leading-5 [field-sizing:fixed]" aria-label={t(selected.action === "reword" ? "git.ui.new_message" : "git.ui.squash_message")} value={selected.message} onChange={event => update(selected.id,{message:event.target.value})} /> : <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/15 p-3 font-mono text-xs leading-5 [overflow-wrap:anywhere]">{selected.message || t("git.ui.no_message")}</pre> : null}
       </div>
     </div>}
-    <DialogFooter className="mx-0 mb-0 shrink-0 items-center border-t px-5 py-3 sm:justify-between"><div className="min-w-0 flex-1 text-xs text-destructive" role={stale || problem ? "alert" : undefined}>{stale ? <span>{t("git.rebasePlan.stale")} <Button size="xs" variant="link" onClick={reload}>{t("git.rebasePlan.reload")}</Button></span> : problem ? t(`git.rebasePlan.${problem.key}`) : null}</div><div className="flex shrink-0 gap-2"><Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t("git.ui.cancel")}</Button><Button type="button" disabled={!steps.length || loading || Boolean(error) || Boolean(problem) || stale} onClick={() => {if (starting.current) return;starting.current=true;onOpenChange(false);void rebaseInteractive(onto.id,steps.map(({id,action,message}) => ({id,action,message})));}}>{t("git.ui.start_rebase")}</Button></div></DialogFooter>
+    <DialogFooter className="mx-0 mb-0 shrink-0 items-center border-t px-5 py-3 sm:justify-between"><div className="min-w-0 flex-1 text-xs text-destructive" role={stale || problem ? "alert" : undefined}>{stale ? <span>{t("git.rebasePlan.stale")} <Button size="xs" variant="link" onClick={reload}>{t("git.rebasePlan.reload")}</Button></span> : problem ? t(`git.rebasePlan.${problem.key}`) : null}</div><div className="flex shrink-0 gap-2"><Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t("git.ui.cancel")}</Button><Button type="button" disabled={!steps.length || loading || Boolean(error) || Boolean(problem) || stale} onClick={() => {if (starting.current) return;starting.current=true;onOpenChange(false);void rebaseInteractive(onto.id,steps.map(({id,action,message}) => ({id,action,message})),planHead);}}>{t("git.ui.start_rebase")}</Button></div></DialogFooter>
   </>;
 }

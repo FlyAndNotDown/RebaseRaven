@@ -155,9 +155,10 @@ pub(crate) async fn rebase_onto(
     repo_path: String,
     onto: String,
     upstream: Option<String>,
+    expected: git::ReviewedHead,
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::rebase_onto(repo, &onto, upstream.as_deref())
+        expected.rebase_onto(repo, &onto, upstream.as_deref())
     })
     .await
 }
@@ -167,9 +168,10 @@ pub(crate) async fn rebase_interactive(
     repo_path: String,
     onto: String,
     steps: Vec<RebaseStep>,
+    expected: git::ReviewedHead,
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::rebase_interactive(repo, &onto, &steps)
+        expected.rebase_interactive(repo, &onto, &steps)
     })
     .await
 }
@@ -190,8 +192,12 @@ pub(crate) async fn rebase_abort(repo_path: String) -> AppResult<WorkspaceSnapsh
 }
 
 #[tauri::command]
-pub(crate) async fn merge_ref(repo_path: String, onto: String) -> AppResult<WorkspaceSnapshot> {
-    with_repo_async(repo_path, move |repo| git::merge_ref(repo, &onto)).await
+pub(crate) async fn merge_ref(
+    repo_path: String,
+    onto: String,
+    expected: git::ReviewedHead,
+) -> AppResult<WorkspaceSnapshot> {
+    with_repo_async(repo_path, move |repo| expected.merge_ref(repo, &onto)).await
 }
 
 #[tauri::command]

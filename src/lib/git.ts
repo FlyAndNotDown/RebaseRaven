@@ -343,16 +343,16 @@ export const gitApi = {
     call<WorkspaceSnapshot>("replay_commit", { repoPath, oid, action, expected }),
   rebasePlan: (repoPath: string, onto: string) =>
     call<RebaseCommit[]>("rebase_plan", { repoPath, onto }),
-  rebaseOnto: (repoPath: string, onto: string, upstream?: string) =>
-    call<WorkspaceSnapshot>("rebase_onto", { repoPath, onto, upstream }),
-  rebaseInteractive: (repoPath: string, onto: string, steps: RebaseStep[]) =>
-    call<WorkspaceSnapshot>("rebase_interactive", { repoPath, onto, steps }),
+  rebaseOnto: (repoPath: string, onto: string, upstream: string | undefined, expected: ReviewedHead) =>
+    call<WorkspaceSnapshot>("rebase_onto", { repoPath, onto, upstream, expected }),
+  rebaseInteractive: (repoPath: string, onto: string, steps: RebaseStep[], expected: ReviewedHead) =>
+    call<WorkspaceSnapshot>("rebase_interactive", { repoPath, onto, steps, expected }),
   rebaseContinue: (repoPath: string) =>
     call<WorkspaceSnapshot>("rebase_continue", { repoPath }),
   rebaseSkip: (repoPath: string) => call<WorkspaceSnapshot>("rebase_skip", { repoPath }),
   rebaseAbort: (repoPath: string) => call<WorkspaceSnapshot>("rebase_abort", { repoPath }),
-  mergeRef: (repoPath: string, onto: string) =>
-    call<WorkspaceSnapshot>("merge_ref", { repoPath, onto }),
+  mergeRef: (repoPath: string, onto: string, expected: ReviewedHead) =>
+    call<WorkspaceSnapshot>("merge_ref", { repoPath, onto, expected }),
   operationContinue: (repoPath: string, message?: string) =>
     call<WorkspaceSnapshot>("operation_continue", { repoPath, message: message || null }),
   operationAbort: (repoPath: string) =>
