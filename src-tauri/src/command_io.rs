@@ -82,6 +82,16 @@ impl Drop for OwnedChild {
     }
 }
 
+/// Return a complete response or None on overflow. Read at most one extra byte,
+/// even if the tool continues producing output.
+pub(crate) fn read_bounded_bytes(reader: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Record {
     /// CR or LF separates progress updates. Ignore blanks and drain excess bytes.
@@ -133,6 +143,20 @@ pub(crate) fn read_record(
 mod tests {
     use super::*;
     use std::io::BufReader;
+
+    #[test]
+    fn bounded_responses_stop_after_one_extra_byte_and_never_return_partial_data() {
+        let mut input = b"abcdef".as_slice();
+        assert_eq!(read_bounded_bytes(&mut input, 2).unwrap(), None);
+        assert_eq!(input, b"def");
+        assert_eq!(read_bounded_bytes(&mut input, 3).unwrap().unwrap(), b"def");
+        assert_eq!(read_bounded_bytes(&mut input, 0).unwrap(), Some(Vec::new()));
+        assert_eq!(read_bounded_bytes(&b"x"[..], 0).unwrap(), None);
+        assert_eq!(
+            read_bounded_bytes(&b"x"[..], u64::MAX).unwrap().unwrap(),
+            b"x"
+        );
+    }
 
     #[test]
     fn lines_preserve_crlf_blank_lines_and_unterminated_paths() {

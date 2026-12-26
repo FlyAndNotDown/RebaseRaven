@@ -53,6 +53,26 @@ fn track(pattern: &str) -> LfsAction {
 }
 
 #[test]
+fn failed_commands_and_invalid_json_have_distinct_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    run_git_stdout(root.path(), &["init", "-b", "main"]).unwrap();
+    let repo = open_at(root.path()).unwrap();
+    let read = |args: &[&str]| {
+        read_json::<serde_json::Value>(&repo, args)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        read(&["config", "--local", "--get", "missing.key"]),
+        "Could not read Git LFS data. Check your Git LFS installation."
+    );
+    assert_eq!(
+        read(&["--version"]),
+        "Could not read Git LFS JSON data. Update Git LFS and try again."
+    );
+}
+
+#[test]
 #[ignore = "loads 1,000 tracking rules from a single attribute file"]
 fn bench_lfs_patterns() {
     let Some((_dir, repo)) = fixture() else {

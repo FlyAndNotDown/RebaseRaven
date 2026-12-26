@@ -106,34 +106,20 @@ pub struct LfsOutcome {
 }
 
 fn read_json<T: DeserializeOwned>(repo: &Repository, args: &[&str]) -> AppResult<T> {
-    let mut child = spawn_git_stdout_env(
+    let child = spawn_git_stdout_env(
         repo.workdir(),
         args,
         &[("GIT_LFS_TRACK_NO_INSTALL_HOOKS", "1")],
     )?;
-    let result = (|| {
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| AppError::msg("Could not read Git LFS data."))?;
-        let mut bytes = Vec::new();
-        stdout.take(JSON_LIMIT + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > JSON_LIMIT {
-            return Err(AppError::msg("Git LFS data exceeds 32 MiB."));
-        }
-        if !child.wait()?.success() {
-            return Err(AppError::msg(
-                "Could not read Git LFS data. Check your Git LFS installation.",
-            ));
-        }
-        serde_json::from_slice(&bytes).map_err(|_| {
-            AppError::msg("Could not read Git LFS JSON data. Update Git LFS and try again.")
-        })
-    })();
-    if result.is_err() {
-        stop_child(&mut child);
-    }
-    result
+    let bytes = read_git_response(
+        child,
+        JSON_LIMIT,
+        "Could not read Git LFS data. Check your Git LFS installation.",
+        "Git LFS data exceeds 32 MiB.",
+    )?;
+    serde_json::from_slice(&bytes).map_err(|_| {
+        AppError::msg("Could not read Git LFS JSON data. Update Git LFS and try again.")
+    })
 }
 
 fn attribute_directory(repo: &Repository, source: &str) -> AppResult<PathBuf> {

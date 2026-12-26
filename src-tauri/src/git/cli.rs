@@ -1,5 +1,5 @@
 use super::*;
-use crate::command_io::{read_record, OwnedChild, Record};
+use crate::command_io::{read_bounded_bytes, read_record, OwnedChild, Record};
 use crate::locate::Tool::Git;
 
 use crate::activity::current_cancel;
@@ -90,18 +90,15 @@ impl ReadProcesses {
         let mut child = spawn_git_stdout(root, args)?;
         let reader = child.stdout.take().expect("piped Git output");
         let child = self.track(child)?;
-        let mut bytes = Vec::new();
-        reader
-            .take(limit.saturating_add(1))
-            .read_to_end(&mut bytes)?;
+        let bytes = read_bounded_bytes(reader, limit)?;
         self.active()?;
         let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
-        if bytes.len() as u64 > limit {
+        if bytes.is_none() {
             child.finish_preview();
-            return Ok(None);
+        } else {
+            child.wait_checked(failure)?;
         }
-        child.wait_checked(failure)?;
-        Ok(Some(bytes))
+        Ok(bytes)
     }
 
     pub(super) fn close(&self) {
@@ -115,6 +112,22 @@ impl ReadProcesses {
             }
         }
     }
+}
+
+/// Keep the caller's error messages for tool-specific output formats. The
+/// logged child owns cleanup on early return, including read failures.
+pub(super) fn read_git_response(
+    mut child: LoggedChild,
+    limit: u64,
+    failure: &str,
+    overflow: &str,
+) -> AppResult<Vec<u8>> {
+    let stdout = child.stdout.take().expect("piped Git output");
+    let bytes = read_bounded_bytes(stdout, limit)?.ok_or_else(|| AppError::msg(overflow))?;
+    if !child.wait()?.success() {
+        return Err(AppError::msg(failure));
+    }
+    Ok(bytes)
 }
 
 pub(super) fn git_command(program: impl AsRef<std::ffi::OsStr>) -> Command {

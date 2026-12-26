@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 
 const STALE: &str = "Sparse checkout changed. Reload its settings and preview again.";
-const LIMIT: usize = 128 * 1024 * 1024;
+const LIMIT: u64 = 128 * 1024 * 1024;
 const SAMPLE: usize = 200;
 
 #[derive(Clone, Debug, Serialize)]
@@ -80,30 +80,12 @@ fn utf8(bytes: Vec<u8>) -> AppResult<String> {
 }
 
 fn bounded_list(repo: &Repository, args: &[&str]) -> AppResult<Vec<u8>> {
-    let mut child = spawn_git_stdout(repo.workdir(), args)?;
-    let output = (|| {
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| AppError::msg("Could not read the sparse checkout file list."))?;
-        let mut bytes = Vec::new();
-        stdout.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
-        if bytes.len() > LIMIT {
-            return Err(AppError::msg(
-                "The sparse checkout preview exceeds 128 MiB of paths.",
-            ));
-        }
-        if !child.wait()?.success() {
-            return Err(AppError::msg(
-                "Could not read the sparse checkout file list.",
-            ));
-        }
-        Ok(bytes)
-    })();
-    if output.is_err() {
-        stop_child(&mut child);
-    }
-    output
+    read_git_response(
+        spawn_git_stdout(repo.workdir(), args)?,
+        LIMIT,
+        "Could not read the sparse checkout file list.",
+        "The sparse checkout preview exceeds 128 MiB of paths.",
+    )
 }
 
 pub fn sparse_checkout_state(repo: &Repository) -> AppResult<SparseCheckoutState> {
@@ -112,16 +94,8 @@ pub fn sparse_checkout_state(repo: &Repository) -> AppResult<SparseCheckoutState
     let sparse_index = config_bool(repo, "index.sparse")?.unwrap_or(false);
     let pattern_path = repo.path().join("info/sparse-checkout");
     let bytes = match fs::File::open(pattern_path) {
-        Ok(file) => {
-            let mut bytes = Vec::new();
-            file.take(1_048_577).read_to_end(&mut bytes)?;
-            if bytes.len() > 1_048_576 {
-                return Err(AppError::msg(
-                    "Sparse checkout rules must be smaller than 1 MiB.",
-                ));
-            }
-            bytes
-        }
+        Ok(file) => crate::command_io::read_bounded_bytes(file, 1_048_576)?
+            .ok_or_else(|| AppError::msg("Sparse checkout rules must be smaller than 1 MiB."))?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error.into()),
     };
