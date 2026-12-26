@@ -249,8 +249,11 @@ impl Listing {
             if !read_git_field(&mut self.paths, &mut record)? {
                 break;
             }
-            let path = String::from_utf8_lossy(&record);
-            let mut entry = path.as_ref();
+            // Like directory listings, only offer paths the UI can open exactly.
+            let Ok(path) = std::str::from_utf8(&record) else {
+                continue;
+            };
+            let mut entry = path;
             loop {
                 let (parent, name) = entry.rsplit_once('/').unwrap_or(("", entry));
                 let dir = entry != path;

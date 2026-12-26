@@ -1574,10 +1574,13 @@ fn git_status_does_not_redirect_an_index_path_to_a_real_replacement_character() 
     fs::write(&real, b"keep").unwrap();
     let status = status_snapshot(&repo);
     let files = run_git_stdout(&root, &["diff", "--cached", "--name-status", "-z"]).unwrap();
+    let search = FileSearchIndex::new(repo).page("name-", 1).unwrap();
     assert_eq!(fs::read(real).unwrap(), b"keep");
     let _ = fs::remove_dir_all(root);
     assert!(status.is_err());
     assert!(parse_name_status_z(&files).is_err());
+    assert_eq!(search.hits.len(), 1);
+    assert_eq!(search.hits[0].path, "name-\u{fffd}.txt");
 }
 
 #[test]
@@ -2392,6 +2395,25 @@ fn bench_history_pages() {
         let _ = head_oid(&repo).unwrap();
     }
     println!("open + head: {:?} each", started.elapsed() / 50);
+}
+
+#[test]
+fn follow_log_parser_rejects_invalid_paths_but_preserves_readable_metadata() {
+    let parse = |fields: &[u8]| {
+        let mut raw = b"\x1eaaaaaaa\0aaaaaaa\0edit-\xff\0A\0a@x\x001\0bbbbbbb\0\n".to_vec();
+        raw.extend_from_slice(fields);
+        file_history::FollowLog::new(raw.as_slice(), "new.txt").next_commit()
+    };
+    for fields in [
+        &b"M\0a-\xff\0"[..],
+        b"R100\0a-\xff\0b\0",
+        b"R100\0a\0b-\xff\0",
+    ] {
+        assert!(parse(fields).is_err());
+    }
+    let commit = parse(b"M\0file-\xef\xbf\xbd\0").unwrap().unwrap();
+    assert_eq!(commit.summary, "edit-\u{fffd}");
+    assert_eq!(commit.path.as_deref(), Some("file-\u{fffd}"));
 }
 
 #[test]

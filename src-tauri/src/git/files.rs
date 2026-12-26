@@ -53,7 +53,9 @@ pub fn list_directory(repo: &Repository, path: &str) -> AppResult<Vec<DirEntry>>
     })?;
     for item in listing {
         let item = item?;
-        let name = item.file_name().to_string_lossy().into_owned();
+        let Ok(name) = item.file_name().into_string() else {
+            continue;
+        };
         if name == ".git" {
             continue;
         }
@@ -162,10 +164,9 @@ fn indexed_submodules(
                 continue;
             }
             if let Some(tab) = record.iter().position(|byte| *byte == b'\t') {
-                kinds.insert(
-                    String::from_utf8_lossy(&record[tab + 1..]).into_owned(),
-                    GitFileKind::Submodule,
-                );
+                if let Ok(path) = std::str::from_utf8(&record[tab + 1..]) {
+                    kinds.insert(path.to_owned(), GitFileKind::Submodule);
+                }
             }
         }
         child.wait_checked("Could not list indexed submodules")?;
@@ -198,7 +199,7 @@ pub(super) fn file_kinds(
             (fields.next(), fields.next(), fields.next())
         {
             if attribute == b"filter" && value == b"lfs" {
-                kinds.insert(String::from_utf8_lossy(path).into_owned(), GitFileKind::Lfs);
+                kinds.insert(status_path(Some(path))?.to_owned(), GitFileKind::Lfs);
             }
         }
     }

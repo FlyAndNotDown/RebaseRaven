@@ -145,11 +145,19 @@ impl<R: BufRead> FollowLog<R> {
         }
     }
 
-    fn field(&mut self) -> AppResult<String> {
+    fn read_field(&mut self) -> AppResult<&[u8]> {
         if !read_git_field(&mut self.reader, &mut self.buffer)? {
             return Err(AppError::msg("Incomplete Git file history record"));
         }
-        Ok(String::from_utf8_lossy(&self.buffer).into_owned())
+        Ok(&self.buffer)
+    }
+
+    fn field(&mut self) -> AppResult<String> {
+        Ok(String::from_utf8_lossy(self.read_field()?).into_owned())
+    }
+
+    fn path_field(&mut self) -> AppResult<String> {
+        status_path(Some(self.read_field()?)).map(str::to_owned)
     }
 
     pub(super) fn next_commit(&mut self) -> AppResult<Option<CommitSummary>> {
@@ -182,9 +190,13 @@ impl<R: BufRead> FollowLog<R> {
             if status.is_empty() {
                 continue;
             }
-            let source = self.field()?;
+            let source = self.path_field()?;
             let renamed = status.starts_with(['R', 'C']);
-            let target = if renamed { Some(self.field()?) } else { None };
+            let target = if renamed {
+                Some(self.path_field()?)
+            } else {
+                None
+            };
             if first {
                 path = target.unwrap_or_else(|| source.clone());
                 self.path = source;
