@@ -566,6 +566,137 @@ fn interactive_rebase_plan_keeps_intentionally_empty_commits() {
 }
 
 #[test]
+fn interactive_rebase_continue_keeps_planned_messages_after_a_conflict() {
+    paused_interactive_rebase("--continue");
+}
+
+#[test]
+fn interactive_rebase_skip_keeps_planned_messages_after_a_conflict() {
+    paused_interactive_rebase("--skip");
+}
+
+#[test]
+fn interactive_rebase_abort_drops_the_remaining_plan() {
+    paused_interactive_rebase("--abort");
+}
+
+fn commit_rebase_steps(
+    repo: &Repository,
+    root: &Path,
+    steps: &[(&str, &str, &str)],
+) -> Vec<RebaseStep> {
+    steps
+        .iter()
+        .map(|&(path, action, message)| {
+            commit_file(repo, root, path, "topic\n", path);
+            RebaseStep {
+                id: head_id(repo),
+                action: action.into(),
+                message: message.into(),
+            }
+        })
+        .collect()
+}
+
+fn paused_interactive_rebase(action: &str) {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "shared", "base\n", "base");
+    branch_here(&repo, "topic");
+    commit_file(&repo, &root, "shared", "upstream\n", "upstream");
+    let onto = head_id(&repo);
+    switch_to(&repo, "topic");
+    let steps = commit_rebase_steps(
+        &repo,
+        &root,
+        &[
+            ("shared", "reword", "planned first"),
+            ("next", "reword", "planned second"),
+            ("group", "pick", ""),
+            ("combined", "squash", "planned group"),
+            ("last", "reword", "planned last"),
+        ],
+    );
+    let original = head_id(&repo);
+    assert!(rebase_interactive(&mut repo, &onto, &steps).is_err());
+    let paused = git_operation(&repo).unwrap();
+    drop(repo);
+    repo = open_at(&root).unwrap();
+    let finished = match action {
+        "--skip" => rebase_skip(&mut repo),
+        "--abort" => {
+            fs::write(
+                repo.path().join("rebase-merge/rebaseraven-messages.json"),
+                "{",
+            )
+            .unwrap();
+            assert!(rebase_skip(&mut repo).is_err());
+            operation_abort(&mut repo)
+        }
+        _ => {
+            resolve_conflict(&mut repo, "shared", "theirs").unwrap();
+            operation_continue(&mut repo, Some("resolved manually"))
+        }
+    };
+    let log = run_git_stdout(&root, &["log", "--format=%s"]).unwrap();
+    let remaining = repo.path().join("rebase-merge").exists();
+    fs::remove_dir_all(root).unwrap();
+    let result = finished.unwrap();
+    assert!(!remaining);
+    assert!(result.repo.operation.is_none());
+    if action == "--abort" {
+        assert_eq!(result.repo.head_id, Some(original));
+        return;
+    }
+    let mut expected = vec!["planned last", "planned group", "planned second"];
+    if action == "--continue" {
+        expected.push("resolved manually");
+    }
+    expected.extend(["upstream", "base"]);
+    assert_eq!(
+        String::from_utf8_lossy(&log).lines().collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(paused.message.as_deref(), Some("planned first"));
+}
+
+#[test]
+fn planned_messages_survive_a_second_interactive_rebase_conflict() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "one", "base\n", "base one");
+    commit_file(&repo, &root, "two", "base\n", "base two");
+    branch_here(&repo, "topic");
+    commit_file(&repo, &root, "one", "upstream\n", "edit one");
+    commit_file(&repo, &root, "two", "upstream\n", "edit two");
+    let onto = head_id(&repo);
+    switch_to(&repo, "topic");
+    let steps = commit_rebase_steps(
+        &repo,
+        &root,
+        &[
+            ("one", "pick", ""),
+            ("two", "reword", "resolved two"),
+            ("group", "pick", ""),
+            ("combine", "squash", "grouped"),
+            ("correction", "fixup", ""),
+        ],
+    );
+    assert!(rebase_interactive(&mut repo, &onto, &steps).is_err());
+    resolve_conflict(&mut repo, "one", "theirs").unwrap();
+    assert!(rebase_continue(&mut repo).is_err());
+    let second = git_operation(&repo).unwrap();
+    resolve_conflict(&mut repo, "two", "theirs").unwrap();
+    let finished = operation_continue(&mut repo, None);
+    let log = run_git_stdout(&root, &["log", "--format=%s", "-3"]).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(second.message.as_deref(), Some("resolved two"));
+    assert!(finished.unwrap().repo.operation.is_none());
+    assert_eq!(
+        String::from_utf8_lossy(&log).lines().collect::<Vec<_>>(),
+        ["grouped", "resolved two", "one"]
+    );
+}
+
+#[test]
 fn interactive_rebase_uses_one_final_message_per_squash_chain() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "base", "a\n", "base");

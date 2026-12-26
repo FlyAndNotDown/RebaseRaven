@@ -1,5 +1,7 @@
 use super::*;
 
+mod rebase_messages;
+
 pub fn revert_commit(repo: &mut Repository, spec: &str) -> AppResult<WorkspaceSnapshot> {
     let (oid, is_merge) = {
         let commit = peel_commit(repo, spec)?;
@@ -116,6 +118,7 @@ pub fn rebase_interactive(
     let todo = rebase_todo(&commits, steps)?;
     let result = run_interactive_rebase(workdir(repo)?, &onto_id, &todo);
     if let Err(err) = result {
+        rebase_messages::save_on_pause(repo, steps)?;
         return Err(operation_stop_error(repo, err));
     }
     snapshot(repo)
@@ -172,12 +175,12 @@ pub fn operation_continue(
             }
         }
     }
-    run_operation(repo, &[command, "--continue"])
+    run_operation(repo, &[command, "--continue"], message)
 }
 
 pub fn operation_abort(repo: &mut Repository) -> AppResult<WorkspaceSnapshot> {
     let command = operation_command(repo)?;
-    run_operation(repo, &[command, "--abort"])
+    run_operation(repo, &[command, "--abort"], None)
 }
 
 fn operation_command(repo: &Repository) -> AppResult<&'static str> {
@@ -192,9 +195,21 @@ fn operation_command(repo: &Repository) -> AppResult<&'static str> {
     }
 }
 
-fn run_operation(repo: &mut Repository, args: &[&str]) -> AppResult<WorkspaceSnapshot> {
+fn run_operation(
+    repo: &mut Repository,
+    args: &[&str],
+    message: Option<&str>,
+) -> AppResult<WorkspaceSnapshot> {
+    let resumed = if matches!(args, ["rebase", "--continue" | "--skip"]) {
+        rebase_messages::editor(repo, message)?
+    } else {
+        None
+    };
     // Git recognizes ":" as a no-op editor on every platform.
-    let result = run_git_env(workdir(repo)?, args, &[("GIT_EDITOR", ":")]);
+    let editor = resumed
+        .as_ref()
+        .map_or(":", |(_, command)| command.as_str());
+    let result = run_git_env(workdir(repo)?, args, &[("GIT_EDITOR", editor)]);
     match result {
         Ok(output) if output.status.success() => snapshot(repo),
         Ok(output) => Err(operation_stop_error(repo, git_output_error(output))),
@@ -216,7 +231,7 @@ pub(super) fn rebase_control(repo: &mut Repository, flag: &str) -> AppResult<Wor
     if rebase_progress(repo).is_none() {
         return Err(AppError::msg("No rebase is in progress"));
     }
-    run_operation(repo, &["rebase", flag])
+    run_operation(repo, &["rebase", flag], None)
 }
 
 pub(super) fn commits_to_replay(repo: &Repository, onto: &str) -> AppResult<Vec<RebaseCommit>> {
@@ -493,7 +508,8 @@ pub(super) fn operation_with_progress(
 ) -> Option<GitOperation> {
     let git_dir = repo.path();
     if let Some(rebase) = rebase {
-        let message = read_commit_message(&git_dir.join("rebase-merge/message"))
+        let message = rebase_messages::paused_message(repo)
+            .or_else(|| read_commit_message(&git_dir.join("rebase-merge/message")))
             .or_else(|| {
                 // The apply backend has already removed the patch and comments.
                 // A leading '#' in this file is part of the actual message.
