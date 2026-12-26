@@ -1,15 +1,22 @@
 export interface GraphLine {
-  from: number;
-  to: number;
-  color: number;
+  readonly from: number;
+  readonly to: number;
+  readonly color: number;
 }
 
 export interface GraphRow {
-  lane: number;
-  laneCount: number;
-  lines: GraphLine[];
-  merges: GraphLine[];
+  readonly lane: number;
+  readonly laneCount: number;
+  readonly lines: readonly GraphLine[];
+  readonly merges: readonly GraphLine[];
 }
+
+const linearRow: GraphRow = Object.freeze({
+  lane: 0,
+  laneCount: 1,
+  lines: Object.freeze([Object.freeze({ from: 0, to: 0, color: 0 })]),
+  merges: Object.freeze([]),
+});
 
 interface GraphCommit { id: string; parents: string[] }
 
@@ -24,6 +31,14 @@ export function layoutCommitGraph(commits: GraphCommit[]): GraphRow[] {
   return updateCommitGraph(commits).rows;
 }
 
+function hasPrefix(commits: GraphCommit[], previous: GraphCommit[]) {
+  if (previous.length > commits.length) return false;
+  for (let index = 0; index < previous.length; index++) {
+    if (previous[index] !== commits[index]) return false;
+  }
+  return true;
+}
+
 // Commits must be newest-first and already constrained so every parent appears
 // after its children (`git log --date-order`). A parent that showed up
 // earlier is ignored, because a line back up the list would cross the date order.
@@ -31,13 +46,18 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
   // Pagination preserves object identity. Replacements, reorders and shorter
   // histories must start fresh. Never mutate a prior render's frontier.
   if (previous?.commits === commits) return previous;
-  const prefix = previous && previous.commits.length <= commits.length &&
-    previous.commits.every((commit, index) => commit === commits[index]) ? previous : undefined;
+  const prefix = previous && hasPrefix(commits, previous.commits) ? previous : undefined;
   if (prefix?.commits.length === commits.length) return { ...prefix, commits };
   const rows: GraphRow[] = [];
   let lanes = prefix?.lanes.slice() ?? [];
   const seen = prefix?.seen.slice() ?? [];
   const added = new Set<string>();
+  // Every pass-through in the same lane has identical geometry. Keep this
+  // cache local to the new page so previous layouts stay immutable.
+  const straight: GraphLine[] = [linearRow.lines[0]];
+  function straightLine(lane: number) {
+    return straight[lane] ??= Object.freeze({ from: lane, to: lane, color: lane });
+  }
   function visited(id: string) {
     if (added.has(id)) return true;
     for (const chunk of seen) if (chunk.has(id)) return true;
@@ -47,9 +67,10 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
   for (let i = prefix?.rows.length ?? 0; i < commits.length; i++) {
     const commit = commits[i];
     // A linear continuation has neither pass-through lanes nor merge edges.
-    if (lanes.length === 1 && lanes[0] === commit.id && commit.parents.length === 1 && !visited(commit.parents[0])) {
+    if ((lanes.length === 0 || (lanes.length === 1 && lanes[0] === commit.id)) &&
+        commit.parents.length === 1 && !visited(commit.parents[0])) {
       lanes[0] = commit.parents[0];
-      rows.push({ lane: 0, laneCount: 1, lines: [{ from: 0, to: 0, color: 0 }], merges: [] });
+      rows.push(linearRow);
       added.add(commit.id);
       continue;
     }
@@ -92,7 +113,7 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
       if (visited(parent)) return;
       if (parentIndex === 0) {
         next[lane] = parent;
-        lines.push({ from: lane, to: lane, color: lane });
+        lines.push(straightLine(lane));
         return;
       }
 
@@ -122,7 +143,7 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
     if (next !== lanes) lanes.forEach((id, index) => {
       if (!id || id === commit.id) return;
       if (next[index] === id) {
-        lines.push({ from: index, to: index, color: index });
+        lines.push(straightLine(index));
       }
     });
 

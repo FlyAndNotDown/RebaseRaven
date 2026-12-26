@@ -18,3 +18,21 @@ it("measures incremental history layout", async ({ bench }) => {
   }).run();
   console.info(`${name}: median ${latency.p50.toFixed(2)} ms across ${latency.samplesCount} samples`);
 });
+
+it("measures interleaved branches and pass-through line reuse", async ({ bench }) => {
+  const width = 128;
+  const count = 4000;
+  const branches = Array.from({ length: count }, (_, index) => ({
+    id: String(index), parents: index + width < count ? [String(index + width)] : [],
+  }));
+  const layout = () => {
+    let graph = updateCommitGraph(branches.slice(0, COMMIT_PAGE));
+    for (let start = COMMIT_PAGE; start < count; start += COMMIT_PAGE) {
+      graph = updateCommitGraph(branches.slice(0, start + COMMIT_PAGE), graph);
+    }
+    return graph;
+  };
+  const { name, latency } = await bench(`Lay out ${count} commits on ${width} lanes`, layout).run();
+  const lines = layout().rows.flatMap(row => row.lines);
+  console.info(`${name}: median ${latency.p50.toFixed(2)} ms, ${new Set(lines).size} objects for ${lines.length} lines`);
+});
