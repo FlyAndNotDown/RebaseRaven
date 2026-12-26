@@ -681,15 +681,42 @@ it("invalidates only the workspace that started a background sync", async () => 
   expect(state.filesEpoch).toBe(initial + 1);
 });
 
+it("rejects stale shelf and changelist actions before starting a mutation", async () => {
+  const remove = vi.spyOn(p4Api, "deleteShelf").mockResolvedValue(undefined);
+  const discard = vi.spyOn(p4Api, "deleteChange").mockResolvedValue(undefined);
+  const otherShelf = { ...pendingShelf, id: "43" };
+  const empty = { ...pendingShelf, id: "44", shelved: false };
+  vi.mocked(p4Api.refreshPending).mockResolvedValue([pendingShelf, otherShelf, empty]);
+  await act(async () => state.refresh());
+  const connection = state.connection!;
+  const replaced = { ...connection };
+  await act(async () => {
+    state.selectChange("43");
+    await state.deleteSelectedShelf("42", connection);
+    await state.deleteSelectedShelf("43", replaced);
+    state.selectChange("44");
+    await state.deleteSelectedShelf("44", connection);
+    expect(await state.deleteChange("44", replaced)).toBe(false);
+    expect(await state.deleteChange("42", connection)).toBe(false);
+  });
+  expect(remove).not.toHaveBeenCalled();
+  expect(discard).not.toHaveBeenCalled();
+  await act(async () => { expect(await state.deleteChange("44", connection)).toBe(true); });
+  expect(discard).toHaveBeenCalledExactlyOnceWith(connection, "44");
+});
+
 it.each([
   ["shelveSelected", "shelve"],
   ["deleteSelectedShelf", "deleteShelf"],
 ] as const)("keeps %s on the original changelist during a selection change", async (action, command) => {
   let finish!: () => void;
   const run = vi.spyOn(p4Api, command).mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  vi.mocked(p4Api.refreshPending).mockResolvedValue([pendingShelf]);
+  await act(async () => state.refresh());
+  vi.mocked(p4Api.refreshPending).mockClear();
   await act(async () => state.selectChange("42"));
   let pending!: Promise<void>;
-  await act(async () => { pending = state[action](); });
+  await act(async () => { pending = state[action]("42", state.connection!); });
   await act(async () => state.selectChange("43"));
   expect(run).toHaveBeenCalledExactlyOnceWith(state.connection, "42");
   await act(async () => { finish(); await pending; });

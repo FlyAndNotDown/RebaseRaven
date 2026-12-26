@@ -93,7 +93,7 @@ export interface P4ContextValue {
   submitShelf: (changeId: string, description: string, selection: P4SubmitSelection) => Promise<boolean>;
   saveChange: (changeId: string, description: string) => Promise<boolean>;
   createChange: (description: string) => Promise<boolean>;
-  deleteChange: (changeId: string) => Promise<boolean>;
+  deleteChange: (changeId: string, connection: P4Connection) => Promise<boolean>;
   renameFile: (source: string, destination: string) => Promise<boolean>;
   listShelves: (user: string, client: string, before: number | null, loaded: number, signal: AbortSignal) => Promise<P4ChangePage>;
   shelfDetail: (changeId: string) => Promise<P4Changelist>;
@@ -117,8 +117,8 @@ export interface P4ContextValue {
   ) => Promise<void>;
   revertPaths: (paths: string[], wipe?: string[]) => Promise<boolean>;
   shelveFiles: (files: { change: string; path: string }[]) => Promise<boolean>;
-  shelveSelected: () => Promise<void>;
-  deleteSelectedShelf: () => Promise<void>;
+  shelveSelected: (changeId: string, connection: P4Connection) => Promise<void>;
+  deleteSelectedShelf: (changeId: string, connection: P4Connection) => Promise<void>;
   manualResolveView: (path: string) => Promise<P4ManualResolve>;
   manualResolveExternal: (path: string, text: string, fingerprint: string) => Promise<string>;
   manualResolveApply: (path: string, text: string, fingerprint: string) => Promise<void>;

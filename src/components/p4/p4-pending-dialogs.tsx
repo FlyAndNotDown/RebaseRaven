@@ -88,11 +88,13 @@ export function NewChangeDialog({
 export function DeleteShelfDialog({
   open,
   changeId,
+  busy,
   onOpenChange,
   onConfirm,
 }: {
   open: boolean;
   changeId: string;
+  busy: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 }) {
@@ -106,7 +108,7 @@ export function DeleteShelfDialog({
         </DialogHeader>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t("p4.cancel")}</Button>
-          <Button type="button" variant="destructive" onClick={onConfirm}>{t("p4.delete")}</Button>
+          <Button type="button" variant="destructive" disabled={busy} onClick={onConfirm}>{t("p4.delete")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { stubResizeObserver } from "@/test/resize-observer";
+import { button as dialogButton, dialog } from "@/test/dialog";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,11 +13,7 @@ import { setLanguagePreference } from "@/i18n";
 import type { P4Changelist } from "@/types/p4";
 
 const calls = vi.hoisted(() => ({listShelves:vi.fn(),shelfDetail:vi.fn(),shelfDiff:vi.fn(),listUsers:vi.fn(),listClients:vi.fn(),previewUnshelve:vi.fn(),restoreShelf:vi.fn(),placeFiles:vi.fn(),selectFile:vi.fn(),setView:vi.fn(),closed:vi.fn()}));
-vi.mock("@/state/p4-context", () => {
-  const model = () => ({...calls,connection:{root:"/workspace",port:"example:1666",user:"alice",client:"main",stream:"//project/dev"},selectedChange:"default",busy:false,
-    pending:[{...shelf,id:"default",shelved:false,files:[]},{...shelf,files:[]}],pendingShelves:{[shelf.id]:{status:"ready",detail:shelf}}});
-  return {useP4Pick:model};
-});
+vi.mock("@/state/p4-context", () => ({ useP4Pick: () => model }));
 vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({p4PendingExpanded:{"/workspace":["change:120","shelf:120"]}})}));
 vi.mock("@/components/p4/p4-diff", () => ({P4Diff:({empty}:{empty:string}) => <div>{empty}</div>}));
 vi.mock("@/components/p4/p4-stream-work", () => ({P4StreamDiffDialog:() => null}));
@@ -27,6 +24,18 @@ vi.mock("@/components/p4/p4-change-select", () => ({P4ChangeSelect:({value,onCha
 
 const shelf: P4Changelist = {status:"pending",shelved:true,id:"120",description:"Improve settings\n\nKeep configuration together.",user:"alice",client:"main",time:0,files:["//depot/app.ts","//depot/theme.ts"].map(depotPath => ({depotPath,localPath:"",action:"edit",rev:"1",digest:"abc",fileSize:"42",shelved:true,binary:false,status:"edit",detail:""}))};
 const preview = {fingerprint:"reviewed",output:"2 files to unshelve",target:"/workspace"};
+function workspace() {
+  const pending: P4Changelist[] = [{ ...shelf, id: "default", shelved: false, files: [] }, { ...shelf, files: [] }];
+  return {
+    ...calls,
+    connection: { root: "/workspace", port: "example:1666", user: "alice", client: "main", stream: "//project/dev" },
+    selectedChange: "default", busy: false, pending,
+    pendingShelves: { [shelf.id]: { status: "ready", detail: shelf } },
+    selectChange: (id: string) => { model.selectedChange = id; },
+    deleteSelectedShelf: vi.fn(), deleteChange: vi.fn(),
+  };
+}
+let model: ReturnType<typeof workspace>;
 let root:Root, container:HTMLDivElement;
 async function render(modal=false) { await act(async () => root.render(<TooltipProvider>{modal ? <RestoreShelfDialog detail={shelf} onClose={calls.closed} /> : <P4Shelves />}</TooltipProvider>)); }
 function button(label:string) {const result=[...document.querySelectorAll('button')].find(node => node.textContent?.trim() === label);expect(result,`Missing button: ${label}`).toBeDefined();return result!;}
@@ -39,13 +48,77 @@ async function toggle(path:string) {await act(async () => (document.querySelecto
 beforeEach(() => {
   stubResizeObserver();
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();
+  model = workspace();
   calls.listShelves.mockResolvedValue({changes:[shelf],hasMore:false,scannedThrough:null});calls.shelfDetail.mockResolvedValue(shelf);calls.shelfDiff.mockResolvedValue(null);calls.listUsers.mockResolvedValue(["alice"]);calls.listClients.mockResolvedValue(["main"]);calls.previewUnshelve.mockResolvedValue(preview);calls.restoreShelf.mockResolvedValue(undefined);
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
 afterEach(async () => {await act(async () => root.unmount());container.remove();vi.unstubAllGlobals();});
 
-it("places a shelf selection at its drop target once and ignores cancelled drags", async () => {
+async function renderPending() {
   await act(async () => root.render(<TooltipProvider><P4Pending /></TooltipProvider>));
+}
+
+async function pendingAction(label: string) {
+  const row = container.querySelector('[data-drop="open"][data-change="120"]')!;
+  await act(async () => { row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })); });
+  const action = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === label);
+  await act(async () => action!.click());
+}
+
+it.each(["selection", "connection", "shelf"] as const)("withdraws a shelf deletion after the %s changes", async reason => {
+  await renderPending();
+  await pendingAction("Delete shelf");
+  expect(dialog().textContent).toContain("Delete shelf 120?");
+  const { pending, connection } = model;
+  if (reason === "connection") model.connection = { ...model.connection, client: "other" };
+  if (reason === "selection") model.selectedChange = "default";
+  if (reason === "shelf") model.pending = model.pending.map(change => ({ ...change, shelved: false }));
+  await renderPending();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  model.pending = pending;
+  model.selectedChange = "120";
+  model.connection = connection;
+  await renderPending();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(model.deleteSelectedShelf).not.toHaveBeenCalled();
+});
+
+it("allows cancelling shelf removal and blocks confirmation during another operation", async () => {
+  await renderPending();
+  await pendingAction("Delete shelf");
+  await click("Cancel");
+  expect(model.deleteSelectedShelf).not.toHaveBeenCalled();
+  await pendingAction("Delete shelf");
+  model.busy = true;
+  await renderPending();
+  expect(dialogButton("Delete").disabled).toBe(true);
+  model.busy = false;
+  await renderPending();
+  await click("Delete");
+  expect(model.deleteSelectedShelf).toHaveBeenCalledExactlyOnceWith("120", model.connection);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("rechecks empty changelists and allows retrying a failed deletion", async () => {
+  const empty = { ...shelf, shelved: false, files: [] };
+  model.pending = [empty];
+  model.deleteChange.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await renderPending();
+  await pendingAction("Delete changelist");
+  model.pending = [shelf];
+  await renderPending();
+  expect(dialogButton("Delete changelist").disabled).toBe(true);
+  model.pending = [empty];
+  await renderPending();
+  await click("Delete changelist");
+  expect(dialog().querySelector('[role="alert"]')).not.toBeNull();
+  await click("Delete changelist");
+  expect(model.deleteChange).toHaveBeenCalledTimes(2);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("places a shelf selection at its drop target once and ignores cancelled drags", async () => {
+  await renderPending();
   const file = button("app.ts");
   const target = container.querySelector<HTMLElement>('[data-drop="open"][data-change="default"]')!;
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => target });

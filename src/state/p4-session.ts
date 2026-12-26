@@ -3,6 +3,11 @@ import { sameRepoPath } from "@/lib/format";
 
 export type P4View = "pending" | "submitted" | "workspace" | "shelves";
 
+export function canDeletePendingChange(change: P4Changelist | undefined) {
+  return !!change && change.id !== "default" && !change.shelved && !change.stream &&
+    !change.shelvedStream && change.files.length === 0;
+}
+
 export interface P4ResolveRequest {
   id: number;
   change: string;

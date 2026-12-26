@@ -36,8 +36,8 @@ import { changeSummary } from "@/lib/p4";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
 import { useP4PendingExpansion } from "@/state/use-p4-pending-expansion";
-import { pendingChangeDescription } from "@/state/p4-session";
-import type { P4Changelist } from "@/types/p4";
+import { canDeletePendingChange, pendingChangeDescription } from "@/state/p4-session";
+import type { P4Changelist, P4Connection } from "@/types/p4";
 import { useTranslation } from "@/i18n";
 
 export function P4Pending() {
@@ -54,7 +54,7 @@ export function P4Pending() {
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [creating, setCreating] = useState(false);
   const [changeDialog, setChangeDialog] = useState<(ChangeDialogRequest & { connection: string }) | null>(null);
-  const [deletingChange, setDeletingChange] = useState<string | null>(null);
+  const [deletion, setDeletion] = useState<{ kind: "change" | "shelf"; id: string; connection: P4Connection } | null>(null);
   const [deleteFailed, setDeleteFailed] = useState(false);
   const expansion = useP4PendingExpansion(p4.connection?.root ?? "", p4.selectedChange);
   const { openChanges, shelvedOpen, setExpanded, setShelvedOpen } = expansion;
@@ -62,15 +62,19 @@ export function P4Pending() {
   const [restore, setRestore] = useState<{id: string; files?: string[]; detail?: P4Changelist; connection: string} | null>(null);
   const connectionKey = JSON.stringify(p4.connection);
   const restoring = restore?.connection === connectionKey ? restore : null;
-  const [deletingShelf, setDeletingShelf] = useState(false);
   const [resolving, setResolving] = useState<{ change: string; path: string } | null>(null);
   const [fileViewport, setFileViewport] = useState<HTMLDivElement | null>(null);
   const { picked, setPicked, didDrag, dragKind, dropTarget, pickFile, beginPointer, selectForMenu, selectedShelfPaths, openedSelection } =
     usePendingSelection(p4, expansion, chooseFile);
   const currentResolve = resolving ?? p4.resolveRequest;
   const resolvingPath = currentResolve?.change === p4.selectedChange ? currentResolve.path : null;
-  const changeToDelete = p4.pending.find((change) => change.id === deletingChange);
-  const canDeleteChange = changeToDelete != null && !changeToDelete.shelved && !changeToDelete.stream && !changeToDelete.shelvedStream && changeToDelete.files.length === 0;
+  const changeToDelete = deletion && deletion.connection === p4.connection
+    ? p4.pending.find(change => change.id === deletion.id)
+    : undefined;
+  const deletingShelf = deletion?.kind === "shelf" && changeToDelete?.shelved && deletion.id === p4.selectedChange;
+  const deletingChange = deletion?.kind === "change" && !!changeToDelete;
+  if (deletion && !deletingShelf && !deletingChange) setDeletion(null);
+  const canDeleteChange = canDeletePendingChange(changeToDelete);
   const dialogChange = changeDialog?.connection === connectionKey ? p4.pending.find((change) => change.id === changeDialog.id) : null;
 
   const openedFiles = useMemo(() => dialogChange?.files.filter(file => !file.shelved) ?? [], [dialogChange]);
@@ -88,6 +92,13 @@ export function P4Pending() {
   useEffect(() => {
     if (shelfId && !dialogShelf) void loadPendingShelf(shelfId);
   }, [loadPendingShelf, shelfId, dialogShelf]);
+
+  function requestDeletion(kind: "change" | "shelf", id: string) {
+    if (!p4.connection || p4.busy) return;
+    if (kind === "shelf") p4.selectChange(id);
+    setDeleteFailed(false);
+    setDeletion({ kind, id, connection: p4.connection });
+  }
 
   function openRevert(files: RevertFile[], changeId?: string) {
     setRevertRequest({ ...createRevertRequest(files, changeId), connection: connectionKey });
@@ -277,15 +288,16 @@ export function P4Pending() {
                         <ContextMenuItem
                           disabled={p4.busy || change.id === "default" || changeOpened.length === 0 && !change.stream}
                           onClick={() => {
+                            if (!p4.connection) return;
                             p4.selectChange(change.id);
-                            void p4.shelveSelected();
+                            void p4.shelveSelected(change.id, p4.connection);
                           }}
                         >
                           <ArchiveIcon />{t("p4.shelve")}</ContextMenuItem>
                         <ContextMenuItem disabled={p4.busy || !change.shelved} onSelect={() => openChangeDialog(change, "submitShelf")}>
                           <SendIcon />{t("p4.submitShelf")}
                         </ContextMenuItem>
-                        <ContextMenuItem disabled={p4.busy || !change.shelved} onSelect={() => { p4.selectChange(change.id); setDeletingShelf(true); }}>
+                        <ContextMenuItem disabled={p4.busy || !change.shelved} onSelect={() => requestDeletion("shelf", change.id)}>
                           <Trash2Icon />{t("p4.deleteShelf")}
                         </ContextMenuItem>
                         <ContextMenuSeparator />
@@ -317,7 +329,7 @@ export function P4Pending() {
                           </ContextMenuItem>
                         ) : null}
                         {change.id !== "default" ? (
-                          <ContextMenuItem variant="destructive" disabled={p4.busy} onClick={() => { setDeletingChange(change.id); setDeleteFailed(false); }}>
+                          <ContextMenuItem variant="destructive" disabled={p4.busy} onClick={() => requestDeletion("change", change.id)}>
                             <Trash2Icon />{t("p4.deleteChange.action")}
                           </ContextMenuItem>
                         ) : null}
@@ -362,7 +374,7 @@ export function P4Pending() {
                               open={shelvedOpen.has(change.id)} load={loadPendingShelf}
                               onToggle={() => { if (!didDrag.current) toggleShelved(change.id); }}
                               onUnshelve={() => openRestore(change.id)}
-                              onDelete={() => { p4.selectChange(change.id); setDeletingShelf(true); }}
+                              onDelete={() => requestDeletion("shelf", change.id)}
                               onStream={path => setStreamDiff({kind: "shelf", path, change: change.id})}
                             >
                               <PendingFiles
@@ -425,7 +437,7 @@ export function P4Pending() {
           openedStream={Boolean(dialogChange?.stream)}
           shelved={Boolean(dialogChange?.shelved)}
           conflict={dialogChange?.files.some(file => file.status === "conflict")}
-          onManageShelf={() => {p4.selectChange(changeDialog.id); setChangeDialog(null); setDeletingShelf(true);}}
+          onManageShelf={() => { requestDeletion("shelf", changeDialog.id); setChangeDialog(null); }}
           available={!!dialogChange}
           busy={p4.busy}
           onConfirm={async (description, selection) => {
@@ -443,19 +455,19 @@ export function P4Pending() {
         onOpenChange={setCreating}
         onCreate={p4.createChange}
       />
-      <Dialog open={deletingChange !== null} onOpenChange={(open) => !open && !p4.busy && setDeletingChange(null)}>
+      <Dialog open={deletingChange} onOpenChange={(open) => !open && !p4.busy && setDeletion(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t("p4.deleteChange.title", { id: deletingChange })}</DialogTitle>
+            <DialogTitle>{t("p4.deleteChange.title", { id: deletion?.id })}</DialogTitle>
             <DialogDescription>{t("p4.deleteChange.description")}</DialogDescription>
           </DialogHeader>
           {deleteFailed ? <p role="alert" className="text-sm text-destructive">{t("p4.deleteChange.failed")}</p> : null}
           <DialogFooter>
-            <Button variant="outline" disabled={p4.busy} onClick={() => setDeletingChange(null)}>{t("common.cancel")}</Button>
+            <Button variant="outline" disabled={p4.busy} onClick={() => setDeletion(null)}>{t("common.cancel")}</Button>
             <Button variant="destructive" disabled={p4.busy || !canDeleteChange} onClick={async () => {
               if (!deletingChange || p4.busy || !canDeleteChange) return;
               setDeleteFailed(false);
-              if (await p4.deleteChange(deletingChange)) setDeletingChange(null);
+              if (await p4.deleteChange(deletion.id, deletion.connection)) setDeletion(null);
               else setDeleteFailed(true);
             }}>{p4.busy ? <Loader2Icon className="animate-spin" /> : null}{t("p4.deleteChange.action")}</Button>
           </DialogFooter>
@@ -477,12 +489,14 @@ export function P4Pending() {
         />
       ) : null}
       <DeleteShelfDialog
-        open={deletingShelf}
-        changeId={p4.selectedChange}
-        onOpenChange={setDeletingShelf}
+        open={!!deletingShelf}
+        changeId={deletion?.id ?? ""}
+        busy={p4.busy}
+        onOpenChange={open => !open && setDeletion(null)}
         onConfirm={() => {
-          setDeletingShelf(false);
-          void p4.deleteSelectedShelf();
+          if (!deletingShelf || p4.busy) return;
+          setDeletion(null);
+          void p4.deleteSelectedShelf(deletion.id, deletion.connection);
         }}
       />
     </>
