@@ -33,8 +33,10 @@ export async function runAbortableActivity<T>(signal: AbortSignal, id: string, r
 export async function withCancellableRead<T>(signal: AbortSignal, read: (id: string) => Promise<T>) {
   signal.throwIfAborted();
   const id = crypto.randomUUID();
-  const result = await withActivityReservation(id, () => runAbortableActivity(signal, id, () => read(id)));
-  // Native completion can race cancellation or the release of the reservation.
-  signal.throwIfAborted();
-  return result;
+  try {
+    return await withActivityReservation(id, () => runAbortableActivity(signal, id, () => read(id)));
+  } finally {
+    // Late failures can trigger interactive retries even after the view has closed.
+    signal.throwIfAborted();
+  }
 }

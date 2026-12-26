@@ -107,3 +107,18 @@ it("discards a read that resolves after native cancellation", async () => {
   expect(cancel).toHaveBeenCalledExactlyOnceWith(reserve.mock.calls[0][0]);
   expect(close).toHaveBeenCalledOnce();
 });
+
+it("keeps the caller's cancellation reason when a native read rejects late", async () => {
+  const controller = new AbortController();
+  const reason = new Error("View replaced");
+  const close = vi.fn(async () => {});
+  vi.spyOn(activityApi, "reserve").mockResolvedValue({ close });
+  const cancel = vi.spyOn(activityApi, "cancel").mockResolvedValue(true);
+  const pending = withCancellableRead(controller.signal, async () => {
+    controller.abort(reason);
+    throw new Error("Disconnected");
+  });
+  await expect(pending).rejects.toBe(reason);
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+});

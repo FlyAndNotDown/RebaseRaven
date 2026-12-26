@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { activityApi, withCancellableRead } from "@/lib/activity";
 import { emptyBinaryDiff } from "@/lib/git";
 import { P4_LOGIN, p4Api } from "@/lib/p4";
 import type { P4Connection } from "@/types/p4";
@@ -13,6 +14,19 @@ const connection: P4Connection = {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Perforce credential retries", () => {
+  it("does not prompt when a superseded read reports an expired ticket during cleanup", async () => {
+    const controller = new AbortController();
+    const close = vi.fn(async () => controller.abort());
+    vi.spyOn(activityApi, "reserve").mockResolvedValue({ close });
+    const login = vi.fn(async () => {});
+    const read = vi.fn(async () => { throw new Error(P4_LOGIN); });
+    const task = withP4Login(() => withCancellableRead(controller.signal, read), login);
+    await expect(task).rejects.toMatchObject({ name: "AbortError" });
+    expect(login).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])("keeps a resumed workspace diff non-interactive (shelved: %s)", async (shelved) => {
     const read = vi.spyOn(p4Api, shelved ? "shelfDiff" : "openedDiff").mockRejectedValue(P4_LOGIN);
     const interactive = vi.fn();
