@@ -74,6 +74,7 @@ interface GitContextValue {
   commits: CommitSummary[];
   commitsHasMore: boolean;
   commitsLoading: boolean;
+  commitsError: string | undefined;
   historyRevs: string[];
   historyExpanded: string[] | null;
   view: View;
@@ -608,6 +609,7 @@ export function GitProvider({children}: {children: ReactNode}) {
     commits: session?.commits ?? NO_COMMITS,
     commitsHasMore: session?.commitsHasMore ?? true,
     commitsLoading: session?.commitsLoading ?? false,
+    commitsError: session?.commitsError,
     historyRevs: session?.historyRevs ?? NO_REVS,
     historyExpanded: session?.historyExpanded ?? null,
     view: session?.view ?? "changes",

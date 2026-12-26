@@ -79,6 +79,7 @@ export interface RepoSession {
   commitsLoaded: boolean;
   commitsHasMore: boolean;
   commitsLoading: boolean;
+  commitsError?: string;
   historyRevs: string[];
   historyExpanded: string[] | null;
   view: View;
@@ -144,7 +145,7 @@ export function emptySession(
 
 /** Retarget relative selections and drafts while invalidating in-flight history loads. */
 export function relocatedSession(session: RepoSession, path: string, name: string): RepoSession {
-  return { ...session, path, commitsLoading: false,
+  return { ...session, path, commitsLoading: false, commitsError: undefined,
     snapshot: session.snapshot ? { ...session.snapshot, repo: { ...session.snapshot.repo, path, name } } : null,
   };
 }

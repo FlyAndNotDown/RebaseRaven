@@ -104,6 +104,7 @@ function useModel() {
     "changeDiffError",
     "commits",
     "commitsLoading",
+    "commitsError",
     "setHistoryRevs",
     "loadMoreCommits",
     "setActiveTab",
@@ -936,7 +937,9 @@ it("drops old branch rows on filter changes and retries the failed filter on man
   await act(async () => model.setHistoryRevs(["refs/heads/other"]));
   expect(model.commits).toEqual([]);
   expect(model.commitsLoading).toBe(false);
+  expect(model.commitsError).toBe("Read failed");
   await act(async () => model.refreshRepository());
+  expect(model.commitsError).toBeUndefined();
   expect(read.mock.calls.at(-1)?.[4]).toEqual(["refs/heads/other"]);
   expect(model.commits).toEqual([other]);
 });
@@ -948,7 +951,9 @@ it("keeps a complete page after a failed append and retries at the same offset",
   await act(async () => model.setView("history"));
   await act(async () => model.loadMoreCommits());
   expect(model.commits).toEqual(page);
+  expect(model.commitsError).toBe("Page failed");
   await act(async () => model.loadMoreCommits());
+  expect(model.commitsError).toBeUndefined();
   expect(read.mock.calls.map(call => call[2])).toEqual([0, 80, 80]);
   expect(model.commits).toHaveLength(81);
 });

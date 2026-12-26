@@ -1,3 +1,4 @@
+import { ListReadError } from "./list-read-error";
 import { HistoryFooter } from "@/components/history-footer";
 import { useHistoryPaging } from "@/lib/use-history-paging";
 import { CommitList, ROW_HEIGHT, type CommitRowAction } from "./history-commit-list";
@@ -68,6 +69,7 @@ export function HistoryPane() {
     commits,
     commitsHasMore,
     commitsLoading,
+    commitsError,
     historySelection,
     selectCommit,
     ensureHistory,
@@ -87,6 +89,7 @@ export function HistoryPane() {
     "commits",
     "commitsHasMore",
     "commitsLoading",
+    "commitsError",
     "historySelection",
     "selectCommit",
     "ensureHistory",
@@ -129,6 +132,7 @@ export function HistoryPane() {
   if (layout.commits !== graphSource) setLayout(updateCommitGraph(graphSource, layout));
   const graph = layout.rows;
   const loading = searchingMode ? searching : commitsLoading;
+  const readError = searchingMode ? undefined : commitsError;
   const hasMore = searchingMode ? searchHasMore : commitsHasMore;
   const { effectiveSelection, selectRows, selectedCommits } =
     useHistorySelection(visible, historyRevs, selectedId, selectCommit);
@@ -211,11 +215,11 @@ export function HistoryPane() {
   );
 
   useEffect(() => {
-    void ensureHistory();
-  }, [ensureHistory]);
+    if (!commitsError) void ensureHistory();
+  }, [commitsError, ensureHistory]);
 
   const loadMore = searchingMode ? loadMoreSearch : loadMoreCommits;
-  useHistoryPaging(rows.viewport, visible, visible.length > 0 && hasMore && !loading && !searchError, loadMore);
+  useHistoryPaging(rows.viewport, visible, visible.length > 0 && hasMore && !loading && !searchError && !readError, loadMore);
 
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
@@ -262,10 +266,13 @@ export function HistoryPane() {
           </Button>
         </HoverTip>
       </div>
-      <ScrollArea className="@container min-h-0 flex-1" viewportRef={rows.viewportRef}>
+      <ScrollArea className="@container min-h-0 flex-1" viewportRef={rows.viewportRef}
+        viewportClassName={readError && !visible.length ? "[&>div]:h-full" : undefined}>
         {visible.length === 0 ? (
           loading ? (
             <HistorySkeleton fill label={searchingMode ? t("git.ui.searching") : t("git.ui.loading_history")} />
+          ) : readError ? (
+            <ListReadError title={t("git-files.historyFailed")} message={readError} retry={ensureHistory} />
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
               {searchError ? (
@@ -301,7 +308,8 @@ export function HistoryPane() {
               getSelectedCommits={selectedCommits}
             />
             {searchError ? <p role="alert" className="px-3 pt-2 text-xs break-words text-destructive">{searchError}</p> : null}
-            <HistoryFooter loading={loading} hasMore={hasMore} onRetry={searchError ? loadMoreSearch : undefined} />
+            {readError ? <ListReadError compact title={t("git-files.historyFailed")} message={readError} retry={loadMoreCommits} /> :
+              <HistoryFooter loading={loading} hasMore={hasMore} onRetry={searchError ? loadMoreSearch : undefined} />}
           </>
         )}
       </ScrollArea>

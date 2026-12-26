@@ -1,7 +1,7 @@
 import type { GitSessionAccess } from "./repository-operations";
 import { useCallback } from "react";
 import { t } from "@/i18n";
-import { expandHistoryRevs, gitApi } from "@/lib/git";
+import { errorMessage, expandHistoryRevs, gitApi, isCancelled } from "@/lib/git";
 import { useActivityActions } from "./activity-context";
 import { reportError } from "./repository-error";
 import { COMMIT_PAGE } from "./session";
@@ -40,7 +40,7 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
       const isCurrent = operations.latestRead(tabId, "commits");
       const skip = reset ? 0 : current.commits.length;
       const revs = expandHistoryRevs(current.historyRevs, current.snapshot?.branches);
-      patchSession(tabId, { commitsLoading: true });
+      patchSession(tabId, { commitsLoading: true, commitsError: undefined });
       try {
         const page = await runActivity(
           reset ? t("operations.loading_history") : t("operations.loading_earlier_history"),
@@ -70,9 +70,9 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
         // A preview is not a complete page and must never advance the cursor.
         patchSession(tabId, {
           commitsLoading: false,
+          commitsError: isCancelled(error) ? undefined : errorMessage(error),
           ...(reset ? { commits: [], commitsLoaded: false, commitsHasMore: true } : {}),
         });
-        reportError(error);
       }
     },
     [operations, patchSession, runActivity, sessionsRef, tabsRef],
@@ -133,6 +133,7 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
       if (!current.comparison) operations.invalidateRead(tabId, "history");
       patchSession(tabId, {
         historyRevs: next,
+        commitsError: undefined,
         commits: [],
         historySelection: null,
         commitDetails: null,

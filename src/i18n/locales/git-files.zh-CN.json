@@ -34,6 +34,7 @@
   "discardHunk": "丢弃差异块",
   "discardLines": "丢弃所选行",
   "clear": "清除",
+  "historyFailed": "无法加载提交历史",
   "truncated": "差异已截断",
   "discardDescription": "所选改动将从工作区中移除。此操作无法撤销。",
   "cancel": "取消",

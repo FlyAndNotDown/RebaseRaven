@@ -34,6 +34,7 @@
   "discardHunk": "Discard hunk",
   "discardLines": "Discard lines",
   "clear": "Clear",
+  "historyFailed": "Couldn’t load commit history",
   "truncated": "Diff truncated",
   "discardDescription": "The selected changes are removed from the working tree. This cannot be undone.",
   "cancel": "Cancel",
