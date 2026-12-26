@@ -436,8 +436,7 @@ pub(super) fn config_set_global(key: &str, value: &str) -> AppResult<()> {
 }
 
 pub(super) fn config_unset_global(key: &str) -> AppResult<()> {
-    let _ = run_git(&config_cwd(), &["config", "--global", "--unset", key]);
-    Ok(())
+    config_unset(&config_cwd(), &["--global"], key)
 }
 
 pub(super) fn config_get_file(path: &Path, key: &str) -> Option<String> {
@@ -459,11 +458,28 @@ pub(super) fn config_set_file(path: &Path, key: &str, value: &str) -> AppResult<
 
 pub(super) fn config_unset_file(path: &Path, key: &str) -> AppResult<()> {
     let file = path.to_string_lossy();
-    let _ = run_git(
-        config_file_cwd(path),
-        &["config", "--file", file.as_ref(), "--unset", key],
-    );
-    Ok(())
+    config_unset(config_file_cwd(path), &["--file", &file], key)
+}
+
+fn config_unset(root: &Path, scope: &[&str], key: &str) -> AppResult<()> {
+    let run = |action| {
+        let mut args = vec!["config"];
+        args.extend_from_slice(scope);
+        args.extend([action, key]);
+        run_git(root, &args)
+    };
+    let output = run("--unset")?;
+    if output.status.success() {
+        return Ok(());
+    }
+    // Git returns 5 for both an absent key and an ambiguous multi-value key.
+    // If there was a warning, check the key without parsing localized text.
+    if output.status.code() == Some(5)
+        && (output.stderr.is_empty() || run("--get")?.status.code() == Some(1))
+    {
+        return Ok(());
+    }
+    Err(git_output_error(output))
 }
 
 fn config_cwd() -> PathBuf {

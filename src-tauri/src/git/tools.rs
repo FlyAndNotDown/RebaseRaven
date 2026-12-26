@@ -828,6 +828,34 @@ mod tests {
     }
 
     #[test]
+    fn resetting_tools_distinguishes_absent_keys_from_failed_writes() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("example.gitconfig");
+        let lock = folder.path().join("example.gitconfig.lock");
+        std::fs::write(&file, "").unwrap();
+        assign_tool(&file, "diff", "").unwrap();
+        config_set_file(&file, "diff.tool", "custom").unwrap();
+        std::fs::write(&lock, "another writer").unwrap();
+        let original = std::fs::read(&file).unwrap();
+        assert!(assign_tool(&file, "diff", "").is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), "another writer");
+        std::fs::remove_file(lock).unwrap();
+        assign_tool(&file, "diff", "").unwrap();
+        assert!(config_get_file(&file, "diff.tool").is_none());
+    }
+
+    #[test]
+    fn a_rejected_gui_tool_reset_stops_before_changing_the_fallback() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("example.gitconfig");
+        let original = "[diff]\n guitool = first\n guitool = second\n tool = fallback\n";
+        std::fs::write(&file, original).unwrap();
+        assert!(assign_tool(&file, "diff", "replacement").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+
+    #[test]
     fn stores_a_custom_executable_as_its_own_tool() {
         let path = test_config("custom");
         let exe = std::env::current_exe().unwrap();
