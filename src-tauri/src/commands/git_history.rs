@@ -313,9 +313,10 @@ pub(crate) async fn reset_to_commit(
     repo_path: String,
     oid: String,
     mode: String,
+    expected: git::ReviewedHead,
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::reset_to_commit(repo, &oid, &mode)
+        git::reset_to_commit(repo, &oid, &mode, &expected)
     })
     .await
 }

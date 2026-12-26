@@ -129,6 +129,7 @@ function useModel() {
     "publishPrompt",
     "confirmPublish",
     "undoLastCommit",
+    "resetCommit",
     "refreshRepository",
     "operationContinue",
     "rebaseOnto",
@@ -324,6 +325,24 @@ afterEach(async () => {
   });
   container.remove();
   vi.restoreAllMocks();
+});
+
+it("limits resets to the tab, checked-out branch and tip that were confirmed", async () => {
+  const reset = vi.spyOn(gitApi, "resetToCommit").mockResolvedValue(snapshots[A]);
+  const scope = { tabId: model.activeTabId, repoPath: A, branch: "main", headId: "first" };
+  await act(async () => {
+    for (const change of [{ repoPath: B }, { branch: "topic" }, { headId: "other" }, { branch: null }]) {
+      expect(await model.resetCommit("target", "hard", { ...scope, ...change })).toBe(false);
+    }
+    expect(reset).not.toHaveBeenCalled();
+    expect(await model.resetCommit("target", "soft", scope)).toBe(true);
+  });
+  expect(reset).toHaveBeenCalledExactlyOnceWith(A, "target", "soft", { branch: "main", headId: "first" });
+  await open(B);
+  await act(async () => {
+    expect(await model.resetCommit("target", "hard", scope)).toBe(false);
+  });
+  expect(reset).toHaveBeenCalledOnce();
 });
 
 it("never submits a commit while the input method is still composing the message", async () => {

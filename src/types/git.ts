@@ -9,6 +9,11 @@ export type FileKind =
   | "typechange"
   | "copied";
 
+export interface ReviewedHead {
+  branch: string;
+  headId: string;
+}
+
 export interface RepoInfo {
   path: string;
   name: string;

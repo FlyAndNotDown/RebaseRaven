@@ -18,6 +18,16 @@ describe("Git preview readers", () => {
     return gitApi.getWorkdirDiff("/project", "note.txt", true, false, signal);
   }
 
+  it("passes the reviewed tip separately from the requested reset target", async () => {
+    const expected = { branch: "review/main", headId: "a".repeat(40) };
+    const oid = "b".repeat(40);
+    vi.mocked(invoke).mockResolvedValueOnce({});
+    await gitApi.resetToCommit("/project", oid, "hard", expected);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("reset_to_commit", {
+      repoPath: "/project", oid, mode: "hard", expected,
+    });
+  });
+
   it("passes the listed worktree path and fingerprint even for forced removal", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
     await gitApi.removeWorktree("/project", "/review tree ", true, "listed");

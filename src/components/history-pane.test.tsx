@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { stubResizeObserver } from "@/test/resize-observer";
 import { fillText, pressKey } from "@/test/input";
+import { click, dialog } from "@/test/dialog";
 import { Resource } from "@tauri-apps/api/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -21,6 +22,7 @@ const actions = {
   setOpenPanel: vi.fn(),
   setView: vi.fn(),
   openComparison: vi.fn(),
+  resetCommit: vi.fn(),
   createPatch: vi.fn(),
   undoLastCommit: vi.fn(),
 };
@@ -74,6 +76,43 @@ async function render() {
 
 const input = () => host.querySelector("input")!;
 const button = (text: string) => [...host.querySelectorAll("button")].find(node => node.textContent === text)!;
+
+async function openReset() {
+  const row = host.querySelector('[title="Change 2"]')!.closest("button")!;
+  await act(async () => {
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+  });
+  const reset = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Reset")!;
+  await act(async () => reset.click());
+  expect(dialog().textContent).toContain("Reset main?");
+}
+
+it("preserves a reviewed reset across status-only updates and defaults to mixed", async () => {
+  await render();
+  await openReset();
+  data = { ...data, repo: { ...data.repo, ahead: 1 } };
+  await render();
+  await click("Reset");
+  expect(actions.resetCommit).toHaveBeenCalledExactlyOnceWith(commits[1].id, "mixed", {
+    tabId: "project", branch: "main", headId: data.repo.headId, repoPath: data.repo.path,
+  });
+});
+
+it.each(["branch", "tip", "path", "detached"])("drops the reviewed hard reset on a %s change", async kind => {
+  await render();
+  await openReset();
+  const hard = [...dialog().querySelectorAll("button")].find(item => item.textContent?.startsWith("Hard"))!;
+  await act(async () => hard.click());
+  expect(dialog().textContent).toContain("Hard reset");
+  if (kind === "branch") data.repo.currentBranch = "topic";
+  if (kind === "tip") data.repo.headId = "other";
+  if (kind === "path") data.repo.path = "/other";
+  if (kind === "detached") data.repo.isDetached = true;
+  await render();
+  expect(document.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
+  expect(actions.resetCommit).not.toHaveBeenCalled();
+});
+
 it("only starts a read for confirmed text and clears both the draft and results", async () => {
   const read = vi.spyOn(gitApi, "getCommits").mockResolvedValue([]);
   await render();

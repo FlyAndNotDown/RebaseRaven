@@ -1,5 +1,7 @@
 import { t, useTranslation } from "@/i18n";
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
+import { useHeadScope } from "@/state/use-head-scope";
+import { useReadRequest } from "@/state/use-read-request";
 import { ArrowDownToLineIcon, EllipsisIcon, FileDiffIcon, GitBranchIcon, HistoryIcon, ListChecksIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { CreateBranchDialog } from "@/components/create-ref-dialogs";
 import { Button } from "@/components/ui/button";
@@ -48,34 +50,26 @@ function splitMessage(message: string) {
 
 function ReflogList({ onClose }: { onClose: () => void }) {
   useTranslation();
-  const { snapshot, resetCommit, checkoutDetached, selectCommit } = useGitPick([
+  const { activeTabId, snapshot, resetCommit, checkoutDetached, selectCommit } = useGitPick([
+    "activeTabId",
     "snapshot",
     "resetCommit",
     "checkoutDetached",
     "selectCommit",
   ]);
-  const repoPath = snapshot?.repo.path;
-  const branch = snapshot?.repo.isDetached ? null : snapshot?.repo.currentBranch;
-  const [entries, setEntries] = useState<ReflogEntry[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const scope = useHeadScope(activeTabId, snapshot);
+  const { branch } = scope;
+  const load = useMemo(() => {
+    const { repoPath } = scope;
+    return repoPath ? () => gitApi.headReflog(repoPath) : null;
+  }, [scope]);
+  const { result } = useReadRequest(load);
+  const entries = result?.status === "ready" ? result.value : null;
+  const error = result?.status === "error" ? errorMessage(result.error) : null;
   const [branchFrom, setBranchFrom] = useState<ReflogEntry | null>(null);
   const [hardReset, setHardReset] = useState<ReflogEntry | null>(null);
-
-  useEffect(() => {
-    if (!repoPath) return;
-    let live = true;
-    gitApi
-      .headReflog(repoPath)
-      .then((items) => {
-        if (live) setEntries(items);
-      })
-      .catch((err) => {
-        if (live) setError(errorMessage(err));
-      });
-    return () => {
-      live = false;
-    };
-  }, [repoPath]);
+  if (!entries && branchFrom) setBranchFrom(null);
+  if (!entries && hardReset) setHardReset(null);
 
   function reset(entry: ReflogEntry, mode: ResetMode) {
     if (mode === "hard") {
@@ -83,7 +77,7 @@ function ReflogList({ onClose }: { onClose: () => void }) {
       return;
     }
     onClose();
-    void resetCommit(entry.id, mode);
+    void resetCommit(entry.id, mode, scope);
   }
 
   return (
@@ -182,7 +176,7 @@ function ReflogList({ onClose }: { onClose: () => void }) {
                 setHardReset(null);
                 if (!entry) return;
                 onClose();
-                void resetCommit(entry.id, "hard");
+                void resetCommit(entry.id, "hard", scope);
               }}
             >{t("git.ui.reset")}</Button>
           </DialogFooter>

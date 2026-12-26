@@ -31,6 +31,7 @@ import type {
   LineRef,
   PushOptions,
   ReflogEntry,
+  ReviewedHead,
   RemoteProbe,
   RemotePushSettings,
   SubmoduleInfo,
@@ -361,8 +362,8 @@ export const gitApi = {
     call<ConflictView>("conflict_view", { repoPath, path }),
   saveConflict: (repoPath: string, path: string, text: string, fingerprint: string) =>
     call<WorkspaceSnapshot>("save_conflict", { repoPath, path, text, fingerprint }),
-  resetToCommit: (repoPath: string, oid: string, mode: string) =>
-    call<WorkspaceSnapshot>("reset_to_commit", { repoPath, oid, mode }),
+  resetToCommit: (repoPath: string, oid: string, mode: string, expected: ReviewedHead) =>
+    call<WorkspaceSnapshot>("reset_to_commit", { repoPath, oid, mode, expected }),
   writeCommitPatch: (repoPath: string, oid: string, dest: string) =>
     call<void>("write_commit_patch", { repoPath, oid, dest }),
   applyPatch: (repoPath: string, patchPath: string) =>

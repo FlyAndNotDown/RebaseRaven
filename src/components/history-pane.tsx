@@ -28,6 +28,7 @@ import { updateCommitGraph } from "@/lib/commit-graph";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { useGitPick, type ResetMode } from "@/state/git-context";
+import { useHeadScope, type HeadScope } from "@/state/use-head-scope";
 import { comparisonPair, orderReplayCommits, replayCommitBatch } from "@/state/repository-actions";
 import type { CommitSummary } from "@/types/git";
 import { toast } from "sonner";
@@ -113,7 +114,10 @@ export function HistoryPane() {
   const [confirm, setConfirm] = useState<{ kind: "revert" | "cherry-pick"; commits: CommitSummary[] } | null>(
     null,
   );
-  const [resetTarget, setResetTarget] = useState<CommitSummary | null>(null);
+  const scope = useHeadScope(activeTabId, snapshot);
+  const [reset, setReset] = useState<{ commit: CommitSummary; scope: HeadScope } | null>(null);
+  const resetTarget = reset?.scope === scope ? reset.commit : null;
+  if (reset && !resetTarget) setReset(null);
   const [resetMode, setResetMode] = useState<ResetMode>("mixed");
   const [rebaseTarget, setRebaseTarget] = useState<CommitSummary | null>(null);
   const [mergeTarget, setMergeTarget] = useState<CommitSummary | null>(null);
@@ -192,7 +196,7 @@ export function HistoryPane() {
           break;
         case "reset":
           setResetMode("mixed");
-          setResetTarget(action.commit);
+          setReset({ commit: action.commit, scope });
           break;
         case "patch":
           void createPatch(action.commit);
@@ -212,7 +216,7 @@ export function HistoryPane() {
           break;
       }
     },
-    [repoPath, createPatch, headPushed, openComparison, selectCommit, undoLastCommit],
+    [repoPath, createPatch, headPushed, openComparison, selectCommit, undoLastCommit, scope],
   );
 
   useEffect(() => {
@@ -382,7 +386,7 @@ export function HistoryPane() {
       <Dialog
         open={Boolean(resetTarget)}
         onOpenChange={(open) => {
-          if (!open) setResetTarget(null);
+          if (!open) setReset(null);
         }}
       >
         <DialogContent className="overflow-hidden sm:max-w-md">
@@ -392,8 +396,8 @@ export function HistoryPane() {
               event.preventDefault();
               const commit = resetTarget;
               if (!commit) return;
-              setResetTarget(null);
-              void resetCommit(commit.id, resetMode);
+              setReset(null);
+              void resetCommit(commit.id, resetMode, scope);
             }}
           >
             <DialogHeader className="min-w-0 pr-6">
@@ -424,7 +428,7 @@ export function HistoryPane() {
               })}
             </div>
             <DialogFooter className="mt-4">
-              <Button type="button" variant="outline" onClick={() => setResetTarget(null)}>{t("git.ui.cancel")}</Button>
+              <Button type="button" variant="outline" onClick={() => setReset(null)}>{t("git.ui.cancel")}</Button>
               <Button type="submit" variant={resetMode === "hard" ? "destructive" : "default"}>
                 {resetMode === "hard" ? t("git.ui.hard_reset") : t("git.ui.reset")}
               </Button>

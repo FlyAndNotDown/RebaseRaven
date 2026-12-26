@@ -1,6 +1,7 @@
 import { useGitWorktreeActions } from "./use-git-worktree-actions";
 import { useGitWorkspace } from "./use-git-workspace";
 import { useGitRefs } from "./use-git-refs";
+import { reviewedHead, type HeadScope } from "./use-head-scope";
 import { useGitRevisionDetails } from "./use-git-revision-details";
 import { useGitRefresh } from "./use-git-refresh";
 import { useGitRemotes } from "./use-git-remotes";
@@ -193,7 +194,7 @@ interface GitContextValue {
   changeLfs: (repoPath: string, action: LfsAction, fingerprint: string, onActivity?: (id: string) => void) => Promise<LfsUpdate | null>;
   resolveConflict: (path: string, side: "ours" | "theirs" | "both") => Promise<boolean>;
   saveConflict: (path: string, text: string, fingerprint: string) => Promise<boolean>;
-  resetCommit: (oid: string, mode: ResetMode) => Promise<boolean>;
+  resetCommit: (oid: string, mode: ResetMode, scope: HeadScope) => Promise<boolean>;
   createPatch: (commit: CommitSummary) => Promise<void>;
   applyPatch: () => Promise<void>;
   addRemote: (name: string, url: string) => Promise<boolean>;
@@ -506,15 +507,18 @@ export function GitProvider({children}: {children: ReactNode}) {
   const worktrees = useGitWorktreeActions({ runWithRecovery, retargetRepoTab });
 
   const resetCommit = useCallback(
-    async (oid: string, mode: ResetMode) => {
+    async (oid: string, mode: ResetMode, scope: HeadScope) => {
+      const expected = reviewedHead(scope, activeTabIdRef.current, sessionsRef.current[scope.tabId]?.snapshot);
+      if (!expected) return false;
       const shortId = oid.slice(0, 7);
       return runMutation(
         t("operations.resetting_to", { value: shortId }),
-        (repoPath) => gitApi.resetToCommit(repoPath, oid, mode),
+        repoPath => gitApi.resetToCommit(repoPath, oid, mode, expected),
         t("operations.reset_to", { value: mode, value2: shortId }),
+        { tabId: scope.tabId },
       );
     },
-    [runMutation],
+    [activeTabIdRef, runMutation, sessionsRef],
   );
 
   const pickPatch = usePathPicker();

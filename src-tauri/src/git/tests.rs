@@ -902,6 +902,57 @@ fn rebase_conflict_can_continue() {
     let _ = fs::remove_dir_all(&root);
 }
 
+fn review_head(repo: &Repository) -> ReviewedHead {
+    ReviewedHead {
+        branch: symbolic_branch(repo).unwrap(),
+        head_id: head_id(repo),
+    }
+}
+
+#[test]
+fn stale_reset_preserves_tracked_work_when_the_branch_or_tip_changed() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "notes.txt", "base\n", "base");
+    let target = head_id(&repo);
+    commit_file(&repo, &root, "notes.txt", "next\n", "next");
+    let review = review_head(&repo);
+    branch_here(&repo, "review");
+    switch_to(&repo, "review");
+    fs::write(root.join("notes.txt"), "uncommitted\n").unwrap();
+    assert!(matches!(
+        reset_to_commit(&mut repo, &target, "hard", &review),
+        Err(AppError::StaleReview(_))
+    ));
+    assert_eq!(head_id(&repo), review.head_id);
+    assert_eq!(
+        fs::read_to_string(root.join("notes.txt")).unwrap(),
+        "uncommitted\n"
+    );
+
+    let review = review_head(&repo);
+    commit_file(&repo, &root, "notes.txt", "later\n", "later");
+    let later = head_id(&repo);
+    fs::write(root.join("notes.txt"), "staged\n").unwrap();
+    stage_paths(&repo, &["notes.txt".into()]).unwrap();
+    fs::write(root.join("notes.txt"), "unstaged\n").unwrap();
+    for mode in ["soft", "mixed", "hard", "merge", "keep"] {
+        assert!(matches!(
+            reset_to_commit(&mut repo, &target, mode, &review),
+            Err(AppError::StaleReview(_))
+        ));
+    }
+    assert_eq!(head_id(&repo), later);
+    assert_eq!(
+        run_git_stdout(&root, &["show", ":notes.txt"]).unwrap(),
+        b"staged\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("notes.txt")).unwrap(),
+        "unstaged\n"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn reset_can_move_to_a_commit_on_another_branch() {
     let (root, mut repo) = temp_repo();
@@ -916,7 +967,8 @@ fn reset_can_move_to_a_commit_on_another_branch() {
         switch_to(&repo, &current);
         tip
     };
-    reset_to_commit(&mut repo, &other_tip, "hard").unwrap();
+    let expected = review_head(&repo);
+    reset_to_commit(&mut repo, &other_tip, "hard", &expected).unwrap();
     assert_eq!(head_id(&repo), other_tip);
     assert_eq!(head_summary(&repo), "side");
     let _ = fs::remove_dir_all(&root);
@@ -1642,7 +1694,8 @@ fn single_commit_actions_reject_revision_sets_before_moving_head() {
     commit_file(&repo, &root, "file", "three\n", "Three");
     let before = head_id(&repo);
     let details = commit_info(&repo, "HEAD~2..HEAD~1");
-    let reset = reset_to_commit(&mut repo, "HEAD~2..HEAD~1", "soft");
+    let expected = review_head(&repo);
+    let reset = reset_to_commit(&mut repo, "HEAD~2..HEAD~1", "soft", &expected);
     let after = head_id(&repo);
     let invalid = ["HEAD^!", "HEAD^@", "HEAD^-", "HEAD^{tree}", "--all", ""];
     let accepted: Vec<_> = invalid

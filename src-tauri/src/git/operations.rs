@@ -17,14 +17,35 @@ pub fn revert_commit(repo: &mut Repository, spec: &str) -> AppResult<WorkspaceSn
     snapshot(repo)
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedHead {
+    pub branch: String,
+    pub head_id: String,
+}
+
+impl ReviewedHead {
+    pub(super) fn verify(&self, repo: &Repository) -> AppResult<()> {
+        if symbolic_branch(repo).as_deref() != Some(self.branch.as_str())
+            || head_oid(repo).as_deref() != Some(self.head_id.as_str())
+        {
+            return Err(AppError::StaleReview(
+                "The checked-out branch or its tip changed. Review the operation again.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub fn reset_to_commit(
     repo: &mut Repository,
     spec: &str,
     mode: &str,
+    expected: &ReviewedHead,
 ) -> AppResult<WorkspaceSnapshot> {
     let flag = reset_flag(mode)?;
     let oid = peel_commit(repo, spec)?.id;
-    ensure_reset_target(repo)?;
+    expected.verify(repo)?;
     run_git_stdout(workdir(repo)?, &["reset", flag, &oid])?;
     snapshot(repo)
 }
@@ -40,18 +61,6 @@ pub(super) fn reset_flag(mode: &str) -> AppResult<&'static str> {
             "Choose a reset mode: soft, mixed, hard, merge, or keep",
         )),
     }
-}
-
-pub(super) fn ensure_reset_target(repo: &Repository) -> AppResult<()> {
-    if head_oid(repo).is_none() {
-        return Err(AppError::msg("Reset needs a checked-out branch"));
-    }
-    if symbolic_branch(repo).is_none() {
-        return Err(AppError::msg(
-            "Reset is only available on the current local branch",
-        ));
-    }
-    Ok(())
 }
 
 pub fn cherry_pick_commit(repo: &mut Repository, spec: &str) -> AppResult<WorkspaceSnapshot> {
