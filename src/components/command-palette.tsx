@@ -5,7 +5,8 @@ import { SearchIcon } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { normalizeRepoPath } from "@/lib/format";
-import { fuzzyScore } from "@/lib/fuzzy";
+import { fuzzyMatcher } from "@/lib/fuzzy";
+import { rankedMatches } from "@/lib/ranked-matches";
 import { SHORTCUTS, formatCombo, isComposingKey, isEditableTarget, matchesCombo, type ShortcutId } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { WELCOME_TAB_ID, useGitPick } from "@/state/git-context";
@@ -277,12 +278,11 @@ function PaletteBody({ commands, repoOpen, onRun }: { commands: Command[]; repoO
 
   const results = useMemo(() => {
     if (!query.trim()) return items;
-    return items
-      .map((command) => ({ command, score: fuzzyScore(query, `${command.label} ${command.detail ?? ""}`) }))
-      .filter((item): item is { command: Command; score: number } => item.score !== null)
-      .sort((left, right) => right.score - left.score)
-      .slice(0, 60)
-      .map((item) => item.command);
+    const scoreText = fuzzyMatcher(query);
+    return rankedMatches(items, 60, command => {
+      const score = scoreText(command.detail ? `${command.label} ${command.detail}` : command.label);
+      return score === null ? null : { command, score };
+    }, (left, right) => right.score - left.score).map(item => item.command);
   }, [items, query]);
   const shown = Math.min(active, Math.max(0, results.length - 1));
 

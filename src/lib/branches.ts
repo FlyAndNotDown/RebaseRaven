@@ -1,4 +1,5 @@
 import type { BranchInfo } from "@/types/git";
+import { rankedMatches } from "./ranked-matches";
 
 export function shortRemoteName(fullName: string, remoteName: string) {
   const prefix = `${remoteName}/`;
@@ -55,27 +56,13 @@ export function indexRemoteBranches(branches: BranchInfo[], names: string[]) {
     return groupRemoteBranches(filtered, remoteFor, includeEmpty && !query ? names : []);
   }
 
-  /** The menu only displays a small prefix. Insert after ties to preserve the
-   * order of a stable full sort even when names compare identically. */
   function search(query: string, limit: number): BranchInfo[] {
-    if (!query || limit <= 0) return [];
-    const matches: BranchMatch[] = [];
-    for (const branch of items) {
+    if (!query) return [];
+    return rankedMatches(items, limit, branch => {
       const name = branch.name;
-      if (!name.toLowerCase().includes(query)) continue;
-      const match = { branch, name, remoteRank: remoteGroupRank(remoteFor(name)), rank: defaultBranchRank(name) };
-      if (matches.length === limit && compareMatches(match, matches[limit - 1]) >= 0) continue;
-      let low = 0;
-      let high = matches.length;
-      while (low < high) {
-        const mid = (low + high) >>> 1;
-        if (compareMatches(matches[mid], match) <= 0) low = mid + 1;
-        else high = mid;
-      }
-      matches.splice(low, 0, match);
-      if (matches.length > limit) matches.pop();
-    }
-    return matches.map(match => match.branch);
+      if (!name.toLowerCase().includes(query)) return null;
+      return { branch, name, remoteRank: remoteGroupRank(remoteFor(name)), rank: defaultBranchRank(name) };
+    }, compareMatches).map(match => match.branch);
   }
 
   return { items, remoteFor, groups, search };
