@@ -48,7 +48,7 @@ impl<'a> BlobReader<'a> {
                 Batch { child, output }
             }
         };
-        let input = batch.child.stdin.as_mut()?;
+        let input = batch.child.stdin()?;
         let mut request = spec.as_bytes().to_vec();
         request.push(b'\n');
         input.write_all(&request).ok()?;
@@ -82,7 +82,6 @@ impl<'a> BlobReader<'a> {
 impl Drop for BlobReader<'_> {
     fn drop(&mut self) {
         if let Some(mut batch) = self.batch.take() {
-            drop(batch.child.stdin.take());
             let _ = batch.child.wait();
         }
     }

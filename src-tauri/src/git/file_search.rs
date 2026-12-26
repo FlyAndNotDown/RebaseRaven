@@ -119,11 +119,8 @@ impl FileSearchIndex {
         let child = self.processes.track(child)?;
         let mut spool = tempfile::spooled_tempfile(MEMORY_BYTES);
         std::io::copy(&mut stdout, &mut spool)?;
-        self.processes.active()?;
-        child
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .wait_checked("Could not read Git file names")?;
+        self.processes
+            .wait_checked(&child, "Could not read Git file names")?;
         let folded = folded_paths(&mut spool)?;
         Ok(Listing {
             folded,

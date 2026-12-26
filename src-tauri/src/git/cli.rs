@@ -61,6 +61,25 @@ impl ReadProcesses {
         Ok(child)
     }
 
+    pub(super) fn wait_checked(&self, child: &Mutex<LoggedChild>, failure: &str) -> AppResult<()> {
+        // EOF can precede exit. Release the handle between checks so close()
+        // can still interrupt the process even after the last byte arrived.
+        let mut delay = Duration::from_micros(50);
+        loop {
+            self.active()?;
+            let done = child
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .try_wait_checked(failure);
+            self.active()?;
+            if done? {
+                return Ok(());
+            }
+            thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_millis(10));
+        }
+    }
+
     /// Read a complete result or return None once it exceeds the byte limit.
     /// Keep stdout outside the child lock so a closed view can interrupt a read.
     pub(super) fn read_bounded(
@@ -76,11 +95,13 @@ impl ReadProcesses {
         let child = self.track(child)?;
         let bytes = read_bounded_bytes(reader, limit)?;
         self.active()?;
-        let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
         if bytes.is_none() {
-            child.finish_preview();
+            child
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .finish_preview();
         } else {
-            child.wait_checked(failure)?;
+            self.wait_checked(&child, failure)?;
         }
         Ok(bytes)
     }
@@ -90,10 +111,7 @@ impl ReadProcesses {
         let children =
             std::mem::take(&mut *self.children.lock().unwrap_or_else(|e| e.into_inner()));
         for child in children.into_iter().filter_map(|weak| weak.upgrade()) {
-            let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(child.try_wait(), Ok(None)) {
-                child.cancel();
-            }
+            child.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         }
     }
 }
@@ -1059,6 +1077,68 @@ mod git_executable_tests {
 mod stream_tests {
     use super::*;
     use std::io::Cursor;
+
+    #[cfg(unix)]
+    fn tracked_reader(
+        processes: &ReadProcesses,
+        script: &str,
+    ) -> (Arc<Mutex<LoggedChild>>, impl Read) {
+        let mut command = git_command("/bin/sh");
+        command
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = CommandTrace::new(Code::GitHistory, &command)
+            .spawn(command)
+            .unwrap();
+        let reader = child.stdout.take().unwrap();
+        (processes.track(child).unwrap(), reader)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_reader_interrupts_the_wait_after_stdout_closes() {
+        let processes = ReadProcesses::default();
+        let (child, mut reader) = tracked_reader(&processes, "exec 1>&-; exec sleep 3");
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+        let start = Instant::now();
+        let result = thread::scope(|scope| {
+            let waiting = scope.spawn(|| processes.wait_checked(&child, "failed"));
+            thread::sleep(Duration::from_millis(60));
+            processes.close();
+            waiting.join().unwrap()
+        });
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(result.unwrap_err().is_cancelled());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_reader_stops_helpers_still_holding_stdout() {
+        let processes = ReadProcesses::default();
+        let (_child, mut reader) = tracked_reader(&processes, "sleep 3 & printf ready; exit 0");
+        reader.read_exact(&mut [0; 5]).unwrap();
+        thread::sleep(Duration::from_millis(60));
+        let start = Instant::now();
+        processes.close();
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_read_preserves_a_diagnostic_written_after_stdout_closes() {
+        let processes = ReadProcesses::default();
+        let (child, mut reader) = tracked_reader(
+            &processes,
+            "exec 1>&-; printf 'unknown revision\\n' >&2; exit 1",
+        );
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+        let error = processes.wait_checked(&child, "failed").unwrap_err();
+        assert_eq!(error.to_string(), "unknown revision");
+        processes.close();
+    }
 
     #[test]
     fn diagnostics_distinguish_query_results_from_failed_commands_and_literal_paths() {

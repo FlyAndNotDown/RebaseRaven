@@ -108,11 +108,8 @@ impl FileHistory {
         while page.len() < limit {
             self.processes.active()?;
             let Some(commit) = walk.log.next_commit()? else {
-                self.processes.active()?;
-                walk.child
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .wait_checked("Could not load file history")?;
+                self.processes
+                    .wait_checked(&walk.child, "Could not load file history")?;
                 return Ok(page);
             };
             if walk.position >= skip {

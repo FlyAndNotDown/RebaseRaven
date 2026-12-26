@@ -235,11 +235,8 @@ pub(super) fn log_page(
     }
     slot.processes.active()?;
     if ended {
-        stream
-            .child
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .wait_checked("Could not load Git history")?;
+        slot.processes
+            .wait_checked(&stream.child, "Could not load Git history")?;
     } else {
         stream
             .child

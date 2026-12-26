@@ -264,11 +264,9 @@ impl FileBlame {
         let stdout = child.stdout.take().expect("piped Git output");
         let child = self.processes.track(child)?;
         let hunks = parse_blame_porcelain(BufReader::new(stdout), &self.path)?;
-        self.processes.active()?;
-        let result = child
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .wait_checked("Could not read Git blame");
+        let result = self
+            .processes
+            .wait_checked(&child, "Could not read Git blame");
         self.processes.active()?;
         match result {
             Ok(()) => Ok(hunks),

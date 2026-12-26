@@ -473,11 +473,13 @@ pub(super) fn page_membership(
         }
     }
     processes.active()?;
-    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
     if wanted.is_empty() {
-        child.finish_preview();
+        child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .finish_preview();
     } else {
-        child.wait_checked("Could not read commit ancestry")?;
+        processes.wait_checked(&child, "Could not read commit ancestry")?;
     }
     Ok(result)
 }

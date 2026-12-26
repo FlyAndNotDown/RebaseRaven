@@ -1,7 +1,6 @@
 use std::collections::VecDeque;
 use std::io::{self, Read};
-use std::ops::{Deref, DerefMut};
-use std::process::{Child, ChildStdout, Command, ExitStatus, Output};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Output};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -232,6 +231,10 @@ pub(crate) struct LoggedChild {
     trace: CommandTrace,
 }
 impl LoggedChild {
+    pub(crate) fn stdin(&mut self) -> Option<&mut ChildStdin> {
+        self.child.stdin.as_mut()
+    }
+
     pub(crate) fn checkpoint(&mut self) {
         self.trace.checkpoint();
     }
@@ -253,7 +256,13 @@ impl LoggedChild {
         self.stop(Status::Cancelled);
     }
     fn stop(&mut self, outcome: Status) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+        if self.trace.finished {
+            return;
+        }
+        // Keep a Unix launcher unreaped until its group has been signalled.
+        // Helpers may still hold stdout after the launcher itself has exited.
+        // On Windows taskkill needs a running parent.
+        if cfg!(unix) || matches!(self.child.try_wait(), Ok(None)) {
             crate::platform::kill_process_tree(self.child.id());
             let _ = self.child.kill();
         }
@@ -274,6 +283,16 @@ impl LoggedChild {
     }
     pub(crate) fn wait_checked(&mut self, fallback: &str) -> AppResult<()> {
         let status = self.child.wait()?;
+        self.check_status(status, fallback)
+    }
+    pub(crate) fn try_wait_checked(&mut self, fallback: &str) -> AppResult<bool> {
+        let Some(status) = self.child.try_wait()? else {
+            return Ok(false);
+        };
+        self.check_status(status, fallback)?;
+        Ok(true)
+    }
+    fn check_status(&mut self, status: ExitStatus, fallback: &str) -> AppResult<()> {
         if status.success() {
             self.completed(status);
             return Ok(());
@@ -297,24 +316,6 @@ impl LoggedChild {
         } else {
             message.trim()
         }))
-    }
-    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        let status = self.child.try_wait()?;
-        if let Some(status) = status {
-            self.completed(status);
-        }
-        Ok(status)
-    }
-}
-impl Deref for LoggedChild {
-    type Target = Child;
-    fn deref(&self) -> &Child {
-        &self.child
-    }
-}
-impl DerefMut for LoggedChild {
-    fn deref_mut(&mut self) -> &mut Child {
-        &mut self.child
     }
 }
 impl Drop for LoggedChild {
