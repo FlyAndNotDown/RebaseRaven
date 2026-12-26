@@ -372,15 +372,8 @@ fn read_p4_prefix(
     let is_diff = line_limit.is_some();
     let result = if status.success() || truncated && !is_diff {
         Ok(())
-    } else if is_diff {
-        finish_diff(
-            false,
-            decode_p4_text(&bytes).into_owned(),
-            decode_p4_text(&stderr).into_owned(),
-        )
-        .map(drop)
     } else {
-        finish_parts(false, String::new(), decode_p4_text(&stderr).into_owned()).map(drop)
+        check_failed_preview(is_diff, &bytes, &stderr)
     };
     trace.finish(
         Status::of(&result),
@@ -466,11 +459,17 @@ fn collect_preview(
     ))
 }
 
-fn finish_diff(ok: bool, stdout: String, stderr: String) -> AppResult<String> {
-    if ok || looks_like_diff(&stdout) {
-        return Ok(stdout);
+fn check_failed_preview(is_diff: bool, bytes: &[u8], stderr: &[u8]) -> AppResult<()> {
+    // A failed print can still contain file data. Only consider stdout for diffs.
+    let stdout = if is_diff {
+        decode_p4_text(bytes)
+    } else {
+        "".into()
+    };
+    if looks_like_diff(&stdout) {
+        return Ok(());
     }
-    finish_parts(false, stdout, stderr)
+    Err(command_failure(&stdout, &decode_p4_text(stderr)))
 }
 
 pub fn run_p4_stream(
@@ -517,27 +516,29 @@ pub fn run_p4_stream(
 }
 
 fn finish(output: std::process::Output) -> AppResult<String> {
-    let stdout = decode_p4_text(&output.stdout).into_owned();
-    let stderr = decode_p4_text(&output.stderr).into_owned();
-    finish_parts(output.status.success(), stdout, stderr)
+    if !output.status.success() {
+        return Err(command_failure(
+            &decode_p4_text(&output.stdout),
+            &decode_p4_text(&output.stderr),
+        ));
+    }
+    Ok(String::from_utf8(output.stdout)
+        .unwrap_or_else(|invalid| decode_p4_text(invalid.as_bytes()).into_owned()))
 }
 
-fn finish_parts(ok: bool, stdout: String, stderr: String) -> AppResult<String> {
-    let message = combine(&stderr, &stdout);
-    if !ok {
-        reject_untrusted_server(&message)?;
+fn command_failure(stdout: &str, stderr: &str) -> AppError {
+    let message = combine(stderr, stdout);
+    if let Err(error) = reject_untrusted_server(&message) {
+        return error;
     }
-    if !ok && needs_login(&message) {
-        return Err(AppError::P4Login);
+    if needs_login(&message) {
+        return AppError::P4Login;
     }
-    if !ok {
-        return Err(AppError::msg(if message.is_empty() {
-            "p4 command failed".to_string()
-        } else {
-            message
-        }));
-    }
-    Ok(stdout)
+    AppError::msg(if message.is_empty() {
+        "p4 command failed".to_string()
+    } else {
+        message
+    })
 }
 
 fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::process::Output> {
@@ -1222,31 +1223,59 @@ mod tests {
 
     #[test]
     fn does_not_accept_unverified_tls_fingerprints() {
-        let message = super::finish_parts(
-            false,
-            String::new(),
-            "Run p4 trust to verify authenticity of the server.".into(),
-        )
-        .unwrap_err()
-        .to_string();
+        let message =
+            super::command_failure("", "Run p4 trust to verify authenticity of the server.")
+                .to_string();
         assert!(message.contains("Verify the server fingerprint"));
         assert!(!message.contains("trust -y"));
-        assert!(super::finish_parts(true, "normal result".into(), String::new()).is_ok());
+    }
+
+    #[test]
+    fn successful_commands_keep_the_exact_stdout_even_with_diagnostics() {
+        let text = "... depotFile //depot/caf\u{e9} #1.txt \r\nplease login\n";
+        let output = std::process::Output {
+            status: std::process::ExitStatus::default(),
+            stdout: text.as_bytes().to_vec(),
+            stderr: b"Run p4 trust to verify authenticity of the server.\n".to_vec(),
+        };
+        assert_eq!(super::finish(output).unwrap(), text);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn non_utf8_output_keeps_the_valid_parts_of_the_line() {
+        let output = std::process::Output {
+            status: std::process::ExitStatus::default(),
+            stdout: b"prefix\xfftail\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(super::finish(output).unwrap(), "prefix\u{fffd}tail\n");
+    }
+
+    #[test]
+    fn failed_commands_show_diagnostics_before_output_or_a_fallback() {
+        assert_eq!(
+            super::command_failure("a path\n", "operation failed\r\n").to_string(),
+            "operation failed\na path"
+        );
+        assert_eq!(
+            super::command_failure(" ", "\r\n").to_string(),
+            "p4 command failed"
+        );
     }
 
     #[test]
     fn file_content_cannot_trigger_credential_or_trust_prompts() {
-        let content = "@@ -1 +1 @@\n-session has expired\n+please login and run p4 trust\n";
+        let content = b"@@ -1 +1 @@\n-session has expired\n+please login and run p4 trust\n";
+        super::check_failed_preview(true, content, b"").unwrap();
         assert_eq!(
-            super::finish_diff(false, content.into(), String::new()).unwrap(),
-            content
+            super::check_failed_preview(false, content, b"read failed")
+                .unwrap_err()
+                .to_string(),
+            "read failed"
         );
         assert_eq!(
-            super::finish_parts(true, "please login".into(), String::new()).unwrap(),
-            "please login"
-        );
-        assert_eq!(
-            super::finish_diff(false, String::new(), "Your session has expired.".into())
+            super::check_failed_preview(true, b"", b"Your session has expired.")
                 .unwrap_err()
                 .to_string(),
             crate::error::P4_LOGIN
