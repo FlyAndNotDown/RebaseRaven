@@ -42,8 +42,8 @@ export function WorkspaceNavigationProvider({ children }: { children: ReactNode 
 
   const focusTab = useCallback((tab: RepoTab) => {
     const next = placeOpenedRepoTab(tabsRef.current, tab);
-    if (next !== tabsRef.current) commitTabs(next);
-    if (tab.vcs === "git") setActiveTab(tab.id);
+    if (next !== tabsRef.current) commitTabs(next, tab.id);
+    else if (tab.vcs === "git") setActiveTab(tab.id);
     else commitActiveTabId(tab.id);
   }, [tabsRef, commitTabs, setActiveTab, commitActiveTabId]);
 

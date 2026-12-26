@@ -13,6 +13,14 @@ export type Panel = "lfs" | "sparse-checkout" | "reflog" | "add-submodule" | "pa
 const WELCOME_TAB: AppTab = { id: WELCOME_TAB_ID, kind: "welcome" };
 const NO_RECENTS: RecentRepo[] = [];
 
+function tabLocationsChanged(previous: AppTab[], next: AppTab[]) {
+  if (previous === next) return false;
+  return next.length !== previous.length || next.some((tab, index) => {
+    const prior = previous[index];
+    return tab.id !== prior.id || (tab.kind === "repo" && prior.kind === "repo" && tab.path !== prior.path);
+  });
+}
+
 function useWorkspaceState() {
   const { setActivityOwner } = useActivityActions();
   const activeTabIdRef = useRef(WELCOME_TAB_ID);
@@ -42,28 +50,29 @@ function useWorkspaceState() {
     const openRepos = repos.map((tab) => ({ path: tab.path, vcs: tab.vcs }));
     const openPaths = repos.map((tab) => tab.path);
     const activeTab = nextTabs.find((tab) => tab.id === nextActiveId);
-    const active = activeTab?.kind === "repo" ? activeTab.id : "welcome";
+    const active = activeTab?.kind === "repo" ? activeTab.id : WELCOME_TAB_ID;
     const historyRevs = historyRevsMapRef.current;
     const historyExpanded = historyExpandedMapRef.current;
     void workspaceApi.saveSession({ openPaths, openRepos, active, historyRevs, historyExpanded, p4PendingExpanded:p4PendingExpandedRef.current }).catch(() => undefined);
   }, []);
 
-  const commitTabs = useCallback((next: AppTab[]) => {
+  // Publish the tab list and its selection together. Persisting either half
+  // first can save a closed tab or the welcome page as the active repository.
+  const commitTabs = useCallback((next: AppTab[], active = activeTabIdRef.current) => {
     const previous = tabsRef.current;
-    tabsRef.current = next;
-    setTabs(next);
-    if (next.length !== previous.length || next.some((tab, index) => {
-      const prior = previous[index];
-      return tab.id !== prior.id || (tab.kind === "repo" && prior.kind === "repo" && tab.path !== prior.path);
-    })) persistSession();
-  }, [persistSession]);
-  const commitActiveTabId = useCallback((next: string) => {
-    if (activeTabIdRef.current === next) return;
-    activeTabIdRef.current = next;
-    setActivityOwner(next);
-    setActiveTabId(next);
-    persistSession();
+    if (previous !== next) {
+      tabsRef.current = next;
+      setTabs(next);
+    }
+    const focusChanged = activeTabIdRef.current !== active;
+    if (focusChanged) {
+      activeTabIdRef.current = active;
+      setActivityOwner(active);
+      setActiveTabId(active);
+    }
+    if (focusChanged || tabLocationsChanged(previous, next)) persistSession();
   }, [persistSession, setActivityOwner]);
+  const commitActiveTabId = useCallback((next: string) => commitTabs(tabsRef.current, next), [commitTabs]);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? WELCOME_TAB;
   const setTabMeta = useCallback(
@@ -102,13 +111,10 @@ function useWorkspaceState() {
           if (saved) map.current = withPathList(map.current, path, saved);
         }
       }
-      commitTabs(next);
-      if (activeTabIdRef.current === id && id !== targetId) {
-        commitActiveTabId(targetId);
-      }
+      commitTabs(next, activeTabIdRef.current === id ? targetId : activeTabIdRef.current);
       return { targetId, duplicate: Boolean(duplicate) };
     },
-    [commitActiveTabId, commitTabs, setTabMeta],
+    [commitTabs, setTabMeta],
   );
 
   const savedHistory = useCallback((path: string) => ({
@@ -130,16 +136,14 @@ function useWorkspaceState() {
 
     const opened = tabsRef.current;
     const { tabs: nextTabs, activeId } = restoreWorkspaceTabs(session, recentsList, opened);
-    commitTabs(nextTabs);
+    commitTabs(nextTabs, opened.length ? activeTabIdRef.current : activeId);
     if (opened.length) {
       // The menu is available before startup finishes. Persist the merged
       // state once without stealing focus from the user's new tab.
       restoredRef.current = true;
       persistSession();
-    } else {
-      commitActiveTabId(activeId);
     }
-  }, [commitActiveTabId, commitTabs, persistSession]);
+  }, [commitTabs, persistSession]);
 
   useEffect(() => {
     const unsubscribe = subscribeGitMissing(() => setGitMissing(true));

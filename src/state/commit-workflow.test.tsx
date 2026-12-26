@@ -485,6 +485,20 @@ it("reuses a Perforce tab at the same root without loading a Git snapshot", asyn
   expect(gitApi.openRepository).not.toHaveBeenCalled();
 });
 
+it.each(["git", "perforce"] as const)("persists one coherent session per %s tab open and close", async vcs => {
+  const save = vi.mocked(workspaceApi.saveSession).mockClear();
+  const id = (vcs === "git" ? "repo:" : "p4:") + B;
+  await act(async () => model.openPath(B, vcs));
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    openPaths: [A, B], active: id,
+  }));
+  save.mockClear();
+  await act(async () => model.closeTab(id));
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    openPaths: [A], active: "repo:" + A,
+  }));
+});
+
 it("refreshes the original repository after a failed rebase finishes in the background", async () => {
   let fail!: (error: Error) => void;
   vi.spyOn(gitApi, "rebaseOnto").mockImplementation(() => new Promise((_, reject) => { fail = reject; }));

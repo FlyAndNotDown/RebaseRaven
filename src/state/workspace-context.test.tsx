@@ -159,6 +159,25 @@ it("keeps Git filters and a collapsed tree under one saved key across equivalent
   }));
 });
 
+it("skips saves for metadata and repeat focus but persists a reordered background tab", async () => {
+  await mount();
+  const current = tabFromPath(project);
+  const other = tabFromPath("/work/other");
+  await act(async () => {
+    model.setTabMeta(current.id, "Custom label");
+    model.commitTabs([{ ...current, branch: "topic" }]);
+    model.commitActiveTabId(current.id);
+  });
+  const save = vi.mocked(workspaceApi.saveSession);
+  expect(save).not.toHaveBeenCalled();
+  await act(async () => model.commitTabs([current, other]));
+  save.mockClear();
+  await act(async () => model.commitTabs([other, current]));
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    openPaths: [other.path, project], active: current.id,
+  }));
+});
+
 it.each(["git", "perforce"] as const)("reuses the existing %s tab and its history when retargeting to an alias", async vcs => {
   await mount();
   const source = tabFromPath(project, "source", vcs);
@@ -169,11 +188,12 @@ it.each(["git", "perforce"] as const)("reuses the existing %s tab and its histor
     model.commitActiveTabId(source.id);
     model.saveHistory(destination.path, "revs", ["keep"]);
   });
+  vi.mocked(workspaceApi.saveSession).mockClear();
   await act(async () => { model.retargetRepoTab(source.id, "/work/destination", "moved", true); });
   expect(model.tabs).toEqual([sibling, destination]);
   expect(model.activeTabId).toBe(destination.id);
   expect(model.savedHistory(destination.path).revs).toEqual(["keep"]);
-  expect(workspaceApi.saveSession).toHaveBeenLastCalledWith(expect.objectContaining({
+  expect(workspaceApi.saveSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     openPaths: [sibling.path, destination.path], active: destination.id,
   }));
 });

@@ -199,30 +199,29 @@ export function useGitWorkspace() {
   );
 
   const openWelcomeTab = useCallback(() => {
-    const next = tabsRef.current.filter((tab) => tab.kind !== "welcome");
-    if (next.length !== tabsRef.current.length) commitTabs(next);
-    setActiveTab(WELCOME_TAB_ID);
-  }, [commitTabs, setActiveTab, tabsRef]);
+    const current = tabsRef.current;
+    const next = current.filter((tab) => tab.kind !== "welcome");
+    commitTabs(next.length === current.length ? current : next, WELCOME_TAB_ID);
+  }, [commitTabs, tabsRef]);
 
   const closeTab = useCallback(
     (id: string) => {
       setPublishPrompt((prompt) => prompt?.tabId === id ? null : prompt);
       const current = tabsRef.current.filter((tab) => tab.kind !== "welcome");
-      const closing = current.find((tab) => tab.id === id);
-      if (!closing || closing.kind !== "repo") return;
-      operations.close(id);
       const index = current.findIndex((tab) => tab.id === id);
+      const closing = current[index];
+      if (!closing) return;
+      operations.close(id);
       const next = current.filter((tab) => tab.id !== id);
-      if (activeTabIdRef.current === id) {
-        commitActiveTabId(next[Math.max(0, index - 1)]?.id ?? WELCOME_TAB_ID);
-      }
-      commitTabs(next);
-      if (closing.kind === "repo") {
-        const { [id]: _dropped, ...rest } = sessionsRef.current;
-        commitSessions(rest);
-      }
+      const active = activeTabIdRef.current === id
+        ? next[Math.max(0, index - 1)]?.id ?? WELCOME_TAB_ID
+        : activeTabIdRef.current;
+      commitTabs(next, active);
+      if (closing.vcs !== "git") return;
+      const { [id]: _dropped, ...rest } = sessionsRef.current;
+      commitSessions(rest);
     },
-    [activeTabIdRef, commitActiveTabId, commitSessions, commitTabs, operations, tabsRef],
+    [activeTabIdRef, commitSessions, commitTabs, operations, tabsRef],
   );
 
   const closeRepo = useCallback(() => {
