@@ -3391,6 +3391,28 @@ fn untracked_preview_supports_partial_staging_after_a_staged_removal() {
 }
 
 #[test]
+fn untracked_previews_limit_short_lines_and_still_check_the_hidden_tail() {
+    let (root, mut repo) = temp_repo();
+    let path = "many.txt";
+    let text = format!("first\n{}last\n", "x\n".repeat(100_000));
+    fs::write(root.join(path), &text).unwrap();
+    let (bytes, truncated) =
+        untracked_diff_bytes(&repo, path, false, &ReadProcesses::default()).unwrap();
+    let (picked, fingerprint) = pick_lines(&repo, path, false, |line| line == "first");
+    fs::write(root.join(path), text.replace("last", "tail")).unwrap();
+    let stale = apply_lines(&mut repo, path, false, "stage", &picked, &fingerprint);
+    fs::write(root.join(path), &text).unwrap();
+    let staged = apply_lines(&mut repo, path, false, "stage", &picked, &fingerprint)
+        .map(|_| blob_text(&repo, ":many.txt"));
+    fs::remove_dir_all(root).unwrap();
+    assert!(truncated);
+    assert!(bytes.ends_with(b"\n"));
+    assert!(bytes.split_inclusive(|&b| b == b'\n').count() <= 2 * MAX_DIFF_LINES + 16);
+    assert!(stale.is_err());
+    assert_eq!(staged.unwrap(), "first\n");
+}
+
+#[test]
 fn part_of_a_new_file_can_be_staged() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "base.txt", "base\n", "base");

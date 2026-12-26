@@ -122,24 +122,16 @@ pub(super) fn untracked_diff_bytes(
     let mut args = diff_args(ignore_whitespace);
     args.extend(["--no-index", "--", "/dev/null", path]);
     let mut child = spawn_git_stdout(repo.workdir(), &args)?;
-    let mut bytes = Vec::new();
     let reader = child
         .stdout
         .take()
         .ok_or_else(|| AppError::msg("Could not read Git diff"))?;
     let child = processes.track(child)?;
-    reader.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes)?;
+    let (bytes, truncated) = read_patch_prefix(reader, None)?;
     processes.active()?;
     let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
-    let truncated = bytes.len() as u64 > MAX_TEXT_BYTES;
     if truncated {
-        stop_child(&mut child);
-        bytes.truncate(
-            bytes
-                .iter()
-                .rposition(|byte| *byte == b'\n')
-                .map_or(0, |index| index + 1),
-        );
+        child.finish_preview();
     } else {
         let status = child.wait()?;
         if !status.success() && status.code() != Some(1) {
@@ -346,12 +338,26 @@ fn patch_preview(
 /// Retain complete preview lines only. Feed the entire patch to the review
 /// fingerprint, including bytes beyond the visible prefix.
 fn read_diff_preview(
-    mut reader: impl Read,
+    reader: impl Read,
     path: &str,
     staged: bool,
     fingerprint: bool,
 ) -> AppResult<(WorkdirDiff, bool)> {
     let mut digest = fingerprint.then(|| fingerprint_hasher(path, staged));
+    let (preview, truncated) = read_patch_prefix(reader, digest.as_mut())?;
+    let mut diff = file_diff_from_parsed(&parse_unified_diff(&preview, path), path);
+    diff.truncated |= truncated;
+    let stopped_early = truncated && !fingerprint;
+    let fingerprint = digest
+        .filter(|_| !diff.binary)
+        .map(|digest| format!("{:x}", digest.finalize()));
+    Ok((WorkdirDiff { diff, fingerprint }, stopped_early))
+}
+
+fn read_patch_prefix(
+    mut reader: impl Read,
+    mut digest: Option<&mut Sha256>,
+) -> AppResult<(Vec<u8>, bool)> {
     let mut preview = Vec::new();
     let mut buffer = [0u8; 32 * 1024];
     let mut lines = 0;
@@ -387,17 +393,11 @@ fn read_diff_preview(
             preview.extend_from_slice(part);
             lines += usize::from(part.ends_with(b"\n"));
         }
-        if truncated && !fingerprint {
+        if truncated && digest.is_none() {
             break;
         }
     }
-    let mut diff = file_diff_from_parsed(&parse_unified_diff(&preview, path), path);
-    diff.truncated |= truncated;
-    let stopped_early = truncated && !fingerprint;
-    let fingerprint = digest
-        .filter(|_| !diff.binary)
-        .map(|digest| format!("{:x}", digest.finalize()));
-    Ok((WorkdirDiff { diff, fingerprint }, stopped_early))
+    Ok((preview, truncated))
 }
 
 pub(super) fn git_diff_bytes(

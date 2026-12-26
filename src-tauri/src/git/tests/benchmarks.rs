@@ -314,5 +314,19 @@ fn bench_workspace_reads() {
         assert!(!preview.diff.lines.is_empty());
     }
     println!("20 sequential file previews: {:?}", start.elapsed());
+
+    fs::write(root.join("short.txt"), "x\n".repeat(500_000)).unwrap();
+    let start = Instant::now();
+    let preview = workdir_diff(
+        &opened,
+        "short.txt",
+        WorkdirSource::Untracked,
+        false,
+        &ReadProcesses::default(),
+    )
+    .unwrap();
+    println!("500k short untracked lines: {:?}", start.elapsed());
+    assert!(preview.diff.truncated);
+    assert_eq!(preview.diff.lines.len(), MAX_DIFF_LINES);
     fs::remove_dir_all(root).unwrap();
 }
