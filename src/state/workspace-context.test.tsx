@@ -2,9 +2,13 @@
 import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { gitApi } from "@/lib/git";
 import { defaultPrefs } from "@/lib/prefs";
 import { workspaceApi } from "@/lib/workspace";
+import { deferred } from "@/test/deferred";
+import type { AppSession, RecentRepo } from "@/types/git";
+import { tabFromPath } from "./session";
 import { useP4PendingExpansion } from "./use-p4-pending-expansion";
 import { useWorkspaceSelect, WorkspaceProvider } from "./workspace-context";
 
@@ -13,6 +17,7 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 
 const project = "/work/project";
 const stored = project + "/";
+const recent = { path: project, name: "project", lastOpened: 1 };
 let root: Root;
 let model: ReturnType<typeof useModel>;
 
@@ -33,6 +38,7 @@ async function mount() {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   root = createRoot(document.createElement("div"));
   vi.spyOn(workspaceApi, "getPrefs").mockResolvedValue(defaultPrefs);
@@ -51,6 +57,96 @@ afterEach(async () => {
   await act(async () => root.unmount());
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("restores tabs and history even if the recent list is unavailable", async () => {
+  vi.mocked(workspaceApi.listRecents).mockRejectedValueOnce(new Error("Cannot read recent projects"));
+  await mount();
+  expect(model.loading).toBe(false);
+  expect(model.activeTabId).toBe("repo:" + project);
+  expect(model.savedHistory(project)).toEqual({ revs: ["main"], expanded: [] });
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("Cannot read recent projects");
+  expect(workspaceApi.saveSession).not.toHaveBeenCalled();
+  model.saveHistory(project, "revs", ["topic"]);
+  expect(workspaceApi.saveSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    openPaths: [project], active: "repo:" + project,
+  }));
+});
+
+it("keeps recent projects accessible after a session read failure", async () => {
+  vi.mocked(workspaceApi.listRecents).mockResolvedValueOnce([recent]);
+  vi.mocked(workspaceApi.loadSession).mockRejectedValueOnce(new Error("Cannot read session"));
+  await mount();
+  expect(model.loading).toBe(false);
+  expect(model.recents).toEqual([recent]);
+  expect(model.activeTabId).toBe("welcome");
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("Cannot read session");
+  expect(workspaceApi.saveSession).not.toHaveBeenCalled();
+});
+
+it("preserves the tab opened from the menu while the saved session is loading", async () => {
+  const saved = deferred<AppSession>();
+  vi.mocked(workspaceApi.loadSession).mockReturnValueOnce(saved.promise);
+  await mount();
+  expect(model.loading).toBe(true);
+  const opened = { ...tabFromPath("/work/new"), branch: "topic" };
+  const latest = { path: opened.path, name: opened.name, lastOpened: 2 };
+  vi.mocked(workspaceApi.listRecents).mockResolvedValueOnce([latest]);
+  await act(async () => {
+    model.commitTabs([opened]);
+    model.commitActiveTabId(opened.id);
+    await model.refreshRecents();
+  });
+  expect(workspaceApi.saveSession).not.toHaveBeenCalled();
+  await act(async () => saved.resolve({ openPaths: [project, opened.path + "/"], active: project }));
+  expect(model.loading).toBe(false);
+  expect(model.recents).toEqual([latest]);
+  expect(model.tabs).toEqual([tabFromPath(project), opened]);
+  expect(model.activeTabId).toBe(opened.id);
+  expect(workspaceApi.saveSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    openPaths: [project, opened.path], active: opened.id,
+  }));
+});
+
+it("falls back to the initial recent list if a refresh fails during startup", async () => {
+  const saved = deferred<AppSession>();
+  vi.mocked(workspaceApi.loadSession).mockReturnValueOnce(saved.promise);
+  vi.mocked(workspaceApi.listRecents).mockResolvedValueOnce([recent]).mockRejectedValueOnce(new Error("Refresh failed"));
+  await mount();
+  await act(async () => model.refreshRecents());
+  await act(async () => saved.resolve({ openPaths: [], active: "welcome" }));
+  expect(model.recents).toEqual([recent]);
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("Refresh failed");
+});
+
+it("keeps a delayed recent list from restoring a forgotten repository", async () => {
+  vi.mocked(workspaceApi.listRecents).mockResolvedValueOnce([recent]);
+  await mount();
+  const read = deferred<RecentRepo[]>();
+  vi.mocked(workspaceApi.listRecents).mockReturnValueOnce(read.promise);
+  const forget = vi.spyOn(workspaceApi, "forgetRecent").mockResolvedValue([]);
+  let refresh!: Promise<void>, removal!: Promise<void>;
+  await act(async () => {
+    refresh = model.refreshRecents();
+    removal = model.forgetRecent(project);
+  });
+  await act(async () => {
+    read.resolve([recent]);
+    await Promise.all([refresh, removal]);
+  });
+  expect(forget).toHaveBeenCalledExactlyOnceWith(project);
+  expect(model.recents).toEqual([]);
+});
+
+it("accepts a subsequent recent list after a failed removal", async () => {
+  await mount();
+  vi.spyOn(workspaceApi, "forgetRecent").mockRejectedValue(new Error("Cannot remove project"));
+  vi.mocked(workspaceApi.listRecents).mockResolvedValueOnce([recent]);
+  await act(async () => {
+    await Promise.all([model.forgetRecent(project), model.refreshRecents()]);
+  });
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("Cannot remove project");
+  expect(model.recents).toEqual([recent]);
 });
 
 it("keeps Git filters and a collapsed tree under one saved key across equivalent paths", async () => {

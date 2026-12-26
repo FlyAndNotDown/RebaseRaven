@@ -11,11 +11,13 @@ import { OPEN_SETTINGS_EVENT, reportError } from "./repository-error";
 
 export type Panel = "lfs" | "sparse-checkout" | "reflog" | "add-submodule" | "palette" | "settings" | "settings-about" | "new-branch";
 const WELCOME_TAB: AppTab = { id: WELCOME_TAB_ID, kind: "welcome" };
+const NO_RECENTS: RecentRepo[] = [];
 
 function useWorkspaceState() {
   const { setActivityOwner } = useActivityActions();
   const activeTabIdRef = useRef(WELCOME_TAB_ID);
-  const [recents, setRecents] = useState<RecentRepo[]>([]);
+  const [recents, setRecents] = useState<RecentRepo[] | null>(null);
+  const recentTasks = useRef<Promise<void> | null>(null);
   const [tabs, setTabs] = useState<AppTab[]>([]);
   const [activeTabId, setActiveTabId] = useState(WELCOME_TAB_ID);
   const [loading, setLoading] = useState(true);
@@ -124,10 +126,18 @@ function useWorkspaceState() {
     p4PendingExpandedRef.current = session.p4PendingExpanded ?? {};
     setP4PendingExpandedState(p4PendingExpandedRef.current);
 
-    const { tabs: nextTabs, activeId } = restoreWorkspaceTabs(session, recentsList);
+    const opened = tabsRef.current;
+    const { tabs: nextTabs, activeId } = restoreWorkspaceTabs(session, recentsList, opened);
     commitTabs(nextTabs);
-    commitActiveTabId(activeId);
-  }, [commitActiveTabId, commitTabs]);
+    if (opened.length) {
+      // The menu is available before startup finishes. Persist the merged
+      // state once without stealing focus from the user's new tab.
+      restoredRef.current = true;
+      persistSession();
+    } else {
+      commitActiveTabId(activeId);
+    }
+  }, [commitActiveTabId, commitTabs, persistSession]);
 
   useEffect(() => {
     const unsubscribe = subscribeGitMissing(() => setGitMissing(true));
@@ -153,17 +163,20 @@ function useWorkspaceState() {
     });
     void (async () => {
       try {
-        const [recentsList, session, , executables] = await Promise.all([
+        const [recentResult, session, , executables] = await Promise.allSettled([
           workspaceApi.listRecents(),
           workspaceApi.loadSession(),
           preferences,
-          gitApi.gitExecutables().catch(() => null),
+          gitApi.gitExecutables(),
         ]);
         if (disposed) return;
-        setRecents(recentsList);
-        restoreSession(session, recentsList);
-        if (executables) {
-          const missing = executables.active === null;
+        const recentsList = recentResult.status === "fulfilled" ? recentResult.value : [];
+        if (recentResult.status === "rejected") reportError(recentResult.reason);
+        setRecents(current => current ?? recentsList);
+        if (session.status === "fulfilled") restoreSession(session.value, recentsList);
+        else reportError(session.reason);
+        if (executables.status === "fulfilled") {
+          const missing = executables.value.active === null;
           setGitMissing(missing);
           if (missing) reportError(GIT_MISSING);
         }
@@ -179,21 +192,17 @@ function useWorkspaceState() {
     return () => { disposed = true; };
   }, [restoreSession]);
 
-  const forgetRecent = useCallback(async (path: string) => {
-    try {
-      setRecents(await workspaceApi.forgetRecent(path));
-    } catch (error) {
-      reportError(error);
-    }
+  // Match the order of user actions even when native reads and removals
+  // would otherwise start on different worker threads.
+  const updateRecents = useCallback((read: () => Promise<RecentRepo[]>) => {
+    const next = (recentTasks.current ?? Promise.resolve()).then(read).then(setRecents, reportError);
+    recentTasks.current = next;
+    return next;
   }, []);
 
-  const refreshRecents = useCallback(async () => {
-    try {
-      setRecents(await workspaceApi.listRecents());
-    } catch (error) {
-      reportError(error);
-    }
-  }, []);
+  const forgetRecent = useCallback((path: string) =>
+    updateRecents(() => workspaceApi.forgetRecent(path)), [updateRecents]);
+  const refreshRecents = useCallback(() => updateRecents(workspaceApi.listRecents), [updateRecents]);
 
   const setP4PendingExpanded = useCallback((path: string, update: (current: string[] | undefined) => string[]) => {
     const lists = p4PendingExpandedRef.current;
@@ -253,7 +262,7 @@ function useWorkspaceState() {
 
   return {
     tabs, tabsRef, commitTabs, activeTab, activeTabId, activeTabIdRef, commitActiveTabId,
-    recents, refreshRecents, forgetRecent, setTabMeta, retargetRepoTab,
+    recents: recents ?? NO_RECENTS, refreshRecents, forgetRecent, setTabMeta, retargetRepoTab,
     savedHistory, saveHistory, p4PendingExpanded, setP4PendingExpanded,
     setDiffOptions, openPanel, setOpenPanel, loading, prefs, prefsRef, prefsReady, updatePrefs, updatePanelLayout, gitMissing,
   };
