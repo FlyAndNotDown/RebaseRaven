@@ -51,23 +51,26 @@ export function historyGraphChanged(
 
 export type RefreshHint = { paths: string[]; overflow: boolean };
 
+const MAX_CHANGED_PATHS = 48;
+
+function unknownPaths(hint: RefreshHint) {
+  return hint.overflow || hint.paths.length === 0;
+}
+
 export function mergeRefreshHint(into: RefreshHint, extra: RefreshHint) {
-  if (into.overflow || extra.overflow) {
-    into.overflow = true;
-    into.paths = [];
-    return;
+  if (!unknownPaths(into) && !unknownPaths(extra)) {
+    for (const path of extra.paths) {
+      if (!into.paths.includes(path)) into.paths.push(path);
+      if (into.paths.length > MAX_CHANGED_PATHS) break;
+    }
+    if (into.paths.length <= MAX_CHANGED_PATHS) return;
   }
-  for (const path of extra.paths) {
-    if (!into.paths.includes(path)) into.paths.push(path);
-  }
-  if (into.paths.length > 48) {
-    into.overflow = true;
-    into.paths = [];
-  }
+  into.overflow = true;
+  into.paths = [];
 }
 
 export function isStatusRefresh(hint: RefreshHint, repoPath: string): boolean {
-  if (hint.overflow || hint.paths.length === 0) return false;
+  if (unknownPaths(hint)) return false;
   const relative = relativeToRepo(repoPath);
   return hint.paths.every((path) => {
     const changed = relative(path);

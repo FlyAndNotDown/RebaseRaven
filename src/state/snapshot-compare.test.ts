@@ -169,6 +169,24 @@ describe("refresh hints", () => {
     expect(hint).toEqual({ paths: [], overflow: true });
   });
 
+  it("keeps a refresh with unknown paths broad regardless of event order", () => {
+    for (const paths of [[[], ["E:/repo/note"]], [["E:/repo/note"], []]]) {
+      const hint = { paths: paths[0], overflow: false };
+      mergeRefreshHint(hint, { paths: paths[1], overflow: false });
+      expect(isStatusRefresh(hint, "E:/repo")).toBe(false);
+      expect(shouldRefreshBinaryDiff(hint, "E:/repo", "icon.png")).toBe(true);
+    }
+  });
+
+  it("keeps all 48 distinct paths until the next unique change", () => {
+    const paths = Array.from({ length: 48 }, (_, n) => `file-${n}`);
+    const hint = { paths: paths.slice(0, 30), overflow: false };
+    mergeRefreshHint(hint, { paths: paths.slice(20), overflow: false });
+    expect(hint).toEqual({ paths, overflow: false });
+    mergeRefreshHint(hint, { paths: ["file-0", "file-48"], overflow: false });
+    expect(hint).toEqual({ paths: [], overflow: true });
+  });
+
   it("reloads the selected diff only when its file or .git changed", () => {
     const repo = "E:/repo";
     const only = (paths: string[]) => ({ paths, overflow: false });
