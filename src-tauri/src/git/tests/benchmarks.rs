@@ -4,6 +4,30 @@ use std::fmt::Write;
 use std::time::Instant;
 
 #[test]
+#[ignore = "filters 100,000 synthetic history rows"]
+fn bench_history_text_search() {
+    let labels = HashMap::new();
+    let mut rows = String::new();
+    for index in 0..100_000 {
+        let subject = if index % 1000 == 0 {
+            "Release notes"
+        } else {
+            "Update documentation"
+        };
+        writeln!(rows, "{index:040x}\0{index:07x}\0{subject}\0Example Author\0author@example.invalid\x001700000000\0{index:040x}").unwrap();
+    }
+    for (needle, expected) in [(None, 100_000), (Some("release"), 100)] {
+        let start = Instant::now();
+        let count = rows
+            .lines()
+            .filter_map(|line| parse_log_row(line.as_bytes(), needle, &labels))
+            .count();
+        println!("100k history rows, {count} matches: {:?}", start.elapsed());
+        assert_eq!(count, expected);
+    }
+}
+
+#[test]
 #[ignore = "parses 100,000 lines of porcelain blame output"]
 fn bench_blame_runs() {
     let ids = ["1".repeat(40), "2".repeat(40)];

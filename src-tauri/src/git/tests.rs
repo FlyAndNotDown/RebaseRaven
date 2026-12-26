@@ -1221,7 +1221,7 @@ fn git_log_parser_reads_fields_and_parents() {
                 bbbbbbb1\0bbbbbbb\0Root\0Bob\0bob@x\x001600000000\0\n";
     let commits: Vec<_> = raw
         .split(|&byte| byte == b'\n')
-        .filter_map(parse_log_row)
+        .filter_map(|row| parse_log_row(row, None, &HashMap::new()))
         .collect();
     assert_eq!(commits.len(), 2);
     assert_eq!(commits[0].summary, "Merge side");
@@ -2769,6 +2769,32 @@ fn history_views_keep_unicode_when_git_defaults_to_another_output_encoding() {
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].summary, "Café notes");
         assert_eq!(page[0].author_name, "André");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn history_text_matches_oid_prefixes_author_email_and_labels_before_paging() {
+    let (root, repo) = temp_repo();
+    run_git_stdout(&root, &["config", "user.name", "Renée"]).unwrap();
+    run_git_stdout(&root, &["config", "user.email", "dev@example.invalid"]).unwrap();
+    commit_file(&repo, &root, "file.txt", "first\n", "Initial");
+    let first = head_id(&repo);
+    run_git_stdout(&root, &["tag", "release/One"]).unwrap();
+    commit_file(&repo, &root, "file.txt", "second\n", "Second");
+    let prefix = first[..12].to_ascii_uppercase();
+    for query in [prefix.as_str(), "RELEASE/one", "initial"] {
+        let matches = commits(&repo, 1, 0, Some(query), &[], |_| {}).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].id, first);
+        assert!(matches[0]
+            .refs
+            .iter()
+            .any(|label| label.name == "release/One"));
+    }
+    for query in ["RENÉE", "EXAMPLE.INVALID"] {
+        let matches = commits(&repo, 1, 1, Some(query), &[], |_| {}).unwrap();
+        assert_eq!(matches[0].id, first);
     }
     fs::remove_dir_all(root).unwrap();
 }

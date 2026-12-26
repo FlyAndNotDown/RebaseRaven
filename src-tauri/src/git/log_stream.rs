@@ -214,18 +214,16 @@ pub(super) fn log_page(
     let mut line = Vec::new();
     let mut page = Vec::new();
     let mut ended = false;
+    let search = query.map(|_| needle);
     while stream.position < skip.saturating_add(limit) {
         if !read_git_line(&mut stream.reader, &mut line)? {
             ended = true;
             break;
         }
         slot.processes.active()?;
-        let commit = if query.is_some() {
-            parse_search_record(&line).filter(|commit| commit_matches(commit, needle, labels))
-        } else {
-            parse_log_row(&line)
+        let Some(mut commit) = parse_log_row(&line, search, labels) else {
+            continue;
         };
-        let Some(mut commit) = commit else { continue };
         if tips.is_some() {
             let mask = propagate_membership(
                 &mut stream.frontier,

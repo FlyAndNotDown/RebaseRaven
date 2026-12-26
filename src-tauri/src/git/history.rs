@@ -266,38 +266,6 @@ fn git_log_args(revs: &[String], query: &SearchQuery) -> Vec<String> {
     args
 }
 
-pub(super) fn parse_search_record(bytes: &[u8]) -> Option<CommitSummary> {
-    let text = String::from_utf8_lossy(bytes);
-    let mut fields = text.split('\0');
-    let id = normalize_oid(fields.next()?)?;
-    let short_id = fields.next()?.trim().to_string();
-    let summary = fields.next()?.to_string();
-    let author_name = fields.next()?.trim().to_string();
-    let author_email = fields.next()?.trim().to_string();
-    let timestamp = fields.next()?.trim().parse().unwrap_or(0);
-    let parents = fields.next().unwrap_or("");
-    if short_id.is_empty() {
-        return None;
-    }
-    Some(CommitSummary {
-        id,
-        short_id,
-        summary,
-        body: String::new(),
-        author_name,
-        author_email,
-        timestamp,
-        parents: parents
-            .split_whitespace()
-            .filter_map(normalize_oid)
-            .collect(),
-        refs: Vec::new(),
-        on_current_branch: true,
-        on_tracking_branch: false,
-        path: None,
-    })
-}
-
 pub(super) fn normalize_oid(value: &str) -> Option<String> {
     let value = value.trim();
     // Git permits abbreviated object names in either object format.
@@ -305,48 +273,73 @@ pub(super) fn normalize_oid(value: &str) -> Option<String> {
         .then(|| value.to_owned())
 }
 
-pub(super) fn commit_matches(
-    commit: &CommitSummary,
-    needle: &str,
+/// Keep fields borrowed until a search matches. Ordinary history can use
+/// Git's formatted fields directly, without validating every object ID.
+pub(super) fn parse_log_row(
+    bytes: &[u8],
+    search: Option<&str>,
     labels: &HashMap<String, Vec<CommitRefLabel>>,
-) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    let hash = commit.id.to_lowercase();
-    if hash.starts_with(needle) || commit.short_id.to_lowercase().starts_with(needle) {
-        return true;
-    }
-    if commit.summary.to_lowercase().contains(needle)
-        || commit.body.to_lowercase().contains(needle)
-        || commit.author_name.to_lowercase().contains(needle)
-        || commit.author_email.to_lowercase().contains(needle)
-    {
-        return true;
-    }
-    labels.get(&commit.id).is_some_and(|refs| {
-        refs.iter()
-            .any(|label| label.name.to_lowercase().contains(needle))
-    })
-}
-
-pub(super) fn parse_log_row(bytes: &[u8]) -> Option<CommitSummary> {
+) -> Option<CommitSummary> {
     let text = String::from_utf8_lossy(bytes);
     let mut fields = text.split('\0');
+    let id = fields.next()?;
+    let mut short_id = fields.next()?;
+    let summary = fields.next()?;
+    let mut author_name = fields.next()?;
+    let mut author_email = fields.next()?;
+    let mut timestamp = fields.next()?;
+    let parents = fields.next().unwrap_or_default();
+
+    let (id, parents) = if let Some(needle) = search {
+        let id = id.trim();
+        short_id = short_id.trim();
+        author_name = author_name.trim();
+        author_email = author_email.trim();
+        timestamp = timestamp.trim();
+        if short_id.is_empty() {
+            return None;
+        }
+        let prefix = |value: &str| {
+            value
+                .get(..needle.len())
+                .is_some_and(|part| part.eq_ignore_ascii_case(needle))
+        };
+        let contains = |value: &str| value.to_lowercase().contains(needle);
+        let matches = needle.is_empty()
+            || prefix(id)
+            || prefix(short_id)
+            || contains(summary)
+            || contains(author_name)
+            || contains(author_email)
+            || labels
+                .get(id)
+                .is_some_and(|refs| refs.iter().any(|label| contains(&label.name)));
+        if !matches {
+            return None;
+        }
+        (
+            normalize_oid(id)?,
+            parents
+                .split_whitespace()
+                .filter_map(normalize_oid)
+                .collect(),
+        )
+    } else {
+        (
+            id.to_owned(),
+            parents.split_whitespace().map(str::to_owned).collect(),
+        )
+    };
+
     Some(CommitSummary {
-        id: fields.next()?.to_owned(),
-        short_id: fields.next()?.to_owned(),
-        summary: fields.next()?.to_owned(),
+        id,
+        short_id: short_id.to_owned(),
+        summary: summary.to_owned(),
         body: String::new(),
-        author_name: fields.next()?.to_owned(),
-        author_email: fields.next()?.to_owned(),
-        timestamp: fields.next()?.parse().unwrap_or(0),
-        parents: fields
-            .next()
-            .unwrap_or("")
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect(),
+        author_name: author_name.to_owned(),
+        author_email: author_email.to_owned(),
+        timestamp: timestamp.parse().unwrap_or(0),
+        parents,
         refs: Vec::new(),
         on_current_branch: true,
         on_tracking_branch: false,
