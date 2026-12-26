@@ -65,12 +65,12 @@ export function useGitWorkspace() {
 
   const retargetRepoTab = useCallback((id: string, path: string, name: string, preserveSession = false) => {
     const moved = retargetTab(id, path, name, preserveSession);
-    if (!moved || id === moved.replacement.id) return;
+    if (!moved || id === moved.targetId) return;
     operations.close(id);
     setPublishPrompt(prompt => prompt?.tabId === id ? null : prompt);
     const { [id]: previous, ...rest } = sessionsRef.current;
     if (!previous) return;
-    if (preserveSession && !moved.duplicate) rest[moved.replacement.id] = relocatedSession(previous, path, name);
+    if (preserveSession && !moved.duplicate) rest[moved.targetId] = relocatedSession(previous, path, name);
     commitSessions(rest);
   }, [commitSessions, operations, retargetTab]);
 

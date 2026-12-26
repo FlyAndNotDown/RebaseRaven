@@ -15,7 +15,6 @@ import type { P4IntegrationInitial, P4IntegrationRequest, P4IntegrationPreview }
 import { p4Api } from "@/lib/p4";
 import { sameRepoPath } from "@/lib/format";
 import { useWorkspacePick } from "@/state/workspace-context";
-import { repoTabId } from "@/state/session";
 import { sameP4Connection, shownFile, type PendingShelf, type P4ResolveRequest, type P4View } from "@/state/p4-session";
 import { invalidateP4Session, type PendingDragFile } from "@/state/p4-mutations";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
@@ -347,12 +346,13 @@ export function P4Provider({ children }: { children: ReactNode }) {
     return mutate(current, label, client ?? current.connection.client, async () => {
       try {
         const next = await save(current.connection);
+        if (cache.current.get(current.tabId)?.connection !== current.connection) return;
         if (!sameRepoPath(current.connection.root, next.root)) {
+          const moved = retargetRepoTab(tab.id, next.root, next.client);
+          if (!moved) return;
           cache.current.delete(current.tabId);
-          const destination = repoTabId(next.root, "perforce");
-          reconnectTabs.current.add(destination);
-          invalidateP4Session(cache.current, destination, activeTabRef.current.id, reconnect);
-          retargetRepoTab(tab.id, next.root, next.client);
+          reconnectTabs.current.add(moved.targetId);
+          invalidateP4Session(cache.current, moved.targetId, activeTabRef.current.id, reconnect);
         } else {
           setTabMeta(tab.id, next.client);
           invalidateP4Session(cache.current, current.tabId, activeTabRef.current.id, reconnect);

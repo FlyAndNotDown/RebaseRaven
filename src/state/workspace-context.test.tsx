@@ -159,6 +159,39 @@ it("keeps Git filters and a collapsed tree under one saved key across equivalent
   }));
 });
 
+it.each(["git", "perforce"] as const)("reuses the existing %s tab and its history when retargeting to an alias", async vcs => {
+  await mount();
+  const source = tabFromPath(project, "source", vcs);
+  const destination = tabFromPath("/work/destination/", "existing", vcs);
+  const sibling = tabFromPath("/work/destination", "other client", vcs === "git" ? "perforce" : "git");
+  await act(async () => {
+    model.commitTabs([source, sibling, destination]);
+    model.commitActiveTabId(source.id);
+    model.saveHistory(destination.path, "revs", ["keep"]);
+  });
+  await act(async () => { model.retargetRepoTab(source.id, "/work/destination", "moved", true); });
+  expect(model.tabs).toEqual([sibling, destination]);
+  expect(model.activeTabId).toBe(destination.id);
+  expect(model.savedHistory(destination.path).revs).toEqual(["keep"]);
+  expect(workspaceApi.saveSession).toHaveBeenLastCalledWith(expect.objectContaining({
+    openPaths: [sibling.path, destination.path], active: destination.id,
+  }));
+});
+
+it("keeps an equivalent path in the other VCS separate when moving a Git tab", async () => {
+  await mount();
+  const source = tabFromPath(project);
+  const sibling = tabFromPath("/work/destination/", "client", "perforce");
+  const destination = tabFromPath("/work/destination", "moved");
+  await act(async () => {
+    model.commitTabs([source, sibling]);
+    model.retargetRepoTab(source.id, destination.path, destination.name, true);
+  });
+  expect(model.tabs).toEqual([destination, sibling]);
+  expect(model.activeTabId).toBe(destination.id);
+  expect(model.savedHistory(destination.path)).toEqual({ revs: ["main"], expanded: [] });
+});
+
 it("keeps shelf expansion when updating changes through a different spelling of the root", async () => {
   await mount();
   expect([...model.pending.openChanges]).toEqual(["42"]);

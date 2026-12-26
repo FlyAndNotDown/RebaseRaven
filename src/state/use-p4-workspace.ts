@@ -10,7 +10,7 @@ import { P4_LOGIN, p4Api } from "@/lib/p4";
 import { notifyP4Error } from "@/lib/p4-output-notice";
 import { sameRepoPath } from "@/lib/format";
 import { useWorkspacePick } from "@/state/workspace-context";
-import { repoTabId, type RepoTab } from "@/state/session";
+import type { RepoTab } from "@/state/session";
 import {
   defaultChange,
   refreshPendingSession,
@@ -248,10 +248,13 @@ export function useP4Workspace() {
 
       function publishWorkspace(opened: Extract<P4OpenResult, { status: "ready" }>, enriching: boolean) {
         const name = opened.connection.client || target.name;
-        const tabId = repoTabId(opened.connection.root, "perforce");
+        // A restored tab can spell the same root differently from the server.
+        let tabId = target.id;
         if (!enriching) {
           if (!sameRepoPath(target.path, opened.connection.root)) {
-            retargetRepoTab(target.id, opened.connection.root, name);
+            const moved = retargetRepoTab(target.id, opened.connection.root, name);
+            if (!moved) return;
+            tabId = moved.targetId;
           } else {
             setTabMeta(target.id, name);
           }

@@ -90,7 +90,9 @@ function useWorkspaceState() {
         return;
       }
       const replacement = { ...tabFromPath(path, name, tab.vcs), ...(preserveSession ? { branch: tab.branch, isDetached: tab.isDetached } : {}) };
-      const duplicate = current.find((item) => item.id === replacement.id && item.id !== id);
+      const duplicate = current.find(item => item.kind === "repo" && item.id !== id && item.vcs === tab.vcs &&
+        (item.id === replacement.id || sameRepoPath(item.path, path)));
+      const targetId = duplicate?.id ?? replacement.id;
       const next = duplicate
         ? current.filter((item) => item.id !== id)
         : current.map((item) => (item.id === id ? replacement : item));
@@ -101,10 +103,10 @@ function useWorkspaceState() {
         }
       }
       commitTabs(next);
-      if (activeTabIdRef.current === id && id !== replacement.id) {
-        commitActiveTabId(duplicate?.id ?? replacement.id);
+      if (activeTabIdRef.current === id && id !== targetId) {
+        commitActiveTabId(targetId);
       }
-      return { replacement, duplicate };
+      return { targetId, duplicate: Boolean(duplicate) };
     },
     [commitActiveTabId, commitTabs, setTabMeta],
   );

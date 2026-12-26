@@ -83,6 +83,55 @@ async function reopenWorkspace() {
   expect(state.connection).toEqual(connection);
 }
 
+it("keeps the saved tab ID when the server returns an equivalent workspace root", async () => {
+  const saved = { ...tab, id: tab.id + "/", path: tab.path + "/" };
+  await closeWorkspace();
+  await activate(saved, [saved]);
+  expect(state.connection?.root).toBe(tab.path);
+  expect(model.retargetRepoTab).not.toHaveBeenCalled();
+  await act(async () => state.setDescription("Unsubmitted draft"));
+  const other = { ...tab, id: "repo:/other", path: "/other", vcs: "git" };
+  await activate(other, [saved, other]);
+  await activate(saved);
+  expect(state.description).toBe("Unsubmitted draft");
+  expect(p4Api.open).toHaveBeenCalledTimes(2);
+  await act(async () => state.sync());
+  expect(model.runActivity).toHaveBeenCalledWith("Getting latest", "example", expect.any(Function), true, saved.id);
+});
+
+const nextClient = { port: "perforce.example.com:1666", user: "alice", password: "", charset: "", client: "next" };
+
+it.each(["/workspace", "/moved"])("does not reconfigure a reopened session when an old client save returns %s", async path => {
+  const prepared = deferred<string>();
+  vi.spyOn(p4Api, "prepareClient").mockReturnValueOnce(prepared.promise);
+  let save!: Promise<void>;
+  await act(async () => { save = state.saveConnection(nextClient); });
+  await reopenWorkspace();
+  model.setTabMeta.mockClear();
+  await act(async () => { prepared.resolve(path); await save; });
+  expect(model.retargetRepoTab).not.toHaveBeenCalled();
+  expect(model.setTabMeta).not.toHaveBeenCalled();
+  expect(p4Api.open).toHaveBeenCalledTimes(2);
+  expect(state.connection?.client).toBe("example");
+});
+
+it("invalidates the actual destination tab when saving a client retargets to an existing root", async () => {
+  const destination = { ...tab, id: "p4:/another/", path: "/another/" };
+  const connection = { ...state.connection!, root: "/another" };
+  const open = vi.mocked(p4Api.open);
+  open.mockResolvedValueOnce({ status: "ready", connection, pending: [] });
+  await activate(destination, [tab, destination]);
+  await activate(tab);
+  vi.spyOn(p4Api, "prepareClient").mockResolvedValue(connection.root);
+  model.retargetRepoTab.mockReturnValueOnce({ targetId: destination.id, duplicate: true });
+  await act(async () => state.saveConnection(nextClient));
+  expect(model.retargetRepoTab).toHaveBeenCalledExactlyOnceWith(tab.id, connection.root, "next");
+  open.mockResolvedValueOnce({ status: "ready", connection: { ...connection, client: "next" }, pending: [] });
+  await activate(destination, [destination]);
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(state.connection?.client).toBe("next");
+});
+
 it("drops a submitted history failure after closing the workspace", async () => {
   let fail!: (error: Error) => void;
   vi.spyOn(p4Api, "submitted").mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
