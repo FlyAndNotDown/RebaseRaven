@@ -90,23 +90,20 @@ fn split_index(key: &str) -> Option<(&str, usize)> {
     Some((stem, index))
 }
 
-pub fn parse_p4config(text: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for raw in text.split('\n') {
-        let line = raw.trim_end_matches('\r').trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.is_empty() {
-            continue;
-        }
-        map.insert(key.to_ascii_uppercase(), value.trim().to_string());
+pub(super) fn config_entry(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    let key = key.trim();
+    if key.is_empty() || key.starts_with('#') {
+        return None;
     }
-    map
+    Some((key, value.trim()))
+}
+
+pub fn parse_p4config(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(config_entry)
+        .map(|(key, value)| (key.to_ascii_uppercase(), value.to_string()))
+        .collect()
 }
 
 /// `p4 set` prints `P4PORT=ssl:perforce.example.com:1666 (set)`.

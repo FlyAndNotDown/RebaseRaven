@@ -1,7 +1,8 @@
 //! Workspace settings preserve server-managed and unexposed form fields.
+use super::config::ConfigUpdate;
 use super::parse::{parse_ztag, set_spec_field, spec_field};
 use super::review::{allow_empty, run};
-use super::workspace::{connection_after_create, env_for, update_config_file, P4Connection};
+use super::workspace::{connection_after_create, env_for, P4Connection};
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -205,11 +206,14 @@ pub fn save_workspace(
     }
     let root = PathBuf::from(&edit.root);
     std::fs::create_dir_all(&root)?;
-    super::cli::run_p4_ok(&env_for(connection), &["client", "-i"], Some(&updated))?;
     let mut env = env_for(connection);
+    let config = moving
+        .then(|| ConfigUpdate::prepare(&root, &env))
+        .transpose()?;
+    super::cli::run_p4_ok(&env, &["client", "-i"], Some(&updated))?;
     env.cwd = root.clone();
-    if moving {
-        update_config_file(&root, &env)?;
+    if let Some(config) = config {
+        config.commit()?;
     }
     connection_after_create(&env, &root, &spec_field(&updated, "Stream"))
 }

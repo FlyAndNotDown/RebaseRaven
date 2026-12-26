@@ -50,10 +50,11 @@ use crate::diff::FileDiff;
 use crate::error::{AppError, AppResult};
 use crate::fsutil::{existing_dir, strip_verbatim_prefix};
 use crate::p4::cli::{self, P4Env};
+use crate::p4::config::{find_config, read_config, ConfigFile, ConfigUpdate};
 use crate::p4::parse::{
     classic_client_spec, file_type_is_binary, indexed_groups, known_p4_value, normalize_charset,
-    parse_p4_set, parse_p4config, parse_ztag, path_is_within, read_description, set_spec_field,
-    valid_client_name, valid_depot_path, ztag_records, IndexedGroup, ZtagRecord,
+    parse_p4_set, parse_ztag, path_is_within, read_description, set_spec_field, valid_client_name,
+    valid_depot_path, ztag_records, IndexedGroup, ZtagRecord,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -241,12 +242,6 @@ pub struct P4CreateRequest {
     pub stream: String,
     pub depot_path: String,
     pub charset: String,
-}
-
-struct ConfigFile {
-    directory: PathBuf,
-    filename: String,
-    values: BTreeMap<String, String>,
 }
 
 pub(crate) fn probe_workspace(start: &Path) -> AppResult<Option<P4Connection>> {
@@ -678,8 +673,9 @@ pub fn create_workspace(
         let current = run_ok(&env, &["client", "-S", &stream, "-o", &client], None)?;
         set_spec_field(&current, "Root", &root.to_string_lossy())
     };
+    let config = ConfigUpdate::prepare(&root, &env)?;
     run_ok(&env, &["client", "-i"], Some(&spec))?;
-    write_config(&root, &env)?;
+    config.commit()?;
     let connection = connection_after_create(&env, &root, &stream)?;
     if let Err(err) = sync(&connection, &[], false, &mut progress) {
         return Err(AppError::msg(format!(
@@ -791,7 +787,7 @@ pub fn prepare_client(auth: &P4Auth, name: &str) -> AppResult<String> {
             root.display()
         )));
     }
-    update_config_file(&root, &env)?;
+    ConfigUpdate::prepare(&root, &env)?.commit()?;
     Ok(root.to_string_lossy().into_owned())
 }
 
@@ -1209,101 +1205,11 @@ fn config_is_workspace(config: &ConfigFile) -> bool {
             .is_some_and(|value| !value.trim().is_empty())
 }
 
-fn find_config(start: &Path) -> Option<ConfigFile> {
-    let names = config_names();
-    let mut current = Some(start);
-    while let Some(dir) = current {
-        for name in &names {
-            let file = dir.join(name);
-            if !file.is_file() {
-                continue;
-            }
-            if let Some(values) = read_config(&file) {
-                return Some(ConfigFile {
-                    directory: dir.to_path_buf(),
-                    filename: name.clone(),
-                    values,
-                });
-            }
-        }
-        current = dir.parent();
-    }
-    None
-}
-
-fn config_names() -> Vec<String> {
-    let mut names = Vec::new();
-    if let Ok(name) = std::env::var("P4CONFIG") {
-        let name = name.trim();
-        if !name.is_empty() && !name.contains(['/', '\\']) {
-            names.push(name.to_string());
-        }
-    }
-    for fallback in [".p4config", "p4config.txt", ".p4config.txt"] {
-        if !names.iter().any(|name| name.eq_ignore_ascii_case(fallback)) {
-            names.push(fallback.to_string());
-        }
-    }
-    names
-}
-
-fn read_config(path: &Path) -> Option<BTreeMap<String, String>> {
-    let meta = fs::metadata(path).ok()?;
-    if meta.len() > 65_536 {
-        return None;
-    }
-    let text = fs::read_to_string(path).ok()?;
-    let text = text.trim_start_matches('\u{feff}');
-    Some(parse_p4config(text))
-}
-
 fn client_exists(env: &P4Env, name: &str) -> AppResult<bool> {
     let stdout = run_ok(env, &["clients", "-e", name], None)?;
     Ok(stdout
         .lines()
         .any(|line| line.split_whitespace().nth(1) == Some(name)))
-}
-
-fn write_config(root: &Path, env: &P4Env) -> AppResult<()> {
-    update_config_file(root, env)
-}
-
-pub(super) fn update_config_file(root: &Path, env: &P4Env) -> AppResult<()> {
-    let names = config_names();
-    let path = names
-        .iter()
-        .map(|name| root.join(name))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| {
-            root.join(
-                names
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| ".p4config".to_string()),
-            )
-        });
-    let mut values = if path.is_file() {
-        read_config(&path).unwrap_or_default()
-    } else {
-        BTreeMap::new()
-    };
-    values.insert("P4PORT".to_string(), env.port.clone());
-    values.insert("P4USER".to_string(), env.user.clone());
-    values.insert("P4CLIENT".to_string(), env.client.clone());
-    if env.charset.is_empty() {
-        values.remove("P4CHARSET");
-    } else {
-        values.insert("P4CHARSET".to_string(), env.charset.clone());
-    }
-    let mut text = String::new();
-    for (key, value) in &values {
-        text.push_str(key);
-        text.push('=');
-        text.push_str(value);
-        text.push('\n');
-    }
-    fs::write(path, text)?;
-    Ok(())
 }
 
 fn change_spec(env: &P4Env, change_id: &str) -> AppResult<(String, bool)> {
