@@ -4,6 +4,7 @@
 //! include Homebrew. Linux sessions usually have a full `PATH`, but tools
 //! installed under the home directory or by Snap are easy to miss.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -121,7 +122,7 @@ impl Tool {
         extras: Vec<String>,
         on_path: Option<String>,
     ) -> AppResult<(String, Vec<String>)> {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         if let Some(path) = on_path {
             seen.insert(path_key(&path));
         }
@@ -147,25 +148,16 @@ impl Tool {
 
 struct SearchPath {
     dirs: Vec<PathBuf>,
-    /// True when `dirs` adds locations that the process `PATH` did not have.
-    extended: bool,
+    /// Only override the child environment when we found additional locations.
+    child_path: Option<OsString>,
 }
 
 pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
-    if let Some(path) = child_path() {
+    if let Some(path) = &search_path().child_path {
         command.env("PATH", path);
     }
     command
-}
-
-/// `PATH` for a child when we know about directories the parent process does not.
-pub(crate) fn child_path() -> Option<OsString> {
-    let search = search_path();
-    if !search.extended {
-        return None;
-    }
-    std::env::join_paths(&search.dirs).ok()
 }
 
 pub(crate) fn which(name: &str) -> Option<PathBuf> {
@@ -267,35 +259,41 @@ fn search_path() -> &'static SearchPath {
 }
 
 fn build_search_path() -> SearchPath {
-    let original: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect())
-        .unwrap_or_default();
-    let mut dirs = Vec::new();
+    let split = |value: Option<OsString>| {
+        value
+            .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let original = split(std::env::var_os("PATH"));
     #[cfg(target_os = "macos")]
-    if let Some(path) = login_shell_path() {
-        for dir in std::env::split_paths(&path) {
-            push_unique(&mut dirs, dir);
-        }
-    }
-    for dir in &original {
-        push_unique(&mut dirs, dir.clone());
-    }
-    for dir in fallback_bin_dirs() {
-        push_unique(&mut dirs, dir);
-    }
-    // Dropping duplicates or empty entries is not a new search location.
-    // Windows keeps the process PATH unless a directory was actually added.
-    let extended = dirs
-        .iter()
-        .any(|dir| !original.iter().any(|existing| existing == dir));
-    SearchPath { dirs, extended }
+    let shell = split(login_shell_path());
+    #[cfg(not(target_os = "macos"))]
+    let shell = Vec::new();
+    merge_search_paths(&original, &shell, &fallback_bin_dirs())
 }
 
-fn push_unique(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
-    if dir.as_os_str().is_empty() || dirs.iter().any(|existing| existing == &dir) {
-        return;
-    }
-    dirs.push(dir);
+fn merge_search_paths(original: &[PathBuf], shell: &[PathBuf], fallback: &[PathBuf]) -> SearchPath {
+    // Dropping duplicates or empty entries is not a new search location.
+    // Windows keeps the process PATH unless a directory was actually added.
+    let inherited: HashSet<_> = original.iter().collect();
+    let extended = shell
+        .iter()
+        .chain(fallback)
+        .any(|dir| !dir.as_os_str().is_empty() && !inherited.contains(dir));
+    let mut seen = HashSet::new();
+    let dirs: Vec<_> = shell
+        .iter()
+        .chain(original)
+        .chain(fallback)
+        .filter(|dir| !dir.as_os_str().is_empty() && seen.insert(*dir))
+        .cloned()
+        .collect();
+    let child_path = if extended {
+        std::env::join_paths(&dirs).ok()
+    } else {
+        None
+    };
+    SearchPath { dirs, child_path }
 }
 
 fn fallback_bin_dirs() -> Vec<PathBuf> {
@@ -379,6 +377,33 @@ mod tests {
     use super::{find_in, is_executable, path_key, quote_shell, Tool};
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn search_paths_keep_shell_precedence_and_first_spellings_for_children() {
+        let original = ["tools", "", "other", "tools"].map(PathBuf::from);
+        let shell = ["shell", "tools/", "shell", ""].map(PathBuf::from);
+        let fallback = ["tools", "other", "extra"].map(PathBuf::from);
+        let search = super::merge_search_paths(&original, &shell, &fallback);
+        let expected = ["shell", "tools/", "other", "extra"].map(PathBuf::from);
+        assert_eq!(search.dirs, expected);
+        assert_eq!(
+            search.child_path,
+            Some(std::env::join_paths(expected).unwrap())
+        );
+    }
+
+    #[test]
+    fn duplicate_or_empty_directories_leave_the_child_environment_alone() {
+        let original = ["tools", "", "other", "tools"].map(PathBuf::from);
+        let shell = ["", "other", "tools/"].map(PathBuf::from);
+        let fallback = ["tools", "other", ""].map(PathBuf::from);
+        let search = super::merge_search_paths(&original, &shell, &fallback);
+        assert_eq!(search.dirs, ["other", "tools/"].map(PathBuf::from));
+        assert_eq!(search.child_path, None);
+        let empty = super::merge_search_paths(&[], &[], &[]);
+        assert!(empty.dirs.is_empty());
+        assert_eq!(empty.child_path, None);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
