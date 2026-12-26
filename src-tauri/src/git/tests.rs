@@ -1,6 +1,24 @@
 use super::*;
 mod benchmarks;
 
+pub(super) fn initial_commit(path: &Path) {
+    run_git_stdout(
+        path,
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=git@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-qm",
+            "Initial commit",
+        ],
+    )
+    .unwrap();
+}
+
 pub(super) fn temp_repo() -> (PathBuf, Repository) {
     // Tests run in parallel and the clock is too coarse to tell them apart.
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

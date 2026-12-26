@@ -13,7 +13,8 @@ pub(super) struct RefRecord {
 
 pub(super) struct RefCatalog {
     pub(super) entries: Vec<RefRecord>,
-    pub(super) remotes: Vec<String>,
+    remote_aliases: HashSet<String>,
+    max_alias_bytes: usize,
     pub(super) has_replacements: bool,
     include_remote: bool,
 }
@@ -45,6 +46,7 @@ impl RefCatalog {
         }
         let stdout = run_git_stdout(workdir(repo)?, &args)?;
         let mut has_replacements = false;
+        let mut has_remote_refs = false;
         let entries = String::from_utf8_lossy(&stdout)
             .lines()
             .filter_map(|line| {
@@ -55,26 +57,33 @@ impl RefCatalog {
                     return None;
                 }
                 let mut fields = line.split('\0');
+                let name = fields.next()?;
+                has_remote_refs |= name.starts_with("refs/remotes/");
                 Some(RefRecord {
-                    name: fields.next()?.into(),
-
+                    name: name.into(),
                     oid: fields.next()?.into(),
                     peeled: fields.next()?.into(),
                     target: fields.next()?.into(),
                     upstream: fields.next()?.into(),
-
                     head: fields.next()? == "*",
                 })
             })
             .collect();
-        let remotes = if include_remote {
-            remote_names(repo).unwrap_or_default()
+        let remote_aliases = if has_remote_refs {
+            // Only a remote containing a slash can also look like a tracking ref.
+            remote_names(repo)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|name| name.contains('/'))
+                .map(|name| name.to_ascii_lowercase())
+                .collect()
         } else {
-            Vec::new()
+            HashSet::new()
         };
         Ok(Self {
             entries,
-            remotes,
+            max_alias_bytes: remote_aliases.iter().map(String::len).max().unwrap_or(0),
+            remote_aliases,
             has_replacements,
             include_remote,
         })
@@ -134,6 +143,18 @@ impl RefCatalog {
         )
     }
 
+    pub(super) fn is_remote_branch(&self, name: &str) -> bool {
+        let name = name.trim();
+        let Some((_, leaf)) = name.rsplit_once('/') else {
+            return false;
+        };
+        // ASCII folding preserves byte length. Most refs are longer than any
+        // configured remote, so there is no reason to allocate a folded copy.
+        !leaf.eq_ignore_ascii_case("HEAD")
+            && (name.len() > self.max_alias_bytes
+                || !self.remote_aliases.contains(&name.to_ascii_lowercase()))
+    }
+
     pub(super) fn branch_list(&self, current: Option<String>, is_detached: bool) -> BranchList {
         let mut local = Vec::new();
         let mut remote = Vec::new();
@@ -148,9 +169,7 @@ impl RefCatalog {
             }
             let is_remote = entry.name.starts_with("refs/remotes/");
             let name = branch_name(&entry.name);
-            if is_remote
-                && (!entry.target.is_empty() || !is_remote_branch_name(name, &self.remotes))
-            {
+            if is_remote && (!entry.target.is_empty() || !self.is_remote_branch(name)) {
                 continue;
             }
             let branch = BranchInfo {
@@ -187,23 +206,6 @@ pub fn branches(repo: &Repository, include_remote: bool) -> AppResult<BranchList
     let head = catalog.head(repo);
     let (current, detached) = catalog.current_branch(repo, head.as_deref());
     Ok(catalog.branch_list(current, detached))
-}
-
-pub(super) fn is_remote_branch_name(name: &str, remotes: &[String]) -> bool {
-    let name = name.trim();
-    if name.is_empty() {
-        return false;
-    }
-    let lower = name.to_ascii_lowercase();
-    if lower == "head" || lower.ends_with("/head") {
-        return false;
-    }
-    if !name.contains('/') {
-        return false;
-    }
-    !remotes
-        .iter()
-        .any(|remote| name.eq_ignore_ascii_case(remote))
 }
 
 /// Switching goes through `git switch` so smudge filters such as Git LFS,
@@ -352,20 +354,15 @@ pub fn create_branch(
 
 pub(super) fn split_remote_branch(repo: &Repository, name: &str) -> AppResult<(String, String)> {
     let remotes = remote_names(repo)?;
-    let mut best: Option<(String, String)> = None;
-    for remote in &remotes {
-        let prefix = format!("{remote}/");
-        let Some(rest) = name.strip_prefix(&prefix) else {
-            continue;
-        };
-        if rest.is_empty() || rest == "HEAD" {
-            continue;
-        }
-        if best.as_ref().map(|(current, _)| current.len()).unwrap_or(0) < remote.len() {
-            best = Some((remote.to_string(), rest.to_string()));
-        }
-    }
-    best.ok_or_else(|| AppError::msg(format!("Not a remote branch: {name}")))
+    remotes
+        .into_iter()
+        .filter_map(|remote| {
+            let rest = name.strip_prefix(&remote)?.strip_prefix('/')?;
+            (!rest.is_empty() && rest != "HEAD").then_some((remote, rest))
+        })
+        .max_by_key(|(remote, _)| remote.len())
+        .map(|(remote, rest)| (remote, rest.to_owned()))
+        .ok_or_else(|| AppError::msg(format!("Not a remote branch: {name}")))
 }
 
 pub fn rename_branch(repo: &Repository, name: &str, new_name: &str) -> AppResult<()> {
@@ -446,4 +443,58 @@ pub fn delete_branch(
         return snapshot(repo);
     }
     Err(AppError::msg(format!("Branch not found: {full_ref}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_remotes_resolve_consistently_in_branches_and_history() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        run_git_stdout(path, &["init", "-q", "-b", "main"]).unwrap();
+        crate::git::tests::initial_commit(path);
+        let repo = open_at(path).unwrap();
+        assert!(branches(&repo, true).unwrap().remote.is_empty());
+        for remote in ["team/core", "team/empty", "origin"] {
+            run_git_stdout(path, &["remote", "add", remote, "."]).unwrap();
+        }
+        for name in [
+            "team/core/topic/nested",
+            "team/EMPTY",
+            "origin/HEAD",
+            "origin/main",
+        ] {
+            run_git_stdout(
+                path,
+                &["update-ref", &format!("refs/remotes/{name}"), "HEAD"],
+            )
+            .unwrap();
+        }
+        let branches = branches(&repo, true).unwrap();
+        let names: Vec<_> = branches.remote.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["origin/main", "team/core/topic/nested"]);
+        assert_eq!(
+            split_remote_branch(&repo, names[1]).unwrap(),
+            ("team/core".to_string(), "topic/nested".to_string())
+        );
+        for stale in [
+            "team/core/HEAD",
+            "team/core/",
+            "team/core2/main",
+            "team/core",
+        ] {
+            assert!(split_remote_branch(&repo, stale).is_err());
+        }
+        let history = commits(&repo, 1, 0, None, &[], |_| {}).unwrap();
+        let labels: HashSet<_> = history[0]
+            .refs
+            .iter()
+            .map(|label| label.name.as_str())
+            .collect();
+        assert!(names.iter().all(|name| labels.contains(name)));
+        assert!(!labels.contains("team/EMPTY"));
+        assert!(!labels.contains("origin/HEAD"));
+    }
 }

@@ -365,21 +365,7 @@ mod tests {
         run_git_stdout(path, &["init", "-q", "-b", "main"]).unwrap();
         let repo = open_at(path).unwrap();
         assert_eq!(probe_remote_url(&repo, " . ").unwrap().heads, 0);
-        run_git_stdout(
-            path,
-            &[
-                "-c",
-                "user.name=Example",
-                "-c",
-                "user.email=git@example.invalid",
-                "commit",
-                "--allow-empty",
-                "--no-gpg-sign",
-                "-qm",
-                "Initial commit",
-            ],
-        )
-        .unwrap();
+        crate::git::tests::initial_commit(path);
         run_git_stdout(path, &["branch", "topic/nested"]).unwrap();
         run_git_stdout(path, &["tag", "--no-sign", "example"]).unwrap();
         assert_eq!(probe_remote_url(&repo, ".").unwrap().heads, 2);

@@ -529,7 +529,7 @@ fn history_labels(
         let kind = match namespace {
             "heads" => "branch",
             "tags" => "tag",
-            "remotes" if is_remote_branch_name(name, &catalog.remotes) => "branch",
+            "remotes" if catalog.is_remote_branch(name) => "branch",
             _ => continue,
         };
         let oid = if entry.peeled.is_empty() {
