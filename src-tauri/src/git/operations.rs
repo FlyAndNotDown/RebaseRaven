@@ -97,7 +97,7 @@ pub fn rebase_onto(
         None => run_git_stdout(root, &["rebase", "--", onto]),
     };
     if let Err(err) = result {
-        return Err(rebase_stop_error(repo, err));
+        return Err(operation_stop_error(repo, err));
     }
     snapshot(repo)
 }
@@ -114,12 +114,9 @@ pub fn rebase_interactive(
         return Err(AppError::msg("Nothing to rebase"));
     }
     let todo = rebase_todo(&commits, steps)?;
-    let root = workdir(repo)?.to_path_buf();
-    let scratch = rebase_scratch_dir()?;
-    let result = run_interactive_rebase(&root, &onto_id, &scratch, &todo);
-    let _ = fs::remove_dir_all(&scratch);
+    let result = run_interactive_rebase(workdir(repo)?, &onto_id, &todo);
     if let Err(err) = result {
-        return Err(rebase_stop_error(repo, err));
+        return Err(operation_stop_error(repo, err));
     }
     snapshot(repo)
 }
@@ -151,12 +148,10 @@ pub fn operation_continue(
     repo: &mut Repository,
     message: Option<&str>,
 ) -> AppResult<WorkspaceSnapshot> {
-    let kind = git_operation(repo)
-        .ok_or_else(|| AppError::msg("No merge, rebase, cherry-pick, or revert is in progress"))?
-        .kind;
+    let command = operation_command(repo)?;
     let message = message.map(str::trim).filter(|value| !value.is_empty());
     if let Some(message) = message {
-        if kind == "rebase" {
+        if command == "rebase" {
             let body = format!("{message}\n");
             let git_dir = repo.path();
             if git_dir.join("rebase-merge").is_dir() {
@@ -174,36 +169,29 @@ pub fn operation_continue(
             return snapshot(repo);
         }
     }
-    let flag = match kind.as_str() {
-        "rebase" => "rebase",
-        "merge" => "merge",
-        "cherry-pick" => "cherry-pick",
-        "revert" => "revert",
-        _ => return Err(AppError::msg("No operation is in progress")),
-    };
-    run_operation(repo, &[flag, "--continue"])
+    run_operation(repo, &[command, "--continue"])
 }
 
 pub fn operation_abort(repo: &mut Repository) -> AppResult<WorkspaceSnapshot> {
-    let kind = git_operation(repo)
-        .ok_or_else(|| AppError::msg("No merge, rebase, cherry-pick, or revert is in progress"))?
-        .kind;
-    let flag = match kind.as_str() {
-        "rebase" => "rebase",
-        "merge" => "merge",
-        "cherry-pick" => "cherry-pick",
-        "revert" => "revert",
-        _ => return Err(AppError::msg("No operation is in progress")),
-    };
-    run_operation(repo, &[flag, "--abort"])
+    let command = operation_command(repo)?;
+    run_operation(repo, &[command, "--abort"])
 }
 
-pub(super) fn run_operation(repo: &mut Repository, args: &[&str]) -> AppResult<WorkspaceSnapshot> {
-    let root = workdir(repo)?.to_path_buf();
-    let scratch = rebase_scratch_dir()?;
-    let editor = noop_editor(&scratch)?;
-    let result = run_git_env(&root, args, &[("GIT_EDITOR", editor.as_str())]);
-    let _ = fs::remove_dir_all(&scratch);
+fn operation_command(repo: &Repository) -> AppResult<&'static str> {
+    let operation = git_operation(repo)
+        .ok_or_else(|| AppError::msg("No merge, rebase, cherry-pick, or revert is in progress"))?;
+    match operation.kind.as_str() {
+        "rebase" => Ok("rebase"),
+        "merge" => Ok("merge"),
+        "cherry-pick" => Ok("cherry-pick"),
+        "revert" => Ok("revert"),
+        _ => Err(AppError::msg("No operation is in progress")),
+    }
+}
+
+fn run_operation(repo: &mut Repository, args: &[&str]) -> AppResult<WorkspaceSnapshot> {
+    // Git recognizes ":" as a no-op editor on every platform.
+    let result = run_git_env(workdir(repo)?, args, &[("GIT_EDITOR", ":")]);
     match result {
         Ok(output) if output.status.success() => snapshot(repo),
         Ok(output) => Err(operation_stop_error(repo, git_output_error(output))),
@@ -225,16 +213,7 @@ pub(super) fn rebase_control(repo: &mut Repository, flag: &str) -> AppResult<Wor
     if rebase_progress(repo).is_none() {
         return Err(AppError::msg("No rebase is in progress"));
     }
-    let root = workdir(repo)?.to_path_buf();
-    let scratch = rebase_scratch_dir()?;
-    let editor = noop_editor(&scratch)?;
-    let result = run_git_env(&root, &["rebase", flag], &[("GIT_EDITOR", editor.as_str())]);
-    let _ = fs::remove_dir_all(&scratch);
-    match result {
-        Ok(output) if output.status.success() => snapshot(repo),
-        Ok(output) => Err(rebase_stop_error(repo, git_output_error(output))),
-        Err(err) => Err(rebase_stop_error(repo, err)),
-    }
+    run_operation(repo, &["rebase", flag])
 }
 
 pub(super) fn commits_to_replay(repo: &Repository, onto: &str) -> AppResult<Vec<RebaseCommit>> {
@@ -359,14 +338,12 @@ pub(super) struct RebaseTodo {
     messages: Vec<String>,
 }
 
-pub(super) fn run_interactive_rebase(
-    root: &Path,
-    onto: &str,
-    scratch: &Path,
-    todo: &RebaseTodo,
-) -> AppResult<()> {
-    let sequence = sequence_editor(scratch, &todo.lines)?;
-    let message = message_editor(scratch, &todo.messages)?;
+fn run_interactive_rebase(root: &Path, onto: &str, todo: &RebaseTodo) -> AppResult<()> {
+    let scratch = tempfile::Builder::new()
+        .prefix("rebaseraven-rebase-")
+        .tempdir()?;
+    let sequence = sequence_editor(scratch.path(), &todo.lines)?;
+    let message = message_editor(scratch.path(), &todo.messages)?;
     let output = run_git_env(
         root,
         &["rebase", "-i", onto],
@@ -379,19 +356,6 @@ pub(super) fn run_interactive_rebase(
         return Ok(());
     }
     Err(git_output_error(output))
-}
-
-pub(super) fn rebase_scratch_dir() -> AppResult<PathBuf> {
-    let dir = std::env::temp_dir().join(format!(
-        "rebaseraven-rebase-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
 }
 
 pub(super) fn sequence_editor(scratch: &Path, lines: &[String]) -> AppResult<String> {
@@ -428,22 +392,6 @@ pub(super) fn message_editor(scratch: &Path, messages: &[String]) -> AppResult<S
             &script,
             "#!/bin/sh\ndir=$(dirname \"$0\")\nn=$(cat \"$dir/counter\")\nif [ -f \"$dir/msg-$n\" ]; then cp \"$dir/msg-$n\" \"$1\"; fi\necho $((n + 1)) > \"$dir/counter\"\nexit 0\n",
         )?;
-        make_executable(&script)?;
-        Ok(unix_editor_command(&script))
-    }
-}
-
-pub(super) fn noop_editor(scratch: &Path) -> AppResult<String> {
-    if cfg!(windows) {
-        let script = scratch.join("noop-editor.ps1");
-        fs::write(&script, "exit 0\n")?;
-        Ok(format!(
-            "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
-            script.display()
-        ))
-    } else {
-        let script = scratch.join("noop-editor");
-        fs::write(&script, "#!/bin/sh\nexit 0\n")?;
         make_executable(&script)?;
         Ok(unix_editor_command(&script))
     }
@@ -597,10 +545,6 @@ pub(super) fn ensure_rebase_ready(repo: &Repository) -> AppResult<()> {
         return Err(AppError::msg("Rebase needs a checked-out branch"));
     }
     Ok(())
-}
-
-pub(super) fn rebase_stop_error(repo: &Repository, err: AppError) -> AppError {
-    operation_stop_error(repo, err)
 }
 
 pub(super) fn operation_stop_error(repo: &Repository, err: AppError) -> AppError {
