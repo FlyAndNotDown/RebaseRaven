@@ -53,12 +53,6 @@ import type {
   WorkspaceSnapshot,
 } from "@/types/git";
 
-export function isRemoteTrackingBranch(name: string, remotes: string[] = []) {
-  const trimmed = name.trim();
-  if (!trimmed.includes("/") || /(?:^|\/)HEAD$/i.test(trimmed)) return false;
-  return !remotes.some((remote) => remote.toLowerCase() === trimmed.toLowerCase());
-}
-
 // Older preferences contain short names, including Git's disambiguated
 // "heads/topic" form. New selections always store the exact ref.
 export function historyRefs(revs: string[], branches?: BranchList): string[] {

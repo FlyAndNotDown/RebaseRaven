@@ -23,8 +23,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { groupRemoteBranches, shortRemoteName } from "@/lib/branches";
-import { historyRefs, isRemoteTrackingBranch } from "@/lib/git";
+import { indexRemoteBranches, shortRemoteName } from "@/lib/branches";
+import { historyRefs } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import { DEFAULT_HISTORY_EXPANDED } from "@/lib/remote-refs";
 import { useGitPick } from "@/state/git-context";
@@ -94,6 +94,8 @@ export function HistoryBranches() {
   const branches = snapshot?.branches;
   const repoPath = snapshot?.repo.path ?? "";
   const sidebarReady = Boolean(branches);
+  const remoteNames = useMemo(() => snapshot?.remotes.map(remote => remote.name) ?? [], [snapshot?.remotes]);
+  const tracking = useMemo(() => indexRemoteBranches(branches?.remote ?? [], remoteNames), [branches?.remote, remoteNames]);
   const watched = useMemo(() => new Set(historyRefs(historyRevs, branches)), [historyRevs, branches]);
   const expanded = useMemo(
     () => new Set(historyExpanded ?? DEFAULT_HISTORY_EXPANDED),
@@ -107,10 +109,10 @@ export function HistoryBranches() {
     if (current) {
       for (const id of folderIdsForPath("local", current.split("/"))) ids.add(id);
       const upstream = branches?.local.find((branch) => branch.name === current)?.upstream;
-      if (upstream) ids.add(`remote:${upstream.split("/")[0]}`);
+      if (upstream) ids.add(`remote:${tracking.remoteFor(upstream)}`);
     }
     setHistoryExpanded([...ids]);
-  }, [branches, historyExpanded, setHistoryExpanded]);
+  }, [branches, historyExpanded, setHistoryExpanded, tracking]);
 
   const localTree = useMemo(() => {
     const items = branches?.local ?? [];
@@ -121,14 +123,7 @@ export function HistoryBranches() {
   }, [branches?.local, needle]);
 
   const remotes = useMemo(() => {
-    const remoteNames = snapshot?.remotes.map((remote) => remote.name) ?? [];
-    const items = (branches?.remote ?? []).filter((branch) =>
-      isRemoteTrackingBranch(branch.name, remoteNames),
-    );
-    const filtered = needle
-      ? items.filter((branch) => branch.name.toLowerCase().includes(needle))
-      : items;
-    return groupRemoteBranches(filtered, needle ? [] : remoteNames).map(([remote, list]) => ({
+    return tracking.groups({ query: needle, includeEmpty: true }).map(([remote, list]) => ({
       remote,
       tree: buildBranchTree(
         list,
@@ -136,7 +131,7 @@ export function HistoryBranches() {
         `remote:${remote}`,
       ),
     }));
-  }, [branches?.remote, needle, snapshot?.remotes]);
+  }, [tracking, needle]);
 
   const tagTree = useMemo(() => {
     const items = (branches?.tags ?? []).filter(
@@ -198,6 +193,7 @@ export function HistoryBranches() {
       .filter((group) => !needle || group.tree.length > 0)
       .map(({ remote, tree }) => ({
         id: `remote:${remote}`,
+        remote,
         label: remote,
         children: tree,
       }));
@@ -277,7 +273,7 @@ export function HistoryBranches() {
             createTagDisabled={!snapshot?.repo.headId}
             onDeleteTag={setDeletingTag}
             onPushTag={(remote, name) => void pushTag(remote, name)}
-            remotes={snapshot?.remotes.map((remote) => remote.name) ?? []}
+            remotes={remoteNames}
             selectedRefs={selectedSet}
             selectedBranches={selectedBranches}
             onSelectBranch={selectBranches}
@@ -321,13 +317,13 @@ export function HistoryBranches() {
         <BranchUpstreamDialog
           key={`${repoPath}:${upstreamBranch.branch.name}`}
           branch={upstreamBranch.branch}
-          remoteBranches={(branches?.remote ?? []).filter((branch) => isRemoteTrackingBranch(branch.name))}
+          remoteBranches={tracking.items}
           onOpenChange={(open) => { if (!open) setUpstreamBranch((current) => current === upstreamBranch ? null : current); }}
           onSave={setBranchUpstream}
         />
       ) : null}
       {pushRemote?.repoPath === repoPath ? <RemotePushUrlsDialog key={`${repoPath}:${pushRemote.name}`} repoPath={repoPath} name={pushRemote.name} onOpenChange={open => {if (!open) setPushRemote(current => current === pushRemote ? null : current);}} onSave={setRemotePushUrls} /> : null}
-      {renamingRemote?.repoPath === repoPath ? <RenameRemoteDialog key={`${repoPath}:${renamingRemote.name}`} name={renamingRemote.name} existingNames={snapshot?.remotes.map(remote => remote.name) ?? []} onOpenChange={open => {if (!open) setRenamingRemote(current => current === renamingRemote ? null : current);}} onRename={renameRemote} /> : null}
+      {renamingRemote?.repoPath === repoPath ? <RenameRemoteDialog key={`${repoPath}:${renamingRemote.name}`} name={renamingRemote.name} existingNames={remoteNames} onOpenChange={open => {if (!open) setRenamingRemote(current => current === renamingRemote ? null : current);}} onRename={renameRemote} /> : null}
       {editingRemote?.repoPath === repoPath && snapshot?.remotes.some((remote) => remote.name === editingRemote.name) ? (
         <EditRemoteDialog
           key={`${repoPath}:${editingRemote.name}`}
@@ -349,7 +345,7 @@ export function HistoryBranches() {
         onOpenChange={(open) => {
           if (!open) setAddingRemote(current => current === addingRemote ? null : current);
         }}
-        existingNames={snapshot?.remotes.map((remote) => remote.name) ?? []}
+        existingNames={remoteNames}
         onAdd={addRemote}
       />
       {dialog}

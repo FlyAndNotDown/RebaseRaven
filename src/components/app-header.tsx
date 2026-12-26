@@ -42,9 +42,8 @@ import { P4Header } from "@/components/p4/p4-header";
 import { VcsIcon } from "@/components/vcs-icon";
 import { WindowControls } from "@/components/window-controls";
 import { CreateBranchDialog } from "@/components/create-ref-dialogs";
-import { defaultBranchRank, groupRemoteBranches, remoteGroupRank, shortRemoteName } from "@/lib/branches";
+import { defaultBranchRank, indexRemoteBranches, remoteGroupRank, shortRemoteName } from "@/lib/branches";
 import { disambiguateRepoLabels } from "@/lib/format";
-import { isRemoteTrackingBranch } from "@/lib/git";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cn } from "@/lib/utils";
@@ -97,17 +96,17 @@ export function AppHeader() {
   const remotes = snapshot?.remotes;
   const remote = useMemo(() => {
     const remoteNames = remotes?.map((item) => item.name) ?? [];
-    return (remoteBranches ?? []).filter((branch) => isRemoteTrackingBranch(branch.name, remoteNames));
+    return indexRemoteBranches(remoteBranches ?? [], remoteNames);
   }, [remoteBranches, remotes]);
   const query = branchQuery.trim().toLowerCase();
-  const remoteGroups = useMemo(() => groupRemoteBranches(remote), [remote]);
+  const remoteGroups = useMemo(() => remote.groups(), [remote]);
   const filteredRemote = useMemo(() => {
     if (!query) return [];
-    return remote
+    return remote.items
       .filter((branch) => branch.name.toLowerCase().includes(query))
       .sort((left, right) => {
-        const leftRemote = left.name.split("/")[0] ?? left.name;
-        const rightRemote = right.name.split("/")[0] ?? right.name;
+        const leftRemote = remote.remoteFor(left.name);
+        const rightRemote = remote.remoteFor(right.name);
         const remoteRank = remoteGroupRank(leftRemote) - remoteGroupRank(rightRemote);
         if (remoteRank !== 0) return remoteRank;
         const nameRank = defaultBranchRank(left.name) - defaultBranchRank(right.name);
@@ -178,7 +177,7 @@ export function AppHeader() {
                     <span className="truncate font-mono">{branch.name}</span>
                   </DropdownMenuItem>
                 ))}
-              {remote.length > 0 ? (
+              {remote.items.length > 0 ? (
                 <>
                   <DropdownMenuSeparator />
                   <DropdownMenuLabel>{t("desktop.appHeader.remote_branches")}</DropdownMenuLabel>

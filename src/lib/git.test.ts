@@ -2,7 +2,7 @@ import { Resource, invoke } from "@tauri-apps/api/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BranchInfo } from "@/types/git";
 import { deferred } from "@/test/deferred";
-import { emptyBinaryDiff, errorMessage, expandHistoryRevs, gitApi, isCancelled, isRemoteTrackingBranch } from "./git";
+import { emptyBinaryDiff, errorMessage, expandHistoryRevs, gitApi, isCancelled } from "./git";
 
 vi.mock("@tauri-apps/api/core", async original => ({
   ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn(),
@@ -105,19 +105,6 @@ it("includes the rename source when requesting a native revision diff", async ()
 function branch(name: string, upstream: string | null): BranchInfo {
   return { name, fullRef: `refs/heads/${name}`, isHead: false, isRemote: false, upstream };
 }
-
-describe("isRemoteTrackingBranch", () => {
-  it("accepts remote-qualified names and rejects HEAD or a remote itself", () => {
-    expect(isRemoteTrackingBranch("origin/main")).toBe(true);
-    expect(isRemoteTrackingBranch("  origin/main  ")).toBe(true);
-    expect(isRemoteTrackingBranch("main")).toBe(false);
-    expect(isRemoteTrackingBranch("origin/HEAD")).toBe(false);
-    expect(isRemoteTrackingBranch("HEAD")).toBe(false);
-    expect(isRemoteTrackingBranch("origin/main", ["origin/main"])).toBe(false);
-    expect(isRemoteTrackingBranch("Origin", ["origin"])).toBe(false);
-    expect(isRemoteTrackingBranch("Origin/Main", ["origin"])).toBe(true);
-  });
-});
 
 describe("expandHistoryRevs", () => {
   const catalog = { current: null, isDetached: false, remote: [], tags: [],

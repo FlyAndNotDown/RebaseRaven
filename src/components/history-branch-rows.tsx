@@ -1,4 +1,4 @@
-import { remoteFolderName, type BranchTreeRow } from "@/lib/branch-tree";
+import type { BranchTreeRow } from "@/lib/branch-tree";
 import {
   ArrowDownToLineIcon,
   ArrowLeftRightIcon,
@@ -264,7 +264,7 @@ export function BranchRows({
         const section = depth === 0;
         const remoteSection = node.id === "section:remotes";
         const tags = node.id === "section:tags";
-        const remoteName = remoteFolderName(node.id);
+        const remoteName = node.remote;
         const folderRow = (
           <div
             className="flex h-7 items-center gap-1 pr-1 text-muted-foreground hover:bg-muted/70 hover:text-foreground"

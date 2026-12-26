@@ -6,6 +6,7 @@ export type BranchTreeNode = {
   label: string;
   branch?: BranchInfo;
   tag?: string;
+  remote?: string;
   children: BranchTreeNode[];
 };
 
@@ -101,9 +102,4 @@ export function folderIdsForPath(prefix: string, segments: string[]) {
     ids.push(current);
   }
   return ids;
-}
-
-export function remoteFolderName(id: string) {
-  if (!id.startsWith("remote:") || id.includes("/")) return null;
-  return id.slice("remote:".length);
 }
