@@ -411,7 +411,7 @@ pub(crate) async fn rename_remote(
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
         git::rename_remote(repo, &name, &new_name)?;
-        git::snapshot(repo)
+        git::snapshot_with_refs(repo, true)
     })
     .await
 }
@@ -420,7 +420,8 @@ pub(crate) async fn rename_remote(
 pub(crate) async fn delete_remote(repo_path: String, name: String) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
         git::delete_remote(repo, &name)?;
-        git::snapshot(repo)
+        // A tracking ref may still be covered by another remote's fetch spec.
+        git::snapshot_with_refs(repo, true)
     })
     .await
 }

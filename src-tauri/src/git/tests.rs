@@ -3233,6 +3233,36 @@ fn renaming_a_remote_preserves_urls_tracking_heads_upstreams_and_local_work() {
 }
 
 #[test]
+fn remote_edits_return_the_updated_tracking_refs_even_after_removing_the_last_one() {
+    use crate::commands::git_history;
+    use tauri::async_runtime::block_on;
+
+    let (root, repo) = temp_repo();
+    initial_commit(&root);
+    add_remote(&repo, "origin", "https://git.example.invalid/project.git").unwrap();
+    run_git_stdout(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+    let path = root.to_string_lossy().into_owned();
+    let renamed = block_on(git_history::rename_remote(
+        path.clone(),
+        "origin".into(),
+        "upstream".into(),
+    ))
+    .unwrap();
+    let removed = block_on(git_history::delete_remote(path, "upstream".into())).unwrap();
+    fs::remove_dir_all(root).unwrap();
+
+    assert!(renamed.branches.remote_loaded);
+    assert_eq!(renamed.branches.remote.len(), 1);
+    assert_eq!(
+        renamed.branches.remote[0].full_ref,
+        "refs/remotes/upstream/main"
+    );
+    assert!(removed.branches.remote_loaded);
+    assert!(removed.branches.remote.is_empty());
+    assert!(removed.remotes.is_empty());
+}
+
+#[test]
 fn invalid_or_duplicate_remote_renames_do_not_remove_existing_configuration() {
     let (root, repo) = temp_repo();
     add_remote(&repo, "origin", "https://git.example.com/project.git").unwrap();

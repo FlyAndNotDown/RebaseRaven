@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { t } from "@/i18n";
 import { errorMessage, gitApi, historyRefs, isCancelled } from "@/lib/git";
 import { sameRepoPath } from "@/lib/format";
-import { DEFAULT_HISTORY_EXPANDED, renamedRemoteViews } from "@/lib/remote-refs";
+import { DEFAULT_HISTORY_EXPANDED, removedRemoteViews, renamedRemoteViews } from "@/lib/remote-refs";
 import type { RefDeletionOwner } from "@/lib/branch-deletion";
 import type { WorkspaceSnapshot } from "@/types/git";
 import { keepRemoteBranches, sameRevs } from "@/state/snapshot-compare";
@@ -223,20 +223,17 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
     t("git.remote.renaming", { name }),
     path => gitApi.renameRemote(path, name, newName),
     t("git.remote.renamed", { name: newName }),
-    async (tabId, previous) => {
+    (tabId, previous) => {
       const current = sessionsRef.current[tabId];
-      if (!current) return;
+      if (!current?.snapshot) return;
       const next = renamedRemoteViews(
-        historyRefs(current.historyRevs, previous?.branches),
-        current.historyExpanded ?? DEFAULT_HISTORY_EXPANDED,
-        name, newName,
-        previous?.branches.remote.map(branch => branch.name) ?? [],
-        previous?.branches.local.map(branch => branch.name) ?? [],
+        name, newName, historyRefs(current.historyRevs, previous?.branches),
+        current.historyExpanded ?? DEFAULT_HISTORY_EXPANDED, previous?.branches, current.snapshot,
       );
       if (current.comparison) {
         const { base, head } = current.comparison;
-        const renamedBase = { rev: next.renameRef(base.rev), label: next.renameRef(base.label) };
-        const renamedHead = { rev: next.renameRef(head.rev), label: next.renameRef(head.label) };
+        const renamedBase = next.renameRevision(base);
+        const renamedHead = next.renameRevision(head);
         if (renamedBase.rev !== base.rev || renamedHead.rev !== head.rev) {
           void loadComparison(renamedBase, renamedHead, tabId);
         }
@@ -245,44 +242,26 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
       if (sameRevs(current.historyRevs, next.revs)) resetHistory(tabId);
       else setHistoryRevs(next.revs, tabId);
       setHistoryExpanded(next.expanded, tabId);
-      await ensureBranches(true, tabId);
     },
-  ), [changeRef, ensureBranches, loadComparison, resetHistory, sessionsRef, setHistoryExpanded, setHistoryRevs]);
+  ), [changeRef, loadComparison, resetHistory, sessionsRef, setHistoryExpanded, setHistoryRevs]);
 
   const deleteRemote = useCallback((name: string, owner?: RefDeletionOwner) => changeRef(
     t("operations.removing", { value: name }),
     repoPath => gitApi.deleteRemote(repoPath, name),
     t("operations.removed", { value: name }),
-    async (tabId, previous) => {
-      const branches = previous?.branches;
-      const prefix = `${name}/`;
-      const snapshot = sessionsRef.current[tabId]?.snapshot;
-      if (snapshot) {
-        patchSession(tabId, {
-          snapshot: {
-            ...snapshot,
-            remotes: snapshot.remotes.filter((remote) => remote.name !== name),
-            branches: {
-              ...snapshot.branches,
-              remote: snapshot.branches.remote.filter((branch) => !branch.name.startsWith(prefix)),
-            },
-          },
-        });
-      }
-      const next = sessionsRef.current[tabId];
-      const revs = historyRefs(next?.historyRevs ?? [], branches);
-      const kept = revs.filter(rev => !rev.startsWith("refs/remotes/" + prefix) && rev !== name && !rev.startsWith(prefix));
-      if (kept.length !== revs.length) setHistoryRevs(kept, tabId);
-      const expanded = next?.historyExpanded;
-      if (expanded) {
-        const folder = `remote:${name}`;
-        const filtered = expanded.filter((id) => id !== folder && !id.startsWith(`${folder}/`));
-        if (filtered.length !== expanded.length) setHistoryExpanded(filtered, tabId);
-      }
-      await ensureBranches(true, tabId);
+    (tabId, previous) => {
+      const current = sessionsRef.current[tabId];
+      if (!current?.snapshot) return;
+      const next = removedRemoteViews(
+        name, historyRefs(current.historyRevs, previous?.branches), current.historyExpanded,
+        previous?.branches, current.snapshot,
+      );
+      if (next.revs.length !== current.historyRevs.length) setHistoryRevs(next.revs, tabId);
+      else resetHistory(tabId);
+      if (next.expanded) setHistoryExpanded(next.expanded, tabId);
     },
     owner,
-  ), [changeRef, ensureBranches, patchSession, sessionsRef, setHistoryExpanded, setHistoryRevs]);
+  ), [changeRef, resetHistory, sessionsRef, setHistoryExpanded, setHistoryRevs]);
 
   return {
     checkoutDetached, checkoutBranch, createBranch, renameBranch, setBranchUpstream, deleteTag, deleteBranch,

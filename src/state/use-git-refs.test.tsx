@@ -58,7 +58,9 @@ beforeEach(async () => {
   operations = new RepositoryOperations();
   vi.mocked(invoke).mockResolvedValue(snapshot({ branches }));
   runMutation.mockImplementation(async (_label, action) => {
-    await action(tab.path, "activity");
+    const ownsSession = operations.owner(tab.id);
+    const result = await action(tab.path, "activity");
+    if (ownsSession() && "branches" in result) patchSession(tab.id, { snapshot: result });
     return true;
   });
   vi.spyOn(gitApi, "getCommits").mockResolvedValue([]);
@@ -99,13 +101,40 @@ it("renames a remote in the comparison, filters and expanded folders with one hi
   const head = { rev: "refs/heads/topic", label: "topic" };
   const session = sessionsRef.current.tab;
   session.comparison = { base, head, files: [], path: null };
+  const renamed = { ...branches.remote[0], name: "upstream/main", fullRef: "refs/remotes/upstream/main" };
+  vi.spyOn(gitApi, "renameRemote").mockResolvedValue(snapshot({ branches: { ...branches, remote: [renamed] } }));
   expect(await changes.renameRemote()).toBe(true);
   expect(loadComparison).toHaveBeenCalledExactlyOnceWith(
     { rev: "refs/remotes/upstream/main", label: "upstream/main" }, head, tab.id,
   );
   expect(sessionsRef.current.tab.historyRevs).toEqual(["refs/heads/topic", "refs/remotes/upstream/main", "refs/tags/v1"]);
   expect(sessionsRef.current.tab.historyExpanded).toEqual(["remote:upstream", "remote:upstream/team", "remote:fork"]);
+  expect(gitApi.getBranches).not.toHaveBeenCalled();
   expect(gitApi.getCommits).toHaveBeenCalledOnce();
+});
+
+it("preserves comparison and watched refs that a custom fetch mapping left in place", async () => {
+  const base = { rev: "refs/remotes/origin/main", label: "origin/main" };
+  const head = { rev: "refs/heads/topic", label: "topic" };
+  const session = sessionsRef.current.tab;
+  session.comparison = { base, head, files: [], path: null };
+  session.historyRevs = [base.rev];
+  await changes.renameRemote();
+  expect(sessionsRef.current.tab.historyRevs).toEqual([base.rev]);
+  expect(loadComparison).not.toHaveBeenCalled();
+  expect(gitApi.getCommits).toHaveBeenCalledOnce();
+});
+
+it("updates the remote comparison label when the local branch has the same short name", async () => {
+  const local = { ...branches.local[0], name: "origin/main", fullRef: "refs/heads/origin/main" };
+  const remote = { ...branches.remote[0], name: "upstream/main", fullRef: "refs/remotes/upstream/main" };
+  const session = sessionsRef.current.tab;
+  session.snapshot = snapshot({ branches: { ...branches, local: [local] } });
+  const head = { rev: local.fullRef, label: local.name };
+  session.comparison = { base: { rev: "refs/remotes/origin/main", label: local.name }, head, files: [], path: null };
+  vi.spyOn(gitApi, "renameRemote").mockResolvedValue(snapshot({ branches: { ...branches, local: [local], remote: [remote] } }));
+  await changes.renameRemote();
+  expect(loadComparison).toHaveBeenCalledExactlyOnceWith({ rev: remote.fullRef, label: remote.name }, head, tab.id);
 });
 
 it.each([
@@ -141,10 +170,41 @@ it("renames and removes selected refs without clearing unrelated filters", async
   expect(sessionsRef.current.tab.historyRevs).toEqual(["refs/heads/renamed", "refs/remotes/origin/main", "refs/tags/v1"]);
   await changes.tag();
   expect(sessionsRef.current.tab.historyRevs).toEqual(["refs/heads/renamed", "refs/remotes/origin/main"]);
+  vi.spyOn(gitApi, "deleteRemote").mockResolvedValue(snapshot({ branches: { ...branches, remote: [] } }));
   await changes.deleteRemote();
   expect(sessionsRef.current.tab.historyRevs).toEqual(["refs/heads/renamed"]);
   expect(sessionsRef.current.tab.historyExpanded).toEqual(["remote:fork"]);
   expect(gitApi.getCommits).toHaveBeenCalledTimes(3);
+});
+
+it("keeps nested remotes and shared tracking refs that Git retained after removal", async () => {
+  const tracking = (name: string) => ({ ...branches.remote[0], name, fullRef: "refs/remotes/" + name });
+  const kept = [tracking("origin/core/main"), tracking("origin/shared")];
+  const nested = { name: "origin/core", url: ".", pushUrl: null };
+  const session = sessionsRef.current.tab;
+  session.snapshot = snapshot({
+    branches: { ...branches, remote: [...branches.remote, ...kept] },
+    remotes: [nested, { ...nested, name: "origin" }],
+  });
+  session.historyExpanded = ["remote:origin", "remote:origin/review", "remote:origin/core", "remote:origin/core/topic"];
+  session.historyRevs = ["origin/main", "origin/core/main", "refs/remotes/origin/shared", "refs/heads/origin/local"];
+  const result = snapshot({ branches: { ...branches, remote: kept }, remotes: [nested] });
+  vi.spyOn(gitApi, "deleteRemote").mockResolvedValue(result);
+  await changes.deleteRemote();
+  expect(sessionsRef.current.tab.historyRevs).toEqual([...kept.map(item => item.fullRef), "refs/heads/origin/local"]);
+  expect(sessionsRef.current.tab.historyExpanded).toEqual(["remote:origin/core", "remote:origin/core/topic"]);
+  expect(sessionsRef.current.tab.snapshot).toBe(result);
+  expect(gitApi.getBranches).not.toHaveBeenCalled();
+  expect(gitApi.getCommits).toHaveBeenCalledOnce();
+});
+
+it("reloads unfiltered history when a removed remote may have contributed commits", async () => {
+  sessionsRef.current.tab.historyRevs = [];
+  vi.spyOn(gitApi, "deleteRemote").mockResolvedValue(snapshot({ branches: { ...branches, remote: [] } }));
+  await changes.deleteRemote();
+  expect(gitApi.getCommits).toHaveBeenCalledOnce();
+  expect(sessionsRef.current.tab.snapshot?.branches.remote).toEqual([]);
+  expect(gitApi.getBranches).not.toHaveBeenCalled();
 });
 
 it("does not delete against a changed repository or force an unmerged local branch", async () => {
