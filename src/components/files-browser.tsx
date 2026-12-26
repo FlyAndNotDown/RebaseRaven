@@ -26,22 +26,20 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { textColumns, type TokenRange } from "@/lib/diff-text";
 import { formatAbsoluteTime, formatBlameWhen } from "@/lib/format";
-import { errorCode } from "@/lib/native-error";
 import { errorMessage, gitApi } from "@/lib/git";
 import { directoryListing } from "@/lib/file-tree-rows";
 import { type SearchNode } from "@/lib/file-search";
 import { useGitFileHistory } from "@/state/use-git-file-history";
 import { useGitFilePreview } from "@/state/use-git-file-preview";
-import { dirsToReload } from "@/lib/repo-paths";
 import { ListReadError } from "./list-read-error";
 import { useGitFileSearch } from "@/state/use-git-file-search";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { useGitPick, useGitSelect } from "@/state/git-context";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
-import { useRepoChanged } from "@/state/use-repo-changed";
+import { useGitDirectories } from "@/state/use-git-directories";
 import type { FileDiff } from "@/types/diff";
-import type { BlameHunk, CommitSummary, DirEntry } from "@/types/git";
+import type { BlameHunk, CommitSummary } from "@/types/git";
 
 const relativePath = (relative: string) => relative;
 
@@ -56,7 +54,6 @@ export function FilesBrowser() {
   const repoPath = useGitSelect((state) => state.snapshot?.repo.path ?? "");
   const { openInEditor, revealRepoFile } = useGitPick(["openInEditor", "revealRepoFile"]);
   const fileFocus = useGitSelect((state) => state.fileFocus);
-  const [entries, setEntries] = useState<Record<string, DirEntry[]>>({});
   const [open, setOpen] = useState<Set<string>>(
     () => new Set(fileFocus ? ancestorDirs(fileFocus.path) : []),
   );
@@ -78,81 +75,7 @@ export function FilesBrowser() {
     setPin(null);
     setOpen((current) => new Set([...current, ...ancestorDirs(fileFocus.path)]));
   }
-  const entriesRef = useRef(entries);
-  const directoryLoads = useRef(new Map<string, Promise<void>>());
-  const directoryGeneration = useRef(0);
-  const [loadingDirs, setLoadingDirs] = useState<ReadonlySet<string>>(() => new Set([""]));
-  useLayoutEffect(() => {
-    entriesRef.current = entries;
-  });
-
-  const loadDir = useCallback(
-    (dir: string, quiet = false): Promise<void> => {
-      if (!repoPath) return Promise.resolve();
-      const pending = directoryLoads.current.get(dir);
-      if (pending) return pending;
-      const generation = directoryGeneration.current;
-      setLoadingDirs((current) => new Set(current).add(dir));
-      const request = gitApi.listDirectory(repoPath, dir).then((items) => {
-        if (generation !== directoryGeneration.current) return;
-        setEntries((current) => ({ ...current, [dir]: items }));
-      }).catch((error) => {
-        if (generation !== directoryGeneration.current) return;
-        if (!quiet) {
-          toast.error(errorMessage(error));
-          return;
-        }
-        // A transient I/O failure is not evidence that an expanded directory disappeared.
-        if (errorCode(error) !== "folderMissing") return;
-        setEntries((current) => {
-          const { [dir]: _gone, ...rest } = current;
-          return rest;
-        });
-      }).finally(() => {
-        if (generation !== directoryGeneration.current) return;
-        directoryLoads.current.delete(dir);
-        setLoadingDirs((current) => {
-          const next = new Set(current);
-          next.delete(dir);
-          return next;
-        });
-      });
-      directoryLoads.current.set(dir, request);
-      return request;
-    },
-    [repoPath],
-  );
-
-  // The workspace remounts per repository, so the root is listed once here.
-  useEffect(() => {
-    const requests = directoryLoads.current;
-    void loadDir("");
-    return () => {
-      directoryGeneration.current += 1;
-      requests.clear();
-    };
-  }, [loadDir]);
-
-  // Folders opened on another view's behalf are listed here.
-  useEffect(() => {
-    for (const dir of open) {
-      if (dir && !directoryListing(entriesRef.current, dir)) void loadDir(dir, true);
-    }
-  }, [loadDir, open]);
-
-  useRepoChanged(repoPath, (changed) => {
-    fileQuery.invalidate();
-    for (const dir of dirsToReload(repoPath, changed, Object.keys(entriesRef.current))) {
-      const pending = directoryLoads.current.get(dir);
-      // A watcher event can arrive while a listing is in flight. Refresh once
-      // afterwards so the first response cannot hide a newly created entry.
-      const generation = directoryGeneration.current;
-      if (pending) void pending.then(() => {
-        if (generation === directoryGeneration.current) void loadDir(dir, true);
-      });
-      else void loadDir(dir, true);
-    }
-  });
+  const { entries, loadingDirs, loadDir } = useGitDirectories(repoPath, open, fileQuery.invalidate);
 
   const fileMenu = (entry: FileTreeEntry) => (
     <ContextMenuContent>
