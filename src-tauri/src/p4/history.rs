@@ -13,6 +13,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const TEXT_LIMIT: usize = 2 * 1024 * 1024;
+const ANNOTATION_LINES: usize = 20_000;
+const ANNOTATION_LIMIT: &str = "Line history is limited to 2 MiB and 20000 lines.";
+const ANNOTATION_UNAVAILABLE: &str = "Select a live text revision for line history.";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(
@@ -73,21 +76,10 @@ pub fn annotate(
         },
     )?;
     if source.absent || source.binary {
-        return Err(AppError::msg(
-            "Select a live text revision for line history.",
-        ));
+        return Err(AppError::msg(ANNOTATION_UNAVAILABLE));
     }
     let (bytes, truncated) = read_version(connection, &source, TEXT_LIMIT)?;
-    if truncated || bytes.split(|byte| *byte == b'\n').count() > 20_000 {
-        return Err(AppError::msg(
-            "Line history is limited to 2 MiB and 20000 lines.",
-        ));
-    }
-    if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
-        return Err(AppError::msg(
-            "Select a live text revision for line history.",
-        ));
-    }
+    validate_annotation_source(&bytes, truncated)?;
     let output = run(
         connection,
         &[
@@ -101,6 +93,22 @@ pub fn annotate(
     parse_annotations(&output)
 }
 
+fn validate_annotation_source(bytes: &[u8], truncated: bool) -> AppResult<()> {
+    // A final newline terminates the last annotated line, not an extra blank line.
+    if truncated
+        || bytes
+            .split_inclusive(|byte| *byte == b'\n')
+            .nth(ANNOTATION_LINES)
+            .is_some()
+    {
+        return Err(AppError::msg(ANNOTATION_LIMIT));
+    }
+    if bytes.contains(&0) || std::str::from_utf8(bytes).is_err() {
+        return Err(AppError::msg(ANNOTATION_UNAVAILABLE));
+    }
+    Ok(())
+}
+
 fn parse_annotations(output: &str) -> AppResult<Vec<P4BlameLine>> {
     let mut lines = Vec::new();
     let (mut change, mut user, mut time) = ("", "", "");
@@ -111,6 +119,9 @@ fn parse_annotations(output: &str) -> AppResult<Vec<P4BlameLine>> {
             "user" => user = value,
             "time" => time = value,
             "data" => {
+                if lines.len() >= ANNOTATION_LINES {
+                    return Err(AppError::msg(ANNOTATION_LIMIT));
+                }
                 if change.is_empty()
                     || !change.bytes().all(|byte| byte.is_ascii_digit())
                     || user.is_empty()
@@ -381,6 +392,45 @@ mod tests {
 
 #[cfg(test)]
 mod annotation_tests {
+    #[test]
+    fn annotations_bound_the_number_of_returned_records_too() {
+        let mut output = String::from("... upper 10\n... lower 4\n... user alice\n");
+        output.push_str(&"... data\n".repeat(20_000));
+        assert_eq!(super::parse_annotations(&output).unwrap().len(), 20_000);
+        output.push_str("... data extra\n");
+        assert_eq!(
+            super::parse_annotations(&output).unwrap_err().to_string(),
+            super::ANNOTATION_LIMIT
+        );
+    }
+
+    #[test]
+    fn annotation_source_counts_terminated_and_unterminated_lines_consistently() {
+        use super::validate_annotation_source;
+        for ending in ["\n", "\r\n"] {
+            let mut source = format!("text{ending}").repeat(19_999);
+            source.push_str("last");
+            assert!(validate_annotation_source(source.as_bytes(), false).is_ok());
+            source.push_str(ending);
+            assert!(validate_annotation_source(source.as_bytes(), false).is_ok());
+            source.push_str("extra");
+            assert!(validate_annotation_source(source.as_bytes(), false).is_err());
+            source.push_str(ending);
+            assert!(validate_annotation_source(source.as_bytes(), false).is_err());
+        }
+        assert!(validate_annotation_source(b"", false).is_ok());
+        assert!(validate_annotation_source(&vec![b'\n'; 20_000], false).is_ok());
+        assert!(validate_annotation_source(&vec![b'\n'; 20_001], false).is_err());
+    }
+
+    #[test]
+    fn annotation_source_refuses_partial_or_non_text_previews() {
+        use super::validate_annotation_source;
+        assert!(validate_annotation_source(b"partial", true).is_err());
+        assert!(validate_annotation_source(b"zero\0byte", false).is_err());
+        assert!(validate_annotation_source(b"\xff", false).is_err());
+    }
+
     #[test]
     fn annotations_cannot_inherit_an_author_from_the_previous_revision() {
         let output = "... upper 9\n... lower 4\n... user alice\n... data before\n\
