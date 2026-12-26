@@ -1001,24 +1001,36 @@ pub struct P4Location {
 
 /// Map a workspace or depot path to the other side of the client view.
 pub fn locate(connection: &P4Connection, path: &str) -> AppResult<P4Location> {
-    let path = workspace_cli_path(&connection.root, path.trim());
+    locate_with(&connection.root, path, |args| {
+        run_ok(&env_for(connection), args, None)
+    })
+}
+
+fn locate_with(
+    root: &str,
+    path: &str,
+    run: impl FnOnce(&[&str]) -> AppResult<String>,
+) -> AppResult<P4Location> {
+    let path = workspace_cli_path(root, path);
     let depot_spec = path.starts_with("//");
-    let spec = trim_location_separators(path.trim(), depot_spec);
-    if spec.is_empty() || spec == "//" {
+    let spec = trim_location_separators(&path, depot_spec);
+    if spec.trim().is_empty() || spec == "//" {
         return Err(AppError::msg("Choose a file or folder."));
     }
-    let env = env_for(connection);
     let encoded = file_spec(spec);
-    let stdout = run_ok(&env, &["-ztag", "where", &encoded], None)?;
+    let stdout = run(&["-ztag", "where", &encoded])?;
     let wanted = normalize_location(spec, depot_spec);
     let mut fallback = None;
     for record in ztag_records(&stdout) {
         if record.contains_key("unmap") {
             continue;
         }
-        let depot = mapped_location(&field(&record, "depotFile"), true);
-        let local = mapped_location(&field(&record, "path"), false);
-        if depot.is_empty() || local.is_empty() {
+        let (Some(depot), Some(local)) = (record.get("depotFile"), record.get("path")) else {
+            continue;
+        };
+        let depot = mapped_location(depot, true);
+        let local = mapped_location(local, false);
+        if depot.trim().is_empty() || local.trim().is_empty() {
             continue;
         }
         let location = P4Location { depot, local };
@@ -1046,7 +1058,7 @@ fn trim_location_separators(value: &str, depot: bool) -> &str {
 }
 
 fn mapped_location(value: &str, depot: bool) -> String {
-    let value = trim_location_separators(value.trim(), depot);
+    let value = trim_location_separators(value, depot);
     let value = value
         .strip_suffix("/...")
         .or_else(|| {

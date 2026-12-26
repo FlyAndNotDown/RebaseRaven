@@ -766,6 +766,42 @@ fn posix_local_path_identity_preserves_case_and_backslashes() {
 }
 
 #[test]
+fn locate_distinguishes_trailing_spaces_in_the_request_and_all_returned_mappings() {
+    let mappings = "... depotFile //depot/notes%23.txt\r\n... path /work/notes#.txt\r\n\
+                    ... depotFile //depot/notes%23.txt \r\n... path /work/notes#.txt \r\n";
+    for (query, expected) in [
+        ("//depot/notes%23.txt ", "//depot/notes%23.txt "),
+        ("/work/notes#.txt ", "/work/notes%23.txt "),
+    ] {
+        let result = locate_with("/work", query, |args| {
+            assert_eq!(args, ["-ztag", "where", expected]);
+            Ok(mappings.to_owned())
+        })
+        .unwrap();
+        assert_eq!(result.depot, "//depot/notes%23.txt ");
+        assert_eq!(result.local, "/work/notes#.txt ");
+    }
+}
+
+#[test]
+fn locate_skips_exclusions_and_preserves_directory_names_around_wildcards() {
+    let result = locate_with("/work", "//depot/folder /", |args| {
+        assert_eq!(args, ["-ztag", "where", "//depot/folder "]);
+        Ok(
+            "... depotFile //depot/folder \n... path /work/excluded\n... unmap\n\
+            ... depotFile //depot/folder /...\n... path /work/folder /...\n"
+                .into(),
+        )
+    })
+    .unwrap();
+    assert_eq!(result.depot, "//depot/folder ");
+    assert_eq!(result.local, "/work/folder ");
+    for invalid in ["", " ", "//", "///"] {
+        assert!(locate_with("/work", invalid, |_| panic!("unexpected lookup")).is_err());
+    }
+}
+
+#[test]
 fn directory_revisions_append_a_wildcard_after_escaping_the_path() {
     let path = if cfg!(windows) {
         "C:/work/docs @ home"
