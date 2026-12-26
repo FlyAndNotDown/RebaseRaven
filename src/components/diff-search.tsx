@@ -72,11 +72,13 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
       const find = (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f";
       const next = open && event.key === "F3" && !event.ctrlKey && !event.metaKey;
       const dismiss = open && event.key === "Escape" && !event.ctrlKey && !event.metaKey;
-      if (!find && !next && !dismiss) return;
+      const navigate = preview && preview.starts.length > 1 && event.key === "F7" && !event.ctrlKey && !event.metaKey;
+      if (!find && !next && !dismiss && !navigate) return;
       const node = root.current;
       if (!node || !visibleSearchTarget(node)) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('[role="menu"]')) return;
+      if (navigate && target?.closest('input, textarea, [contenteditable="true"]')) return;
       if (dismiss && target && !node.contains(target) && target.closest('input, textarea, [contenteditable="true"], [role="listbox"]')) return;
       const dialog = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(visibleSearchTarget).at(-1);
       if (dialog && !dialog.contains(node)) return;
@@ -85,7 +87,8 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
       if ((focused ?? scopes.at(-1)) !== node) return;
       event.preventDefault();
       event.stopPropagation();
-      if (dismiss) close();
+      if (navigate) preview.move(event.shiftKey ? -1 : 1);
+      else if (dismiss) close();
       else if (find) show();
       else step(event.shiftKey ? -1 : 1);
     };
@@ -95,7 +98,7 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
 
   return <SearchContext.Provider value={!enabled ? null : { preview, open, query, matchCase, matches, pending, active, navigationId, show, close,
     change: value => {setQuery(value); setPosition(0); requestNavigation();}, toggleCase: () => {setMatchCase(value => !value); setPosition(0); requestNavigation();}, step }}>
-    <div ref={root} tabIndex={-1} data-diff-search={enabled ? "" : undefined} className={cn("flex min-h-0 min-w-0 flex-col outline-none", className)}>{children}</div>
+    <div ref={root} tabIndex={-1} data-diff-search={enabled ? "" : undefined} className={cn("flex min-h-0 min-w-0 flex-col outline-none", "@container/diff", className)}>{children}</div>
   </SearchContext.Provider>;
 }
 

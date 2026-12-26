@@ -134,6 +134,18 @@ export const DiffCode = memo(function DiffCode({
       viewport.scrollTo({ top: Math.max(0, top - viewport.clientHeight / 2) });
     }
   });
+  const target = search?.preview?.line;
+  const targetRow = useMemo(() => {
+    if (target === undefined) return -1;
+    return pairs ? pairs.findIndex(row => row.kind === "pair" && (row.left === target || row.right === target)) : target;
+  }, [pairs, target]);
+  const targetTop = targetRow >= 0 ? rows.offsetAt(targetRow) : undefined;
+  useLayoutEffect(() => {
+    if (viewport && targetTop !== undefined) {
+      viewport.scrollTo({ top: Math.max(0, targetTop - viewport.clientHeight / 3) });
+    }
+  }, [viewport, targetTop, target, split]);
+
   // Picks belong to one diff; a reloaded diff starts with none.
   const [picks, setPicks] = useState<{ diff: FileDiff; set: ReadonlySet<number>; anchor: number | null }>(
     () => ({ diff, set: NO_PICKS, anchor: null }),
@@ -252,6 +264,7 @@ export const DiffCode = memo(function DiffCode({
       "select-none",
       selectable && "cursor-pointer hover:bg-diff-hunk/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
       picked.has(index) && "bg-diff-hunk/25",
+      target !== undefined && index >= target && index < (search?.preview?.end ?? 0) && "shadow-[inset_2px_0_0_var(--diff-hunk)]",
     );
   }
 

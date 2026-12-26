@@ -182,7 +182,7 @@ export function DiffViewer({ source }: { source: DiffSource }) {
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {selection.type === "change" ? (
-            <span className="mr-1 text-[11px] text-muted-foreground">
+            <span className="mr-1 hidden text-[11px] text-muted-foreground @[24rem]/diff:inline">
               {selection.staged ? t("git-files.staged") : t("git-files.unstaged")}
             </span>
           ) : null}

@@ -42,6 +42,8 @@
   "hideEndings": "Ignore line endings",
   "restoreEndings": "Show line endings",
   "onlyEndings": "Only line endings differ",
+  "previousChange": "Previous change",
+  "nextChange": "Next change",
   "discardDescription": "The selected changes are removed from the working tree. This cannot be undone.",
   "cancel": "Cancel",
   "discard": "Discard",

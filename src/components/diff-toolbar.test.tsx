@@ -46,3 +46,27 @@ it("keeps external actions for images and binary files without text-only control
   expect(document.querySelector('[aria-label="Side by side"]')).toBeNull();
   await click("Open in diff tool");expect(actions.diff).toHaveBeenCalledOnce();
 });
+
+it("navigates only between distinct change runs and resets on file replacement", async () => {
+  const lines = ["delete", "add", "context", "add"].map(kind => ({
+    kind, oldLineno: null, newLineno: null, content: "",
+  }));
+  const show = async (path: string) => {
+    const diff = { path, lines, binary: false, oldPath: null, truncated: false };
+    await act(async () => root.render(<TooltipProvider><DiffSearchScope lines={diff}>
+      <DiffToolbar textual />
+    </DiffSearchScope></TooltipProvider>));
+  };
+  const disabled = (label: string) => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.disabled;
+  await show("a");
+  expect(disabled("Previous change")).toBe(true);
+  await click("Next change");
+  expect(container.textContent).toContain("1 / 2");
+  await click("Next change");
+  expect(disabled("Next change")).toBe(true);
+  await click("Previous change");
+  expect(disabled("Previous change")).toBe(true);
+  await show("b");
+  await click("Next change");
+  expect(container.textContent).toContain("1 / 2");
+});

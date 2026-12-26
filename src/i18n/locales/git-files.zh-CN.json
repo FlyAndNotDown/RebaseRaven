@@ -42,6 +42,8 @@
   "hideEndings": "忽略换行符变化",
   "restoreEndings": "显示换行符变化",
   "onlyEndings": "仅换行符不同",
+  "previousChange": "上一处改动",
+  "nextChange": "下一处改动",
   "discardDescription": "所选改动将从工作区中移除。此操作无法撤销。",
   "cancel": "取消",
   "discard": "丢弃",
