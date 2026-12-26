@@ -13,8 +13,10 @@ use browse::{
 pub use browse::{list_depot, list_dir, listing_status, search_depot};
 mod changelists;
 pub use changelists::{
-    delete_change, delete_shelf, new_change, reopen, revert, revert_unchanged, save_change, shelve,
+    delete_change, delete_shelf, new_change, reopen, revert_unchanged, save_change, shelve,
 };
+mod revert;
+pub use revert::{revert, P4RevertFile};
 mod submission;
 pub use submission::{submit, submit_shelf, P4SubmitSelection};
 mod submitted;

@@ -54,10 +54,10 @@ it("drops collapsed files from menus, range anchors and subsequent selections", 
   await render("1", "2");
   await act(async () => selection.pickFile({} as MouseEvent, first));
   await act(async () => selection.pickFile({ ctrlKey: true } as MouseEvent, second));
-  expect(selection.openedSelection(selection.picked, first, "edit")).toHaveLength(2);
+  expect(selection.openedSelection(selection.picked, first, pending[0].files[0])).toHaveLength(2);
   await render("1");
-  expect(selection.openedSelection(selection.picked, first, "edit")).toEqual([
-    { change: "1", path: first.path, action: "edit" },
+  expect(selection.openedSelection(selection.picked, first, pending[0].files[0])).toEqual([
+    { change: "1", path: first.path, action: "edit", rev: "1" },
   ]);
   await render("1", "2");
   expect([...selection.picked]).toEqual([rowKey(first)]);

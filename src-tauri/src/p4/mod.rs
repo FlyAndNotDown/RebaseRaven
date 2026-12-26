@@ -66,6 +66,6 @@ pub use workspace::{
     shelve, submit, submit_shelf, submitted, sync, OpenedFile, P4Auth, P4ChangePage, P4Changelist,
     P4CheckedConnection, P4Connection, P4CreateRequest, P4DepotEntry, P4Describe, P4DirEntry,
     P4EntryStatus, P4FileSearch, P4GetRevision, P4HistoryCursor, P4HistoryRequest, P4Location,
-    P4ManualResolve, P4Open, P4OpenedDiff, P4ResolveView, P4RevisionPage, P4StreamOption,
-    P4SubmitSelection, P4SyncResult, RevisionOutput, WorkspaceSearch,
+    P4ManualResolve, P4Open, P4OpenedDiff, P4ResolveView, P4RevertFile, P4RevisionPage,
+    P4StreamOption, P4SubmitSelection, P4SyncResult, RevisionOutput, WorkspaceSearch,
 };

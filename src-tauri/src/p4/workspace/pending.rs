@@ -27,6 +27,36 @@ pub struct OpenedFile {
 /// An exact-path refresh after a file mutation. Changelist and stream mutations
 /// use the full summary because they can affect paths outside the selection.
 pub fn pending_files(connection: &P4Connection, paths: &[String]) -> AppResult<Vec<OpenedFile>> {
+    let env = env_for(connection);
+    let mut rows = Vec::new();
+    visit_opened(
+        paths,
+        |chunk| read_opened(&env, chunk),
+        |change, record| {
+            rows.push(OpenedFile {
+                change: change.to_owned(),
+                file: file_from_opened(connection, record),
+            });
+            Ok(())
+        },
+    )?;
+    browse::annotate_open_files(
+        connection,
+        rows.iter_mut().map(|row| &mut row.file).collect(),
+        |_, _| {},
+    );
+    Ok(rows)
+}
+
+pub(super) fn read_opened(env: &P4Env, paths: &[String]) -> AppResult<String> {
+    cli::run_p4_ok_files(env, &["-ztag", "opened"], paths)
+}
+
+pub(super) fn visit_opened(
+    paths: &[String],
+    mut read: impl FnMut(&[String]) -> AppResult<String>,
+    mut visit: impl FnMut(&str, &ZtagRecord) -> AppResult<()>,
+) -> AppResult<()> {
     if paths.is_empty()
         || paths.iter().any(|path| {
             !valid_depot_path(path) || path.contains("...") || path.contains(['*', '@', '#'])
@@ -34,26 +64,15 @@ pub fn pending_files(connection: &P4Connection, paths: &[String]) -> AppResult<V
     {
         return Err(AppError::msg("Choose individual depot files."));
     }
-    let env = env_for(connection);
-    let mut rows = Vec::new();
     for chunk in cli::file_batches(paths) {
-        let stdout = cli::run_p4_ok_files(&env, &["-ztag", "opened"], chunk)?;
+        let stdout = read(chunk)?;
         for record in ztag_records(&stdout) {
-            if !record.contains_key("depotFile") {
-                continue;
+            if record.contains_key("depotFile") {
+                visit(opened_change(&record), &record)?;
             }
-            rows.push(OpenedFile {
-                change: opened_change(&record).to_owned(),
-                file: file_from_opened(connection, &record),
-            });
         }
     }
-    browse::annotate_open_files(
-        connection,
-        rows.iter_mut().map(|row| &mut row.file).collect(),
-        |_, _| {},
-    );
-    Ok(rows)
+    Ok(())
 }
 
 pub(super) fn load_pending_summary(connection: &P4Connection) -> AppResult<Vec<P4Changelist>> {

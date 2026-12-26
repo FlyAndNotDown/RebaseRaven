@@ -32,7 +32,7 @@ function workspace() {
     selectedChange: "default", busy: false, pending,
     pendingShelves: { [shelf.id]: { status: "ready", detail: shelf } },
     selectChange: (id: string) => { model.selectedChange = id; },
-    deleteSelectedShelf: vi.fn(), deleteChange: vi.fn(), shelveSelected: vi.fn(), revertUnchanged: vi.fn(),
+    deleteSelectedShelf: vi.fn(), deleteChange: vi.fn(), shelveSelected: vi.fn(), revertUnchanged: vi.fn(), revertPaths: vi.fn(),
   };
 }
 let model: ReturnType<typeof workspace>;
@@ -130,6 +130,22 @@ it("updates the pending summary and uses the latest changelist when its menu ope
   await pendingAction("Shelve");
   expect(model.selectedChange).toBe(shelf.id);
   expect(model.shelveSelected).toHaveBeenCalledExactlyOnceWith(shelf.id, model.connection);
+});
+
+it("keeps the reviewed file version across refreshes and excludes shelf entries from revert", async () => {
+  const added = { ...shelf.files[0], action: "add", shelved: false };
+  model.pending = [{ ...shelf, files: [added, shelf.files[1]] }];
+  model.revertPaths.mockResolvedValue(true);
+  await renderPending();
+  await pendingAction("Revert");
+  await act(async () => dialog().querySelector<HTMLButtonElement>('[role="checkbox"]')!.click());
+  model.pending = [{ ...shelf, files: [{ ...added, rev: "2", action: "edit" }] }];
+  await renderPending();
+  await click("Revert");
+  expect(model.revertPaths).toHaveBeenCalledExactlyOnceWith(model.connection, [
+    { change: shelf.id, path: added.depotPath, action: "add", rev: "1" },
+  ], true);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
 it("places a shelf selection at its drop target once and ignores cancelled drags", async () => {

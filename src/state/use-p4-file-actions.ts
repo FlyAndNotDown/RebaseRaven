@@ -13,7 +13,7 @@ import {
 } from "@/state/p4-session";
 import { p4ReadRequest } from "@/state/p4-requests";
 import { filePlacement, type PendingDragFile } from "@/state/p4-mutations";
-import type { P4UnshelveRequest, P4Connection, P4OperationPreview } from "@/types/p4";
+import type { P4UnshelveRequest, P4Connection, P4OperationPreview, P4RevertFile } from "@/types/p4";
 
 type FileOptions = Pick<ReturnType<typeof useP4Workspace>,
   "sessionRef" | "guard" | "mutate" | "report" | "cache" | "updateSession" |
@@ -222,14 +222,14 @@ export function useP4FileActions({
   );
 
   const revertPaths = useCallback(
-    async (paths: string[], wipe: string[] = []) => {
+    async (connection: P4Connection, files: P4RevertFile[], deleteAdded: boolean) => {
       const current = sessionRef.current;
-      if (!current || (paths.length === 0 && wipe.length === 0)) return false;
+      if (current?.connection !== connection || !files.length) return false;
       return mutate(current, t("p4.reverting"), undefined, async () => {
         try {
-          await guard(current.connection, () => p4Api.revert(current.connection, paths, wipe));
+          await guard(connection, () => p4Api.revert(connection, files, deleteAdded));
           toast.success(t("p4.reverted"));
-          await refreshFiles(current, { touched: [...paths, ...wipe] });
+          await refreshFiles(current, { touched: files.map(file => file.path) });
           return true;
         } catch (caught) {
           await recoverFiles(current);

@@ -20,6 +20,7 @@ import type {
   P4WorkspaceSettings,
   P4ChangePage,
   P4Changelist,
+  P4RevertFile,
   P4SubmitSelection,
   P4CheckedConnection,
   P4Connection,
@@ -162,8 +163,8 @@ export const p4Api = {
     call<void>("p4_move_file", { connection, source, destination }),
   reopen: (connection: P4Connection, changeId: string, files: string[]) =>
     call<void>("p4_reopen", { connection, changeId, files }),
-  revert: (connection: P4Connection, files: string[], wipe?: string[]) =>
-    call<void>("p4_revert", { connection, files, wipe: wipe ?? null }),
+  revert: (connection: P4Connection, files: P4RevertFile[], deleteAdded: boolean) =>
+    call<void>("p4_revert", { connection, files, deleteAdded }),
   revertUnchanged: (connection: P4Connection, scope: {changeId?:string; paths?:string[]} = {}) => call<void>("p4_revert_unchanged", { connection, changeId:scope.changeId ?? null, paths:scope.paths ?? [] }),
   submitShelf: (connection: P4Connection, changeId: string, description: string, selection: P4SubmitSelection) => call<void>("p4_submit_shelf", {connection, changeId, description, selection}),
   shelve: (connection: P4Connection, changeId: string, files?: string[]) =>

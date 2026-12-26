@@ -25,6 +25,13 @@ export interface P4File {
   detail: string;
 }
 
+export interface P4RevertFile {
+  change: string;
+  path: string;
+  action: string;
+  rev: string;
+}
+
 export interface P4SubmitSelection {
   files: Pick<P4File, "depotPath" | "action" | "rev" | "digest" | "fileSize">[];
   total: number;

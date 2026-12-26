@@ -34,6 +34,7 @@ import type {
   P4WorkspaceSettings,
   P4ChangePage,
   P4Changelist,
+  P4RevertFile,
   P4SubmitSelection,
   P4Connection,
   P4DirEntry,
@@ -115,7 +116,7 @@ export interface P4ContextValue {
     targetChange: string,
     shelf: boolean,
   ) => Promise<void>;
-  revertPaths: (paths: string[], wipe?: string[]) => Promise<boolean>;
+  revertPaths: (connection: P4Connection, files: P4RevertFile[], deleteAdded: boolean) => Promise<boolean>;
   shelveFiles: (files: { change: string; path: string }[]) => Promise<boolean>;
   shelveSelected: (changeId: string, connection: P4Connection) => Promise<void>;
   deleteSelectedShelf: (changeId: string, connection: P4Connection) => Promise<void>;

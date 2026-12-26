@@ -724,6 +724,19 @@ it.each([
   expect(state.busy).toBe(false);
 });
 
+const reviewedRevert = [{ change: "42", path: "//depot/main/scene", action: "add", rev: "1" }];
+
+it("never replays a revert against a reopened workspace with the same connection details", async () => {
+  const revert = vi.spyOn(p4Api, "revert").mockResolvedValue(undefined);
+  const connection = state.connection!;
+  await reopenWorkspace();
+  await act(async () => {
+    expect(await state.revertPaths(connection, reviewedRevert, true)).toBe(false);
+    expect(await state.revertPaths(state.connection!, [], true)).toBe(false);
+  });
+  expect(revert).not.toHaveBeenCalled();
+});
+
 it.each(["submitChange", "submitShelf", "revertPaths", "revertUnchanged"] as const)(
   "invalidates cached directory state after %s", async action => {
     const epoch = state.filesEpoch;
@@ -732,10 +745,11 @@ it.each(["submitChange", "submitShelf", "revertPaths", "revertUnchanged"] as con
     vi.spyOn(p4Api, "revert").mockResolvedValue(undefined);
     vi.spyOn(p4Api, "revertUnchanged").mockResolvedValue(undefined);
     await act(async () => {
-      if (action === "revertPaths") await state.revertPaths(selection.files.map(file => file.depotPath));
+      if (action === "revertPaths") await state.revertPaths(state.connection!, reviewedRevert, false);
       else if (action === "revertUnchanged") await state.revertUnchanged();
       else await state[action]("42", "Update", selection);
     });
+    if (action === "revertPaths") expect(p4Api.revert).toHaveBeenCalledExactlyOnceWith(state.connection, reviewedRevert, false);
     expect(state.filesEpoch).toBe(epoch + 1);
   },
 );

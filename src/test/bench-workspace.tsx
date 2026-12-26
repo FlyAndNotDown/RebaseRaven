@@ -18,7 +18,7 @@ const files = Array.from({ length: 10_000 }, (_, i) => ({
   path: `item-${i}.txt`, oldPath: null, kind: "modified" as const, staged: false,
 }));
 const pending = files.map(file => ({
-  depotPath: "//project/" + file.path, action: "edit", status: "edit", detail: "", shelved: false,
+  depotPath: "//project/" + file.path, rev: "1", action: "edit", status: "edit", detail: "", shelved: false,
 }));
 const lines = Array.from({ length: 4000 }, (_, i) => ({
   kind: "add", content: `Sample line ${i}`, oldLineno: null, newLineno: i + 1,

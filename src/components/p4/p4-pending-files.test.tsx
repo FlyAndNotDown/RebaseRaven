@@ -9,7 +9,7 @@ import type { PendingDragFile } from "@/state/p4-mutations";
 import { PendingFiles, indexPendingRows, rowKey, type PendingFile } from "./p4-pending-files";
 
 const files: PendingFile[] = ["edit", "add", "delete"].map((action, index) => ({
-  action, depotPath: `//depot/file-${index}`, status: "", detail: "", shelved: false,
+  action, rev: String(index + 1), depotPath: `//depot/file-${index}`, status: "", detail: "", shelved: false,
 }));
 const changeId = "52";
 const drag = (entry: PendingFile): PendingDragFile => ({ path: entry.depotPath, change: changeId, shelved: entry.shelved });
@@ -60,7 +60,7 @@ it("creates a file's context menu only when opened and preserves its multi-file 
   const { openedSelection } = indexPendingRows([{ id: changeId, files }]);
   const apply = vi.fn();
   const menu = vi.fn((entry: PendingFile, target: PendingDragFile) => {
-    const targets = openedSelection(picked, target, entry.action);
+    const targets = openedSelection(picked, target, entry);
     return <ContextMenuContent><ContextMenuItem onSelect={() => apply(targets)}>Apply</ContextMenuItem></ContextMenuContent>;
   });
   try {
@@ -74,11 +74,11 @@ it("creates a file's context menu only when opened and preserves its multi-file 
     expect(item).not.toBeNull();
     await act(async () => item!.click());
     expect(apply).toHaveBeenCalledWith([
-      { change: changeId, path: files[0].depotPath, action: "edit" },
-      { change: changeId, path: files[1].depotPath, action: "add" },
+      { change: changeId, path: files[0].depotPath, action: "edit", rev: "1" },
+      { change: changeId, path: files[1].depotPath, action: "add", rev: "2" },
     ]);
-    expect(openedSelection(picked, drag(files[2]), "delete"))
-      .toEqual([{ change: changeId, path: files[2].depotPath, action: "delete" }]);
+    expect(openedSelection(picked, drag(files[2]), files[2]))
+      .toEqual([{ change: changeId, path: files[2].depotPath, action: "delete", rev: "3" }]);
   } finally {
     await act(async () => root.unmount());
     host.remove();

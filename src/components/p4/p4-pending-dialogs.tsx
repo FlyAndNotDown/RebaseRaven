@@ -13,20 +13,11 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { t, useTranslation } from "@/i18n";
-import type { P4File } from "@/types/p4";
+import type { P4RevertFile } from "@/types/p4";
 
-export type RevertFile = { path: string; action: string } | Pick<P4File, "depotPath" | "action" | "shelved">;
-
-export function createRevertRequest(files: readonly RevertFile[], changeId?: string) {
-  const paths: string[] = [];
-  const added: string[] = [];
-  for (const file of files) {
-    if ("shelved" in file && file.shelved) continue;
-    const path = "depotPath" in file ? file.depotPath : file.path;
-    if (file.action === "add") added.push(path);
-    else paths.push(path);
-  }
-  return { paths, added, changeId };
+export function createRevertRequest(files: P4RevertFile[], changeId?: string) {
+  const added = files.reduce((count, file) => count + Number(file.action === "add"), 0);
+  return { files, added, changeId };
 }
 
 export type RevertRequest = ReturnType<typeof createRevertRequest>;
@@ -124,15 +115,15 @@ export function RevertDialog({
   request: RevertRequest;
   busy: boolean;
   onClose: () => void;
-  onConfirm: (paths: string[], wipe: string[]) => Promise<boolean>;
+  onConfirm: (files: P4RevertFile[], deleteAdded: boolean) => Promise<boolean>;
 }) {
   useTranslation();
   const [working, setWorking] = useState(false);
   const [failed, setFailed] = useState(false);
   const [deleteAdded, setDeleteAdded] = useState(false);
   const running = useRef(false);
-  const { paths, added, changeId } = request;
-  const count = paths.length + added.length;
+  const { files, added, changeId } = request;
+  const count = files.length;
 
   async function confirm() {
     if (busy || running.current || count === 0) return;
@@ -140,9 +131,7 @@ export function RevertDialog({
     setWorking(true);
     setFailed(false);
     try {
-      const ok = deleteAdded
-        ? await onConfirm(paths, added)
-        : await onConfirm(paths.concat(added), []);
+      const ok = await onConfirm(files, deleteAdded);
       if (!ok) setFailed(true);
     } finally {
       running.current = false;
@@ -158,12 +147,12 @@ export function RevertDialog({
             ? t("p4.changeDialog.revertTitle", { id: changeId === "default" ? t("p4.defaultChange") : changeId })
             : t("p4.revertTitle", { count })}</DialogTitle>
           <DialogDescription>
-            {paths.length === 0
+            {count === added
               ? t("p4.changeDialog.revertAdds", { count })
               : t("p4.changeDialog.revertDescription", { count })}
           </DialogDescription>
         </DialogHeader>
-        {added.length > 0 ? (
+        {added > 0 ? (
           <Label className="w-fit leading-5">
             <Checkbox
               checked={deleteAdded}
