@@ -2,7 +2,7 @@ import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { t, useTranslation } from "@/i18n";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { usePathPicker } from "@/state/use-path-picker";
 import {
   AppWindowIcon,
@@ -49,10 +49,11 @@ import { errorMessage, gitApi } from "@/lib/git";
 import { createExclusiveAction } from "@/lib/async-scope";
 import { joinRoot, trimRootSeparators } from "@/lib/file-search";
 import { cn } from "@/lib/utils";
+import { useRepoStructure } from "@/state/use-repo-structure";
 import { useGitPick } from "@/state/git-context";
 import { WorktreeDialog, type WorktreeDialogAction } from "@/components/worktree-dialog";
 import { SubmoduleDialogs, type SubmoduleDialogAction } from "@/components/submodule-dialogs";
-import type { SubmoduleInfo, WorktreeInfo } from "@/types/git";
+import type { WorktreeInfo } from "@/types/git";
 
 const STATE_LABEL: Record<string, string> = {
   uninitialized: "git.submodule.uninitialized",
@@ -74,45 +75,17 @@ export function RepoStructure() {
   ]);
   const repoPath = snapshot?.repo.path ?? "";
   const canAddWorktree = Boolean(snapshot?.repo.headId) || Boolean(snapshot?.branches.local.some((branch) => !branch.isHead));
-  const [submodules, setSubmodules] = useState<SubmoduleInfo[]>([]);
-  const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
-  const [reload, setReload] = useState(0);
+  const { modules, trees, ready: structureReady } = useRepoStructure(snapshot);
+  const { items: submodules, changedPaths } = modules;
+  const { items: worktrees } = trees;
   const [openSections, setOpenSections] = useState({ submodules: true, worktrees: true });
   const [adding, setAdding] = useState(false);
   const [worktreeDialog, setWorktreeDialog] = useState<WorktreeDialogAction | null>(null);
   const [removing, setRemoving] = useState<WorktreeInfo | null>(null);
-  const [loadedFor, setLoadedFor] = useState("");
-  const [errors, setErrors] = useState<{ submodules: string | null; worktrees: string | null }>({ submodules: null, worktrees: null });
   const [busy, setBusy] = useState(false);
   const [mutation] = useState(createExclusiveAction);
   const [submoduleDialog, setSubmoduleDialog] = useState<SubmoduleDialogAction | null>(null);
-  const structureReady = loadedFor === repoPath && repoPath !== "";
   const definitionsBlocked = busy || Boolean(snapshot?.repo.operation);
-  const changedPaths = new Set([...(snapshot?.status.staged ?? []), ...(snapshot?.status.unstaged ?? [])].map(file => file.path));
-  const repoMetadata = snapshot?.repo;
-  const moduleChanges = [".gitmodules", ...submodules.map(module => module.path)]
-    .filter(path => changedPaths.has(path)).join("\0");
-
-  // File-only snapshots retain the repository metadata. Submodule paths can
-  // still change independently of HEAD.
-  useEffect(() => {
-    if (!repoPath) return;
-    let live = true;
-    void Promise.allSettled([gitApi.listSubmodules(repoPath), gitApi.listWorktrees(repoPath)])
-      .then(([modules, trees]) => {
-        if (!live) return;
-        if (modules.status === "fulfilled") setSubmodules(modules.value);
-        if (trees.status === "fulfilled") setWorktrees(trees.value);
-        setErrors({
-          submodules: modules.status === "rejected" ? errorMessage(modules.reason) : null,
-          worktrees: trees.status === "rejected" ? errorMessage(trees.reason) : null,
-        });
-        setLoadedFor(repoPath);
-      });
-    return () => {
-      live = false;
-    };
-  }, [repoPath, repoMetadata, moduleChanges, reload]);
 
   async function copy(text: string) {
     try {
@@ -137,7 +110,7 @@ export function RepoStructure() {
       const activity = beginActivity(t("git.ui.pruning_worktrees"));
       try {
         await gitApi.pruneWorktrees(repoPath);
-        setReload((value) => value + 1);
+        trees.reload();
         toast.success(t("git.ui.pruned_missing_worktrees"));
       } catch (error) {
         toast.error(errorMessage(error));
@@ -151,7 +124,7 @@ export function RepoStructure() {
   async function sync(paths: string[]) {
     await mutation.run(async () => {
       setBusy(true);
-      try { if (await changeSubmodule({ kind: "sync", paths, recursive: true })) { setReload(value => value + 1); toast.success(t("git.submodule.synced")); } }
+      try { if (await changeSubmodule({ kind: "sync", paths, recursive: true })) { modules.reload(); toast.success(t("git.submodule.synced")); } }
       finally { setBusy(false); }
     });
   }
@@ -166,7 +139,7 @@ export function RepoStructure() {
         toast.success(t("git.ui.removed_worktree"));
         removed = true;
       } finally {
-        setReload((value) => value + 1);
+        trees.reload();
         endActivity(activity);
         setBusy(false);
       }
@@ -206,10 +179,10 @@ export function RepoStructure() {
             <ContextMenuItem disabled={definitionsBlocked} onClick={() => setOpenPanel("add-submodule")}><PlusIcon />{t("git.submodule.addMenu")}</ContextMenuItem>
             <ContextMenuItem disabled={busy || submodules.length === 0} onClick={() => setSubmoduleDialog({ kind: "update", paths: [], remote: false })}><RefreshCwIcon />{t("git.submodule.updateAllMenu")}</ContextMenuItem>
             <ContextMenuItem disabled={busy || submodules.length === 0} onClick={() => void sync([])}><LinkIcon />{t("git.submodule.syncAll")}</ContextMenuItem>
-            <ContextMenuItem disabled={busy} onClick={() => setReload(value => value + 1)}><RefreshCwIcon />{t("git.submodule.reload")}</ContextMenuItem>
+            <ContextMenuItem disabled={busy} onClick={modules.reload}><RefreshCwIcon />{t("git.submodule.reload")}</ContextMenuItem>
           </ContextMenuContent></ContextMenu>
-          {errors.submodules ? <StructureError message={errors.submodules} busy={busy} onRetry={() => setReload((value) => value + 1)} /> : null}
-          {openSections.submodules && !errors.submodules
+          {modules.error ? <StructureError message={modules.error} busy={busy} onRetry={modules.reload} /> : null}
+          {openSections.submodules && !modules.error
             ? submodules.map((module) => {
               const stateLabel = STATE_LABEL[module.state] ?? (changedPaths.has(module.path) ? "git.submodule.localChanges" : null);
               return (
@@ -308,14 +281,14 @@ export function RepoStructure() {
               </span>
             </HoverTip>
             <ContextMenuItem disabled={busy || !worktrees.some(tree => !tree.main)} onClick={() => setWorktreeDialog({ kind: "repairAll" })}><WrenchIcon />{t("git.worktree.repairAllTitle")}</ContextMenuItem>
-            <ContextMenuItem disabled={busy} onClick={() => setReload(value => value + 1)}><RefreshCwIcon />{t("git.worktree.reload")}</ContextMenuItem>
+            <ContextMenuItem disabled={busy} onClick={trees.reload}><RefreshCwIcon />{t("git.worktree.reload")}</ContextMenuItem>
             <ContextMenuSeparator />
             <ContextMenuItem disabled={busy} onClick={() => void prune()}>
               <ScissorsIcon />{t("git.ui.prune_missing")}</ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
-        {errors.worktrees ? <StructureError message={errors.worktrees} busy={busy} onRetry={() => setReload((value) => value + 1)} /> : null}
-        {openSections.worktrees && !errors.worktrees
+        {trees.error ? <StructureError message={trees.error} busy={busy} onRetry={trees.reload} /> : null}
+        {openSections.worktrees && !trees.error
           ? worktrees.map((tree) => (
               <ContextMenu key={tree.path}>
                 <HoverTip label={<div className="space-y-1"><p className="break-all font-mono">{tree.path}</p>{tree.locked ? <p>{t("git.worktree.locked")}{tree.lockReason ? ` · ${tree.lockReason}` : ""}</p> : null}{tree.pruneReason ? <p>{tree.pruneReason}</p> : null}</div>}>
@@ -367,12 +340,12 @@ export function RepoStructure() {
           : null}
       </section>
       ) : null}
-      {worktreeDialog ? <WorktreeDialog key={JSON.stringify([repoPath, worktreeDialog])} repoPath={repoPath} action={worktreeDialog} onClose={() => setWorktreeDialog(null)} onDone={() => setReload(value => value + 1)} /> : null}
+      {worktreeDialog ? <WorktreeDialog key={JSON.stringify([repoPath, worktreeDialog])} repoPath={repoPath} action={worktreeDialog} onClose={() => setWorktreeDialog(null)} onDone={trees.reload} /> : null}
       <AddWorktreeDialog
         open={adding}
         onOpenChange={setAdding}
         onCreated={(path) => {
-          setReload((value) => value + 1);
+          trees.reload();
           toast.success(t("git.ui.created_worktree"), { action: { label: t("git.ui.open"), onClick: () => void openPath(path, "git") } });
         }}
       />
