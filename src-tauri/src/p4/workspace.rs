@@ -610,6 +610,25 @@ pub fn login(connection: &P4Connection, password: &str) -> AppResult<()> {
     cli::login(&env_for(connection), password)
 }
 
+/// A client root is both a local directory and one line in the client form.
+pub(super) fn validate_workspace_root(value: &str) -> AppResult<()> {
+    if !Path::new(value).is_absolute() || value.contains(['\0', '\r', '\n']) {
+        return Err(AppError::msg(
+            "Choose an absolute folder for the workspace.",
+        ));
+    }
+    Ok(())
+}
+
+fn reported_client_root(record: &ZtagRecord) -> Option<PathBuf> {
+    let value = record
+        .get("clientRoot")
+        .filter(|value| known_p4_value(value))?;
+    let root = strip_verbatim_prefix(value);
+    validate_workspace_root(&root).ok()?;
+    Some(PathBuf::from(root))
+}
+
 pub fn create_workspace(
     request: P4CreateRequest,
     mut progress: impl FnMut(&str, Option<u8>),
@@ -637,12 +656,9 @@ pub fn create_workspace(
             "Depot path should look like //depot/project.",
         ));
     }
-    let root = PathBuf::from(strip_verbatim_prefix(request.root.trim()));
-    if !root.is_absolute() {
-        return Err(AppError::msg(
-            "Choose an absolute folder for the workspace.",
-        ));
-    }
+    let root = strip_verbatim_prefix(request.root.trim_matches([' ', '\t']));
+    validate_workspace_root(&root)?;
+    let root = PathBuf::from(root);
     fs::create_dir_all(&root)?;
     env.cwd = root.clone();
     env.client = client.to_owned();
@@ -755,15 +771,8 @@ pub fn prepare_client(auth: &P4Auth, name: &str) -> AppResult<String> {
     env.client = name.to_string();
     let stdout = run_ok(&env, &["-ztag", "info"], None)?;
     let record = ztag_records(&stdout).next().unwrap_or_default();
-    let root_text = record
-        .get("clientRoot")
-        .filter(|value| known_p4_value(value))
-        .cloned()
-        .unwrap_or_default();
-    if root_text.is_empty() {
-        return Err(AppError::msg("That client has no local root."));
-    }
-    let root = PathBuf::from(strip_verbatim_prefix(&root_text));
+    let root = reported_client_root(&record)
+        .ok_or_else(|| AppError::msg("That client has no local root."))?;
     if !root.is_dir() {
         return Err(AppError::msg(format!(
             "Client root is not on this machine: {}",
@@ -877,10 +886,7 @@ pub(super) fn connection_after_create(
 ) -> AppResult<P4Connection> {
     let stdout = run_ok(env, &["-ztag", "info"], None).unwrap_or_default();
     let record = ztag_records(&stdout).next().unwrap_or_default();
-    let reported = record
-        .get("clientRoot")
-        .map(|value| PathBuf::from(strip_verbatim_prefix(value)));
-    let root = reported.unwrap_or_else(|| root.to_path_buf());
+    let root = reported_client_root(&record).unwrap_or_else(|| root.to_path_buf());
     let reported_stream = record
         .get("clientStream")
         .cloned()
@@ -1112,11 +1118,10 @@ fn p4_connection_with(
 fn connection_from_info(start: &Path, env: &P4Env, stdout: &str) -> Option<P4Connection> {
     let record = ztag_records(stdout).next()?;
     let client = field(&record, "clientName");
-    let root = field(&record, "clientRoot");
-    if !known_p4_value(&client) || !known_p4_value(&root) {
+    if !known_p4_value(&client) {
         return None;
     }
-    let root_path = PathBuf::from(strip_verbatim_prefix(&root));
+    let root_path = reported_client_root(&record)?;
     if !path_is_within(&root_path, start) {
         return None;
     }

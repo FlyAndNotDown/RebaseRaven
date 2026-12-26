@@ -2,12 +2,12 @@
 use super::config::ConfigUpdate;
 use super::parse::{parse_ztag, set_spec_field, spec_field};
 use super::review::{allow_empty, run};
-use super::workspace::{connection_after_create, env_for, P4Connection};
+use super::workspace::{connection_after_create, env_for, validate_workspace_root, P4Connection};
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,11 +124,7 @@ pub fn workspace_settings(connection: &P4Connection) -> AppResult<P4WorkspaceSet
 }
 
 fn edited_spec(spec: &str, edit: &P4WorkspaceEdit) -> AppResult<String> {
-    if !Path::new(&edit.root).is_absolute() || edit.root.contains(['\0', '\r', '\n']) {
-        return Err(AppError::msg(
-            "Choose an absolute folder for the workspace.",
-        ));
-    }
+    validate_workspace_root(&edit.root)?;
     if !matches!(
         edit.line_end.as_str(),
         "local" | "unix" | "mac" | "win" | "share"

@@ -17,17 +17,19 @@ fn connection_options_normalize_names_and_reject_missing_or_split_values() {
 }
 
 #[cfg(unix)]
-#[test]
-fn connection_setup_and_workspace_creation_pass_the_same_login_input() {
+fn isolated_p4_fixture(test: &str, script: &str) -> Option<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
 
-    // Isolate the executable selection from the rest of the test process.
-    const CHILD: &str = "REBASERAVEN_TEST_P4_LOGIN";
-    if std::env::var_os(CHILD).is_none() {
-        let name = "p4::workspace::tests::connection_setup_and_workspace_creation_pass_the_same_login_input";
+    // Both the selected executable and the working directory are process-wide.
+    const CHILD: &str = "REBASERAVEN_TEST_P4_WORKSPACE";
+    if std::env::var(CHILD).as_deref() != Ok(test) {
+        let cwd = tempfile::tempdir().unwrap();
+        let name = format!("p4::workspace::tests::{test}");
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name])
-            .env(CHILD, "1")
+            .args(["--exact", &name])
+            .current_dir(cwd.path())
+            .env(CHILD, test)
+            .env_remove("P4CONFIG")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -35,13 +37,78 @@ fn connection_setup_and_workspace_creation_pass_the_same_login_input() {
             output.status.success() && stdout.contains("1 passed"),
             "{stdout}"
         );
-        return;
+        return None;
     }
-
     let temp = tempfile::tempdir().unwrap();
     let program = temp.path().join("p4");
-    fs::write(
-        &program,
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    cli::set_p4_executable(program.to_str().unwrap());
+    assert_eq!(cli::require_p4().unwrap(), program);
+    Some(temp)
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_workspace_roots_stop_before_directory_creation_or_login() {
+    let Some(temp) = isolated_p4_fixture(
+        "invalid_workspace_roots_stop_before_directory_creation_or_login",
+        "#!/bin/sh\necho called >> \"$0.calls\"\nexit 1\n",
+    ) else {
+        return;
+    };
+    for fragment in ["part\nother", "part\rother", "part\0other", "trailing\n"] {
+        let request = P4CreateRequest {
+            user: "example".into(),
+            port: "example.invalid:1666".into(),
+            password: "sample".into(),
+            root: temp.path().join(fragment).to_string_lossy().into_owned(),
+            charset: String::new(),
+            client: "demo".into(),
+            stream: "//sample/main".into(),
+            depot_path: String::new(),
+        };
+        let error = create_workspace(request, |_, _| {}).unwrap_err();
+        assert_eq!(
+            fs::read_dir(temp.path()).unwrap().count(),
+            1,
+            "only the fake CLI should exist"
+        );
+        assert_eq!(
+            error.to_string(),
+            "Choose an absolute folder for the workspace."
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_server_root_cannot_write_configuration_to_the_current_directory() {
+    let Some(temp) = isolated_p4_fixture(
+        "a_relative_server_root_cannot_write_configuration_to_the_current_directory",
+        "#!/bin/sh\necho '... clientName demo'\necho '... clientRoot .'\n",
+    ) else {
+        return;
+    };
+    let auth = P4Auth {
+        user: "example".into(),
+        port: "example.invalid:1666".into(),
+        password: String::new(),
+        charset: String::new(),
+    };
+    let result = prepare_client(&auth, "demo");
+    assert_eq!(fs::read_dir(".").unwrap().count(), 0);
+    assert!(result.is_err());
+    let env = env_for(&mutation_connection(temp.path()));
+    let created = connection_after_create(&env, temp.path(), "").unwrap();
+    assert_eq!(Path::new(&created.root), temp.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn connection_setup_and_workspace_creation_pass_the_same_login_input() {
+    let Some(temp) = isolated_p4_fixture(
+        "connection_setup_and_workspace_creation_pass_the_same_login_input",
         r#"#!/bin/sh
 case "$*" in
     *" login")
@@ -52,11 +119,10 @@ case "$*" in
     *) exit 3 ;;
 esac
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-    cli::set_p4_executable(program.to_str().unwrap());
-    assert_eq!(cli::require_p4().unwrap(), program);
+    ) else {
+        return;
+    };
+    let program = temp.path().join("p4");
     let connection = mutation_connection(temp.path());
     let mut auth = P4Auth {
         port: connection.port.clone(),
@@ -743,8 +809,27 @@ fn file_content_diffs_keep_additions_deletions_and_missing_final_newlines() {
 }
 
 #[test]
+fn reported_roots_must_be_absolute_single_line_paths() {
+    for value in ["", "none", "*unknown*", ".", "relative/client", "bad\0root"] {
+        let record = ZtagRecord::from([("clientRoot".into(), value.to_owned())]);
+        assert!(reported_client_root(&record).is_none());
+    }
+    let root = std::env::temp_dir().join("example workspace");
+    let mut record = ZtagRecord::from([("clientRoot".into(), root.to_string_lossy().into_owned())]);
+    assert_eq!(
+        reported_client_root(&record).as_deref(),
+        Some(root.as_path())
+    );
+    record
+        .get_mut("clientRoot")
+        .unwrap()
+        .push_str("\ncontinuation");
+    assert!(reported_client_root(&record).is_none());
+}
+
+#[test]
 fn workspace_discovery_keeps_the_reachable_endpoint_instead_of_server_identity() {
-    let root = Path::new("/work/client");
+    let root = std::env::temp_dir().join("client");
     let mut env = P4Env {
         cwd: root.to_path_buf(),
         port: "ssl:perforce.example.com:1666".into(),
@@ -752,14 +837,14 @@ fn workspace_discovery_keeps_the_reachable_endpoint_instead_of_server_identity()
         client: "dev-pc".into(),
         charset: String::new(),
     };
-    let info = "... clientName dev-pc\n... clientRoot /work/client\n... serverAddress internal.example.com:1666\n... userName alice\n";
+    let info = format!("... clientName dev-pc\n... clientRoot {}\n... serverAddress internal.example.com:1666\n... userName alice\n", root.display());
     assert_eq!(
-        connection_from_info(root, &env, info).unwrap().port,
+        connection_from_info(&root, &env, &info).unwrap().port,
         env.port
     );
     env.port.clear();
     assert_eq!(
-        connection_from_info(root, &env, info).unwrap().port,
+        connection_from_info(&root, &env, &info).unwrap().port,
         "internal.example.com:1666"
     );
 }
