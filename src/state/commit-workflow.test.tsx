@@ -777,21 +777,32 @@ it("respects amend mode in the actual menu without automatically force pushing",
   );
 });
 
-it("does not create a commit for an unavailable push destination or detached HEAD", async () => {
+it("does not create a commit for an unavailable push destination", async () => {
   await type("Keep this message");
-  let operation = await startPush();
+  const operation = await startPush();
   expect(await operation.result).toBe(false);
-  await enablePush();
+  expect(gitApi.commit).not.toHaveBeenCalled();
+  expect(input().value).toBe("Keep this message");
+});
+
+it.each([null, "HEAD"])("does not publish or commit and push a detached HEAD displayed as %s", async (currentBranch) => {
+  await type("Keep this message");
+  await enablePush(null);
   snapshots[A] = {
     ...snapshots[A],
-    repo: { ...snapshots[A].repo, currentBranch: null, isDetached: true },
+    repo: { ...snapshots[A].repo, currentBranch, isDetached: true },
   };
   await act(async () => {
     await model.refreshRepository();
   });
-  operation = await startPush();
-  expect(await operation.result).toBe(false);
+  await act(async () => {
+    expect(await model.pushRemote()).toBe(false);
+  });
+  expect(model.publishPrompt).toBeNull();
+  const operation = await startPush();
   expect(gitApi.commit).not.toHaveBeenCalled();
+  expect(await operation.result).toBe(false);
+  expect(gitApi.pushRemote).not.toHaveBeenCalled();
   expect(input().value).toBe("Keep this message");
 });
 

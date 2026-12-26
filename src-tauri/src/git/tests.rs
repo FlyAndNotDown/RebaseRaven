@@ -1836,6 +1836,25 @@ fn cancelling_a_clone_stops_git_and_removes_the_folder() {
 }
 
 #[test]
+fn detached_head_cannot_be_used_as_a_branch_for_pull_or_push() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "file.txt", "base\n", "base");
+    run_git_stdout(&root, &["switch", "--detach"]).unwrap();
+    let pull = pull_remote(&mut repo, Some("."), false, |_| {});
+    let push = push_remote(&mut repo, Some("."), false, true, Some("HEAD"), |_| {});
+    assert_eq!(
+        pull.unwrap_err().to_string(),
+        "Cannot pull while HEAD is detached"
+    );
+    assert_eq!(
+        push.unwrap_err().to_string(),
+        "Cannot push while HEAD is detached"
+    );
+    assert!(!repo.path().join("FETCH_HEAD").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn pull_and_push_follow_an_upstream_with_a_different_name() {
     let (origin_root, origin) = temp_repo();
     commit_file(&origin, &origin_root, "a.txt", "a\n", "base");
@@ -3216,31 +3235,41 @@ fn snapshot_counts_follow_shallow_boundaries_and_replace_refs_without_moving_tip
 #[test]
 fn snapshots_match_git_for_unborn_tracking_missing_and_detached_heads() {
     let (root, mut repo) = temp_repo();
-    let compare = |repo: &mut Repository| {
-        let expected = repo_info(repo).unwrap();
+    let compare = |repo: &mut Repository, tracking: bool| {
+        let head = head_oid(repo);
+        let branch = symbolic_branch(repo);
+        let detached = branch.is_none() && head.is_some();
+        let display = if detached {
+            Some("HEAD")
+        } else {
+            branch.as_deref()
+        };
         for remote in [false, true] {
             let snapshot = snapshot_with_refs(repo, remote).unwrap();
-            assert_eq!(snapshot.repo.head_id, expected.head_id);
-            assert_eq!(snapshot.repo.current_branch, expected.current_branch);
-            assert_eq!(snapshot.repo.is_detached, expected.is_detached);
-            assert_eq!(snapshot.repo.upstream, expected.upstream);
-            assert_eq!(snapshot.repo.ahead, expected.ahead);
-            assert_eq!(snapshot.repo.behind, expected.behind);
+            assert_eq!(snapshot.repo.head_id, head);
+            assert_eq!(snapshot.repo.current_branch.as_deref(), display);
+            assert_eq!(snapshot.repo.is_detached, detached);
+            assert_eq!(
+                snapshot.repo.upstream.as_deref(),
+                tracking.then_some("origin/topic")
+            );
+            assert_eq!(snapshot.repo.ahead, tracking.then_some(1));
+            assert_eq!(snapshot.repo.behind, tracking.then_some(0));
             assert_eq!(snapshot.branches.remote_loaded, remote);
         }
     };
-    compare(&mut repo);
+    compare(&mut repo, false);
     commit_file(&repo, &root, "base.txt", "base\n", "base");
     let branch = symbolic_branch(&repo).unwrap();
     add_remote(&repo, "origin", "https://example.invalid/project.git").unwrap();
     run_git_stdout(&root, &["update-ref", "refs/remotes/origin/topic", "HEAD"]).unwrap();
     set_branch_upstream(&repo, &branch, Some("origin/topic")).unwrap();
     commit_file(&repo, &root, "local.txt", "local\n", "local");
-    compare(&mut repo);
+    compare(&mut repo, true);
     run_git_stdout(&root, &["update-ref", "-d", "refs/remotes/origin/topic"]).unwrap();
-    compare(&mut repo);
+    compare(&mut repo, false);
     run_git_stdout(&root, &["switch", "--detach"]).unwrap();
-    compare(&mut repo);
+    compare(&mut repo, false);
     fs::remove_dir_all(root).unwrap();
 }
 

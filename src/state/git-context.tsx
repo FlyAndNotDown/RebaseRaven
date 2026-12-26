@@ -24,6 +24,7 @@ import type { BranchDeletionOwner } from "@/lib/branch-deletion";
 import {
   COMMIT_PAGE,
   WELCOME_TAB_ID,
+  checkedOutBranch,
   defaultFetchRemote,
   primaryRemote,
   type AppTab,
@@ -457,7 +458,7 @@ export function GitProvider({children}: {children: ReactNode}) {
     const tabId = activeTabIdRef.current;
     const ownsSession = operations.owner(tabId);
     const snapshot = sessionsRef.current[tabId]?.snapshot;
-    const branch = snapshot?.repo.currentBranch;
+    const branch = checkedOutBranch(snapshot);
     const remote = primaryRemote(snapshot);
     if (!branch) {
       toast.error(t("operations.cannot_push_while_head_is_detached"));

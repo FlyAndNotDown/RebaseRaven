@@ -1,10 +1,6 @@
 use super::*;
 
-pub fn repo_info(repo: &Repository) -> AppResult<RepoInfo> {
-    read_repo_info(repo, None)
-}
-
-fn read_repo_info(repo: &Repository, catalog: Option<&refs::RefCatalog>) -> AppResult<RepoInfo> {
+fn read_repo_info(repo: &Repository, catalog: &refs::RefCatalog) -> AppResult<RepoInfo> {
     let path = canonical_workdir(repo)?;
     let name = path
         .file_name()
@@ -12,45 +8,16 @@ fn read_repo_info(repo: &Repository, catalog: Option<&refs::RefCatalog>) -> AppR
         .unwrap_or("repository")
         .to_string();
 
-    // A snapshot already has the branch tips. Standalone queries (pull and
-    // push) should not have to enumerate every ref to find the current one.
-    let (head_id, current_branch, is_detached) = if let Some(refs) = catalog {
-        let head = refs.head(repo);
-        let (branch, detached) = refs.current_branch(repo, head.as_deref());
-        (head, branch, detached)
-    } else {
-        let branch = symbolic_branch(repo);
-        let head = head_oid(repo);
-        let detached = branch.is_none() && head.is_some();
-        (
-            head,
-            if detached {
-                Some("HEAD".into())
-            } else {
-                branch
-            },
-            detached,
-        )
-    };
+    let head_id = catalog.head(repo);
+    let (current_branch, is_detached) = catalog.current_branch(repo, head_id.as_deref());
     let mut ahead = None;
     let mut behind = None;
     let mut upstream = None;
-    if let Some(local) = head_id
-        .as_deref()
-        .filter(|_| !is_detached && current_branch.is_some())
-    {
-        let tracking = match catalog {
-            Some(refs) => refs.upstream_oid(repo),
-            None => rev_parse(repo, "@{upstream}"),
-        };
-        if let Some(tracking) = tracking {
-            upstream = catalog
-                .and_then(refs::RefCatalog::upstream_name)
-                .or_else(|| upstream_name(repo));
-            if let Some((a, b)) = ahead_behind(repo, catalog, local, &tracking) {
-                ahead = Some(a);
-                behind = Some(b);
-            }
+    if let (Some(local), Some(tracking)) = (head_id.as_deref(), catalog.upstream_oid(repo)) {
+        upstream = catalog.upstream_name();
+        if let Some((a, b)) = ahead_behind(repo, catalog, local, &tracking) {
+            ahead = Some(a);
+            behind = Some(b);
         }
     }
 
@@ -66,23 +33,6 @@ fn read_repo_info(repo: &Repository, catalog: Option<&refs::RefCatalog>) -> AppR
         rebase: rebase_progress(repo),
         operation: git_operation(repo),
     })
-}
-
-fn upstream_name(repo: &Repository) -> Option<String> {
-    let output = run_git(
-        repo.workdir(),
-        &["rev-parse", "--abbrev-ref", "@{upstream}"],
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if name.is_empty() || name == "@{upstream}" {
-        None
-    } else {
-        Some(name)
-    }
 }
 
 pub fn status_snapshot(repo: &Repository) -> AppResult<StatusSnapshot> {
@@ -102,7 +52,7 @@ pub fn workspace_refs(repo: &Repository) -> AppResult<WorkspaceRefs> {
 
 fn read_workspace_refs(repo: &Repository, include_remote: bool) -> AppResult<WorkspaceRefs> {
     let refs = refs::RefCatalog::read(repo, include_remote)?;
-    let info = read_repo_info(repo, Some(&refs))?;
+    let info = read_repo_info(repo, &refs)?;
     let branches = refs.branch_list(info.current_branch.clone(), info.is_detached);
     Ok(WorkspaceRefs {
         repo: info,
@@ -223,7 +173,7 @@ pub(super) fn kind_from_xy(code: char) -> &'static str {
 
 fn ahead_behind(
     repo: &Repository,
-    catalog: Option<&refs::RefCatalog>,
+    catalog: &refs::RefCatalog,
     local: &str,
     upstream: &str,
 ) -> Option<(usize, usize)> {
@@ -232,7 +182,7 @@ fn ahead_behind(
     }
     // Identical tips can have different ancestry in shallow repositories
     // and in repositories with grafts or replacement objects.
-    let cacheable = catalog.is_some_and(|refs| !refs.has_replacements)
+    let cacheable = !catalog.has_replacements
         && ["GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE"]
             .iter()
             .all(|key| std::env::var_os(key).is_none())

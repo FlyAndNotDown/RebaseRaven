@@ -73,9 +73,7 @@ pub fn pull_remote(
         if rebase { "--rebase" } else { "--no-rebase" }.to_string(),
     ];
     if let Some(remote) = remote.map(str::trim).filter(|name| !name.is_empty()) {
-        let branch = repo_info(repo)?
-            .current_branch
-            .filter(|name| !name.is_empty())
+        let branch = symbolic_branch(repo)
             .ok_or_else(|| AppError::msg("Cannot pull while HEAD is detached"))?;
         let source = tracked_ref_on(repo, &branch, remote).unwrap_or(branch);
         args.push("--".to_string());
@@ -97,10 +95,8 @@ pub fn push_remote(
     expected_branch: Option<&str>,
     on_progress: impl FnMut(&str) + Send,
 ) -> AppResult<WorkspaceSnapshot> {
-    let branch = repo_info(repo)?
-        .current_branch
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| AppError::msg("Cannot push while HEAD is detached"))?;
+    let branch =
+        symbolic_branch(repo).ok_or_else(|| AppError::msg("Cannot push while HEAD is detached"))?;
     if expected_branch.is_some_and(|expected| expected != branch) {
         return Err(AppError::msg(
             "The checked-out branch changed. Review it before pushing.",

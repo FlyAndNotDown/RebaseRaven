@@ -17,6 +17,11 @@ export type ResetMode = "soft" | "mixed" | "hard" | "merge" | "keep";
 export const WELCOME_TAB_ID = "welcome";
 export const COMMIT_PAGE = 80;
 
+/** Detached snapshots may still use "HEAD" as their display name. */
+export function checkedOutBranch(snapshot: WorkspaceSnapshot | null | undefined) {
+  return snapshot?.repo.isDetached ? null : snapshot?.repo.currentBranch ?? null;
+}
+
 export function defaultFetchRemote(snapshot: WorkspaceSnapshot | null | undefined) {
   const names = snapshot?.remotes.map((remote) => remote.name) ?? [];
   const upstream = snapshot?.repo.upstream;

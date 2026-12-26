@@ -5,7 +5,7 @@ import { useCallback } from "react";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import { gitApi } from "@/lib/git";
-import { defaultFetchRemote, primaryRemote, type PublishPrompt } from "@/state/session";
+import { checkedOutBranch, defaultFetchRemote, primaryRemote, type PublishPrompt } from "@/state/session";
 import type { PushOptions } from "@/types/git";
 
 interface RemoteOptions extends AutoFetchOptions {
@@ -73,7 +73,7 @@ export function useGitRemotes({
         toast.error(t("operations.add_a_remote_before_pushing"));
         return false;
       }
-      const branch = snapshot.repo.currentBranch;
+      const branch = checkedOutBranch(snapshot);
       if (!branch) {
         toast.error(t("operations.cannot_push_while_head_is_detached"));
         return false;
