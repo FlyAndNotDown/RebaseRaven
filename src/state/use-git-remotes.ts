@@ -21,47 +21,50 @@ export function useGitRemotes({
 }: RemoteOptions) {
   const { activeTabIdRef, tabsRef, prefsRef } = useWorkspacePick(["activeTabIdRef", "tabsRef", "prefsRef"]);
   const markFetched = useGitAutoFetch({ operations, sessionsRef, activeRepoPath, patchSession, invalidateHistory });
-  const finishFetch = useCallback(async (ok: boolean, path: string | null, tabId: string) => {
-    if (ok) markFetched(path);
+  const runFetch = useCallback(async (
+    kind: "fetch" | "pull", tabId: string, label: string, action: Parameters<GitMutation>[1], success: string,
+  ) => {
+    const repoPath = activeRepoPath();
+    const ownsSession = operations.owner(tabId);
+    const ok = await runMutation(label, action, success, { cancellable: true, tabId });
+    if (!ownsSession()) return;
+    if (ok) markFetched(repoPath);
     await ensureBranches(true, tabId);
+    if (!ownsSession()) return;
     if (ok) invalidateHistory(tabId, sessionsRef.current[tabId]?.view === "history");
-  }, [ensureBranches, invalidateHistory, markFetched, sessionsRef]);
+    else if (kind === "pull") await refreshAfterReplay(tabId);
+  }, [activeRepoPath, ensureBranches, invalidateHistory, markFetched, operations, refreshAfterReplay, runMutation, sessionsRef]);
 
   const fetch = useCallback(async (all: boolean, remote?: string) => {
     const tabId = activeTabIdRef.current;
-    const repoPath = activeRepoPath();
     const named = remote?.trim() || undefined;
     const target = named || defaultFetchRemote(sessionsRef.current[tabId]?.snapshot);
-    const ok = await runMutation(
+    await runFetch(
+      "fetch", tabId,
       all ? t("operations.fetching_all_remotes") : target ? t("operations.fetching_2", { value: target }) : t("operations.fetching"),
       (path, id) => gitApi.fetchRemote(path, id, named, all, { prune: prefsRef.current.fetchPrune }),
       all ? t("operations.fetched_all_remotes") : target ? t("operations.fetched_2", { value: target }) : t("operations.fetched"),
-      { cancellable: true, tabId },
     );
-    await finishFetch(ok, repoPath, tabId);
-  }, [activeRepoPath, activeTabIdRef, finishFetch, prefsRef, runMutation, sessionsRef]);
+  }, [activeTabIdRef, prefsRef, runFetch, sessionsRef]);
 
   const fetchRemote = useCallback((remote?: string) => fetch(false, remote), [fetch]);
   const fetchAllRemotes = useCallback(() => fetch(true), [fetch]);
 
   const pullRemote = useCallback(async (remote?: string, rebase = false) => {
     const tabId = activeTabIdRef.current;
-    const repoPath = activeRepoPath();
     const snapshot = sessionsRef.current[tabId]?.snapshot;
     const target = remote?.trim() || primaryRemote(snapshot);
     if (!target) {
       toast.error(t("operations.add_a_remote_before_pulling"));
       return;
     }
-    const ok = await runMutation(
+    await runFetch(
+      "pull", tabId,
       rebase ? t("operations.rebasing_onto", { value: target }) : t("operations.pulling_from", { value: target }),
       (path, activityId) => gitApi.pullRemote(path, activityId, target, rebase),
       rebase ? t("operations.rebased_onto", { value: target }) : t("operations.pulled_from", { value: target }),
-      { cancellable: true, tabId },
     );
-    await finishFetch(ok, repoPath, tabId);
-    if (!ok) await refreshAfterReplay(tabId);
-  }, [activeRepoPath, activeTabIdRef, finishFetch, refreshAfterReplay, runMutation, sessionsRef]);
+  }, [activeTabIdRef, runFetch, sessionsRef]);
 
   const pushRemote = useCallback(
     async (options?: PushOptions, tabId = activeTabIdRef.current) => {
