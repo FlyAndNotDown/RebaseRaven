@@ -242,6 +242,56 @@ it("coalesces a shelf read and retries its failure only on explicit request", as
   expect(diff).toHaveBeenCalledOnce();
 });
 
+it.each(["yours", "theirs", "merge"] as const)("refreshes only the resolved path after accepting %s", async mode => {
+  const file = { ...shelfFile, shelved: false, status: "conflict" };
+  const result = { ...file, status: "edit" };
+  const change = { ...pendingShelf, shelved: false, files: [file] };
+  vi.mocked(p4Api.refreshPending).mockResolvedValueOnce([change]);
+  vi.spyOn(p4Api, "openedDiff").mockResolvedValue({
+    path: file.depotPath, oldPath: null, binary: false, truncated: false, lines: [],
+  });
+  const accept = vi.spyOn(p4Api, "resolveAccept").mockResolvedValue(undefined);
+  const files = vi.spyOn(p4Api, "pendingFiles").mockResolvedValue([{ change: change.id, file: result }]);
+  await act(async () => state.refresh());
+  await act(async () => state.setDescription("Still editing"));
+  await act(async () => { expect(await state.resolveAccept(file.depotPath, mode)).toBe(true); });
+  expect(accept).toHaveBeenCalledExactlyOnceWith(state.connection, file.depotPath, mode);
+  expect(files).toHaveBeenCalledExactlyOnceWith(state.connection, [file.depotPath]);
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+  expect(state.pending[0].files).toEqual([result]);
+  expect(state.description).toBe("Still editing");
+  expect(state.selectedFile).toBe(file.depotPath);
+  expect(state.busy).toBe(false);
+});
+
+it("keeps the original resolve error when rereading the workspace also fails", async () => {
+  vi.spyOn(p4Api, "resolveAccept").mockRejectedValueOnce(new Error("Resolve rejected"));
+  vi.mocked(p4Api.refreshPending).mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => { expect(await state.resolveAccept(shelfFile.depotPath, "merge")).toBe(false); });
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("Resolve rejected");
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+  expect(state.busy).toBe(false);
+});
+
+it("keeps the reviewed conflict fingerprint through external editing and rejected apply", async () => {
+  const path = shelfFile.depotPath;
+  const review = { base: "base", yours: "one", theirs: "two", fingerprint: "reviewed" };
+  vi.spyOn(p4Api, "manualResolveView").mockResolvedValue(review);
+  const edit = vi.spyOn(p4Api, "manualResolveExternal").mockResolvedValue("edited\n");
+  const apply = vi.spyOn(p4Api, "manualResolveApply").mockRejectedValueOnce(new Error("File changed"));
+  const { fingerprint } = await state.manualResolveView(path);
+  await act(async () => {
+    const edited = await state.manualResolveExternal(path, "draft", fingerprint);
+    await expect(state.manualResolveApply(path, edited, fingerprint)).rejects.toThrow("File changed");
+  });
+  expect(edit).toHaveBeenCalledExactlyOnceWith(state.connection, path, "draft", fingerprint, model.prefs.p4MergeTool);
+  expect(apply).toHaveBeenCalledExactlyOnceWith(state.connection, path, "edited\n", fingerprint);
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(state.busy).toBe(false);
+});
+
 it("shows Pending files before status enrichment and updates their conflict status", async () => {
   const file = {
     depotPath: "//depot/sample.txt", localPath: "/workspace/sample.txt", action: "edit",
