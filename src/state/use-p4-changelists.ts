@@ -68,7 +68,7 @@ export function useP4Changelists({
         const { connection, selectedChange } = current;
         await guard(connection, () => command(connection, selectedChange));
         toast.success(t(remove ? "p4.shelfDeleted" : "p4.shelved"));
-        await refreshAfterMutation(current, selectedChange);
+        await refreshAfterMutation(current, { selectId: selectedChange });
       });
     }
 
@@ -87,17 +87,17 @@ export function useP4Changelists({
             ? savePendingDescription(latest, id, description, previous)
             : latest);
           toast.success(id === "default" ? t("p4.createdChange", { id: saved }) : t("p4.descriptionSaved"));
-          await refreshAfterMutation(current, selectedChange === id ? saved : undefined);
+          await refreshAfterMutation(current, { selectId: selectedChange === id ? saved : undefined });
         });
       },
       createChange: description => edit(sessionRef.current, t("p4.creatingChangelist"), undefined, async current => {
         const id = await guard(current.connection, () => p4Api.newChange(current.connection, description));
         toast.success(t("p4.createdChange", { id }));
-        await refreshAfterMutation(current, id);
+        await refreshAfterMutation(current, { selectId: id });
       }),
       deleteChange: id => edit(sessionRef.current, t("p4.deletingChangelist"), id, async current => {
         await guard(current.connection, () => p4Api.deleteChange(current.connection, id));
-        await refreshAfterMutation(current, "default");
+        await refreshAfterMutation(current, { selectId: "default" });
         toast.success(t("p4.deletedChange", { id }));
       }),
     };

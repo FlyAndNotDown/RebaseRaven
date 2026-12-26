@@ -10,7 +10,6 @@ import {
   finishPendingShelf,
   showP4OperationResult,
   type PendingShelf,
-  type P4Session as Session,
 } from "@/state/p4-session";
 import { p4ReadRequest } from "@/state/p4-requests";
 import { filePlacement, type PendingDragFile } from "@/state/p4-mutations";
@@ -46,14 +45,6 @@ export function useP4FileActions({
       }
     }, () => false);
   }, [sessionRef, mutate, guard, refreshFiles, recoverFiles, report]);
-
-  const showFileOperation = useCallback(async (owner: Session, changeId: string, target: string) => {
-    if (!await refreshFiles(owner, { selectId: changeId })) return;
-    const latest = cache.current.get(owner.tabId);
-    if (latest?.connection !== owner.connection) return;
-    const next = updateSession(owner.tabId, (current) => showP4OperationResult(current, target, changeId, ++resolveRequestId.current));
-    if (next) requestDiff(next);
-  }, [refreshFiles, cache, updateSession, requestDiff]);
 
   const loadPendingShelf = useCallback(async (id: string, retry = false) => {
     const owner = sessionRef.current;
@@ -109,7 +100,11 @@ export function useP4FileActions({
       return mutate(current, label, detail ?? current.connection.stream ?? "", async () => {
         try {
           const output = await guard(current.connection, () => execute(current.connection));
-          await showFileOperation(current, change, target);
+          const resolveId = ++resolveRequestId.current;
+          await refreshFiles(current, {
+            selectId: change,
+            finalize: session => showP4OperationResult(session, target, change, resolveId),
+          });
           toast.success(t(kind === "undo" ? "p4-operations.undo.completed" : "p4-operations.integrate.completed"));
           return output;
         } catch (caught) {
@@ -132,7 +127,7 @@ export function useP4FileActions({
           c => p4Api.applyStream(c, request, preview.fingerprint));
       },
     };
-  }, [sessionRef, mutate, guard, showFileOperation, recoverFiles]);
+  }, [sessionRef, mutate, guard, refreshFiles, recoverFiles]);
 
   const dismissResolveRequest = useCallback((id: number) => {
     const current = sessionRef.current;
@@ -216,7 +211,7 @@ export function useP4FileActions({
           report(caught);
         } finally {
           if (files[0].shelved) await refreshFiles(current, { selectId: targetChange });
-          else await refreshAfterMutation(current, targetChange, movedPaths);
+          else await refreshAfterMutation(current, { selectId: targetChange, touched: movedPaths });
         }
       }, () => undefined);
     },
@@ -260,7 +255,7 @@ export function useP4FileActions({
           report(caught);
           return false;
         } finally {
-          await refreshAfterMutation(current, numbered[0].change);
+          await refreshAfterMutation(current, { selectId: numbered[0].change });
         }
       }, () => false);
     },

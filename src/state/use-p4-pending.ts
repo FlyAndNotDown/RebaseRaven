@@ -17,6 +17,12 @@ import type { P4Changelist, P4Connection, P4OpenedDiff } from "@/types/p4";
 
 export const PENDING_REUSE_MS = 30_000;
 
+interface PendingUpdate {
+  selectId?: string;
+  touched?: string[];
+  finalize?: (session: Session) => Session;
+}
+
 interface PendingOptions {
   sessionRef: RefObject<Session | null>;
   cache: RefObject<Map<string, Session>>;
@@ -102,16 +108,14 @@ export function useP4Pending({
     if (current?.view === "pending") requestDiff(current);
   }, [ignoreWhitespace, requestDiff, sessionRef]);
 
-  const reloadPending = useCallback(async (target: Session, options: {
-    selectId?: string;
+  const reloadPending = useCallback(async (target: Session, options: PendingUpdate & {
     quiet?: boolean;
-    touched?: string[];
     activityId?: string;
     fresh?: boolean;
   } = {}) => {
     const { selectId, quiet = false, touched, activityId } = options;
     const owner = cache.current.get(target.tabId);
-    if (owner?.connection !== target.connection) return false;
+    if (owner?.connection !== target.connection) return;
     const overlapsRead = pendingTokens.current.has(target.tabId);
     const token = Symbol();
     pendingTokens.current.set(target.tabId, token);
@@ -121,15 +125,18 @@ export function useP4Pending({
         ? latest : null;
     };
     const publish = (pending: P4Changelist[], enriching: boolean, partial = false) => {
-      if (!currentOwner()) return false;
+      if (!currentOwner()) return;
       if (!enriching) previews.current.get(target.tabId)?.cancel();
-      const next = updateSession(target.tabId, (current) => ({
-        ...refreshPendingSession(current, pending, selectId, target.selectedChange, enriching),
-        ...(partial ? { pendingShelves: current.pendingShelves } : {}),
-        pendingRefreshedAt: enriching || partial ? current.pendingRefreshedAt : Date.now(),
-      }));
+      const next = updateSession(target.tabId, current => {
+        const refreshed = {
+          ...refreshPendingSession(current, pending, selectId, target.selectedChange, enriching),
+          ...(partial ? { pendingShelves: current.pendingShelves } : {}),
+          pendingRefreshedAt: enriching || partial ? current.pendingRefreshedAt : Date.now(),
+        };
+        // Select the operation's target before starting a preview for the new list.
+        return !enriching && options.finalize ? options.finalize(refreshed) : refreshed;
+      });
       if (next && !enriching) requestDiff(next, quiet);
-      return next !== null;
     };
     try {
       const fresh = Date.now() - (owner.pendingRefreshedAt ?? 0) < PENDING_REUSE_MS;
@@ -139,7 +146,7 @@ export function useP4Pending({
         const paths = new Set(touched);
         const rows = await p4Api.pendingFiles(target.connection, [...paths]).catch(() => null);
         const latest = currentOwner();
-        if (!latest) return false;
+        if (!latest) return;
         const patched = rows && mergeOpenedFiles(latest.pending, paths, rows);
         if (patched) return publish(patched, false, true);
       }
@@ -147,10 +154,9 @@ export function useP4Pending({
         target.connection, quiet, (request) => guard(target.connection, request),
         (partial) => publish(partial, true), activityId, options.fresh,
       );
-      return publish(pending, false);
+      publish(pending, false);
     } catch (error) {
-      if (!currentOwner()) return false;
-      throw error;
+      if (currentOwner()) throw error;
     } finally {
       if (pendingTokens.current.get(target.tabId) === token) {
         pendingTokens.current.delete(target.tabId);
@@ -181,21 +187,19 @@ export function useP4Pending({
     }
   }, [beginActivity, bumpFiles, endActivity, reloadPending, report, sessionRef]);
 
-  const refreshAfterMutation = useCallback(async (owner: Session, selected?: string, touched?: string[]) => {
+  const refreshAfterMutation = useCallback(async (owner: Session, update: PendingUpdate = {}) => {
     try {
-      return await reloadPending(owner, { selectId: selected, touched });
+      await reloadPending(owner, update);
     } catch (error) {
       if (!(error instanceof LoginCancelled)) toast.warning(t("p4.pendingRefreshFailed", { message: errorMessage(error) }));
-      return false;
     }
   }, [reloadPending]);
 
   const refreshFiles = useCallback(async (
-    owner: Session, { selectId, touched, changedFiles }: { selectId?: string; touched?: string[]; changedFiles?: string[] } = {},
+    owner: Session, { changedFiles, ...update }: PendingUpdate & { changedFiles?: string[] } = {},
   ) => {
-    const refreshed = await refreshAfterMutation(owner, selectId, touched);
+    await refreshAfterMutation(owner, update);
     bumpFiles(owner, changedFiles);
-    return refreshed;
   }, [refreshAfterMutation, bumpFiles]);
 
   const recoverFiles = useCallback(async (owner: Session) => {

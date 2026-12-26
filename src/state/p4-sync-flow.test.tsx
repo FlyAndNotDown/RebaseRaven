@@ -365,6 +365,28 @@ it("tracks completed files across changelists and clears the percentage before r
   expect(model.patchActivity).toHaveBeenLastCalledWith("activity", { progress: undefined });
 });
 
+it("only requests the target preview when undo selects a conflict in another file", async () => {
+  const request = { path: "//depot/main/scene", selector: { mode: "revision" as const, revision: "2" }, changeId: "42" };
+  const preview = { target: "/workspace/scene", fingerprint: "approved", output: "" };
+  const files = ["first", "scene"].map(name => ({
+    depotPath: "//depot/main/" + name, localPath: "/workspace/" + name, action: "edit", rev: "2",
+    shelved: false, binary: false, status: name === "scene" ? "conflict" : "edit", detail: "",
+  }));
+  vi.spyOn(p4Api, "applyUndo").mockResolvedValue("done");
+  vi.mocked(p4Api.refreshPending).mockResolvedValueOnce([{
+    id: "42", user: "alice", client: "example", status: "pending", description: "Undo",
+    time: 0, shelved: false, files,
+  }]);
+  const diff = vi.spyOn(p4Api, "openedDiff").mockImplementation(async (_, path) =>
+    ({ path, oldPath: null, binary: false, truncated: false, lines: [] }));
+  await act(async () => { await state.applyUndo(request, preview); });
+  expect(state.selectedFile).toBe(request.path);
+  expect(state.resolveRequest).toMatchObject({ change: request.changeId, path: request.path });
+  expect(diff.mock.calls.map(call => call[1])).toEqual([request.path]);
+  await act(async () => state.dismissResolveRequest(state.resolveRequest!.id));
+  expect(state.resolveRequest).toBeNull();
+});
+
 it.each(["success", "failure"])("ignores a superseded post-undo refresh on late %s", async outcome => {
   const request = { path: "//depot/main/scene", selector: { mode: "revision" as const, revision: "2" }, changeId: "42" };
   const preview = { target: request.path, fingerprint: "approved", output: "" };
