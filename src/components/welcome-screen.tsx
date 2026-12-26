@@ -1,6 +1,6 @@
 import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { t, useTranslation } from "@/i18n";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowRightIcon, ClockIcon, DownloadIcon, FolderOpenIcon, GitCommitHorizontalIcon, HistoryIcon, PlusIcon, SearchIcon, SettingsIcon, XIcon } from "lucide-react";
 import { AppMark } from "@/components/app-mark";
 import { CloneRepositoryDialog, InitializeRepositoryDialog } from "@/components/lazy-dialogs";
@@ -9,18 +9,18 @@ import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { HoverTip } from "@/components/ui/tooltip";
 import { VcsIcon } from "@/components/vcs-icon";
-import { disambiguateRepoLabels, displayPath, formatRelativeTime } from "@/lib/format";
+import { formatRelativeTime } from "@/lib/format";
 import { formatCombo, SHORTCUTS } from "@/lib/shortcuts";
 import { useWorkspacePick } from "@/state/workspace-context";
-import { asVcs } from "@/state/session";
+import { recentRepositories } from "./recent-repositories";
 
 export function WelcomeScreen() {
   useTranslation();
   const { openFolder, openPath } = useWorkspaceNavigation();
-  const { recents, forgetRecent, setOpenPanel } = useWorkspacePick(["recents", "forgetRecent", "setOpenPanel"]);
+  const { recents: saved, forgetRecent, setOpenPanel } = useWorkspacePick(["recents", "forgetRecent", "setOpenPanel"]);
   const [cloneOpen, setCloneOpen] = useState(false);
   const [initializeOpen, setInitializeOpen] = useState(false);
-  const labels = disambiguateRepoLabels(recents);
+  const recents = useMemo(() => recentRepositories(saved), [saved]);
 
   return (
     <ScrollArea className="h-full">
@@ -72,13 +72,13 @@ export function WelcomeScreen() {
               <ScrollArea className="rounded-lg border" viewportClassName="max-h-[380px]" gutter={false} scrollbars="vertical">
                 <ul className="divide-y divide-border">
                   {recents.map((repo) => (
-                    <li key={`${asVcs(repo.vcs)}:${repo.path}`} className="flex items-center pr-3 hover:bg-muted/60 has-focus-visible:bg-muted/60">
-                      <HoverTip label={displayPath(repo.path)}>
-                        <button type="button" className="flex min-w-0 flex-1 items-center gap-2.5 py-3 pr-2 pl-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onClick={() => void openPath(repo.path, repo.vcs ? asVcs(repo.vcs) : undefined)}>
-                          <VcsIcon vcs={asVcs(repo.vcs)} className="size-4 shrink-0 text-muted-foreground" />
+                    <li key={repo.id} className="flex items-center pr-3 hover:bg-muted/60 has-focus-visible:bg-muted/60">
+                      <HoverTip label={repo.displayPath}>
+                        <button type="button" className="flex min-w-0 flex-1 items-center gap-2.5 py-3 pr-2 pl-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onClick={() => void openPath(repo.path, repo.openAs)}>
+                          <VcsIcon vcs={repo.vcs} className="size-4 shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-medium">{asVcs(repo.vcs) === "perforce" ? repo.name : labels.get(repo.path) ?? repo.name}</span>
-                            <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">{displayPath(repo.path)}</span>
+                            <span className="block truncate text-sm font-medium">{repo.label}</span>
+                            <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">{repo.displayPath}</span>
                           </span>
                           <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{formatRelativeTime(repo.lastOpened)}</span>
                         </button>
