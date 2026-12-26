@@ -171,6 +171,20 @@ it("keeps history intact on cancellation and reloads it after remote branch dele
   expect(gitApi.getCommits).toHaveBeenCalledOnce();
 });
 
+it("stops the branch queue if the session closes during the remote list refresh", async () => {
+  vi.spyOn(gitApi, "deleteBranch").mockResolvedValue(snapshot({ branches }));
+  vi.mocked(gitApi.getBranches).mockImplementationOnce(async () => {
+    operations.close(tab.id);
+    operations.owner(tab.id);
+    sessionsRef.current.tab = sessionForTab();
+    return { ...branches, remote: [] };
+  });
+  expect(await actions.deleteBranch("refs/remotes/origin/main")).toBe(false);
+  expect(gitApi.getBranches).toHaveBeenCalledOnce();
+  expect(sessionsRef.current.tab.snapshot?.branches.remote).toEqual(branches.remote);
+  expect(toast.success).not.toHaveBeenCalled();
+});
+
 it("passes the start point and an explicit upstream removal to Git", async () => {
   await actions.createBranch("release", false, "refs/tags/v1");
   await actions.setBranchUpstream("topic", null);

@@ -154,17 +154,16 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
         const wasRemote = fullRef.startsWith("refs/remotes/");
         const name = fullRef.replace(/^refs\/(heads|remotes)\//, "");
         try {
-          const snapshot = keepRemoteBranches(
-            current?.snapshot,
-            await runActivity(
-              t("operations.deleting", { value: name }),
-              current?.snapshot?.repo.name,
-              (activityId) => gitApi.deleteBranch(repoPath, fullRef, activityId, force),
-              wasRemote,
-              tabId,
-            ),
+          const result = await runActivity(
+            t("operations.deleting", { value: name }),
+            current?.snapshot?.repo.name,
+            async activityId => ownsSession() ? gitApi.deleteBranch(repoPath, fullRef, activityId, force) : null,
+            wasRemote,
+            tabId,
           );
-          if (!ownsSession()) return true;
+          // A true result also authorizes the next branch in the reviewed batch.
+          if (!result || !ownsSession()) return false;
+          const snapshot = keepRemoteBranches(current?.snapshot, result);
           patchSession(tabId, { snapshot });
           const next = sessionsRef.current[tabId];
           const revs = historyRefs(next?.historyRevs ?? [], current?.snapshot?.branches);
@@ -174,9 +173,11 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
             invalidateHistory(tabId, next?.view === "history");
           }
           if (wasRemote) await ensureBranches(true, tabId);
+          if (!ownsSession()) return false;
           toast.success(t("operations.deleted", { value: name }));
           return true;
         } catch (error) {
+          if (!ownsSession()) return false;
           const message = errorMessage(error);
           if (!wasRemote && !force && /not fully merged/i.test(message)) return "unmerged";
           if (isCancelled(error)) toast.info(t("operations.cancelled_deleting", { value: name }));

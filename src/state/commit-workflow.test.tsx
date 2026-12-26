@@ -22,6 +22,7 @@ import { AppToolbar } from "@/components/app-toolbar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { resolveCommitEditor } from "@/state/commit-editor";
 import { activityApi } from "@/lib/activity";
+import { deleteBranchBatch } from "@/lib/branch-deletion";
 import { deferred } from "@/test/deferred";
 import detectionPayload from "@/test/ambiguous-repository.json?raw";
 import { gitApi } from "@/lib/git";
@@ -955,6 +956,29 @@ it("stops a tag deletion queue when its repository closes and reopens", async ()
   expect(remote).toHaveBeenCalledOnce();
 });
 
+it.each(["branch", "tag"])("skips a remote %s deletion if the tab closes while reserving the activity", async kind => {
+  const reservation = deferred<Awaited<ReturnType<typeof activityApi.reserve>>>();
+  vi.mocked(activityApi.reserve).mockReturnValueOnce(reservation.promise);
+  vi.spyOn(gitApi, "deleteTag").mockResolvedValue(snapshots[A]);
+  const branch = vi.spyOn(gitApi, "deleteBranch").mockResolvedValue(snapshots[A]);
+  const tag = vi.spyOn(gitApi, "deleteRemoteTag").mockResolvedValue(snapshots[A]);
+  let pending!: Promise<boolean | "unmerged">;
+  await act(async () => {
+    pending = kind === "branch" ? model.deleteBranch("refs/remotes/origin/topic") : model.deleteTag("v1", ["origin"]);
+  });
+  expect(activityApi.reserve).toHaveBeenCalledOnce();
+  await act(async () => { model.closeTab(model.activeTabId); });
+  await open(A);
+  const close = vi.fn(async () => {});
+  await act(async () => {
+    reservation.resolve({ close });
+    await pending;
+  });
+  expect(close).toHaveBeenCalledOnce();
+  expect(branch).not.toHaveBeenCalled();
+  expect(tag).not.toHaveBeenCalled();
+});
+
 it("rejects tag and remote removals if the reviewed tab no longer owns that path", async () => {
   const owner = { tabId: model.activeTabId, repoPath: B };
   const removeTag = vi.spyOn(gitApi, "deleteTag").mockResolvedValue(snapshots[A]);
@@ -975,6 +999,29 @@ it("keeps reviewed branch deletions scoped to their repository after switching t
   expect(result).toBe(true);expect(remove).toHaveBeenCalledWith(A,"refs/heads/reviewed",expect.any(String),false);expect(model.snapshot?.repo.path).toBe(B);
   await act(async()=>{result=await model.deleteBranch("refs/heads/reviewed",false,{...owner,repoPath:B});});
   expect(result).toBe(false);expect(remove).toHaveBeenCalledOnce();
+});
+
+it.each(["deleted", "unmerged"])("stops a branch batch if the closed session reports the branch as %s", async outcome => {
+  const first = deferred<WorkspaceSnapshot>();
+  const remove = vi.spyOn(gitApi, "deleteBranch").mockReturnValueOnce(first.promise).mockResolvedValue(snapshots[A]);
+  const owner = { tabId: model.activeTabId, repoPath: A };
+  const branches = ["one", "two"].map(name => ({
+    name, fullRef: "refs/heads/" + name, isHead: false, isRemote: false, upstream: null,
+  }));
+  let batch!: ReturnType<typeof deleteBranchBatch>;
+  await act(async () => {
+    batch = deleteBranchBatch(branches, (ref, force) => model.deleteBranch(ref, force, owner));
+  });
+  expect(remove).toHaveBeenCalledExactlyOnceWith(A, branches[0].fullRef, expect.any(String), false);
+  await act(async () => { model.closeTab(owner.tabId); });
+  await open(A);
+  await act(async () => {
+    if (outcome === "deleted") first.resolve(snapshots[A]);
+    else first.reject(new Error("Branch is not fully merged"));
+    await batch;
+  });
+  expect(remove).toHaveBeenCalledOnce();
+  expect(await batch).toMatchObject({ kind: "failed" });
 });
 
 it("reloads visible history after deleting an unfiltered branch", async () => {

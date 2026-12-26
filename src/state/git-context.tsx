@@ -347,10 +347,13 @@ export function GitProvider({children}: {children: ReactNode}) {
       return operations.write(tabId, false, async (ownsSession) => {
         const current = sessionsRef.current[tabId];
         try {
-          const result = await runActivity(label, current?.snapshot?.repo.name, (activityId) => {
+          const result = await runActivity(label, current?.snapshot?.repo.name, async (activityId) => {
+            // Reserving a cancellable activity can outlive the queued write's tab.
+            if (!ownsSession()) return null;
             options?.onActivity?.(activityId);
             return action(repoPath, activityId);
           }, options?.cancellable, tabId);
+          if (!result) return false;
           if (!ownsSession()) return true;
           applySnapshot(tabId, repoPath, result, { kind: "mutation", paths: options?.paths });
           if (success) toast.success(success);
