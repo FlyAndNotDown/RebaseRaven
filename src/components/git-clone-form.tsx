@@ -16,12 +16,22 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { gitApi, isCancelled } from "@/lib/git";
 import { createExclusiveAction } from "@/lib/async-scope";
+import { joinRoot } from "@/lib/file-search";
 import { useActivities } from "@/state/git-context";
 
+// Only the Git command needs URL credentials and query parameters. Keep
+// local paths (including literal # characters) and scp-style addresses intact.
+function displayAddress(source: string) {
+  const url = /^([a-z][a-z\d+.-]*:\/\/)([^/?#]*)([^?#]*)/i.exec(source);
+  if (!url) return source;
+  const [, scheme, authority, path] = url;
+  return scheme + authority.slice(authority.lastIndexOf("@") + 1) + path;
+}
+
 function repoNameFromUrl(url: string) {
-  const trimmed = url.trim().replace(/[\\/]+$/, "");
+  const trimmed = displayAddress(url.trim()).replace(/[\\/]+$/, "");
   const withoutGit = trimmed.replace(/\.git$/i, "");
-  const name = withoutGit.split(/[/:]/).pop()?.trim() ?? "";
+  const name = withoutGit.split(/[\\/:]/).pop()?.trim() ?? "";
   if (!isFolderName(name)) return "";
   return name;
 }
@@ -36,34 +46,10 @@ function isFolderName(name: string) {
   );
 }
 
-function joinPath(parent: string, name: string) {
-  const sep = parent.includes("\\") ? "\\" : "/";
-  return `${parent.replace(/[\\/]+$/, "")}${sep}${name.trim()}`;
-}
-
 export function GitCloneForm({ cloning, setCloning, onOpenChange }: CloneFormProps) {
   useTranslation();
   const { openPath } = useWorkspaceNavigation();
   const { runActivity } = useActivityActions();
-  async function cloneRepository(url: string, destination: string, onActivity?: (id: string) => void) {
-    try {
-      const path = await runActivity(
-        t("operations.cloning_repository"),
-        url.trim(),
-        (activityId) => {
-          onActivity?.(activityId);
-          return gitApi.cloneRepository(url, destination, activityId);
-        },
-        true,
-      );
-      await openPath(path, "git");
-      return true;
-    } catch (error) {
-      if (isCancelled(error)) toast.info(t("operations.cancelled_cloning_repository"));
-      else reportError(error);
-      return false;
-    }
-  }
   const [url, setUrl] = useState("");
   const [parent, setParent] = useState("");
   const [folder, setFolder] = useState("");
@@ -73,8 +59,9 @@ export function GitCloneForm({ cloning, setCloning, onOpenChange }: CloneFormPro
   const [incomplete, setIncomplete] = useState(false);
 
   const folderOk = isFolderName(folder);
-  const destination = parent && folderOk ? joinPath(parent, folder) : "";
-  const canClone = url.trim().length > 0 && Boolean(destination) && !cloning;
+  const source = url.trim();
+  const destination = parent && folderOk ? joinRoot(parent, folder.trim()) : "";
+  const canClone = Boolean(source && destination) && !cloning;
 
   function onUrlChange(next: string) {
     setUrl(next);
@@ -97,9 +84,21 @@ export function GitCloneForm({ cloning, setCloning, onOpenChange }: CloneFormPro
       setIncomplete(false);
       setCloning(true);
       try {
-        const ok = await cloneRepository(url.trim(), destination, setActivityId);
-        if (ok) onOpenChange(false);
-        else setIncomplete(true);
+        const path = await runActivity(
+          t("operations.cloning_repository"),
+          displayAddress(source),
+          id => {
+            setActivityId(id);
+            return gitApi.cloneRepository(source, destination, id);
+          },
+          true,
+        );
+        await openPath(path, "git");
+        onOpenChange(false);
+      } catch (error) {
+        if (isCancelled(error)) toast.info(t("operations.cancelled_cloning_repository"));
+        else reportError(error);
+        setIncomplete(true);
       } finally {
         setActivityId(null);
         setCloning(false);
