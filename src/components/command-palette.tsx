@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { WELCOME_TAB_ID, useGitPick } from "@/state/git-context";
 import { asVcs } from "@/state/session";
 import { useP4Pick } from "@/state/p4-context";
+import type { BranchInfo } from "@/types/git";
 
 interface Command {
   id: string;
@@ -208,9 +209,10 @@ export function CommandCenter() {
   );
 }
 
-// Branches and recent repositories have no global shortcuts. Build their rows
-// only while the palette is mounted, and reuse them across search keystrokes.
-function usePaletteCommands(commands: Command[], repoOpen: boolean, searching: boolean) {
+// Only visible branch results need a command ID and a checkout handler.
+type PaletteItem = Command | BranchInfo;
+
+function usePaletteResults(commands: Command[], repoOpen: boolean, query: string) {
   const { t } = useTranslation();
   const { openPath } = useWorkspaceNavigation();
   const { snapshot, checkoutBranch, ensureBranches, recents, tabs } = useGitPick([
@@ -218,37 +220,22 @@ function usePaletteCommands(commands: Command[], repoOpen: boolean, searching: b
   ]);
   const branches = repoOpen ? snapshot?.branches : undefined;
   const current = snapshot?.repo.currentBranch;
+  const searching = !!query.trim();
 
   useEffect(() => {
     if (searching && branches && !branches.remoteLoaded) void ensureBranches();
   }, [branches, ensureBranches, searching]);
 
-  return useMemo(() => {
-    const list = [...commands];
+  const items = useMemo(() => {
+    const list: PaletteItem[] = [...commands];
     if (branches) {
-      // Resolve each translation once. Joining on the placeholder keeps names
-      // literal even when they contain replacement patterns such as $&.
-      const localLabel = t("desktop.commandPalette.switchBranch", { skipInterpolation: true }).split("{{name}}");
-      const localGroup = t("desktop.commandPalette.branches");
-      let shown = 0;
       for (const local of branches.local) {
         if (local.name === current) continue;
-        list.push({
-          id: `branch:${local.name}`, label: localLabel.join(local.name), group: localGroup,
-          run: () => void checkoutBranch(local.fullRef),
-        });
-        shown++;
-        if (!searching && shown === QUIET_LIMIT) break;
+        list.push(local);
+        if (!searching && list.length === commands.length + QUIET_LIMIT) break;
       }
       if (searching) {
-        const remoteLabel = t("desktop.commandPalette.checkoutBranch", { skipInterpolation: true }).split("{{name}}");
-        const remoteGroup = t("desktop.appHeader.remote_branches");
-        for (const remote of branches.remote) {
-          list.push({
-            id: `remote:${remote.name}`, label: remoteLabel.join(remote.name), group: remoteGroup,
-            run: () => void checkoutBranch(remote.fullRef),
-          });
-        }
+        for (const remote of branches.remote) list.push(remote);
       }
     }
     const open = new Set(tabs.flatMap(tab => tab.kind === "repo" ? [normalizeRepoPath(tab.path)] : []));
@@ -266,7 +253,34 @@ function usePaletteCommands(commands: Command[], repoOpen: boolean, searching: b
       if (!searching && shown === QUIET_LIMIT) break;
     }
     return list;
-  }, [commands, branches, current, checkoutBranch, searching, openPath, recents, tabs, t]);
+  }, [commands, branches, current, searching, openPath, recents, tabs, t]);
+
+  return useMemo(() => {
+    const local = t("desktop.commandPalette.switchBranch", { skipInterpolation: true }).split("{{name}}");
+    const remote = t("desktop.commandPalette.checkoutBranch", { skipInterpolation: true }).split("{{name}}");
+    const label = (branch: BranchInfo) => (branch.isRemote ? remote : local).join(branch.name);
+    let results = items;
+    if (searching) {
+      const scoreText = fuzzyMatcher(query);
+      results = rankedMatches(items, 60, item => {
+        const text = "fullRef" in item ? label(item) : item.label;
+        const score = scoreText("detail" in item && item.detail ? `${text} ${item.detail}` : text);
+        return score === null ? null : { item, score };
+      }, (left, right) => right.score - left.score).map(match => match.item);
+    }
+
+    const localGroup = t("desktop.commandPalette.branches");
+    const remoteGroup = t("desktop.appHeader.remote_branches");
+    return results.map((item): Command => {
+      if (!("fullRef" in item)) return item;
+      return {
+        id: `${item.isRemote ? "remote" : "branch"}:${item.name}`,
+        label: label(item),
+        group: item.isRemote ? remoteGroup : localGroup,
+        run: () => void checkoutBranch(item.fullRef),
+      };
+    });
+  }, [items, query, searching, checkoutBranch, t]);
 }
 
 function PaletteBody({ commands, repoOpen, onRun }: { commands: Command[]; repoOpen: boolean; onRun: (command: Command) => void }) {
@@ -274,16 +288,7 @@ function PaletteBody({ commands, repoOpen, onRun }: { commands: Command[]; repoO
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const activeRef = useRef<HTMLButtonElement>(null);
-  const items = usePaletteCommands(commands, repoOpen, !!query.trim());
-
-  const results = useMemo(() => {
-    if (!query.trim()) return items;
-    const scoreText = fuzzyMatcher(query);
-    return rankedMatches(items, 60, command => {
-      const score = scoreText(command.detail ? `${command.label} ${command.detail}` : command.label);
-      return score === null ? null : { command, score };
-    }, (left, right) => right.score - left.score).map(item => item.command);
-  }, [items, query]);
+  const results = usePaletteResults(commands, repoOpen, query);
   const shown = Math.min(active, Math.max(0, results.length - 1));
 
   useEffect(() => {
