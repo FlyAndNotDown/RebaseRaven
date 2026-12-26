@@ -162,13 +162,13 @@ fn reject_case_aliases(root: &Path, head: Option<&str>, paths: &[String]) -> App
             .split(|byte| *byte == 0)
             .filter(|entry| !entry.is_empty())
         {
-            let entry = String::from_utf8_lossy(entry);
+            let entry = status_path(Some(entry))?;
             // Git matched this entry case-insensitively. It must also be
             // inside one of the requested paths with its exact spelling.
             if !entry
                 .match_indices('/')
                 .map(|(i, _)| &entry[..i])
-                .chain([entry.as_ref()])
+                .chain([entry])
                 .any(|part| requested.contains(part))
             {
                 return Err(AppError::msg("A selected path differs in case from a tracked path. Refresh before discarding changes."));

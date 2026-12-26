@@ -1532,6 +1532,55 @@ fn porcelain_keeps_filename_whitespace_and_skips_ignored_entries() {
 }
 
 #[test]
+fn git_status_and_diff_reject_lossy_action_paths_in_both_rename_positions() {
+    for invalid in [
+        &b"?? name-\xff.txt\0?? name-\xef\xbf\xbd.txt\0"[..],
+        b"R  new\0old-\xff\0",
+        b"C  new-\xff\0old\0",
+    ] {
+        assert!(parse_porcelain(invalid).is_err());
+    }
+    for invalid in [
+        &b"M\0file-\xff\0"[..],
+        b"R100\0old-\xff\0new\0",
+        b"C099\0old\0new-\xff\0",
+    ] {
+        assert!(parse_name_status_z(invalid).is_err());
+    }
+    let valid = "name-\u{fffd}.txt";
+    assert_eq!(
+        parse_porcelain(format!("?? {valid}\0").as_bytes())
+            .unwrap()
+            .unstaged[0]
+            .path,
+        valid
+    );
+    assert_eq!(
+        parse_name_status_z(format!("M\0{valid}\0").as_bytes()).unwrap()[0].path,
+        valid
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn git_status_does_not_redirect_an_index_path_to_a_real_replacement_character() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "file", "base\n", "base");
+    let blob = run_git_stdout(&root, &["rev-parse", "HEAD:file"]).unwrap();
+    let mut entry = format!("100644 {}\t", std::str::from_utf8(&blob).unwrap().trim()).into_bytes();
+    entry.extend_from_slice(b"name-\xff.txt\0");
+    run_git_input(&root, &["update-index", "-z", "--index-info"], &entry).unwrap();
+    let real = root.join("name-\u{fffd}.txt");
+    fs::write(&real, b"keep").unwrap();
+    let status = status_snapshot(&repo);
+    let files = run_git_stdout(&root, &["diff", "--cached", "--name-status", "-z"]).unwrap();
+    assert_eq!(fs::read(real).unwrap(), b"keep");
+    let _ = fs::remove_dir_all(root);
+    assert!(status.is_err());
+    assert!(parse_name_status_z(&files).is_err());
+}
+
+#[test]
 fn git_status_and_diff_reject_incomplete_paths_instead_of_reporting_partial_changes() {
     for truncated in [
         &b" M ok\0 M"[..],

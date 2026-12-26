@@ -90,10 +90,13 @@ pub(super) fn status_fields(bytes: &[u8]) -> AppResult<impl Iterator<Item = &[u8
     Ok(bytes.split(|&byte| byte == 0))
 }
 
-pub(super) fn status_path(field: Option<&[u8]>) -> AppResult<&[u8]> {
-    field
+// These names return to Git as literal action targets. A lossy conversion
+// could redirect an action to a different file containing U+FFFD.
+pub(super) fn status_path(field: Option<&[u8]>) -> AppResult<&str> {
+    let path = field
         .filter(|path| !path.is_empty())
-        .ok_or_else(|| AppError::msg("Missing path in Git file status"))
+        .ok_or_else(|| AppError::msg("Missing path in Git file status"))?;
+    std::str::from_utf8(path).map_err(|_| AppError::msg(INVALID_GIT_PATH))
 }
 
 pub(super) fn parse_porcelain(bytes: &[u8]) -> AppResult<StatusSnapshot> {
@@ -117,10 +120,8 @@ pub(super) fn parse_porcelain(bytes: &[u8]) -> AppResult<StatusSnapshot> {
             None
         };
         let file = |code, staged| FileStatus {
-            path: String::from_utf8_lossy(path).into_owned(),
-            old_path: source
-                .filter(|_| has_source(code))
-                .map(|old| String::from_utf8_lossy(old).into_owned()),
+            path: path.to_owned(),
+            old_path: source.filter(|_| has_source(code)).map(str::to_owned),
             kind: kind_from_xy(code).to_owned(),
             staged,
         };

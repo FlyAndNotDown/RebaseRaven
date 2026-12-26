@@ -168,17 +168,13 @@ pub(super) fn parse_name_status_z(bytes: &[u8]) -> AppResult<Vec<CommitFile>> {
         let first = status_path(parts.next())?;
         // --name-status lists the source before the destination, unlike status -z.
         let (path, old_path) = if matches!(code, b'R' | b'C') {
-            (
-                status_path(parts.next())?,
-                Some(String::from_utf8_lossy(first).into_owned()),
-            )
+            (status_path(parts.next())?, Some(first.to_owned()))
         } else {
             (first, None)
         };
-        let path = String::from_utf8_lossy(path).into_owned();
         files.push(CommitFile {
-            binary: looks_binary_path(&path),
-            path,
+            binary: looks_binary_path(path),
+            path: path.to_owned(),
             old_path,
             kind: kind.to_string(),
         });
