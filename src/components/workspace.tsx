@@ -1,4 +1,5 @@
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { workspacePane } from "@/components/workspace-pane";
+import { Suspense, useState, type ReactNode } from "react";
 import { ChangesPane } from "@/components/changes-pane";
 import { RebaseBanner } from "@/components/rebase-dialog";
 import { DiffViewer } from "@/components/diff-viewer";
@@ -12,9 +13,9 @@ import { cn } from "@/lib/utils";
 import { useGitPick, useGitSelect } from "@/state/git-context";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 
-const HistoryWorkspace = lazy(() => import("@/components/history-workspace").then((module) => ({ default: module.HistoryWorkspace })));
-const StashWorkspace = lazy(() => import("@/components/stash-workspace").then((module) => ({ default: module.StashWorkspace })));
-const FilesBrowser = lazy(() => import("@/components/files-browser").then((module) => ({ default: module.FilesBrowser })));
+const HistoryWorkspace = workspacePane(() => import("@/components/history-workspace").then((module) => module.HistoryWorkspace));
+const StashWorkspace = workspacePane(() => import("@/components/stash-workspace").then((module) => module.StashWorkspace));
+const FilesBrowser = workspacePane(() => import("@/components/files-browser").then((module) => module.FilesBrowser));
 
 function ChangesWorkspace() {
   const changes = usePanelGroupLayout("changes");

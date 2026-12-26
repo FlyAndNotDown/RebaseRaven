@@ -1,14 +1,15 @@
+import { workspacePane } from "@/components/workspace-pane";
 import { t, useTranslation } from "@/i18n";
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
 import { WorkspaceSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { useP4Pick } from "@/state/p4-context";
 
-const P4Shelves = lazy(() => import("@/components/p4/p4-shelves").then(module => ({default: module.P4Shelves})));
-const P4Files = lazy(() => import("@/components/p4/p4-files").then((module) => ({ default: module.P4Files })));
-const P4Pending = lazy(() => import("@/components/p4/p4-pending").then((module) => ({ default: module.P4Pending })));
-const P4Submitted = lazy(() => import("@/components/p4/p4-submitted").then((module) => ({ default: module.P4Submitted })));
+const P4Shelves = workspacePane(() => import("@/components/p4/p4-shelves").then(module => module.P4Shelves));
+const P4Files = workspacePane(() => import("@/components/p4/p4-files").then((module) => module.P4Files));
+const P4Pending = workspacePane(() => import("@/components/p4/p4-pending").then((module) => module.P4Pending));
+const P4Submitted = workspacePane(() => import("@/components/p4/p4-submitted").then((module) => module.P4Submitted));
 
 export function P4Workspace() {
   useTranslation();
