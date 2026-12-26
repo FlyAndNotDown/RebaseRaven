@@ -25,7 +25,9 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { displayPath } from "@/lib/format";
 import { errorMessage, gitApi } from "@/lib/git";
+import { isComposingKey } from "@/lib/shortcuts";
 import type { SshKeyInfo, SshKeyList } from "@/types/git";
+import { useDialogAction } from "./use-dialog-action";
 
 type Algorithm = "ed25519" | "rsa";
 
@@ -86,49 +88,55 @@ function keygenMissingCopy() {
     : t("desktop.sshKeysSettings.generating_a_key_needs_ssh_keygen_install_openssh");
 }
 
+async function readKeys() {
+  try {
+    return { list: await gitApi.listSshKeys(), loadError: "" };
+  } catch (error) {
+    return { list: null, loadError: errorMessage(error) };
+  }
+}
+
+async function importKey(path: string, passphrase: string, inFolder: boolean) {
+  const added = await gitApi.importSshKey(path, passphrase);
+  return t(inFolder ? "common.createdPublicKey" : "common.addedNamed", { name: added.name });
+}
+
 export function SshKeysSettings({ email }: { email: string }) {
   useTranslation();
-  const [list, setList] = useState<SshKeyList | null>(null);
-  const [loadError, setLoadError] = useState("");
+  const [{ list, loadError }, setKeys] = useState<{ list: SshKeyList | null; loadError: string }>({
+    list: null, loadError: "",
+  });
   const [draft, setDraft] = useState<Draft | null>(null);
   const [importing, setImporting] = useState<ImportDraft | null>(null);
   const [pendingRemove, setPendingRemove] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function reload() {
-    const next = await gitApi.listSshKeys();
-    setList(next);
-    setLoadError("");
-    return next;
-  }
-
-  async function retryLoad() {
-    if (busy) return;
-    setBusy(true);
-    setLoadError("");
-    try {
-      await reload();
-    } catch (error) {
-      setLoadError(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const { blocked: busy, run } = useDialogAction<"change" | "reload">("ssh", false);
 
   useEffect(() => {
     let cancelled = false;
-    void gitApi
-      .listSshKeys()
-      .then((next) => {
-        if (!cancelled) setList(next);
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setLoadError(errorMessage(error));
-      });
+    void readKeys().then(next => { if (!cancelled) setKeys(next); });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  function retryLoad() {
+    setKeys({ list: null, loadError: "" });
+    return run("reload", readKeys, setKeys, error => toast.error(errorMessage(error)));
+  }
+
+  // Keep the operation exclusive through the list refresh. A failed refresh
+  // must not leave a deleted key available for another action.
+  function changeKeys(change: (isCurrent: () => boolean) => Promise<string | void>) {
+    return run("change", async isCurrent => {
+      const message = await change(isCurrent);
+      if (!message || !isCurrent()) return;
+      toast.success(message);
+      setDraft(null);
+      setImporting(null);
+      setPendingRemove(null);
+      return readKeys();
+    }, next => { if (next) setKeys(next); }, error => toast.error(errorMessage(error)));
+  }
 
   function openDraft(algorithm: Algorithm, keys: SshKeyInfo[]) {
     setImporting(null);
@@ -143,39 +151,27 @@ export function SshKeysSettings({ email }: { email: string }) {
     });
   }
 
-  async function createKey() {
+  function createKey() {
     if (!draft || !keyFileNameOk(draft.name) || draft.passphrase !== draft.confirm) return;
-    setBusy(true);
-    try {
+    return changeKeys(async () => {
       const created = await gitApi.generateSshKey(
-        draft.name.trim(),
-        draft.algorithm,
-        draft.comment.trim(),
-        draft.passphrase,
+        draft.name.trim(), draft.algorithm, draft.comment.trim(), draft.passphrase,
       );
-      toast.success(t("common.createdNamed", { name: created.name }));
-      setDraft(null);
-      await reload();
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
+      return t("common.createdNamed", { name: created.name });
+    });
   }
 
-  async function addExisting() {
-    const picked = await openFile({ multiple: false, title: t("desktop.sshKeysSettings.private_ssh_key") });
-    if (typeof picked !== "string") return;
-    setBusy(true);
-    try {
+  function addExisting() {
+    return changeKeys(async isCurrent => {
+      const picked = await openFile({ multiple: false, title: t("desktop.sshKeysSettings.private_ssh_key") });
+      if (!isCurrent() || typeof picked !== "string") return;
       const preview = await gitApi.previewSshKey(picked);
+      if (!isCurrent()) return;
       if (preview.inSshFolder && preview.hasPublic) {
-        toast.success(t("desktop.sshKeysSettings.that_key_is_already_in_your_ssh_folder"));
-        await reload();
-        return;
+        return t("desktop.sshKeysSettings.that_key_is_already_in_your_ssh_folder");
       }
       if (preview.encrypted && !preview.hasPublic) {
-        setDraft(null);
+        setPendingRemove(null);
         setImporting({
           path: picked,
           fileName: preview.fileName,
@@ -184,44 +180,30 @@ export function SshKeysSettings({ email }: { email: string }) {
         });
         return;
       }
-      const added = await gitApi.importSshKey(picked, "");
-      toast.success(preview.inSshFolder ? t("common.createdPublicKey", { name: added.name }) : t("common.addedNamed", { name: added.name }));
-      setImporting(null);
-      await reload();
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
+      return importKey(picked, "", preview.inSshFolder);
+    });
   }
 
-  async function confirmImport() {
-    if (!importing || importing.passphrase.length === 0) return;
-    setBusy(true);
-    try {
-      const added = await gitApi.importSshKey(importing.path, importing.passphrase);
-      toast.success(importing.inFolder ? t("common.createdPublicKey", { name: added.name }) : t("common.addedNamed", { name: added.name }));
-      setImporting(null);
-      await reload();
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function removeKey(name: string) {
-    setBusy(true);
-    try {
-      await gitApi.deleteSshKey(name);
-      toast.success(t("common.removedNamed", { name }));
+  function createPublicKey(directory: string, key: SshKeyInfo) {
+    const path = joinSsh(directory, key.name);
+    if (key.encrypted) {
       setPendingRemove(null);
-      await reload();
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setBusy(false);
+      setImporting({ path, fileName: key.name, passphrase: "", inFolder: true });
+      return;
     }
+    return changeKeys(() => importKey(path, "", true));
+  }
+
+  function confirmImport() {
+    if (!importing?.passphrase) return;
+    return changeKeys(() => importKey(importing.path, importing.passphrase, importing.inFolder));
+  }
+
+  function removeKey(name: string) {
+    return changeKeys(async () => {
+      await gitApi.deleteSshKey(name);
+      return t("common.removedNamed", { name });
+    });
   }
 
   async function copyPublicKey(key: SshKeyInfo) {
@@ -325,7 +307,7 @@ export function SshKeysSettings({ email }: { email: string }) {
                   )
                 }
                 onKeyDown={(event) => {
-                  if (event.key === "Enter") {
+                  if (event.key === "Enter" && !isComposingKey(event.nativeEvent)) {
                     event.preventDefault();
                     void confirmImport();
                   }
@@ -429,25 +411,7 @@ export function SshKeysSettings({ email }: { email: string }) {
                           size="sm"
                           variant="outline"
                           disabled={busy || !list.keygenAvailable}
-                          onClick={() => {
-                            if (key.encrypted) {
-                              setDraft(null);
-                              setImporting({
-                                path: joinSsh(list.directory, key.name),
-                                fileName: key.name,
-                                passphrase: "",
-                                inFolder: true,
-                              });
-                              return;
-                            }
-                            void gitApi
-                              .importSshKey(joinSsh(list.directory, key.name), "")
-                              .then(async () => {
-                                toast.success(t("common.createdPublicKey", { name: key.name }));
-                                await reload();
-                              })
-                              .catch((error: unknown) => toast.error(errorMessage(error)));
-                          }}
+                          onClick={() => void createPublicKey(list.directory, key)}
                         >
                           {t("desktop.sshKeysSettings.create_public_key")}</Button>
                       )}
