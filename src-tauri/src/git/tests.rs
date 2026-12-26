@@ -1285,6 +1285,30 @@ fn file_history_follows_a_rename() {
 }
 
 #[test]
+fn file_history_jumps_across_renames_and_rewinds_at_the_original_tip() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "first.txt", "original\n", "first");
+    for (from, to) in [("first.txt", "second.txt"), ("second.txt", "third.txt")] {
+        run_git_stdout(&root, &["mv", "--", from, to]).unwrap();
+        run_git_stdout(&root, &["commit", "-q", "-m", to]).unwrap();
+    }
+    commit_file(&repo, &root, "third.txt", "edited\n", "edit");
+    let reader = FileHistory::open(&repo, "third.txt").unwrap();
+    let tip = reader.page(1, 0).unwrap();
+    commit_file(&repo, &root, "third.txt", "later\n", "new tip");
+    let oldest = reader.page(1, 3).unwrap();
+    let previous = reader.page(1, 2).unwrap();
+    let again = reader.page(1, 0).unwrap();
+    let past_end = reader.page(1, 10).unwrap();
+    tauri::Resource::close(reader);
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(oldest[0].path.as_deref(), Some("first.txt"));
+    assert_eq!(previous[0].path.as_deref(), Some("second.txt"));
+    assert_eq!(again[0].id, tip[0].id);
+    assert!(past_end.is_empty());
+}
+
+#[test]
 fn blame_skips_binary_and_oversized_files_and_honors_closed_previews() {
     let (root, repo) = temp_repo();
     fs::write(root.join("image.bin"), [1, 0, 2]).unwrap();

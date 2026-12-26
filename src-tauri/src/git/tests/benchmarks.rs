@@ -145,6 +145,25 @@ fn bench_file_history_walk() {
             println!("{} file revisions: {:?}", ids.len(), start.elapsed());
         }
     }
+    for _ in 0..5 {
+        history.expire(Duration::ZERO);
+        let start = Instant::now();
+        let page = history.page(80, 40_000).unwrap();
+        let replay = start.elapsed();
+        let start = Instant::now();
+        let next = history.page(80, 40_100).unwrap();
+        println!(
+            "Replay 40k revisions: {replay:?}, skip 20 more: {:?}",
+            start.elapsed()
+        );
+        for (items, offset) in [(page, 40_000), (next, 40_100)] {
+            assert_eq!(items.len(), 80);
+            assert_eq!(items[0].timestamp, 1_600_099_999 - offset);
+            assert!(items
+                .iter()
+                .all(|item| item.path.as_deref() == Some("before.txt")));
+        }
+    }
     tauri::Resource::close(history);
     fs::remove_dir_all(root).unwrap();
 }

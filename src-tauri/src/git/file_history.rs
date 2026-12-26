@@ -1,5 +1,5 @@
-//! A file pane owns one --follow walk. Skipping a rename with Git's --skip
-//! loses its source path, so resume the reader, replaying only after eviction.
+//! A file pane owns one --follow walk. Git's --skip can lose a rename source,
+//! so resume the reader unless it expired or the requested page goes back.
 use super::*;
 use crate::diagnostics::{LoggedChild, LoggedReader};
 use std::process::ChildStdout;
@@ -80,11 +80,12 @@ impl FileHistory {
         self.processes.active()?;
         // A failed or cancelled page must not leave a partially consumed cursor.
         let mut walk = match slot.take() {
-            Some(walk) if walk.position == skip => walk,
+            Some(walk) if walk.position <= skip => walk,
             _ => self.start()?,
         };
+        let limit = limit.clamp(1, 200);
         let mut page = Vec::new();
-        while page.len() < limit.clamp(1, 200) {
+        while page.len() < limit {
             self.processes.active()?;
             let Some(commit) = walk.log.next_commit()? else {
                 self.processes.active()?;
