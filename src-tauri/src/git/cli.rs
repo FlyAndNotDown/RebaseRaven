@@ -21,16 +21,16 @@ thread_local! {
 /// prompt, and no credential-manager window, so work nobody asked for fails
 /// quietly instead of interrupting.
 pub fn with_background<T>(background: bool, f: impl FnOnce() -> T) -> T {
-    if !background {
+    if !background || BACKGROUND.get() {
         return f();
     }
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            BACKGROUND.with(|flag| flag.set(false));
+            BACKGROUND.set(false);
         }
     }
-    BACKGROUND.with(|flag| flag.set(true));
+    BACKGROUND.set(true);
     let _reset = Reset;
     f()
 }
@@ -338,7 +338,7 @@ fn git_output(
     configure_git_args(&mut command, Some(root), args)?;
     command.env("GIT_TERMINAL_PROMPT", "0");
     command.envs(env.iter().copied());
-    let mut trace = trace_command(&command, args, BACKGROUND.with(|flag| flag.get()));
+    let mut trace = trace_command(&command, args, BACKGROUND.get());
     let output = match bounded {
         Some((deadline, limits)) => limits.run(&mut command, deadline, git_start_error),
         None => command
@@ -473,7 +473,7 @@ fn run_git_progress_io(
     mut on_progress: impl FnMut(&str) + Send,
 ) -> AppResult<()> {
     let timer = Instant::now();
-    let background = BACKGROUND.with(|flag| flag.get());
+    let background = BACKGROUND.get();
     let start_error = |error: &AppError| {
         let code = diagnostic_code(git_subcommand(args), background);
         diagnostics::record_cli_start_error(code, args, timer, error);
@@ -1253,6 +1253,22 @@ mod stream_tests {
 mod progress_tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn nested_background_work_keeps_prompts_disabled_until_the_outer_scope_ends() {
+        assert!(!BACKGROUND.get());
+        with_background(true, || {
+            with_background(false, || assert!(BACKGROUND.get()));
+            with_background(true, || assert!(BACKGROUND.get()));
+            assert!(BACKGROUND.get());
+            let result = std::panic::catch_unwind(|| {
+                with_background(true, || panic!("worker failed"));
+            });
+            assert!(result.is_err());
+            assert!(BACKGROUND.get());
+        });
+        assert!(!BACKGROUND.get());
+    }
 
     const FIXTURE_ENV: &str = "REBASERAVEN_GIT_PROGRESS_FIXTURE";
     const FIXTURE_TEST: &str = "git::cli::progress_tests::progress_fixture";
