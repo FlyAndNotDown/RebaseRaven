@@ -1,3 +1,4 @@
+import { createExclusiveAction } from "@/lib/async-scope";
 import { joinRoot } from "@/lib/file-search";
 import { isComposingKey } from "@/lib/shortcuts";
 import { t, useTranslation } from "@/i18n";
@@ -77,6 +78,7 @@ import { stagingPaths } from "@/state/change-selection";
 import { useGitPick } from "@/state/git-context";
 import { resolveCommitEditor } from "@/state/commit-editor";
 import type { FileStatus, WorkspaceSnapshot } from "@/types/git";
+import { useDialogSave } from "./use-dialog-save";
 
 const ROW_HEIGHT = 28;
 const SECTIONS: ChangeSection[] = ["unstaged", "staged"];
@@ -169,6 +171,7 @@ export function ChangesPane() {
   function setMessage(text: string) {
     setCommitEditor(activeTabId, { ...editor, text });
   }
+  const [submission] = useState(createExclusiveAction);
   const [committing, setCommitting] = useState(false);
   const [discardTarget, setDiscardTarget] = useState<string[] | null>(null);
   const [stashTarget, setStashTarget] = useState<string[] | null>(null);
@@ -373,34 +376,21 @@ export function ChangesPane() {
     }
   }
 
-  async function runCommit(next: string, nextAmend: boolean, push = false) {
-    setCommitting(true);
-    try {
-      return await (push ? commitAndPush(next, nextAmend) : commit(next, nextAmend));
-    } finally {
-      setCommitting(false);
-    }
-  }
-
-  async function runContinue(next: string) {
-    setCommitting(true);
-    try {
-      const edited = next.trim() && next.trim() !== preparedMessage.trim() ? next : undefined;
-      await operationContinue(edited);
-    } finally {
-      setCommitting(false);
-    }
-  }
-
-  function submitCommit() {
-    if (!canCommit) return;
-    if (operation) void runContinue(message);
-    else void runCommit(message, amend);
-  }
-
-  function submitCommitAndPush() {
-    if (!canCommitAndPush) return;
-    void runCommit(message, amend, true);
+  function submitCommit(push = false) {
+    if (push ? !canCommitAndPush : !canCommit) return;
+    void submission.run(async () => {
+      setCommitting(true);
+      try {
+        if (operation) {
+          const edited = message.trim() && message.trim() !== preparedMessage.trim() ? message : undefined;
+          await operationContinue(edited);
+        } else {
+          await (push ? commitAndPush : commit)(message, amend);
+        }
+      } finally {
+        setCommitting(false);
+      }
+    });
   }
 
   function toggleAmend(next: boolean) {
@@ -763,7 +753,7 @@ export function ChangesPane() {
                   <DropdownMenuItem
                     className="whitespace-nowrap"
                     disabled={!canCommitAndPush}
-                    onClick={submitCommitAndPush}
+                    onClick={() => submitCommit(true)}
                   ><ArrowUpFromLineIcon />{t(amend ? "git.ui.amend_and_push" : "git.ui.commit_and_push")}</DropdownMenuItem>
                   <DropdownMenuCheckboxItem
                     checked={amend}
@@ -805,13 +795,10 @@ export function ChangesPane() {
         <DialogContent className="sm:max-w-md">
           {stashTarget ? (
             <StashPathsForm
-              count={stashTarget.length}
+              paths={stashTarget}
               includesUntracked={stashUntracked}
               onCancel={() => setStashTarget(null)}
-              onStash={async (stashMessage) => {
-                const ok = await stashSave(stashMessage, stashUntracked, stashTarget);
-                if (ok) setStashTarget(null);
-              }}
+              onStash={message => stashSave(message, stashUntracked, stashTarget)}
             />
           ) : null}
         </DialogContent>
@@ -821,29 +808,28 @@ export function ChangesPane() {
 }
 
 function StashPathsForm({
-  count,
+  paths,
   includesUntracked,
   onCancel,
   onStash,
 }: {
-  count: number;
+  paths: string[];
   includesUntracked: boolean;
   onCancel: () => void;
-  onStash: (message: string) => Promise<void>;
+  onStash: (message: string) => Promise<boolean>;
 }) {
   useTranslation();
   const [stashMessage, setStashMessage] = useState("");
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, save } = useDialogSave(onCancel, paths);
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        setSaving(true);
-        void onStash(stashMessage.trim()).finally(() => setSaving(false));
+        save(() => onStash(stashMessage.trim()));
       }}
     >
       <DialogHeader>
-        <DialogTitle>{t("git.dynamic.stashFilesTitle", { count })}</DialogTitle>
+        <DialogTitle>{t("git.dynamic.stashFilesTitle", { count: paths.length })}</DialogTitle>
         <DialogDescription>{t("git.ui.saves_the_changes_to_these_files_in_a_new_stash_and_restores_them_to_head")}{includesUntracked ? t("git.dynamic.untrackedIncluded") : ""}
         </DialogDescription>
       </DialogHeader>

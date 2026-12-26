@@ -4,7 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLanguagePreference } from "@/i18n";
 import { snapshot } from "@/state/snapshot-fixture";
-import { pressKey } from "@/test/input";
+import { deferred } from "@/test/deferred";
+import { click, dialog } from "@/test/dialog";
+import { fillText, pressKey } from "@/test/input";
 import { stubResizeObserver } from "@/test/resize-observer";
 import { TooltipProvider } from "./ui/tooltip";
 import { ChangesPane } from "./changes-pane";
@@ -14,6 +16,7 @@ const added = { ...edited, path: "src/new.ts", kind: "untracked" };
 const staged = { ...edited, path: "target", oldPath: "source", staged: true, kind: "renamed" };
 const model = {
   activeTabId: "project", prefs: { changesTree: false }, snapshot: snapshot(),
+  commitDraft: { text: "Ready", nonce: 1 },
   changeSelection: { path: edited.path, staged: false },
   stage: vi.fn(), unstage: vi.fn(), discard: vi.fn(), selectChange: vi.fn(),
   commit: vi.fn(), commitAndPush: vi.fn(), operationContinue: vi.fn(), stashSave: vi.fn(),
@@ -89,4 +92,65 @@ it("uses only the visible section for ranges and unstages both ends of a rename"
   await render();
   await pressKey(list(), "Enter");
   expect(model.unstage).toHaveBeenCalledExactlyOnceWith([staged.path, staged.oldPath]);
+});
+
+function submitTwice(container: Element) {
+  const form = container.querySelector("form")!;
+  return act(async () => {
+    for (let i = 0; i < 2; i++) form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+}
+
+it.each(["commit", "operationContinue"] as const)("serializes %s even before disabled controls render", async action => {
+  const pending = deferred<boolean>();
+  model[action].mockReturnValueOnce(pending.promise);
+  if (action === "operationContinue") {
+    model.snapshot.repo.operation = { kind: "merge", message: "Merge", headName: null, onto: null, step: null, total: null };
+  }
+  await render();
+  await submitTwice(host);
+  expect(model[action]).toHaveBeenCalledTimes(1);
+  const submit = host.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  expect(submit.disabled).toBe(true);
+  await act(async () => pending.resolve(false));
+  expect(submit.disabled).toBe(false);
+  await act(async () => submit.click());
+  expect(model[action]).toHaveBeenCalledTimes(2);
+});
+
+async function fileAction(action: string, file = "new.ts") {
+  await act(async () => {
+    control(file).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+  });
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => node.textContent === action);
+  if (!item) throw new Error(`Missing menu action: ${action}`);
+  await act(async () => item.click());
+}
+
+it("only submits the selected files once and allows a failed stash to be retried", async () => {
+  const pending = deferred<boolean>();
+  model.stashSave.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true);
+  await render();
+  await fileAction("Stash changes…");
+  await fillText(dialog().querySelector("input")!, "  Save  ");
+  await submitTwice(dialog());
+  expect(model.stashSave).toHaveBeenCalledExactlyOnceWith("Save", true, [added.path]);
+  await act(async () => pending.resolve(false));
+  expect(dialog().querySelector("input")!.value).toBe("  Save  ");
+  await click("Stash");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("keeps a reopened stash draft when the previous request succeeds", async () => {
+  const pending = deferred<boolean>();
+  model.stashSave.mockReturnValueOnce(pending.promise);
+  await render();
+  await fileAction("Stash changes…");
+  await click("Stash");
+  await click("Cancel");
+  await fileAction("Stash changes…", "note.ts");
+  await fillText(dialog().querySelector("input")!, "Another file");
+  await act(async () => pending.resolve(true));
+  expect(dialog().querySelector("input")!.value).toBe("Another file");
+  expect(dialog().querySelector("h2")?.textContent).toBe("Stash 1 file");
 });
