@@ -18,8 +18,6 @@ interface Command {
   group: string;
   detail?: string;
   shortcut?: ShortcutId;
-  /** Generated per branch or repository; only a few show until the user types. */
-  dynamic?: boolean;
   run: () => void;
 }
 
@@ -28,10 +26,9 @@ const QUIET_LIMIT = 6;
 /** Owns the app-wide shortcuts and the command palette that lists them. */
 export function CommandCenter() {
   const { t } = useTranslation();
-  const { openPath, openFolder } = useWorkspaceNavigation();
+  const { openFolder } = useWorkspaceNavigation();
   const git = useGitPick([
     "snapshot",
-    "recents",
     "tabs",
     "activeTabId",
     "prefs",
@@ -47,7 +44,6 @@ export function CommandCenter() {
     "pushRemote",
     "stashSave",
     "undoLastCommit",
-    "checkoutBranch",
     "openInEditor",
     "openTerminal",
     "revealRepo",
@@ -58,7 +54,6 @@ export function CommandCenter() {
   const p4 = useP4Pick(["setView", "sync", "openIntegration", "connection", "setWorkspaceOpen", "setStreamOpen", "reconcile", "openClean", "refresh"]);
   const {
     snapshot,
-    recents,
     tabs,
     activeTabId,
     prefs,
@@ -157,42 +152,8 @@ export function CommandCenter() {
       { id: "previous-tab", label: t("desktop.commandPalette.previous_tab"), group: t("desktop.commandPalette.navigate"), shortcut: "previousTab", run: () => cycle(-1) },
       { id: "settings", label: t("common.settings"), group: t("desktop.commandPalette.app"), shortcut: "settings", run: () => setOpenPanel("settings") },
     );
-    if (repoOpen) {
-      const branch = snapshot.repo.currentBranch;
-      for (const local of snapshot.branches.local) {
-        if (local.name === branch) continue;
-        list.push({
-          id: `branch:${local.name}`,
-          label: t("desktop.commandPalette.switchBranch", { name: local.name }),
-          group: t("desktop.commandPalette.branches"),
-          dynamic: true,
-          run: () => void git.checkoutBranch(local.fullRef),
-        });
-      }
-      for (const remote of snapshot.branches.remote) {
-        list.push({
-          id: `remote:${remote.name}`,
-          label: t("desktop.commandPalette.checkoutBranch", { name: remote.name }),
-          group: t("desktop.appHeader.remote_branches"),
-          dynamic: true,
-          run: () => void git.checkoutBranch(remote.fullRef),
-        });
-      }
-    }
-    const open = new Set(tabs.flatMap((tab) => (tab.kind === "repo" ? [normalizeRepoPath(tab.path)] : [])));
-    for (const recent of recents) {
-      if (open.has(normalizeRepoPath(recent.path))) continue;
-      list.push({
-        id: `repo:${recent.path}`,
-        label: t("desktop.commandPalette.openRepository", { name: recent.name }),
-        detail: recent.path,
-        group: t("desktop.appMenu.recent_repositories"),
-        dynamic: true,
-        run: () => void openPath(recent.path, recent.vcs ? asVcs(recent.vcs) : undefined),
-      });
-    }
     return list;
-  }, [t, activeTabId, openPath, openFolder, git, p4, perforceOpen, prefs, recents, repoOpen, setOpenPanel, snapshot, tabs]);
+  }, [t, activeTabId, openFolder, git, p4, perforceOpen, prefs, repoOpen, setOpenPanel, snapshot, tabs]);
 
   const commandsRef = useRef(commands);
   const panelRef = useRef(openPanel);
@@ -234,6 +195,7 @@ export function CommandCenter() {
         {openPanel === "palette" ? (
           <PaletteBody
             commands={commands}
+            repoOpen={repoOpen}
             onRun={(command) => {
               setOpenPanel(null);
               command.run();
@@ -245,30 +207,83 @@ export function CommandCenter() {
   );
 }
 
-function PaletteBody({ commands, onRun }: { commands: Command[]; onRun: (command: Command) => void }) {
+// Branches and recent repositories have no global shortcuts. Build their rows
+// only while the palette is mounted, and reuse them across search keystrokes.
+function usePaletteCommands(commands: Command[], repoOpen: boolean, searching: boolean) {
+  const { t } = useTranslation();
+  const { openPath } = useWorkspaceNavigation();
+  const { snapshot, checkoutBranch, ensureBranches, recents, tabs } = useGitPick([
+    "snapshot", "checkoutBranch", "ensureBranches", "recents", "tabs",
+  ]);
+  const branches = repoOpen ? snapshot?.branches : undefined;
+  const current = snapshot?.repo.currentBranch;
+
+  useEffect(() => {
+    if (searching && branches && !branches.remoteLoaded) void ensureBranches();
+  }, [branches, ensureBranches, searching]);
+
+  return useMemo(() => {
+    const list = [...commands];
+    if (branches) {
+      // Resolve each translation once. Joining on the placeholder keeps names
+      // literal even when they contain replacement patterns such as $&.
+      const localLabel = t("desktop.commandPalette.switchBranch", { skipInterpolation: true }).split("{{name}}");
+      const localGroup = t("desktop.commandPalette.branches");
+      let shown = 0;
+      for (const local of branches.local) {
+        if (local.name === current) continue;
+        list.push({
+          id: `branch:${local.name}`, label: localLabel.join(local.name), group: localGroup,
+          run: () => void checkoutBranch(local.fullRef),
+        });
+        shown++;
+        if (!searching && shown === QUIET_LIMIT) break;
+      }
+      if (searching) {
+        const remoteLabel = t("desktop.commandPalette.checkoutBranch", { skipInterpolation: true }).split("{{name}}");
+        const remoteGroup = t("desktop.appHeader.remote_branches");
+        for (const remote of branches.remote) {
+          list.push({
+            id: `remote:${remote.name}`, label: remoteLabel.join(remote.name), group: remoteGroup,
+            run: () => void checkoutBranch(remote.fullRef),
+          });
+        }
+      }
+    }
+    const open = new Set(tabs.flatMap(tab => tab.kind === "repo" ? [normalizeRepoPath(tab.path)] : []));
+    let shown = 0;
+    for (const recent of recents) {
+      if (open.has(normalizeRepoPath(recent.path))) continue;
+      list.push({
+        id: `repo:${recent.path}`,
+        label: t("desktop.commandPalette.openRepository", { name: recent.name }),
+        detail: recent.path,
+        group: t("desktop.appMenu.recent_repositories"),
+        run: () => void openPath(recent.path, recent.vcs ? asVcs(recent.vcs) : undefined),
+      });
+      shown++;
+      if (!searching && shown === QUIET_LIMIT) break;
+    }
+    return list;
+  }, [commands, branches, current, checkoutBranch, searching, openPath, recents, tabs, t]);
+}
+
+function PaletteBody({ commands, repoOpen, onRun }: { commands: Command[]; repoOpen: boolean; onRun: (command: Command) => void }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const activeRef = useRef<HTMLButtonElement>(null);
+  const items = usePaletteCommands(commands, repoOpen, !!query.trim());
 
   const results = useMemo(() => {
-    if (!query.trim()) {
-      const quiet = new Map<string, number>();
-      return commands.filter((command) => {
-        if (!command.dynamic) return true;
-        const shown = quiet.get(command.group) ?? 0;
-        if (command.group === t("desktop.appHeader.remote_branches") || shown >= QUIET_LIMIT) return false;
-        quiet.set(command.group, shown + 1);
-        return true;
-      });
-    }
-    return commands
+    if (!query.trim()) return items;
+    return items
       .map((command) => ({ command, score: fuzzyScore(query, `${command.label} ${command.detail ?? ""}`) }))
       .filter((item): item is { command: Command; score: number } => item.score !== null)
       .sort((left, right) => right.score - left.score)
       .slice(0, 60)
       .map((item) => item.command);
-  }, [t, commands, query]);
+  }, [items, query]);
   const shown = Math.min(active, Math.max(0, results.length - 1));
 
   useEffect(() => {
