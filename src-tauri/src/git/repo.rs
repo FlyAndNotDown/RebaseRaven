@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -51,20 +52,14 @@ pub(super) struct CommitInfo {
     pub parents: Vec<String>,
 }
 
-impl CommitInfo {
-    pub(super) fn id(&self) -> &str {
-        &self.id
-    }
+pub(super) struct CommitAncestry {
+    pub id: String,
+    pub parents: Vec<String>,
+}
 
-    pub(super) fn parent_count(&self) -> usize {
-        self.parents.len()
-    }
-
-    pub(super) fn parent_id(&self, index: usize) -> AppResult<&str> {
-        self.parents
-            .get(index)
-            .map(String::as_str)
-            .ok_or_else(|| AppError::msg("Commit has no such parent"))
+impl CommitAncestry {
+    pub(super) fn is_merge(&self) -> bool {
+        self.parents.len() > 1
     }
 }
 
@@ -182,8 +177,48 @@ fn require_git_path(root: &Path, flag: &str, env: &[(&str, &str)]) -> AppResult<
     Err(AppError::msg("No Git repository found"))
 }
 
-pub(super) fn peel_commit(repo: &Repository, spec: &str) -> AppResult<CommitInfo> {
-    commit_info(repo, spec)
+fn single_revision<'a>(root: &Path, spec: &'a str) -> AppResult<Cow<'a, str>> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return Err(AppError::msg("Commit is required"));
+    }
+    // log -1 and rev-list -1 silently pick a commit from a revision set.
+    // Let Git distinguish range operators from e.g. a message search regex.
+    if ["..", "^!", "^@", "^-"].iter().any(|op| spec.contains(op)) {
+        let output = run_git_stdout(root, &["rev-parse", "--verify", "--end-of-options", spec])?;
+        let id = String::from_utf8_lossy(&output);
+        if !super::is_full_oid(id.trim()) {
+            return Err(AppError::msg("A single revision is required"));
+        }
+        return Ok(Cow::Owned(id.trim().to_owned()));
+    }
+    Ok(Cow::Borrowed(spec))
+}
+
+/// Read only object names. Commit messages can be much larger than the diff.
+pub(super) fn peel_commit(repo: &Repository, spec: &str) -> AppResult<CommitAncestry> {
+    let spec = single_revision(repo.workdir(), spec)?;
+    let output = run_git_stdout(
+        repo.workdir(),
+        &[
+            "rev-list",
+            "-1",
+            "--parents",
+            "--end-of-options",
+            &spec,
+            "--",
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&output);
+    let mut names = text.split_ascii_whitespace();
+    let id = names
+        .next()
+        .filter(|id| super::is_full_oid(id))
+        .ok_or_else(|| AppError::msg("Could not read commit"))?;
+    Ok(CommitAncestry {
+        id: id.to_owned(),
+        parents: names.map(str::to_owned).collect(),
+    })
 }
 
 /// Resolve both ends in one Git process without reading either message.
@@ -228,10 +263,7 @@ pub(super) fn commit_info(repo: &Repository, spec: &str) -> AppResult<CommitInfo
 }
 
 pub(super) fn commit_info_at(root: &Path, spec: &str) -> AppResult<CommitInfo> {
-    let spec = spec.trim();
-    if spec.is_empty() {
-        return Err(AppError::msg("Commit is required"));
-    }
+    let spec = single_revision(root, spec)?;
     let stdout = run_git_stdout(
         root,
         &[
@@ -243,7 +275,7 @@ pub(super) fn commit_info_at(root: &Path, spec: &str) -> AppResult<CommitInfo> {
             "-1",
             "--format=%H%x00%an%x00%ae%x00%cn%x00%at%x00%P%x00%s%x00%b%x00%B",
             "--end-of-options",
-            spec,
+            &spec,
             "--",
         ],
     )?;

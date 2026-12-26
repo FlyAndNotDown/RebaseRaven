@@ -3,16 +3,13 @@ use super::*;
 mod rebase_messages;
 
 pub fn revert_commit(repo: &mut Repository, spec: &str) -> AppResult<WorkspaceSnapshot> {
-    let (oid, is_merge) = {
-        let commit = peel_commit(repo, spec)?;
-        (commit.id().to_string(), commit.parent_count() > 1)
-    };
+    let commit = peel_commit(repo, spec)?;
     ensure_clean_for_replay(repo)?;
     let root = workdir(repo)?;
-    let result = if is_merge {
-        run_git_stdout(root, &["revert", "--no-edit", "-m", "1", &oid])
+    let result = if commit.is_merge() {
+        run_git_stdout(root, &["revert", "--no-edit", "-m", "1", &commit.id])
     } else {
-        run_git_stdout(root, &["revert", "--no-edit", &oid])
+        run_git_stdout(root, &["revert", "--no-edit", &commit.id])
     };
     if let Err(err) = result {
         return Err(operation_stop_error(repo, err));
@@ -26,7 +23,7 @@ pub fn reset_to_commit(
     mode: &str,
 ) -> AppResult<WorkspaceSnapshot> {
     let flag = reset_flag(mode)?;
-    let oid = peel_commit(repo, spec)?.id().to_string();
+    let oid = peel_commit(repo, spec)?.id;
     ensure_reset_target(repo)?;
     run_git_stdout(workdir(repo)?, &["reset", flag, &oid])?;
     snapshot(repo)
@@ -58,16 +55,13 @@ pub(super) fn ensure_reset_target(repo: &Repository) -> AppResult<()> {
 }
 
 pub fn cherry_pick_commit(repo: &mut Repository, spec: &str) -> AppResult<WorkspaceSnapshot> {
-    let (oid, is_merge) = {
-        let commit = peel_commit(repo, spec)?;
-        (commit.id().to_string(), commit.parent_count() > 1)
-    };
+    let commit = peel_commit(repo, spec)?;
     ensure_clean_for_replay(repo)?;
     let root = workdir(repo)?;
-    let result = if is_merge {
-        run_git_stdout(root, &["cherry-pick", "-m", "1", &oid])
+    let result = if commit.is_merge() {
+        run_git_stdout(root, &["cherry-pick", "-m", "1", &commit.id])
     } else {
-        run_git_stdout(root, &["cherry-pick", &oid])
+        run_git_stdout(root, &["cherry-pick", &commit.id])
     };
     if let Err(err) = result {
         return Err(operation_stop_error(repo, err));
@@ -77,7 +71,7 @@ pub fn cherry_pick_commit(repo: &mut Repository, spec: &str) -> AppResult<Worksp
 
 pub fn rebase_plan(repo: &Repository, onto: &str) -> AppResult<Vec<RebaseCommit>> {
     ensure_rebase_ready(repo)?;
-    let onto_id = peel_commit(repo, onto)?.id().to_string();
+    let onto_id = peel_commit(repo, onto)?.id;
     commits_to_replay(repo, &onto_id)
 }
 
@@ -110,7 +104,7 @@ pub fn rebase_interactive(
     steps: &[RebaseStep],
 ) -> AppResult<WorkspaceSnapshot> {
     ensure_rebase_ready(repo)?;
-    let onto_id = peel_commit(repo, onto)?.id().to_string();
+    let onto_id = peel_commit(repo, onto)?.id;
     let commits = commits_to_replay(repo, &onto_id)?;
     if commits.is_empty() {
         return Err(AppError::msg("Nothing to rebase"));
@@ -138,7 +132,7 @@ pub fn rebase_abort(repo: &mut Repository) -> AppResult<WorkspaceSnapshot> {
 
 pub fn merge_ref(repo: &mut Repository, spec: &str) -> AppResult<WorkspaceSnapshot> {
     ensure_merge_ready(repo)?;
-    let target = peel_commit(repo, spec)?.id().to_string();
+    let target = peel_commit(repo, spec)?.id;
     let root = workdir(repo)?.to_path_buf();
     if let Err(err) = run_git_stdout(&root, &["merge", "--no-edit", &target]) {
         return Err(operation_stop_error(repo, err));
@@ -639,10 +633,10 @@ pub fn write_commit_patch(repo: &Repository, spec: &str, dest: &str) -> AppResul
     // By default format-patch skips merges and walks back to a different commit.
     // Match the first-parent comparison used by the commit details view.
     let mut args = vec!["format-patch", "-1", "--stdout", "--no-walk"];
-    if commit.parent_count() > 1 {
+    if commit.is_merge() {
         args.extend(["--no-max-parents", "--diff-merges=first-parent"]);
     }
-    args.extend([commit.id(), "--"]);
+    args.extend([commit.id.as_str(), "--"]);
 
     // Keep large patches out of memory and leave the destination intact if Git fails.
     let mut patch = tempfile::tempfile()?;

@@ -260,7 +260,7 @@ pub fn create_tag(
         return Err(AppError::msg("Tag name cannot be empty"));
     }
     let target = if let Some(target) = target.map(str::trim).filter(|value| !value.is_empty()) {
-        peel_commit(repo, target)?.id().to_string()
+        peel_commit(repo, target)?.id
     } else {
         head_oid(repo)
             .ok_or_else(|| AppError::msg("Cannot create a tag before the first commit"))?
@@ -327,7 +327,7 @@ pub fn create_branch(
         return Err(AppError::msg("Branch name cannot be empty"));
     }
     let start = if let Some(start) = start.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(peel_commit(repo, start)?.id().to_string())
+        Some(peel_commit(repo, start)?.id)
     } else if head_oid(repo).is_none() {
         return Err(AppError::msg(
             "Cannot create a branch before the first commit",

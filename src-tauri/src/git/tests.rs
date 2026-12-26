@@ -970,21 +970,21 @@ fn merge_commit_lists_files_against_first_parent() {
     merge_ref(&mut repo, &side_tip).unwrap();
 
     let head = commit_info(&repo, "HEAD").unwrap();
-    assert_eq!(head.parent_count(), 2);
-    let details = commit_details(repo.workdir(), head.id()).unwrap();
+    assert_eq!(head.parents.len(), 2);
+    let details = commit_details(repo.workdir(), &head.id).unwrap();
     let paths: Vec<_> = details
         .files
         .iter()
         .map(|file| file.path.as_str())
         .collect();
     assert_eq!(paths, vec!["side.txt"]);
-    let patch = commit_file_diff(repo.workdir(), head.id(), "side.txt", false).unwrap();
+    let patch = commit_file_diff(repo.workdir(), &head.id, "side.txt", false).unwrap();
     assert!(patch
         .lines
         .iter()
         .any(|line| line.kind == "add" && line.content == "side"));
     assert!(
-        commit_file_diff(repo.workdir(), head.id(), "main.txt", false)
+        commit_file_diff(repo.workdir(), &head.id, "main.txt", false)
             .unwrap()
             .lines
             .is_empty()
@@ -1526,13 +1526,41 @@ fn comparison_endpoints_peel_tags_and_support_relative_and_message_revisions() {
         ("HEAD~", "HEAD"),
         (" refs/tags/baseline ", &last[..14]),
         (":/Initial notes", "HEAD^{/Update notes}"),
+        ("HEAD^{/In..ial notes}", ":/Up..te notes"),
     ] {
         let pair = repo::comparison_commits(&repo, base, head).unwrap();
         assert_eq!(pair.0, first);
         assert_eq!(pair.1, last);
+        let root = peel_commit(&repo, base).unwrap();
+        assert_eq!(root.id, first);
+        assert!(root.parents.is_empty());
+        let child = peel_commit(&repo, head).unwrap();
+        assert_eq!(child.id, last);
+        assert_eq!(child.parents, std::slice::from_ref(&first));
     }
     let pair = repo::comparison_commits(&repo, "HEAD", "HEAD").unwrap();
     assert_eq!(pair.0, pair.1);
+}
+
+#[test]
+fn single_commit_actions_reject_revision_sets_before_moving_head() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "file", "one\n", "One");
+    commit_file(&repo, &root, "file", "two\n", "Two");
+    commit_file(&repo, &root, "file", "three\n", "Three");
+    let before = head_id(&repo);
+    let details = commit_info(&repo, "HEAD~2..HEAD~1");
+    let reset = reset_to_commit(&mut repo, "HEAD~2..HEAD~1", "soft");
+    let after = head_id(&repo);
+    let invalid = ["HEAD^!", "HEAD^@", "HEAD^-", "HEAD^{tree}", "--all", ""];
+    let accepted: Vec<_> = invalid
+        .into_iter()
+        .filter(|spec| peel_commit(&repo, spec).is_ok())
+        .collect();
+    fs::remove_dir_all(root).unwrap();
+    assert!(details.is_err() && reset.is_err());
+    assert_eq!(before, after);
+    assert!(accepted.is_empty(), "{accepted:?}");
 }
 
 #[test]
@@ -1557,6 +1585,23 @@ fn comparison_requires_exactly_two_commit_revisions() {
             "{invalid}"
         );
     }
+}
+
+#[test]
+#[ignore = "measures parent lookups with long commit messages"]
+fn bench_commit_parents() {
+    let (root, repo) = temp_repo();
+    let message = format!("Notes\n\n{}", "detail\n".repeat(40_000));
+    commit_file(&repo, &root, "note.txt", "base\n", "Base");
+    let base = head_id(&repo);
+    commit_file(&repo, &root, "note.txt", "changed\n", &message);
+    let start = std::time::Instant::now();
+    for _ in 0..20 {
+        let commit = peel_commit(&repo, "HEAD").unwrap();
+        assert_eq!(commit.parents, std::slice::from_ref(&base));
+    }
+    eprintln!("Read 20 sets of parents in {:?}", start.elapsed());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -2274,7 +2319,7 @@ fn committing_during_a_merge_records_both_parents() {
 
     commit(&repo, "merge left", false).unwrap();
     let head = commit_info(&repo, "HEAD").unwrap();
-    assert_eq!(head.parent_count(), 2);
+    assert_eq!(head.parents.len(), 2);
     assert_eq!(head.summary, "merge left");
     assert!(git_operation(&repo).is_none());
     let _ = fs::remove_dir_all(&root);

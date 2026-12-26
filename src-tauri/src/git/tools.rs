@@ -461,7 +461,7 @@ pub(super) fn difftool_args(repo: &Repository, source: &FileSource) -> AppResult
                 Some(id) => id.clone(),
                 None => empty_tree(repo)?,
             };
-            args.extend(["-M".to_string(), parent, commit.id().to_string()]);
+            args.extend(["-M".to_string(), parent, commit.id]);
             paths.extend(
                 old_path
                     .iter()
@@ -496,7 +496,12 @@ pub(super) fn difftool_args(repo: &Repository, source: &FileSource) -> AppResult
             {
                 args.extend([empty_tree(repo)?, untracked.clone()]);
             } else {
-                args.extend([stash.parent_id(0)?.to_string(), stash.id().to_string()]);
+                let parent = stash
+                    .parents
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| AppError::msg("Commit has no such parent"))?;
+                args.extend([parent, stash.id]);
             }
             paths.push(path);
         }

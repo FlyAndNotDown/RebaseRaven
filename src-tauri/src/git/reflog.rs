@@ -111,7 +111,7 @@ pub fn undo_last_commit(repo: &mut Repository) -> AppResult<UndoneCommit> {
 
 /// Checks out a commit without a branch.
 pub fn checkout_detached(repo: &Repository, spec: &str) -> AppResult<()> {
-    let oid = peel_commit(repo, spec)?.id().to_string();
+    let oid = peel_commit(repo, spec)?.id;
     run_git_stdout(workdir(repo)?, &["switch", "--quiet", "--detach", &oid])?;
     Ok(())
 }
