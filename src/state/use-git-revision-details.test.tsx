@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { act, useLayoutEffect } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { mountHook } from "@/test/mount-hook";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { emptyBinaryDiff, gitApi } from "@/lib/git";
 import { RepositoryOperations } from "./repository-operations";
@@ -19,28 +18,26 @@ const files = [
   { path: "scene.txt", oldPath: null, binary: false, kind: "modified" },
   { path: "cover.png", oldPath: "old.png", binary: true, kind: "renamed" },
 ];
-let root: Root, actions: ReturnType<typeof useGitRevisionDetails>, session: ReturnType<typeof emptySession>;
+let unmount: () => Promise<void>;
+let actions: ReturnType<typeof useGitRevisionDetails>, session: ReturnType<typeof emptySession>;
 
-function Probe() {
-  const value = useGitRevisionDetails({
+function useActions() {
+  return useGitRevisionDetails({
     activeRepoPath: () => session.path, operations: new RepositoryOperations(),
     sessionsRef: { current: { tab: session } }, patchSession: (_, patch) => Object.assign(session, patch),
   });
-  useLayoutEffect(() => { actions = value; });
-  return null;
 }
 
 beforeEach(async () => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
   vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frame(0));
   session = emptySession("/repo");
-  root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<Probe />));
+  unmount = await mountHook(useActions, value => { actions = value; });
 });
 
 afterEach(async () => {
-  await act(async () => root.unmount());
+  await unmount();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { act, useLayoutEffect } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { mountHook } from "@/test/mount-hook";
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
@@ -38,18 +37,17 @@ const sessionForTab = (): RepoSession => ({
   ...emptySession(tab.path, ["topic", "origin/main", "v1"], ["remote:origin", "remote:origin/team", "remote:fork"]),
   snapshot: snapshot({ branches }), view: "history", commitsLoaded: true,
 });
-let root: Root, operations: RepositoryOperations, actions: ReturnType<typeof useGitRefs>;
+let unmount: () => Promise<void>;
+let operations: RepositoryOperations, actions: ReturnType<typeof useGitRefs>;
 const sessionsRef = { current: { tab: sessionForTab() } };
 const patchSession = vi.fn((_id: string, patch: Partial<RepoSession>) => {
   sessionsRef.current.tab = { ...sessionsRef.current.tab, ...patch };
 });
 
-function Probe() {
+function useActions() {
   const access = { sessionsRef, operations, patchSession };
   const history = useGitHistory(access);
-  const refs = useGitRefs({ ...access, history, runMutation, loadComparison });
-  useLayoutEffect(() => { actions = refs; });
-  return null;
+  return useGitRefs({ ...access, history, runMutation, loadComparison });
 }
 
 beforeEach(async () => {
@@ -64,12 +62,11 @@ beforeEach(async () => {
   });
   vi.spyOn(gitApi, "getCommits").mockResolvedValue([]);
   vi.spyOn(gitApi, "getBranches").mockResolvedValue(branches);
-  root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<Probe />));
+  unmount = await mountHook(useActions, value => { actions = value; });
 });
 
 afterEach(async () => {
-  await act(async () => root.unmount());
+  await unmount();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
