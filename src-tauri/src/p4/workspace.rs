@@ -614,21 +614,11 @@ pub fn create_workspace(
     request: P4CreateRequest,
     mut progress: impl FnMut(&str, Option<u8>),
 ) -> AppResult<P4Connection> {
-    let port = request.port.trim().to_string();
-    let user = request.user.trim().to_string();
-    let client = request.client.trim().to_string();
-    let stream = request.stream.trim().to_string();
-    let depot_path = request.depot_path.trim().to_string();
-    let charset = normalize_charset(&request.charset);
-    if port.is_empty() || port.contains(char::is_whitespace) {
-        return Err(AppError::msg(
-            "Enter a server address, for example ssl:perforce.example.com:1666.",
-        ));
-    }
-    if user.is_empty() || user.contains(char::is_whitespace) {
-        return Err(AppError::msg("Enter a Perforce user."));
-    }
-    if !valid_client_name(&client) {
+    let mut env = connection_env(&request.port, &request.user, &request.charset)?;
+    let client = request.client.trim();
+    let stream = request.stream.trim();
+    let depot_path = request.depot_path.trim();
+    if !valid_client_name(client) {
         return Err(AppError::msg(
             "Client name can use letters, numbers, dots, hyphens, and underscores.",
         ));
@@ -639,10 +629,10 @@ pub fn create_workspace(
     if !stream.is_empty() && !depot_path.is_empty() {
         return Err(AppError::msg("Enter a stream or a depot path, not both."));
     }
-    if !stream.is_empty() && !valid_depot_path(&stream) {
+    if !stream.is_empty() && !valid_depot_path(stream) {
         return Err(AppError::msg("Stream should look like //depot/main."));
     }
-    if !depot_path.is_empty() && !valid_depot_path(&depot_path) {
+    if !depot_path.is_empty() && !valid_depot_path(depot_path) {
         return Err(AppError::msg(
             "Depot path should look like //depot/project.",
         ));
@@ -654,29 +644,22 @@ pub fn create_workspace(
         ));
     }
     fs::create_dir_all(&root)?;
-    let env = P4Env {
-        cwd: root.clone(),
-        port: port.clone(),
-        user: user.clone(),
-        client: client.clone(),
-        charset: charset.clone(),
-    };
-    if !request.password.is_empty() {
-        cli::login(&env, request.password.trim())?;
-    }
-    if client_exists(&env, &client)? {
+    env.cwd = root.clone();
+    env.client = client.to_owned();
+    login_if_supplied(&env, &request.password)?;
+    if client_exists(&env, client)? {
         return Err(AppError::msg(format!("Client '{client}' already exists.")));
     }
     let spec = if stream.is_empty() {
-        classic_client_spec(&client, &user, &root.to_string_lossy(), &depot_path)
+        classic_client_spec(client, &env.user, &root.to_string_lossy(), depot_path)
     } else {
-        let current = run_ok(&env, &["client", "-S", &stream, "-o", &client], None)?;
+        let current = run_ok(&env, &["client", "-S", stream, "-o", client], None)?;
         set_spec_field(&current, "Root", &root.to_string_lossy())
     };
     let config = ConfigUpdate::prepare(&root, &env)?;
     run_ok(&env, &["client", "-i"], Some(&spec))?;
     config.commit()?;
-    let connection = connection_after_create(&env, &root, &stream)?;
+    let connection = connection_after_create(&env, &root, stream)?;
     if let Err(err) = sync(&connection, &[], false, &mut progress) {
         return Err(AppError::msg(format!(
             "Workspace '{client}' was created, but sync failed: {err}"
@@ -791,9 +774,9 @@ pub fn prepare_client(auth: &P4Auth, name: &str) -> AppResult<String> {
     Ok(root.to_string_lossy().into_owned())
 }
 
-fn prepare_auth(auth: &P4Auth) -> AppResult<P4Env> {
-    let port = auth.port.trim().to_string();
-    let user = auth.user.trim().to_string();
+fn connection_env(port: &str, user: &str, charset: &str) -> AppResult<P4Env> {
+    let port = port.trim();
+    let user = user.trim();
     if port.is_empty() || port.contains(char::is_whitespace) {
         return Err(AppError::msg(
             "Enter a server address, for example ssl:perforce.example.com:1666.",
@@ -802,16 +785,26 @@ fn prepare_auth(auth: &P4Auth) -> AppResult<P4Env> {
     if user.is_empty() || user.contains(char::is_whitespace) {
         return Err(AppError::msg("Enter a Perforce user."));
     }
-    let env = P4Env {
+    Ok(P4Env {
         cwd: PathBuf::new(),
-        port,
-        user,
+        port: port.to_owned(),
+        user: user.to_owned(),
         client: String::new(),
-        charset: normalize_charset(&auth.charset),
-    };
-    if !auth.password.trim().is_empty() {
-        cli::login(&env, auth.password.trim())?;
+        charset: normalize_charset(charset),
+    })
+}
+
+fn login_if_supplied(env: &P4Env, password: &str) -> AppResult<()> {
+    // Only an empty field means to use the existing ticket.
+    if !password.is_empty() {
+        cli::login(env, password)?;
     }
+    Ok(())
+}
+
+fn prepare_auth(auth: &P4Auth) -> AppResult<P4Env> {
+    let env = connection_env(&auth.port, &auth.user, &auth.charset)?;
+    login_if_supplied(&env, &auth.password)?;
     Ok(env)
 }
 

@@ -5,6 +5,94 @@ use crate::repository_detection::{pick_closer, RepoDetection};
 use std::collections::BTreeSet;
 
 #[test]
+fn connection_options_normalize_names_and_reject_missing_or_split_values() {
+    let env = connection_env("  sample.invalid:1666 ", " user ", " UTF8 ").unwrap();
+    assert_eq!(env.port, "sample.invalid:1666");
+    assert_eq!(env.user, "user");
+    assert_eq!(env.charset, "utf8");
+    for invalid in ["", " ", "two words", "split\nline"] {
+        assert!(connection_env(invalid, "user", "").is_err());
+        assert!(connection_env("sample.invalid:1666", invalid, "").is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn connection_setup_and_workspace_creation_pass_the_same_login_input() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Isolate the executable selection from the rest of the test process.
+    const CHILD: &str = "REBASERAVEN_TEST_P4_LOGIN";
+    if std::env::var_os(CHILD).is_none() {
+        let name = "p4::workspace::tests::connection_setup_and_workspace_creation_pass_the_same_login_input";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let program = temp.path().join("p4");
+    fs::write(
+        &program,
+        r#"#!/bin/sh
+case "$*" in
+    *" login")
+        IFS= read -r line || exit 1
+        test "$line" = " sample " || exit 2
+        echo ok >> "$0.calls" ;;
+    *" clients -e demo") echo 'Client demo' ;;
+    *) exit 3 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    cli::set_p4_executable(program.to_str().unwrap());
+    assert_eq!(cli::require_p4().unwrap(), program);
+    let connection = mutation_connection(temp.path());
+    let mut auth = P4Auth {
+        port: connection.port.clone(),
+        user: connection.user.clone(),
+        password: String::new(),
+        charset: String::new(),
+    };
+    prepare_auth(&auth).unwrap();
+    auth.password = " sample ".into();
+    login(&connection, &auth.password).unwrap();
+    let checked = prepare_auth(&auth);
+    let creation = create_workspace(
+        P4CreateRequest {
+            port: auth.port,
+            user: auth.user,
+            password: auth.password,
+            charset: auth.charset,
+            client: "demo".into(),
+            root: connection.root,
+            stream: String::new(),
+            depot_path: "//sample/project".into(),
+        },
+        |_, _| {},
+    );
+    assert_eq!(
+        fs::read_to_string(program.with_extension("calls")).unwrap(),
+        "ok\nok\nok\n"
+    );
+    checked.unwrap();
+    assert_eq!(
+        creation.unwrap_err().to_string(),
+        "Client 'demo' already exists."
+    );
+}
+
+#[test]
 fn user_and_client_lists_keep_distinct_case_and_reject_invalid_names() {
     for key in ["User", "client"] {
         let output = [
