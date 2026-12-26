@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { LoaderCircleIcon } from "lucide-react";
+import { WindowedActionList } from "@/components/windowed-action-list";
 import { ChangeBadge } from "@/components/p4/change-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -80,8 +81,13 @@ function RevisionResults({ kind, connection, query, localFilter, onPick }: {
   }
 
   return <>
-    <div className="min-h-24 overflow-auto rounded-lg border">
-      {items.map(item => (
+    <WindowedActionList
+      key={localFilter}
+      items={items}
+      rowHeight={32}
+      fallbackHeight={480}
+      className="min-h-24 overflow-auto rounded-lg border"
+      renderItem={item => (
         <button
           type="button"
           key={item.value}
@@ -91,7 +97,8 @@ function RevisionResults({ kind, connection, query, localFilter, onPick }: {
           {kind === "changelist" ? <ChangeBadge id={item.value} /> : <span className="shrink-0 font-mono text-xs">{item.value}</span>}
           <span className="truncate text-xs text-muted-foreground">{item.detail}</span>
         </button>
-      ))}
+      )}
+    >
       {busy ? (
         <div role="status" className="flex justify-center p-4"><LoaderCircleIcon className="size-4 animate-spin" /></div>
       ) : error ? (
@@ -102,7 +109,7 @@ function RevisionResults({ kind, connection, query, localFilter, onPick }: {
       ) : !items.length ? (
         <p className="p-4 text-center text-sm text-muted-foreground">{t("p4.noRevisionMatches")}</p>
       ) : null}
-    </div>
+    </WindowedActionList>
     {page.cursor !== null && <Button variant="ghost" disabled={busy} onClick={requestPage}>{t("common.loadMore")}</Button>}
   </>;
 }

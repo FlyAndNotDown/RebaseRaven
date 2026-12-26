@@ -24,6 +24,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.resetAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   setLanguagePreference("en");
   actions.connection = { client: "studio", user: "alice" };
   root = createRoot(document.createElement("div"));
@@ -155,6 +156,26 @@ it("filters the connected user's workspaces locally and keeps the selected spell
   expect(button("Code")).toBeUndefined();
   await click("Artist");
   expect(actions.select).toHaveBeenCalledExactlyOnceWith("Artist");
+});
+
+it("bounds large workspace lists and keeps keyboard entry points as results change", async () => {
+  actions.api.listClients.mockResolvedValue(Array.from({ length: 5000 }, (_, i) => `item-${i}`));
+  await render("workspace");
+  await advance();
+  const viewport = button("item-0")!.parentElement!;
+  expect(viewport.querySelectorAll("button").length).toBeLessThan(50);
+  expect(button("item-4999")).toBeDefined();
+  expect(button("item-4998")).toBeUndefined();
+  await act(async () => {
+    viewport.scrollTop = 4996 * 32;
+    viewport.dispatchEvent(new Event("scroll"));
+  });
+  expect(button("item-0")).toBeDefined();
+  expect(button("item-4998")).toBeDefined();
+  await search("item-1234");
+  expect(button("item-4999")).toBeUndefined();
+  await click("item-1234");
+  expect(actions.select).toHaveBeenCalledExactlyOnceWith("item-1234");
 });
 
 it("retries workspace lookup and reloads names when the owner changes", async () => {

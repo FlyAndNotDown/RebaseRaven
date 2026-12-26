@@ -15,7 +15,7 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { P4RevisionPicker } from "@/components/p4/p4-revision-picker";
 import { p4Api, relativeToRoot } from "@/lib/p4";
 import { isComposingKey } from "@/lib/shortcuts";
-import { useWindowedRows } from "@/lib/use-windowed-rows";
+import { WindowedActionList } from "@/components/windowed-action-list";
 import { errorMessage } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import { useActivities, useActivityActions } from "@/state/activity-context";
@@ -53,10 +53,6 @@ const RevisionTargets = memo(function RevisionTargets({ targets, root, disabled,
   children: ReactNode;
 }) {
   const { t } = useTranslation();
-  const rowHeight = 36;
-  const { viewportRef, start, end, before, after } = useWindowedRows(targets.length, rowHeight, 6, 144);
-  const last = targets.length - 1;
-
   function renderTarget(item: P4RevisionPath) {
     const Icon = item.recursive ? FolderIcon : FileIcon;
     const label = relativeToRoot(root, item.path) || item.path;
@@ -71,15 +67,15 @@ const RevisionTargets = memo(function RevisionTargets({ targets, root, disabled,
     </div>;
   }
 
-  // Keep both ends mounted so Tab and Shift+Tab enter at the same targets after scrolling.
-  return <div ref={viewportRef} className="max-h-36 overflow-auto rounded-lg border">
-    {targets[0] && renderTarget(targets[0])}
-    {before > rowHeight && <div aria-hidden className="transition-none" style={{ height: before - rowHeight }} />}
-    {targets.slice(Math.max(start, 1), Math.min(end, last)).map(renderTarget)}
-    {after > rowHeight && <div aria-hidden className="transition-none" style={{ height: after - rowHeight }} />}
-    {last > 0 && renderTarget(targets[last])}
+  return <WindowedActionList
+    items={targets}
+    rowHeight={36}
+    fallbackHeight={144}
+    className="max-h-36 overflow-auto rounded-lg border"
+    renderItem={renderTarget}
+  >
     {children}
-  </div>;
+  </WindowedActionList>;
 });
 
 function RevisionForm({ target, onClose }: RevisionDialogProps) {
