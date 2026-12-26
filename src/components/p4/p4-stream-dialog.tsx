@@ -3,7 +3,7 @@ import { useOperationPreview } from "./use-operation-preview";
 import { useState } from "react";
 import { ArrowDownIcon, GitMergeIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
-import { P4ChangeSelect } from "@/components/p4/p4-change-select";
+import { P4ChangeSelect, useP4ChangeTarget } from "@/components/p4/p4-change-select";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { P4StreamSelect } from "@/components/p4/p4-stream-select";
@@ -16,11 +16,11 @@ import type { P4StreamRequest } from "@/types/p4";
 
 export function P4StreamDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  const p4 = useP4Pick(["selectedChange", "connection", "busy", "previewStream", "applyStream"]);
+  const p4 = useP4Pick(["connection", "busy", "previewStream", "applyStream"]);
   const { streams, loadError, retry } = useP4Streams();
   const [selectedMode, setMode] = useState<P4StreamRequest["mode"] | null>(null);
   const [child, setChild] = useState("");
-  const [changeId, setChangeId] = useState(p4.selectedChange);
+  const { changeId, setChangeId, availableChange } = useP4ChangeTarget();
   const target = p4.connection?.stream ?? "";
   const current = streams?.find((stream) => stream.path === target);
   const mode = selectedMode ?? (!streams || current?.parent?.startsWith("//") ? "merge" : "copy");
@@ -28,7 +28,7 @@ export function P4StreamDialog({ onClose }: { onClose: () => void }) {
   const source = mode === "merge" ? current?.parent?.startsWith("//") ? current.parent : "" : child || children[0]?.path || "";
   const request: P4StreamRequest = { mode, source, changeId };
   const { preview, error: actionError, busy, blocked, approved, edit, inspect, apply, close } = useOperationPreview({
-    key: JSON.stringify([p4.connection, request]), disabled: p4.busy, valid: !!source, close: onClose,
+    key: JSON.stringify([p4.connection, request]), disabled: p4.busy, valid: !!source && availableChange, close: onClose,
     preview: () => p4.previewStream(request),
     apply: value => p4.applyStream(request, value),
   });
@@ -46,14 +46,15 @@ export function P4StreamDialog({ onClose }: { onClose: () => void }) {
         <Label className="text-xs text-muted-foreground">{t("p4.streams.target")}</Label><PathLabel path={target} className="text-xs" />
       </div>
       <div className="flex items-center justify-between gap-3"><Label>{t("p4-operations.pendingChange")}</Label><P4ChangeSelect value={changeId} onChange={(value) => edit(() => setChangeId(value))} disabled={blocked} /></div>
+      {!availableChange ? <p role="alert" className="text-xs text-destructive">{t("p4-operations.changeUnavailable")}</p> : null}
       <P4IntegrationFiles root={p4.connection?.root ?? ""} files={preview?.files ?? []} previewed={Boolean(preview)} loading={busy === "preview"} />
       <p className="text-xs text-muted-foreground">{t(mode === "merge" ? "p4.streams.mergeHint" : "p4.streams.copyHint")}</p>
       {error ? <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{error}</p> : null}
       <DialogFooter>
         {!streams && error ? <Button variant="ghost" className="mr-auto" onClick={retry}>{t("common.retry")}</Button> : null}
         <Button variant="outline" disabled={busy === "apply"} onClick={close}>{t("common.cancel")}</Button>
-        <Button variant="outline" disabled={blocked || !source} onClick={() => void inspect()}>{busy === "preview" ? <LoaderCircleIcon className="animate-spin" /> : null}{t("p4-operations.preview")}</Button>
-        <Button disabled={blocked || !approved} onClick={() => void apply()}>{busy === "apply" ? <LoaderCircleIcon className="animate-spin" /> : <GitMergeIcon />}{t(mode === "merge" ? "p4.streams.merge" : "p4.streams.copy")}</Button>
+        <Button variant="outline" disabled={blocked || !source || !availableChange} onClick={() => void inspect()}>{busy === "preview" ? <LoaderCircleIcon className="animate-spin" /> : null}{t("p4-operations.preview")}</Button>
+        <Button disabled={blocked || !approved || !availableChange} onClick={() => void apply()}>{busy === "apply" ? <LoaderCircleIcon className="animate-spin" /> : <GitMergeIcon />}{t(mode === "merge" ? "p4.streams.merge" : "p4.streams.copy")}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

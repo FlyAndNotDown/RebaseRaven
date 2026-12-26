@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createP4PreviewGate, p4DisplayError, p4OperationErrorKey, p4OperationKey } from "./p4-operation-preview";
+import { createP4PreviewGate, p4DisplayError, p4OperationErrorKey, p4OperationKey, validP4Range, validP4Revision } from "./p4-operation-preview";
 import { i18n } from "@/i18n";
 import type { P4Connection, P4IntegrateRequest, P4UndoRequest } from "@/types/p4";
 
@@ -7,6 +7,24 @@ const connection: P4Connection = {
   root: "C:\\work\\client", port: "ssl:perforce.example.com:1666", user: "alice", client: "dev-pc", charset: "utf8", stream: null, server: "",
 };
 const integrate: P4IntegrateRequest = { source: "//depot/main/file.txt", target: "C:\\work\\client\\file.txt", range: null, changeId: "default" };
+
+describe("Perforce revision validation", () => {
+  it("accepts only positive canonical decimal revisions up to the native limit", () => {
+    for (const value of ["1", "10", "18446744073709551615"]) expect(validP4Revision(value)).toBe(true);
+    for (const value of ["", "0", "01", "1.5", "2e3", "+1", "-1", " 1", "1\n", "18446744073709551616", "1".repeat(50_000)]) {
+      expect(validP4Revision(value)).toBe(false);
+    }
+  });
+
+  it("orders valid endpoints without rounding or comparing differing digit counts lexically", () => {
+    expect(validP4Range("9", "10")).toBe(true);
+    expect(validP4Range("10", "9")).toBe(false);
+    expect(validP4Range("21", "21")).toBe(true);
+    expect(validP4Range("9007199254740993", "9007199254740992")).toBe(false);
+    expect(validP4Range("0", "1")).toBe(false);
+    expect(validP4Range("1", "2.5")).toBe(false);
+  });
+});
 
 describe("Perforce operation preview approval", () => {
   it("localizes known application errors while preserving native command diagnostics", () => {

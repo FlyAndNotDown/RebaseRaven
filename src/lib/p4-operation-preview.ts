@@ -9,6 +9,20 @@ export const P4_STREAM_SPEC_STALE = "The stream definition changed. Reload it be
 
 export type P4OperationKind = "integrate" | "undo";
 
+const MAX_REVISION = "18446744073709551615";
+
+// Rust accepts positive u64s. Compare canonical decimal strings without losing
+// precision above Number.MAX_SAFE_INTEGER or parsing unbounded pasted input.
+export function validP4Revision(value: string) {
+  return value.length <= MAX_REVISION.length && /^[1-9]\d*$/.test(value) &&
+    (value.length < MAX_REVISION.length || value <= MAX_REVISION);
+}
+
+export function validP4Range(from: string, to: string) {
+  return validP4Revision(from) && validP4Revision(to) &&
+    (from.length === to.length ? from <= to : from.length < to.length);
+}
+
 const operationErrors: Record<string, string> = {
   "The changelist has changed. Refresh and review the files again.": "submitStale",
   "Choose individual files from the changelist.": "submitFiles",
