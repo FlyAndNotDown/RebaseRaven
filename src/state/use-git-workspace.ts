@@ -5,7 +5,6 @@ import { RepositoryOperations } from "./repository-operations";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "@/i18n";
 import { gitApi } from "@/lib/git";
-import { normalizeRepoPath } from "@/lib/format";
 import { canClearCommitEditor, commitEditorSubmission, editCommitEditor, type CommitEditorState } from "@/state/commit-editor";
 import {
   WELCOME_TAB_ID,
@@ -30,7 +29,7 @@ export function useGitWorkspace() {
   const [sessions, setSessions] = useState<Record<string, RepoSession>>({});
   const sessionsRef = useRef(sessions);
   const [operations] = useState(() => new RepositoryOperations());
-  const openingPathsRef = useRef(new Set<string>());
+  const initialReads = useRef(new Map<string, () => boolean>());
   const [publishPrompt, setPublishPrompt] = useState<PublishPrompt | null>(null);
   // The refs are the source of truth for callbacks. Every update is computed
   // from them and handed to React as a plain value, so a render that skips a
@@ -122,16 +121,28 @@ export function useGitWorkspace() {
     return tab?.kind === "repo" ? tab.path : null;
   }, [activeTabIdRef, tabsRef]);
 
+  const initializeTab = useCallback((tabId: string, snapshot: WorkspaceSnapshot) => {
+    const current = sessionsRef.current;
+    // Opening a nested folder can resolve to a tab that has already moved on.
+    // Only refreshes and mutations replace an initialized snapshot.
+    if (current[tabId]?.snapshot) return;
+    commitSessions({
+      ...current,
+      [tabId]: { ...(current[tabId] ?? newSession(snapshot.repo.path)), snapshot },
+    });
+    syncTabMeta(tabId, snapshot);
+  }, [commitSessions, newSession, syncTabMeta]);
+
   const hydrateRepo = useCallback(
     async (tabId: string) => {
       const tab = tabsRef.current.find((item) => item.id === tabId);
       if (!tab || tab.kind !== "repo" || tab.vcs === "perforce") return;
       if (sessionsRef.current[tabId]?.snapshot) return;
 
-      const pendingKey = normalizeRepoPath(tab.path);
-      if (openingPathsRef.current.has(pendingKey)) return;
-      openingPathsRef.current.add(pendingKey);
+      const pending = initialReads.current;
+      if (pending.get(tabId)?.()) return;
       const { valid } = operations.read(tabId);
+      pending.set(tabId, valid);
       try {
         const snapshot = await runActivity(
           t("operations.opening_repository"),
@@ -141,24 +152,15 @@ export function useGitWorkspace() {
           tabId,
         );
         if (!valid() || !tabsRef.current.some((item) => item.id === tabId)) return;
-        const current = sessionsRef.current;
-        commitSessions({
-          ...current,
-          [tabId]: {
-            ...(current[tabId] ??
-              newSession(snapshot.repo.path)),
-            snapshot,
-          },
-        });
-        syncTabMeta(tabId, snapshot);
+        initializeTab(tabId, snapshot);
         await refreshRecents();
       } catch (error) {
-        reportError(error);
+        if (valid() && !sessionsRef.current[tabId]?.snapshot) reportError(error);
       } finally {
-        openingPathsRef.current.delete(pendingKey);
+        if (pending.get(tabId) === valid) pending.delete(tabId);
       }
     },
-    [commitSessions, newSession, operations, refreshRecents, runActivity, syncTabMeta, tabsRef],
+    [initializeTab, operations, refreshRecents, runActivity, tabsRef],
   );
 
   const setActiveTab = useCallback(
@@ -179,17 +181,9 @@ export function useGitWorkspace() {
       gitApi.openRepository(path),
     );
     const tab = findRepoTab(tabsRef.current, snapshot.repo.path, "git") ?? tabFromSnapshot(snapshot);
-    const current = sessionsRef.current;
-    commitSessions({
-      ...current,
-      [tab.id]: {
-        ...(current[tab.id] ??
-          newSession(snapshot.repo.path)),
-        snapshot,
-      },
-    });
+    initializeTab(tab.id, snapshot);
     return tab;
-  }, [commitSessions, newSession, runActivity, tabsRef]);
+  }, [initializeTab, runActivity, tabsRef]);
 
   const reorderTabs = useCallback(
     (fromId: string, toId: string, place: "before" | "after") => {

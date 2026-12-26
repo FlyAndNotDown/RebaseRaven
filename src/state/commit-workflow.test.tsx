@@ -455,6 +455,23 @@ it("opens the detected Git root when a nested folder matches both systems", asyn
   expect(model.snapshot?.repo.path).toBe(B);
 });
 
+it("keeps a newer commit when a delayed folder open resolves to the existing Git root", async () => {
+  const before = snapshots[A];
+  const opening = deferred<WorkspaceSnapshot>();
+  vi.mocked(gitApi.openRepository).mockReturnValueOnce(opening.promise);
+  let opened!: Promise<void>;
+  await act(async () => { opened = model.openPath(A + "/nested", "git"); });
+  await type("Newer than the folder request");
+  const operation = await start();
+  await finish();
+  expect(await operation.result).toBe(true);
+  expect(model.snapshot?.repo.headId).toBe("committed");
+  await act(async () => { opening.resolve(before); await opened; });
+  expect(model.activeTabId).toBe("repo:" + A);
+  expect(model.snapshot?.repo.headId).toBe("committed");
+  expect(model.snapshot?.status.staged).toEqual([]);
+});
+
 it("reuses a Perforce tab at the same root without loading a Git snapshot", async () => {
   const detected = JSON.parse(detectionPayload);
   vi.spyOn(workspaceApi, "detectRepository").mockResolvedValue(detected);
@@ -686,6 +703,34 @@ it("retains the editor when an open worktree tab is retargeted", async () => {
   });
   expect(input().value).toBe("Retain relocated draft");
   expect(resolveCommitEditor(model).amend).toBe(true);
+});
+
+it("allows a replacement tab to load while an old read at the same path is still pending", async () => {
+  await open(B);
+  const path = "/work/reused";
+  const id = "repo:" + path;
+  const stale = deferred<WorkspaceSnapshot>(), current = deferred<WorkspaceSnapshot>();
+  const read = vi.mocked(gitApi.openRepository).mockClear()
+    .mockReturnValueOnce(stale.promise).mockReturnValueOnce(current.promise);
+  await act(async () => model.retargetRepoTab("repo:" + B, path, "reused"));
+  await act(async () => model.closeTab(id));
+  await act(async () => model.retargetRepoTab("repo:" + A, path, "reused"));
+  expect(read).toHaveBeenCalledTimes(2);
+  await act(async () => stale.resolve(initial(path)));
+  expect(model.snapshot).toBeNull();
+  await switchTo(path);
+  expect(read).toHaveBeenCalledTimes(2);
+  await act(async () => current.resolve(initial(path)));
+  expect(model.snapshot?.repo.path).toBe(path);
+});
+
+it("ignores a failed initial repository read after the tab has closed", async () => {
+  const stale = deferred<WorkspaceSnapshot>();
+  vi.mocked(gitApi.openRepository).mockReturnValueOnce(stale.promise);
+  await act(async () => model.retargetRepoTab("repo:" + A, B, "second"));
+  await act(async () => model.closeTab("repo:" + B));
+  await act(async () => stale.reject(new Error("Closed folder unavailable")));
+  expect(toast.error).not.toHaveBeenCalledWith("Closed folder unavailable");
 });
 
 it("discards a delayed diff after reopening the same repository", async () => {
