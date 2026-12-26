@@ -48,6 +48,7 @@
   "cancel": "Cancel",
   "discard": "Discard",
   "loadingConflict": "Loading conflict…",
+  "conflictChanged": "The conflict changed. Copy your edits, then reopen the file.",
   "noMarkers": "This file has no text conflict markers.",
   "openMergeTool": "Open in merge tool",
   "previousConflict": "Previous conflict",

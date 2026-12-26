@@ -18,6 +18,7 @@ import {
   type ConflictSegment,
 } from "@/lib/conflict-text";
 import { errorMessage, gitApi } from "@/lib/git";
+import type { ConflictView } from "@/types/git";
 import { cn } from "@/lib/utils";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { useGitPick } from "@/state/git-context";
@@ -25,7 +26,7 @@ import { useGitPick } from "@/state/git-context";
 export function ConflictEditor({ repoPath, path, rebasing }: { repoPath: string; path: string; rebasing: boolean }) {
   useTranslation();
   const { saveConflict, resolveConflict, runMergetool } = useGitPick(["saveConflict", "resolveConflict", "runMergetool"]);
-  const [view, setView] = useState<{ text: string; binary: boolean } | null>(null);
+  const [view, setView] = useState<ConflictView | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -44,7 +45,10 @@ export function ConflictEditor({ repoPath, path, rebasing }: { repoPath: string;
     <Button size="xs" variant="outline" onClick={() => void runMergetool(path)}>{t("git-files.openMergeTool")}</Button>
   </div>;
   return <ConflictTextEditor key={repoPath + path} path={path} initialText={view.text} current={current} incoming={incoming}
-    onSave={async (text) => { await saveConflict(path, view.text.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text); }}
+    onSave={async text => {
+      const result = view.text.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text;
+      await saveConflict(path, result, view.fingerprint);
+    }}
     onExternal={async () => { await runMergetool(path); }} />;
 }
 

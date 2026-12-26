@@ -54,11 +54,10 @@ export interface RebaseStep {
   message: string;
 }
 
-export interface ConflictView {
+export type ConflictView = {
   path: string;
-  binary: boolean;
   text: string;
-}
+} & ({ binary: true; fingerprint: null } | { binary: false; fingerprint: string });
 
 export interface FileStatus {
   path: string;

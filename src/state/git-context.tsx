@@ -191,7 +191,7 @@ interface GitContextValue {
   changeSparseCheckout: (repoPath: string, request: SparseCheckoutRequest, fingerprint: string, allowIgnoredRemoval: boolean, onActivity?: (id: string) => void) => Promise<SparseCheckoutUpdate | null>;
   changeLfs: (repoPath: string, action: LfsAction, fingerprint: string, onActivity?: (id: string) => void) => Promise<LfsUpdate | null>;
   resolveConflict: (path: string, side: "ours" | "theirs" | "both") => Promise<boolean>;
-  saveConflict: (path: string, text: string) => Promise<boolean>;
+  saveConflict: (path: string, text: string, fingerprint: string) => Promise<boolean>;
   resetCommit: (oid: string, mode: ResetMode) => Promise<boolean>;
   createPatch: (commit: CommitSummary) => Promise<void>;
   applyPatch: () => Promise<void>;

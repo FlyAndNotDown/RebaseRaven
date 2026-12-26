@@ -18,6 +18,18 @@ describe("Git preview readers", () => {
     return gitApi.getWorkdirDiff("/project", "note.txt", true, false, signal);
   }
 
+  it("passes the reviewed conflict fingerprint with the exact resolution text", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ path: "note.txt", text: "", binary: false, fingerprint: "review" })
+      .mockResolvedValueOnce({});
+    const view = await gitApi.conflictView("/project", "note.txt");
+    if (view.binary) throw new Error("Expected an editable conflict");
+    await gitApi.saveConflict("/project", view.path, "resolved\r\n", view.fingerprint);
+    expect(invoke).toHaveBeenLastCalledWith("save_conflict", {
+      repoPath: "/project", path: "note.txt", text: "resolved\r\n", fingerprint: "review",
+    });
+  });
+
   it("cancels the exact reservation used to probe a remote and ignores late success", async () => {
     const controller = new AbortController();
     const url = "https://git.example.invalid/team/project.git";

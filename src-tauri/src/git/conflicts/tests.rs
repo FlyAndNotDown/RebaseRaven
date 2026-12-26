@@ -12,6 +12,12 @@ fn staged_fixture(paths: &[&str], stages: &[(u8, &str, &[u8])]) -> (tempfile::Te
     let root = temp.path();
     run_git_stdout(root, &["init", "-q"]).unwrap();
     run_git_stdout(root, &["config", "core.autocrlf", "false"]).unwrap();
+    write_stages(root, paths, stages);
+    let repo = open_at(root).unwrap();
+    (temp, repo)
+}
+
+fn write_stages(root: &Path, paths: &[&str], stages: &[(u8, &str, &[u8])]) {
     let mut entries = String::new();
     for &(stage, mode, bytes) in stages {
         let oid = run_git_input(root, &["hash-object", "-w", "--stdin"], bytes).unwrap();
@@ -26,8 +32,6 @@ fn staged_fixture(paths: &[&str], stages: &[(u8, &str, &[u8])]) -> (tempfile::Te
         entries.as_bytes(),
     )
     .unwrap();
-    let repo = open_at(root).unwrap();
-    (temp, repo)
 }
 
 #[test]
@@ -40,7 +44,7 @@ fn conflict_previews_never_turn_invalid_or_binary_data_into_editable_text() {
     ] {
         fs::write(root.path().join("file"), bytes).unwrap();
         let view = conflict_view(&repo, "file").unwrap();
-        assert!(view.binary && view.text.is_empty());
+        assert!(view.binary && view.text.is_empty() && view.fingerprint.is_none());
     }
 }
 
@@ -81,7 +85,7 @@ fn an_index_link_stays_non_editable_even_with_a_regular_worktree_copy() {
     let path = root.path().join("file");
     fs::write(&path, text).unwrap();
     assert!(conflict_view(&repo, "file").unwrap().binary);
-    assert!(save_conflict(&mut repo, "file", "ambiguous").is_err());
+    assert!(save_conflict(&mut repo, "file", "ambiguous", "").is_err());
     assert!(resolve_conflict(&mut repo, "file", "both").is_err());
     assert_eq!(fs::read_to_string(path).unwrap(), text);
 }
@@ -147,16 +151,92 @@ fn text_resolutions_do_not_follow_a_link_to_another_file() {
     std::os::unix::fs::symlink("other", root.path().join("link")).unwrap();
     let view = conflict_view(&repo, "link").unwrap();
     assert!(view.binary && view.text.is_empty());
-    assert!(save_conflict(&mut repo, "link", "edited\n").is_err());
+    assert!(save_conflict(&mut repo, "link", "edited\n", "").is_err());
     assert!(resolve_conflict(&mut repo, "link", "both").is_err());
     assert_eq!(fs::read_to_string(target).unwrap(), contents);
     ensure_conflicted(&repo, "link").unwrap();
 }
 
 #[test]
+fn external_edits_after_a_conflict_preview_are_never_staged_or_overwritten() {
+    let (root, mut repo) = fixture(&["file"]);
+    let path = root.path().join("file");
+    let original = "<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> topic\n";
+    fs::write(&path, original).unwrap();
+    let view = conflict_view(&repo, "file").unwrap();
+    assert_eq!(view.text, original);
+    let edited = original.replace("left", "edit");
+    fs::write(&path, &edited).unwrap();
+    assert!(matches!(
+        save_conflict(&mut repo, "file", "left\n", &view.fingerprint.unwrap()),
+        Err(AppError::StaleReview(_))
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    ensure_conflicted(&repo, "file").unwrap();
+}
+
+#[test]
+fn a_new_worktree_copy_invalidates_a_preview_built_from_index_stages() {
+    let (root, mut repo) = fixture(&["file"]);
+    let view = conflict_view(&repo, "file").unwrap();
+    assert!(!view.binary);
+    let path = root.path().join("file");
+    fs::write(&path, "").unwrap();
+    assert!(matches!(
+        save_conflict(&mut repo, "file", "outdated\n", &view.fingerprint.unwrap()),
+        Err(AppError::StaleReview(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    ensure_conflicted(&repo, "file").unwrap();
+}
+
+#[test]
+fn an_unchanged_marker_file_cannot_approve_new_index_versions_or_modes() {
+    let (root, mut repo) = fixture(&["file"]);
+    let path = root.path().join("file");
+    let original = "<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> topic\n";
+    fs::write(&path, original).unwrap();
+    for stage in [
+        (1, "100644", b"base\n".as_slice()),
+        (2, "100644", b"changed\n"),
+        (3, "100755", b"incoming\n"),
+    ] {
+        let view = conflict_view(&repo, "file").unwrap();
+        assert_eq!(view.text, original);
+        write_stages(root.path(), &["file"], &[stage]);
+        assert!(matches!(
+            save_conflict(&mut repo, "file", "left\n", &view.fingerprint.unwrap()),
+            Err(AppError::StaleReview(_))
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        ensure_conflicted(&repo, "file").unwrap();
+    }
+}
+
+#[test]
+fn a_review_is_specific_to_one_path_and_ignores_unrelated_conflicts() {
+    let (root, mut repo) = fixture(&["one", "two"]);
+    let view = conflict_view(&repo, "one").unwrap();
+    let fingerprint = view.fingerprint.unwrap();
+    assert!(matches!(
+        save_conflict(&mut repo, "two", "wrong file\n", &fingerprint),
+        Err(AppError::StaleReview(_))
+    ));
+    assert!(!root.path().join("two").exists());
+    write_stages(root.path(), &["two"], &[(3, "100644", b"changed\n")]);
+    save_conflict(&mut repo, "one", "approved\n", &fingerprint).unwrap();
+    assert_eq!(
+        run_git_stdout(root.path(), &["show", ":one"]).unwrap(),
+        b"approved\n"
+    );
+    ensure_conflicted(&repo, "two").unwrap();
+}
+
+#[test]
 fn a_missing_file_can_be_recreated_only_at_its_exact_path() {
     let file = "sub/removed.txt";
     let (root, mut repo) = fixture(&[file]);
+    let fingerprint = conflict_view(&repo, file).unwrap().fingerprint.unwrap();
     for invalid in [
         "",
         "/sub/removed.txt",
@@ -164,17 +244,17 @@ fn a_missing_file_can_be_recreated_only_at_its_exact_path() {
         "sub/../removed.txt",
         "sub",
     ] {
-        assert!(save_conflict(&mut repo, invalid, "mistake").is_err());
+        assert!(save_conflict(&mut repo, invalid, "mistake", &fingerprint).is_err());
     }
     assert!(!root.path().join("sub").exists());
     let text = "text with >>>>>>> inline\n";
-    save_conflict(&mut repo, file, text).unwrap();
+    save_conflict(&mut repo, file, text, &fingerprint).unwrap();
     assert_eq!(fs::read_to_string(root.path().join(file)).unwrap(), text);
     assert_eq!(
         run_git_stdout(root.path(), &["show", ":sub/removed.txt"]).unwrap(),
         text.as_bytes()
     );
-    assert!(save_conflict(&mut repo, file, "stale").is_err());
+    assert!(save_conflict(&mut repo, file, "stale", &fingerprint).is_err());
     assert_eq!(fs::read_to_string(root.path().join(file)).unwrap(), text);
 }
 
@@ -211,7 +291,7 @@ fn conflict_text_never_passes_through_a_linked_directory() {
     fs::write(other.join("file"), "unchanged\n").unwrap();
     std::os::unix::fs::symlink("other", root.path().join("folder")).unwrap();
     assert!(conflict_view(&repo, "folder/file").unwrap().binary);
-    assert!(save_conflict(&mut repo, "folder/file", "resolved\n").is_err());
+    assert!(save_conflict(&mut repo, "folder/file", "resolved\n", "").is_err());
     assert_eq!(
         fs::read_to_string(other.join("file")).unwrap(),
         "unchanged\n"

@@ -3,6 +3,7 @@ import { reportError } from "./repository-error";
 import { useMemo, type RefObject } from "react";
 import { t } from "@/i18n";
 import { gitApi } from "@/lib/git";
+import { errorCode } from "@/lib/native-error";
 import type { StatusSnapshot, WorkspaceSnapshot } from "@/types/git";
 import { commitEditorSubmission } from "./commit-editor";
 import type { GitActions } from "./git-context";
@@ -41,8 +42,11 @@ export function useGitMutations(run: GitMutation): Mutations {
       patterns.length === 1 ? t("operations.ignored", { value: patterns[0] }) : t("operations.ignoredPatterns", { count: patterns.length })),
     resolveConflict: (path, side) => run(t("operations.resolving_conflict"),
       repo => gitApi.resolveConflict(repo, path, side), t("operations.conflict_resolved")),
-    saveConflict: (path, text) => run(t("operations.saving_resolution"),
-      repo => gitApi.saveConflict(repo, path, text), t("operations.conflict_resolved")),
+    saveConflict: (path, text, fingerprint) => run(t("operations.saving_resolution"),
+      repo => gitApi.saveConflict(repo, path, text, fingerprint).catch((error: unknown) => {
+        if (errorCode(error) === "staleReview") throw new Error(t("git-files.conflictChanged"));
+        throw error;
+      }), t("operations.conflict_resolved")),
     runMergetool: path => run(t("operations.waiting_for_the_merge_tool", { value: path }), repo => gitApi.runMergetool(repo, path)),
     createTag: (name, message, target) => run(t("operations.creating_tag", { value: name }),
       repo => gitApi.createTag(repo, name, message, target), t("operations.created_tag", { value: name })),

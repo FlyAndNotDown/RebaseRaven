@@ -2,13 +2,15 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ConflictTextEditor } from "@/components/conflict-editor";
+import { ConflictEditor, ConflictTextEditor } from "@/components/conflict-editor";
+import { gitApi } from "@/lib/git";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
 
 const prefs = { diffSplit: false };
 const setDiffOptions = vi.fn(async ({ split }: { split: boolean }) => { prefs.diffSplit = split; });
 vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => ({ prefs, setDiffOptions }) }));
+vi.mock("@/state/git-context", () => ({ useGitPick: () => ({ saveConflict: save, runMergetool: external }) }));
 let root: Root, container: HTMLDivElement;
 const save = vi.fn(); const external = vi.fn();
 const initial = "header\n<<<<<<< current\nlocal\n=======\nincoming\n>>>>>>> incoming\ntail\n";
@@ -17,6 +19,23 @@ function button(label: string) { const result = [...document.querySelectorAll("b
 async function click(label: string) { await act(async () => button(label).click()); }
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); setLanguagePreference("en"); vi.clearAllMocks(); prefs.diffSplit = false; Object.assign(HTMLElement.prototype, { scrollIntoView: vi.fn() }); container = document.createElement("div"); document.body.append(container); root = createRoot(container); });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); });
+
+it("saves against the original Git preview and keeps edits after a refused write", async () => {
+  vi.spyOn(gitApi, "conflictView").mockResolvedValue({
+    path: "notes.txt", text: initial.replace(/\n/g, "\r\n"), binary: false, fingerprint: "reviewed",
+  });
+  save.mockResolvedValueOnce(false);
+  await act(async () => root.render(
+    <TooltipProvider><ConflictEditor path="notes.txt" repoPath="/project" rebasing={false} /></TooltipProvider>,
+  ));
+  await click("Incoming");
+  await click("Mark resolved");
+  expect(save).toHaveBeenCalledExactlyOnceWith("notes.txt", "header\r\nincoming\r\ntail\r\n", "reviewed");
+  await click("Edit full text");
+  expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Merged result"]')?.value)
+    .toBe("header\nincoming\ntail\n");
+  expect(gitApi.conflictView).toHaveBeenCalledOnce();
+});
 
 it("keeps a long Perforce configuration highlighted in the merge preview and full editor", async () => {
   const text = `[Library]\n+Authors=${"x".repeat(3000)}\nOrder=Title\n`;

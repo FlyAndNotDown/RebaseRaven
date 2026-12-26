@@ -301,9 +301,10 @@ pub(crate) async fn save_conflict(
     repo_path: String,
     path: String,
     text: String,
+    fingerprint: String,
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::save_conflict(repo, &path, &text)
+        git::save_conflict(repo, &path, &text, &fingerprint)
     })
     .await
 }

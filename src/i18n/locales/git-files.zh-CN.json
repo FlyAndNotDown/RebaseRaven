@@ -48,6 +48,7 @@
   "cancel": "取消",
   "discard": "丢弃",
   "loadingConflict": "正在加载冲突…",
+  "conflictChanged": "冲突已变化。请先复制你的修改，再重新打开文件。",
   "noMarkers": "此文件没有文本冲突标记。",
   "openMergeTool": "在合并工具中打开",
   "previousConflict": "上一个冲突",

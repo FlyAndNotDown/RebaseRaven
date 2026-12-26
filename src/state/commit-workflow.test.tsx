@@ -117,6 +117,7 @@ function useModel() {
     "setCommitEditor",
     "commit",
     "stage",
+    "saveConflict",
     "deleteBranch",
     "deleteTag",
     "deleteRemote",
@@ -1030,6 +1031,20 @@ it("reloads visible history after deleting an unfiltered branch", async () => {
   vi.mocked(gitApi.getCommits).mockClear();
   await act(async () => {expect(await model.deleteBranch("refs/heads/reviewed")).toBe(true);});
   expect(gitApi.getCommits).toHaveBeenCalledWith(A,expect.any(Number),0,undefined,[],expect.any(Function),expect.any(Function));
+});
+
+it("reports a stale Git conflict without replacing the snapshot or claiming success", async () => {
+  const before = model.snapshot;
+  const save = vi.spyOn(gitApi, "saveConflict").mockRejectedValue({ code: "staleReview", message: "Changed" });
+  vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.error).mockClear();
+  await act(async () => {
+    expect(await model.saveConflict("note.txt", "resolved\n", "review")).toBe(false);
+  });
+  expect(save).toHaveBeenCalledExactlyOnceWith(A, "note.txt", "resolved\n", "review");
+  expect(model.snapshot).toBe(before);
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("The conflict changed. Copy your edits, then reopen the file.");
+  expect(toast.success).not.toHaveBeenCalled();
 });
 
 it("serializes index writes while allowing a different repository to stage", async () => {

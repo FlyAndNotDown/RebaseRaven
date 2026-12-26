@@ -1,5 +1,7 @@
 use super::*;
 use crate::conflict_markers as markers;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 #[cfg(test)]
 mod tests;
@@ -10,6 +12,7 @@ pub struct ConflictView {
     pub path: String,
     pub binary: bool,
     pub text: String,
+    pub fingerprint: Option<String>,
 }
 
 impl ConflictView {
@@ -18,47 +21,72 @@ impl ConflictView {
             path,
             binary: true,
             text: String::new(),
-        }
-    }
-
-    fn text(path: String, text: String) -> Self {
-        Self {
-            path,
-            binary: false,
-            text,
+            fingerprint: None,
         }
     }
 }
 
+struct TextConflict {
+    stages: ConflictStages,
+    worktree: Option<String>,
+    fingerprint: String,
+}
+
+// Both preview and save read the same bounded inputs. The synthesized preview
+// alone cannot distinguish a missing file from a newly edited worktree copy.
+fn read_text_conflict(repo: &Repository, path: &str) -> AppResult<Option<TextConflict>> {
+    let Some(file) = text_file(repo, path)? else {
+        return Ok(None);
+    };
+    let mut stages = ensure_conflicted(repo, path)?;
+    if stages.non_regular || (stages.ours.is_none() && stages.theirs.is_none()) {
+        return Ok(None);
+    }
+    let worktree = if file.try_exists()? {
+        let Some(text) = worktree_text(&file)? else {
+            return Ok(None);
+        };
+        Some(text)
+    } else {
+        None
+    };
+    (repo.workdir(), path, &worktree).hash(&mut stages.review);
+    let fingerprint = format!("{:016x}", stages.review.finish());
+    Ok(Some(TextConflict {
+        stages,
+        worktree,
+        fingerprint,
+    }))
+}
+
 pub fn conflict_view(repo: &Repository, path: &str) -> AppResult<ConflictView> {
     let path = conflict_path(path)?;
-    let Some(file) = text_file(repo, &path)? else {
+    let Some(TextConflict {
+        stages,
+        worktree,
+        fingerprint,
+    }) = read_text_conflict(repo, &path)?
+    else {
         return Ok(ConflictView::non_text(path));
     };
-    let stages = ensure_conflicted(repo, &path)?;
-    if stages.non_regular || (stages.ours.is_none() && stages.theirs.is_none()) {
-        return Ok(ConflictView::non_text(path));
-    }
-    if file.try_exists()? {
-        let Some(text) = worktree_text(&file)? else {
+    let text = if let Some(text) = worktree.filter(|text| markers::has_start(text)) {
+        text
+    } else {
+        let mut blobs = objects::BlobReader::new(repo.workdir());
+        let Some(ours) = stage_text(&mut blobs, stages.ours.as_deref()) else {
             return Ok(ConflictView::non_text(path));
         };
-        if markers::has_start(&text) {
-            return Ok(ConflictView::text(path, text));
-        }
-    }
-
-    let mut blobs = objects::BlobReader::new(repo.workdir());
-    let Some(ours) = stage_text(&mut blobs, stages.ours.as_deref()) else {
-        return Ok(ConflictView::non_text(path));
+        let Some(theirs) = stage_text(&mut blobs, stages.theirs.as_deref()) else {
+            return Ok(ConflictView::non_text(path));
+        };
+        format!("<<<<<<< Current\n{ours}=======\n{theirs}>>>>>>> Incoming\n")
     };
-    let Some(theirs) = stage_text(&mut blobs, stages.theirs.as_deref()) else {
-        return Ok(ConflictView::non_text(path));
-    };
-    Ok(ConflictView::text(
+    Ok(ConflictView {
         path,
-        format!("<<<<<<< Current\n{ours}=======\n{theirs}>>>>>>> Incoming\n"),
-    ))
+        binary: false,
+        text,
+        fingerprint: Some(fingerprint),
+    })
 }
 
 // Saving lossy UTF-8 or a partial preview would overwrite real file contents.
@@ -121,6 +149,7 @@ pub(super) struct ConflictStages {
     ours: Option<String>,
     theirs: Option<String>,
     non_regular: bool,
+    review: DefaultHasher,
 }
 
 impl ConflictStages {
@@ -133,6 +162,8 @@ impl ConflictStages {
             return Err(invalid());
         }
         self.non_regular |= !matches!(mode, "100644" | "100755");
+        // Include the base and modes as well as both side IDs.
+        header.hash(&mut self.review);
         match stage {
             "1" => {}
             "2" => self.ours = Some(oid.to_owned()),
@@ -184,11 +215,16 @@ pub fn save_conflict(
     repo: &mut Repository,
     path: &str,
     text: &str,
+    fingerprint: &str,
 ) -> AppResult<WorkspaceSnapshot> {
     let path = conflict_path(path)?;
-    ensure_conflicted(repo, &path)?.require_regular()?;
     if markers::has_unresolved_markers(text) {
         return Err(AppError::msg("Conflict markers are still in the file"));
+    }
+    if !read_text_conflict(repo, &path)?.is_some_and(|source| source.fingerprint == fingerprint) {
+        return Err(AppError::StaleReview(
+            "The conflict changed. Copy your edits, then reopen the file.",
+        ));
     }
     write_resolution(repo, &path, text)?;
     stage_resolution(repo, &path)
