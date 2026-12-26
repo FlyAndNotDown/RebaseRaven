@@ -34,20 +34,28 @@ function repositoryTabs(allTabs: AppTab[]): StripTab[] {
   }));
 }
 
-function visibleTabCount(nodes: HTMLCollection, width: number) {
+function visibleTabCount(nodes: HTMLCollection, width: number, activeIndex: number) {
   const gap = 4;
   const moreWidth = 56;
   const plusWidth = 32;
   const dragReserve = 32;
-  const available = width - plusWidth - dragReserve;
-  let used = 0;
+  // Left padding and the gaps before the welcome button and the window drag area.
+  const available = width - plusWidth - dragReserve - 3 * gap;
+  const widthAt = (index: number) => nodes[index].getBoundingClientRect().width;
+  const prefixWidths = [0];
   for (let index = 0; index < nodes.length; index += 1) {
-    const tabWidth = (nodes[index] as HTMLElement).offsetWidth;
+    const used = prefixWidths[index] + (index > 0 ? gap : 0) + widthAt(index);
     const overflowSpace = index < nodes.length - 1 ? gap + moreWidth : 0;
-    if (index > 0 && used + gap + tabWidth + overflowSpace > available) return index;
-    used += (index > 0 ? gap : 0) + tabWidth;
+    if (index > 0 && used + overflowSpace > available) break;
+    prefixWidths.push(used);
   }
-  return nodes.length;
+  let count = prefixWidths.length - 1;
+  if (activeIndex >= count && count > 1) {
+    // An overflow selection replaces the last visible tab and may be wider.
+    const beforeActive = available - widthAt(activeIndex) - moreWidth - 2 * gap;
+    while (count > 1 && prefixWidths[count - 1] > beforeActive) count -= 1;
+  }
+  return count;
 }
 
 export const TabStrip = memo(function TabStrip({
@@ -67,6 +75,7 @@ export const TabStrip = memo(function TabStrip({
 }) {
   useTranslation();
   const tabs = useMemo(() => repositoryTabs(allTabs), [allTabs]);
+  const activeIndex = tabs.findIndex(tab => tab.id === activeTabId);
   const measurements = useMemo(() => tabs.map(({ id, label }) => (
     // Match the button padding, icon, gap and close control without mounting hidden buttons.
     <span key={id} className="max-w-52 shrink-0 truncate px-7 text-sm">{label}</span>
@@ -86,13 +95,15 @@ export const TabStrip = memo(function TabStrip({
     const container = containerRef.current;
     const measure = measureRef.current;
     if (!container || !measure) return;
-    const update = () => setVisibleCount(visibleTabCount(measure.children, container.clientWidth));
+    const update = () => setVisibleCount(
+      visibleTabCount(measure.children, container.getBoundingClientRect().width, activeIndex),
+    );
     update();
     const observer = new ResizeObserver(update);
     observer.observe(container);
     observer.observe(measure);
     return () => observer.disconnect();
-  }, [tabs]);
+  }, [tabs, activeIndex]);
 
   useEffect(() => {
     function dropTargetAt(clientX: number): { id: string; place: "before" | "after" } | null {
@@ -146,9 +157,8 @@ export const TabStrip = memo(function TabStrip({
   }, []);
 
   const visible = tabs.slice(0, visibleCount);
-  const active = tabs.find(tab => tab.id === activeTabId);
-  if (active && visible.length > 0 && !visible.includes(active)) {
-    visible[visible.length - 1] = active;
+  if (activeIndex >= visibleCount && visibleCount > 0) {
+    visible[visibleCount - 1] = tabs[activeIndex];
   }
   const hiddenCount = tabs.length - visible.length;
 

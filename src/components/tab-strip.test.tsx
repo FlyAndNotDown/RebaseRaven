@@ -22,6 +22,7 @@ const actions = {
 let root: Root;
 let host: HTMLDivElement;
 let width: number;
+const tabWidths = new Map<string, number>();
 const observers = new Set<() => void>();
 
 beforeEach(() => {
@@ -37,8 +38,11 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   width = 640;
-  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => width);
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+  tabWidths.clear();
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const size = this === host.firstElementChild ? width : tabWidths.get(this.textContent ?? "") ?? 100;
+    return new DOMRect(0, 0, size, 32);
+  });
 });
 
 afterEach(async () => {
@@ -108,10 +112,37 @@ it("closes a hidden tab without selecting it", async () => {
   expect(actions.setActiveTab).not.toHaveBeenCalled();
 });
 
+it("makes room for a wider active tab when switching to a hidden repository", async () => {
+  width = 360;
+  tabWidths.set("tools", 208);
+  await render();
+  expect(labels()).toEqual(["core (team)", "core (other)"]);
+  await render(tabs[3].id);
+  expect(labels()).toEqual(["tools"]);
+  expect(host.querySelector('[aria-haspopup="menu"]')?.textContent).toBe("3");
+  width = 465;
+  await act(async () => observers.forEach(update => update()));
+  expect(labels()).toEqual(["core (team)", "tools"]);
+  await render("welcome");
+  expect(labels()).toEqual(["core (team)", "core (other)", "Assets"]);
+});
+
+it("reserves the strip padding and gaps around the welcome and window drag controls", async () => {
+  width = 480;
+  await render();
+  expect(labels()).toEqual(["core (team)", "core (other)", "Assets"]);
+  width = 488;
+  await act(async () => observers.forEach(update => update()));
+  expect(visible()).toHaveLength(4);
+  tabWidths.set("Assets", 100.25);
+  await act(async () => observers.forEach(update => update()));
+  expect(visible()).toHaveLength(3);
+});
+
 it("limits mounted controls and width reads to the visible part of a large session", async () => {
   width = 360;
   const items = Array.from({ length: 500 }, (_, index) => tabFromPath(`/repo-${index}`));
-  const reads = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get");
+  const reads = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
   await render(items[499].id, items);
   expect(labels()).toEqual(["repo-0", "repo-499"]);
   expect(host.querySelector('[aria-haspopup="menu"]')?.textContent).toBe("498");
