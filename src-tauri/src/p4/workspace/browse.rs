@@ -228,38 +228,45 @@ pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileS
     let job = cli::depot_search_job(&env);
     let generation = job.begin();
     let plan = depot_search_plan(connection, &env, query)?;
-    if plan.roots.is_empty() {
-        return Ok(P4FileSearch {
-            hits: Vec::new(),
-            truncated: false,
-            scope: plan.scope,
-        });
-    }
+    collect_depot_files(plan, |spec, limit| {
+        tracked_depot_files(&job, &env, spec, limit, generation)
+    })
+}
+
+fn collect_depot_files(
+    plan: DepotSearchPlan,
+    mut list: impl FnMut(&str, usize) -> AppResult<Option<Vec<ZtagRecord>>>,
+) -> AppResult<P4FileSearch> {
     // `//.../*name*` walks every depot, including engine depots that are not in
     // this stream. Scan the stream (or an explicit //depot prefix) instead, and
     // kill the previous scan when the query changes. Status comes from a later
     // fstat, which would add another round trip on top of the scan.
     let mut hits = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut truncated = false;
     for root in &plan.roots {
-        if hits.len() >= DEPOT_SEARCH_LIMIT {
-            truncated = true;
-            break;
-        }
-        let remaining = DEPOT_SEARCH_LIMIT - hits.len();
         let spec = format!("{root}/.../*{}*", plan.needle);
-        let Some(records) = tracked_depot_files(&job, &env, &spec, remaining, generation)? else {
+        // A parent mapping can repeat every match from a more specific
+        // mapping. Allow each root one bounded page plus a lookahead row.
+        let Some(records) = list(&spec, DEPOT_SEARCH_LIMIT + 1)? else {
             return Ok(P4FileSearch {
                 hits: Vec::new(),
                 truncated: false,
                 scope: String::new(),
             });
         };
-        for record in records {
-            let file = field(&record, "depotFile");
+        for mut record in records {
+            let Some(file) = record.remove("depotFile") else {
+                continue;
+            };
             if !valid_depot_path(&file) || !seen.insert(file.clone()) {
                 continue;
+            }
+            if hits.len() == DEPOT_SEARCH_LIMIT {
+                return Ok(P4FileSearch {
+                    hits,
+                    truncated: true,
+                    scope: plan.scope,
+                });
             }
             hits.push(P4DirEntry {
                 ignored: false,
@@ -269,15 +276,11 @@ pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileS
                 status: String::new(),
                 detail: String::new(),
             });
-            if hits.len() >= DEPOT_SEARCH_LIMIT {
-                truncated = true;
-                break;
-            }
         }
     }
     Ok(P4FileSearch {
         hits,
-        truncated,
+        truncated: false,
         scope: plan.scope,
     })
 }
@@ -1433,6 +1436,62 @@ Revision 4"
         ]));
         assert_eq!(status, "other");
         assert_eq!(detail, "Opened by another user\nRevision 3");
+    }
+
+    fn overlapping_views() -> DepotSearchPlan {
+        DepotSearchPlan {
+            roots: vec!["//project/src".into(), "//project".into()],
+            needle: "file".into(),
+            scope: "In the client view".into(),
+        }
+    }
+
+    fn search_records(count: usize) -> Vec<ZtagRecord> {
+        (0..count)
+            .map(|i| record(&[("depotFile", &format!("//project/src/file-{i}.txt"))]))
+            .collect()
+    }
+
+    #[test]
+    fn depot_search_only_reports_truncation_for_an_extra_distinct_match() {
+        for total in [199, 200, 201] {
+            let result = collect_depot_files(overlapping_views(), |_, limit| {
+                assert!(limit <= DEPOT_SEARCH_LIMIT + 1);
+                Ok(Some(search_records(total.min(limit))))
+            })
+            .unwrap();
+            assert_eq!(result.hits.len(), total.min(DEPOT_SEARCH_LIMIT));
+            assert_eq!(result.truncated, total > DEPOT_SEARCH_LIMIT);
+        }
+    }
+
+    #[test]
+    fn depot_search_keeps_new_matches_after_an_overlapping_view_prefix() {
+        let result = collect_depot_files(overlapping_views(), |spec, limit| {
+            let mut rows = search_records(150);
+            if spec == "//project/.../*file*" {
+                rows.push(record(&[("depotFile", "//project/tools/file-new.txt")]));
+            }
+            rows.truncate(limit);
+            Ok(Some(rows))
+        })
+        .unwrap();
+        assert_eq!(result.hits.len(), 151);
+        assert_eq!(result.hits.last().unwrap().name, "file-new.txt");
+        assert!(!result.truncated);
+    }
+
+    #[test]
+    fn cancelling_depot_search_discards_earlier_roots() {
+        let result = collect_depot_files(overlapping_views(), |spec, _| {
+            Ok(spec
+                .starts_with("//project/src/")
+                .then(|| search_records(1)))
+        })
+        .unwrap();
+        assert!(result.hits.is_empty());
+        assert!(result.scope.is_empty());
+        assert!(!result.truncated);
     }
 
     #[test]
