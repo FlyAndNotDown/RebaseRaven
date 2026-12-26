@@ -107,12 +107,13 @@ export function useP4Workspace() {
     async <T,>(connection: P4Connection, fn: () => Promise<T>): Promise<T> => {
       return withP4Login(fn, async () => {
         const current = sessionRef.current;
-        if (!current || !sameP4Connection(current.connection, connection)) throw new LoginCancelled();
+        if (current?.connection !== connection) throw new LoginCancelled();
         const password = await askPassword(connection);
-        if (!password) throw new LoginCancelled();
-        const latest = sessionRef.current;
-        if (!latest || !sameP4Connection(latest.connection, connection)) throw new LoginCancelled();
+        if (!password || sessionRef.current?.connection !== connection) throw new LoginCancelled();
         await p4Api.login(connection, password);
+        // A reopened workspace may have identical settings but cannot own
+        // the previous session's retry, which can itself be a write.
+        if (cache.current.get(current.tabId)?.connection !== connection) throw new LoginCancelled();
       });
     },
     [askPassword],
@@ -175,13 +176,14 @@ export function useP4Workspace() {
     for (const tabId of cache.current.keys()) {
       if (!open.has(tabId)) {
         invalidatePending(tabId);
+        invalidateSubmitted(tabId);
         cache.current.delete(tabId);
       }
     }
     for (const tabId of reconnectTabs.current) {
       if (!open.has(tabId)) reconnectTabs.current.delete(tabId);
     }
-  }, [tabs, invalidatePending]);
+  }, [tabs, invalidatePending, invalidateSubmitted]);
 
   useLayoutEffect(() => {
     if (!activePerforceId) return;

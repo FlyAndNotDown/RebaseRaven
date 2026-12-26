@@ -8,6 +8,7 @@ import { setLanguagePreference } from "@/i18n";
 import { P4_LOGIN, p4Api } from "@/lib/p4";
 import { defaultPrefs } from "@/lib/prefs";
 import { P4Provider, useP4, useP4Pick } from "./p4-context";
+import { LoginCancelled } from "./p4-requests";
 import type { P4Changelist } from "@/types/p4";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -54,7 +55,82 @@ beforeEach(async () => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root.render(<P4Provider><Capture /><HistorySubscriber /></P4Provider>));
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+afterEach(async () => {
+  await act(async () => root.unmount());
+  model.activeTab = tab;
+  model.tabs = [tab];
+  host.remove();
+  vi.restoreAllMocks();
+});
+
+async function activate(target: typeof tab, tabs = model.tabs) {
+  model.activeTab = target;
+  model.tabs = tabs;
+  await act(async () => root.render(<P4Provider><Capture /><HistorySubscriber /></P4Provider>));
+}
+
+async function closeWorkspace() {
+  const other = { ...tab, id: "repo:/other", path: "/other", vcs: "git" };
+  await activate(other, [other]);
+}
+
+async function reopenWorkspace() {
+  const connection = { ...state.connection! };
+  await closeWorkspace();
+  vi.mocked(p4Api.open).mockResolvedValueOnce({ status: "ready", connection, pending: [] });
+  await activate(tab, [tab]);
+  expect(state.connection).toEqual(connection);
+}
+
+it("drops a submitted history failure after closing the workspace", async () => {
+  let fail!: (error: Error) => void;
+  vi.spyOn(p4Api, "submitted").mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  let read!: Promise<void>;
+  await act(async () => { read = state.loadSubmitted(); });
+  expect(state.submittedLoading).toBe(true);
+  await closeWorkspace();
+  await act(async () => { fail(new Error("Disconnected")); await read; });
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("finishes the activity without showing a closed workspace's pending refresh error", async () => {
+  let fail!: (error: Error) => void;
+  vi.mocked(p4Api.refreshPending).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  let read!: Promise<void>;
+  await act(async () => { read = state.refresh(); });
+  await closeWorkspace();
+  await act(async () => { fail(new Error("Disconnected")); await read; });
+  expect(model.endActivity).toHaveBeenCalledWith("activity");
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("does not retry a command when login completes after close and reopen", async () => {
+  const list = vi.spyOn(p4Api, "listUsers").mockRejectedValueOnce(P4_LOGIN).mockResolvedValue(["alice"]);
+  let finish!: () => void;
+  const login = vi.spyOn(p4Api, "login").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  let read!: Promise<unknown>;
+  await act(async () => { read = state.listUsers().catch(error => error); });
+  expect(loginDialog.open).toBe(true);
+  await act(async () => { loginDialog.finish("example"); });
+  expect(login).toHaveBeenCalledOnce();
+  await reopenWorkspace();
+  await act(async () => {
+    finish();
+    expect(await read).toBeInstanceOf(LoginCancelled);
+  });
+  expect(list).toHaveBeenCalledOnce();
+});
+
+it("discards a completed file move's refresh for a reopened session", async () => {
+  let finish!: () => void;
+  vi.spyOn(p4Api, "moveFile").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  let move!: Promise<boolean>;
+  await act(async () => { move = state.renameFile("/workspace/old.txt", "new.txt"); });
+  await reopenWorkspace();
+  vi.mocked(p4Api.refreshPending).mockClear();
+  await act(async () => { finish(); expect(await move).toBe(true); });
+  expect(p4Api.refreshPending).not.toHaveBeenCalled();
+});
 
 const selection = { files: [{ depotPath: "//depot/main/scene", action: "edit", rev: "1" }], total: 2, stream: false };
 
@@ -321,23 +397,13 @@ it("invalidates only the workspace that started a background sync", async () => 
   });
   let sync!: Promise<unknown>;
   await act(async () => { sync = state.sync(); });
-  const activate = async (target: typeof tab) => {
-    model.activeTab = target;
-    await act(async () => root.render(<P4Provider><Capture /></P4Provider>));
-  };
-  model.tabs = [tab, other];
-  try {
-    await activate(other);
-    expect(state.connection?.root).toBe(other.path);
-    const before = state.filesEpoch;
-    await act(async () => { finish(); await sync; });
-    expect(state.filesEpoch).toBe(before);
-    await activate(tab);
-    expect(state.filesEpoch).toBe(initial + 1);
-  } finally {
-    model.activeTab = tab;
-    model.tabs = [tab];
-  }
+  await activate(other, [tab, other]);
+  expect(state.connection?.root).toBe(other.path);
+  const before = state.filesEpoch;
+  await act(async () => { finish(); await sync; });
+  expect(state.filesEpoch).toBe(before);
+  await activate(tab);
+  expect(state.filesEpoch).toBe(initial + 1);
 });
 
 it.each([

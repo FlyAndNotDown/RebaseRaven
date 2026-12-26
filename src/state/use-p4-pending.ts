@@ -9,7 +9,6 @@ import {
   fileKey,
   mergeOpenedFiles,
   refreshPendingSession,
-  sameP4Connection,
   type P4Session as Session,
 } from "@/state/p4-session";
 import { LoginCancelled, p4ReadRequest, pendingDiffRequest, pendingRefreshRequest } from "@/state/p4-requests";
@@ -67,7 +66,7 @@ export function useP4Pending({
     function finish(diff: P4OpenedDiff | null, diffError?: string) {
       if (previews.current.get(current.tabId) !== preview) return;
       const latest = cache.current.get(current.tabId);
-      if (!latest || !sameP4Connection(latest.connection, current.connection) ||
+      if (latest?.connection !== current.connection ||
         fileKey(latest.selectedChange, latest.selectedFile, latest.selectedShelved, whitespaceRef.current) !== key) return;
       updateSession(current.tabId, value => ({ ...value, diff, diffFor: key, diffError }));
     }
@@ -112,14 +111,14 @@ export function useP4Pending({
   } = {}) => {
     const { selectId, quiet = false, touched, activityId } = options;
     const owner = cache.current.get(target.tabId);
-    if (!owner || !sameP4Connection(owner.connection, target.connection)) return;
+    if (owner?.connection !== target.connection) return;
     const overlapsRead = pendingTokens.current.has(target.tabId);
     const token = Symbol();
     pendingTokens.current.set(target.tabId, token);
     const publish = (pending: P4Changelist[], enriching: boolean, partial = false) => {
       if (pendingTokens.current.get(target.tabId) !== token) return;
       const latest = cache.current.get(target.tabId);
-      if (!latest || !sameP4Connection(latest.connection, target.connection)) return;
+      if (latest?.connection !== target.connection) return;
       if (!enriching) previews.current.get(target.tabId)?.cancel();
       const next = updateSession(target.tabId, (current) => ({
         ...refreshPendingSession(current, pending, selectId, target.selectedChange, enriching),
@@ -137,7 +136,7 @@ export function useP4Pending({
         const rows = await p4Api.pendingFiles(target.connection, [...paths]).catch(() => null);
         if (pendingTokens.current.get(target.tabId) !== token) return;
         const latest = cache.current.get(target.tabId);
-        if (!latest || !sameP4Connection(latest.connection, target.connection)) return;
+        if (latest?.connection !== target.connection) return;
         const patched = rows && mergeOpenedFiles(latest.pending, paths, rows);
         if (patched) { publish(patched, false, true); return; }
       }
@@ -168,7 +167,7 @@ export function useP4Pending({
     try {
       await reloadPending(current, { quiet, fresh: !quiet, activityId: quiet ? undefined : id });
     } catch (caught) {
-      if (!quiet) report(caught);
+      if (!quiet && refreshing.current.get(current.tabId) === request) report(caught);
     } finally {
       if (refreshing.current.get(current.tabId) === request) refreshing.current.delete(current.tabId);
       endActivity(id);

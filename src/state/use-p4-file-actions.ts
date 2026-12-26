@@ -8,7 +8,6 @@ import { errorMessage } from "@/lib/git";
 import { p4Api, workspaceFilePath } from "@/lib/p4";
 import {
   finishPendingShelf,
-  sameP4Connection,
   showP4OperationResult,
   type PendingShelf,
   type P4Session as Session,
@@ -51,7 +50,7 @@ export function useP4FileActions({
   const showFileOperation = useCallback(async (owner: Session, changeId: string, target: string) => {
     if (!await refreshFiles(owner, { selectId: changeId })) return;
     const latest = cache.current.get(owner.tabId);
-    if (!latest || !sameP4Connection(latest.connection, owner.connection)) return;
+    if (latest?.connection !== owner.connection) return;
     const next = updateSession(owner.tabId, (current) => showP4OperationResult(current, target, changeId, ++resolveRequestId.current));
     if (next) requestDiff(next);
   }, [refreshFiles, cache, updateSession, requestDiff]);
@@ -85,7 +84,7 @@ export function useP4FileActions({
       try {
         await guard(current.connection, () => p4Api.restoreShelf(current.connection, request, preview?.fingerprint));
         toast.success(t("p4.unshelved"));
-        updateSession(current.tabId, (session) => sameP4Connection(session.connection, current.connection) ? { ...session, view: "pending" } : session);
+        updateSession(current.tabId, (session) => session.connection === current.connection ? { ...session, view: "pending" } : session);
       } finally {
         await refreshFiles(current, { selectId: request.target });
       }
