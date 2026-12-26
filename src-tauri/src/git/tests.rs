@@ -3988,6 +3988,59 @@ fn head_metadata_is_unambiguous_when_a_file_is_named_head() {
 }
 
 #[test]
+fn reflog_is_empty_before_the_first_commit() {
+    let (root, repo) = temp_repo();
+    let entries = head_reflog(&repo, 10);
+    fs::remove_dir_all(root).unwrap();
+    assert!(entries.unwrap().is_empty());
+}
+
+#[test]
+fn reflog_is_empty_when_git_is_configured_not_to_record_updates() {
+    let (root, repo) = temp_repo();
+    run_git_stdout(&root, &["config", "core.logAllRefUpdates", "false"]).unwrap();
+    initial_commit(&root);
+    let entries = head_reflog(&repo, 10);
+    fs::remove_dir_all(root).unwrap();
+    assert!(entries.unwrap().is_empty());
+}
+
+#[test]
+fn reflog_dates_the_movement_not_the_destination_commit() {
+    let (root, repo) = temp_repo();
+    for (message, date) in [
+        ("First", "1600000010 +0000"),
+        ("Second", "1620000001 +0000"),
+    ] {
+        let output = run_git_env(
+            &root,
+            &["commit", "--no-gpg-sign", "--allow-empty", "-m", message],
+            &[("GIT_COMMITTER_DATE", date)],
+        )
+        .unwrap();
+        assert!(output.status.success());
+    }
+    let checkout = run_git_env(
+        &root,
+        &["switch", "--detach", "HEAD~"],
+        &[("GIT_COMMITTER_DATE", "1650000000 +0530")],
+    )
+    .unwrap();
+    assert!(checkout.status.success());
+    run_git_stdout(&root, &["config", "log.date", "relative"]).unwrap();
+    let entries = head_reflog(&repo, 3).unwrap();
+    fs::remove_dir_all(root).unwrap();
+
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].id, entries[2].id);
+    assert_eq!(entries[0].selector, "HEAD@{0}");
+    assert_eq!(entries[2].selector, "HEAD@{2}");
+    assert_eq!(entries[0].timestamp, 1_650_000_000);
+    assert_eq!(entries[1].timestamp, 1_620_000_001);
+    assert_eq!(entries[2].timestamp, 1_600_000_010);
+}
+
+#[test]
 fn reflog_keeps_the_selector_and_subject_when_the_message_contains_separators() {
     let (root, repo) = temp_repo();
     let subject = "Café\u{1f}notes";

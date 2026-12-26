@@ -9,6 +9,7 @@ pub struct ReflogEntry {
     pub short_id: String,
     /// What moved HEAD, e.g. `commit: Fix the build` or `checkout: moving from a to b`.
     pub message: String,
+    /// Unix time of the HEAD movement, independent of the commit date.
     pub timestamp: i64,
     /// The subject of the commit HEAD moved to, when it still exists.
     pub summary: String,
@@ -28,21 +29,25 @@ pub fn head_reflog(repo: &Repository, limit: usize) -> AppResult<Vec<ReflogEntry
             "show",
             "-n",
             &count,
-            "--format=%H%x00%gs%x00%gd%x00%ct%x00%s",
+            // %ct describes the destination commit. A dated reflog selector
+            // is the time Git recorded the checkout, reset or other move.
+            "--date=unix",
+            "--format=%H%x00%gs%x00%gd%x00%s",
             "HEAD",
             "--",
         ],
     )?;
     if !output.status.success() {
-        let message = git_output_error(output).to_string();
-        if message.contains("does not have a reflog")
-            || message.contains("no reflog")
-            || message.contains("unknown revision")
-            || message.contains("ambiguous argument")
-        {
+        // Git rejects HEAD before the first commit. Check the ref rather than
+        // matching a localized diagnostic or masking a failed log read.
+        let head = run_git(
+            workdir(repo)?,
+            &["rev-parse", "--verify", "--quiet", "HEAD"],
+        )?;
+        if head.status.code() == Some(1) {
             return Ok(Vec::new());
         }
-        return Err(AppError::msg(message));
+        return Err(git_output_error(output));
     }
     let mut entries = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
@@ -51,14 +56,14 @@ pub fn head_reflog(repo: &Repository, limit: usize) -> AppResult<Vec<ReflogEntry
             continue;
         };
         let message = fields.next().unwrap_or("").trim().to_string();
-        let selector = fields.next().unwrap_or("").trim().to_string();
-        let timestamp = fields.next().unwrap_or("").trim().parse().unwrap_or(0);
+        let timestamp = fields
+            .next()
+            .and_then(|selector| selector.strip_suffix('}'))
+            .and_then(|selector| selector.rsplit_once("@{"))
+            .and_then(|(_, seconds)| seconds.parse().ok())
+            .ok_or_else(|| AppError::msg("Git returned an invalid reflog date."))?;
         entries.push(ReflogEntry {
-            selector: if selector.is_empty() {
-                format!("HEAD@{{{}}}", entries.len())
-            } else {
-                selector
-            },
+            selector: format!("HEAD@{{{}}}", entries.len()),
             id: id.to_string(),
             short_id: short_id(id),
             message,
