@@ -2710,6 +2710,24 @@ fn search_queries_split_filters_from_free_text() {
 }
 
 #[test]
+fn history_views_keep_unicode_when_git_defaults_to_another_output_encoding() {
+    let (root, repo) = temp_repo();
+    run_git_stdout(&root, &["config", "user.name", "André"]).unwrap();
+    commit_file(&repo, &root, "notes.txt", "draft\n", "Café notes");
+    run_git_stdout(&root, &["config", "i18n.logOutputEncoding", "ISO-8859-1"]).unwrap();
+    let ordinary = commits(&repo, 10, 0, None, &[], |_| {}).unwrap();
+    let filtered = commits(&repo, 10, 0, Some("CAFÉ"), &[], |_| {}).unwrap();
+    let history = FileHistory::open(&repo, "notes.txt").unwrap();
+    let file = history.page(10, 0).unwrap();
+    for page in [ordinary, filtered, file] {
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].summary, "Café notes");
+        assert_eq!(page[0].author_name, "André");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn history_search_filters_by_author_path_and_content() {
     let (root, repo) = temp_repo();
     let commit_as = |author: &str, file: &str, body: &str, message: &str| {

@@ -51,6 +51,8 @@ impl FileHistory {
             &[
                 "--literal-pathspecs",
                 "-c",
+                "i18n.logOutputEncoding=utf-8",
+                "-c",
                 "log.showSignature=false",
                 "-c",
                 "core.quotePath=off",

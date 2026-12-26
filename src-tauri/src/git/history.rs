@@ -97,11 +97,8 @@ pub fn read_commits(
 ) -> AppResult<Vec<CommitSummary>> {
     reader.processes.active()?;
     let query = query.map(str::trim).filter(|value| !value.is_empty());
-    let parsed = query.map(parse_search_query);
-    if parsed
-        .as_ref()
-        .is_some_and(|filters| filters.content.is_some() && filters.regex.is_some())
-    {
+    let parsed = query.map(parse_search_query).unwrap_or_default();
+    if parsed.content.is_some() && parsed.regex.is_some() {
         return Err(AppError::ConflictingHistoryFilters);
     }
     let root = workdir(repo)?;
@@ -119,20 +116,8 @@ pub fn read_commits(
             catalog.branch_list(current, detached),
         ));
     }
-    let (args, needle) = if let Some(parsed) = parsed {
-        (
-            git_search_log_args(&revs, &parsed),
-            parsed.text.to_lowercase(),
-        )
-    } else {
-        (
-            git_log_args(
-                &revs,
-                &["-c", "log.showSignature=false", "log", "--date-order"],
-            ),
-            String::new(),
-        )
-    };
+    let args = git_log_args(&revs, &parsed);
+    let needle = parsed.text.to_lowercase();
     // With all branch tips in the log, its existing child-before-parent walk
     // can carry both membership bits across pages without a second process.
     let in_log = query.is_none()
@@ -171,27 +156,6 @@ pub(super) fn normalize_revs(revs: &[String]) -> Vec<String> {
         .filter(|value| !value.is_empty())
         .map(|value| value.to_string())
         .collect()
-}
-
-pub(super) fn push_all_branch_tips(args: &mut Vec<String>) {
-    if let Some(index) = args.iter().position(|arg| arg == "log") {
-        args.insert(index + 1, "--branches".to_string());
-        args.insert(index + 2, "--remotes".to_string());
-    } else {
-        args.push("--branches".to_string());
-        args.push("--remotes".to_string());
-    }
-}
-
-pub(super) fn git_log_args(revs: &[String], prefix: &[&str]) -> Vec<String> {
-    let mut args: Vec<String> = prefix.iter().map(|value| (*value).to_string()).collect();
-    if revs.is_empty() {
-        push_all_branch_tips(&mut args);
-    }
-    args.push("--pretty=format:%H%x00%h%x00%s%x00%an%x00%ae%x00%at%x00%P".to_string());
-    args.extend(revs.iter().cloned());
-    args.push("--".to_string());
-    args
 }
 
 /// A history search split into filters git applies and free text matched here.
@@ -258,7 +222,7 @@ pub(super) fn parse_search_query(query: &str) -> SearchQuery {
     parsed
 }
 
-pub(super) fn git_search_log_args(revs: &[String], query: &SearchQuery) -> Vec<String> {
+fn git_log_args(revs: &[String], query: &SearchQuery) -> Vec<String> {
     let mut args = vec![
         "-c".to_string(),
         "log.showSignature=false".to_string(),
