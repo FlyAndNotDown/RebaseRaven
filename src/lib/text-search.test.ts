@@ -20,6 +20,29 @@ it("searches all logical rows, including rows outside a virtual viewport", () =>
   expect(findText(lines,"needle")).toEqual([{id:0,line:9876,start:0,end:6},{id:1,line:9876,start:7,end:13}]);
 });
 
+it("retains UTF-16 ranges across Unicode case pairs and repeated rows", () => {
+  const index = indexText({ lines: ["😀𐐀K𐐨K", "", "𐐨k"], query: "𐐨k", matchCase: false });
+  expect(index.length).toBe(3);
+  expect(lineMatches(index, 0)).toEqual([
+    { id: 0, line: 0, start: 2, end: 5 },
+    { id: 1, line: 0, start: 5, end: 8 },
+  ]);
+  expect(lineMatches(index, 1)).toEqual([]);
+  expect(matchAt(index, 2)).toEqual({ id: 2, line: 2, start: 0, end: 3 });
+  expect(matchAt(index, 3)).toBeUndefined();
+});
+
+it("returns only matches intersecting the half-open window after growing the index", () => {
+  const index = indexText({ lines: ["ab".repeat(130)], query: "ab", matchCase: true });
+  expect(lineMatches(index, 0, undefined, 126, 130)).toEqual([
+    { id: 63, line: 0, start: 126, end: 128 },
+    { id: 64, line: 0, start: 128, end: 130 },
+  ]);
+  expect(lineMatches(index, 0, matchAt(index, 129), 258, 260)).toEqual([
+    { id: 129, line: 0, start: 258, end: 260 },
+  ]);
+});
+
 it("preserves syntax and change tones when a match crosses token boundaries", () => {
   const spans = [{text:"return ",cls:"keyword",changed:false},{text:"value",cls:"name",changed:true}];
   const parts = searchSpans(spans,findText(["return value"],"urn val"));

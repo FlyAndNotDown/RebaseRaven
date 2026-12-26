@@ -5,10 +5,11 @@ export interface TextMatch {
   end: number;
 }
 
-/** Half-open match id ranges per line, plus pairs of original UTF-16 offsets. */
+/** Half-open match id ranges per line, plus one UTF-16 start offset per match. */
 export interface TextIndex {
   rows: Uint32Array;
   offsets: Uint32Array;
+  width: number;
   length: number;
 }
 
@@ -16,25 +17,25 @@ export interface SearchJob { lines: string[]; query: string; matchCase: boolean 
 
 export function indexText({ lines, query, matchCase }: SearchJob): TextIndex {
   const rows = new Uint32Array(lines.length + 1);
-  let offsets = new Uint32Array(128);
+  let offsets = new Uint32Array(64);
+  const width = query.length;
   let length = 0;
-  if (!query) return { rows, offsets, length };
+  if (!query) return { rows, offsets, width, length };
   const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), matchCase ? "gu" : "giu");
   lines.forEach((text, line) => {
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(text))) {
-      if (2 * length === offsets.length) {
+    // A literal match has a fixed width. Read the end from the global
+    // expression without materializing a match array for every occurrence.
+    while (pattern.test(text)) {
+      if (length === offsets.length) {
         const larger = new Uint32Array(offsets.length * 2);
         larger.set(offsets);
         offsets = larger;
       }
-      offsets[2 * length] = match.index;
-      offsets[2 * length + 1] = pattern.lastIndex;
-      length++;
+      offsets[length++] = pattern.lastIndex - width;
     }
     rows[line + 1] = length;
   });
-  return { rows, offsets, length };
+  return { rows, offsets, width, length };
 }
 
 export function matchAt(index: TextIndex, id: number): TextMatch | undefined {
@@ -48,8 +49,9 @@ export function matchAt(index: TextIndex, id: number): TextMatch | undefined {
   return readMatch(index, id, lo);
 }
 
-function readMatch({ offsets }: TextIndex, id: number, line: number): TextMatch {
-  return { id, line, start: offsets[2 * id], end: offsets[2 * id + 1] };
+function readMatch({ offsets, width }: TextIndex, id: number, line: number): TextMatch {
+  const start = offsets[id];
+  return { id, line, start, end: start + width };
 }
 
 /** Always mount the navigation target, even before the viewport scrolls to it. */
@@ -57,12 +59,12 @@ export function lineMatches(index: TextIndex, line: number, active?: TextMatch, 
   let lo = index.rows[line], hi = index.rows[line + 1];
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (index.offsets[2 * mid + 1] <= start) lo = mid + 1;
+    if (index.offsets[mid] + index.width <= start) lo = mid + 1;
     else hi = mid;
   }
   const result: TextMatch[] = [];
   if (active?.line === line && active.id < lo) result.push(active);
-  for (; lo < index.rows[line + 1] && index.offsets[2 * lo] < end; lo++) {
+  for (; lo < index.rows[line + 1] && index.offsets[lo] < end; lo++) {
     result.push(readMatch(index, lo, line));
   }
   if (active?.line === line && active.id >= lo) result.push(active);
