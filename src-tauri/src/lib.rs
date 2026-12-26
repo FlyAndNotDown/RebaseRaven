@@ -3,6 +3,7 @@ mod askpass;
 mod avatars;
 mod command_io;
 mod commands;
+mod conflict_markers;
 mod diagnostics;
 mod diff;
 mod editor;

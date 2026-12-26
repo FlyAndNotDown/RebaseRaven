@@ -1981,18 +1981,6 @@ fn name_status_parser_reads_renames_old_path_first() {
 }
 
 #[test]
-fn keeping_both_sides_drops_markers_and_the_diff3_base() {
-    let plain = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> side\nz\n";
-    assert_eq!(
-        take_both_sides(plain).as_deref(),
-        Some("a\nours\ntheirs\nz\n")
-    );
-    let diff3 = "<<<<<<< HEAD\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> side\n";
-    assert_eq!(take_both_sides(diff3).as_deref(), Some("ours\ntheirs\n"));
-    assert_eq!(take_both_sides("no markers\n"), None);
-}
-
-#[test]
 fn default_history_includes_unreferenced_detached_head_but_respects_branch_filters() {
     let (root, repo) = temp_repo();
     assert!(commits(&repo, 10, 0, None, &[], |_| {}).unwrap().is_empty());

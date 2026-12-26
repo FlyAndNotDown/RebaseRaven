@@ -1,4 +1,5 @@
 use super::*;
+use crate::conflict_markers as markers;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,7 +25,7 @@ pub fn conflict_view(repo: &Repository, path: &str) -> AppResult<ConflictView> {
                 });
             }
             let text = String::from_utf8_lossy(&bytes).into_owned();
-            if text.contains("<<<<<<<") {
+            if markers::has_start(&text) {
                 return Ok(ConflictView {
                     path,
                     binary: false,
@@ -78,7 +79,7 @@ pub fn save_conflict(
         return Err(AppError::msg("A file path is required"));
     }
     ensure_conflicted(repo, &path)?;
-    if text.contains("<<<<<<<") || text.contains(">>>>>>>") {
+    if markers::has_unresolved_markers(text) {
         return Err(AppError::msg("Conflict markers are still in the file"));
     }
     let abs = ensure_inside_workdir(repo, &path)?;
@@ -141,48 +142,9 @@ pub(super) fn resolve_both_sides(root: &Path, path: &str) -> AppResult<Vec<u8>> 
     let text = fs::read_to_string(&file).map_err(|_| {
         AppError::msg("This conflict has no text markers. Choose current or incoming.")
     })?;
-    let resolved = take_both_sides(&text).ok_or_else(|| {
+    let resolved = markers::take_both_sides(&text).ok_or_else(|| {
         AppError::msg("This conflict has no text markers. Choose current or incoming.")
     })?;
     fs::write(&file, resolved)?;
     Ok(Vec::new())
-}
-
-pub(super) fn take_both_sides(text: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut rest = text;
-    let mut found = false;
-    while let Some(start) = rest.find("<<<<<<<") {
-        found = true;
-        out.push_str(&rest[..start]);
-        let after = &rest[start..];
-        let line_end = after.find('\n').unwrap_or(after.len());
-        let body = &after[line_end + usize::from(line_end < after.len())..];
-        let mid = body.find("\n=======")?;
-        let mut ours = &body[..mid];
-        if let Some(base_at) = ours.find("\n|||||||") {
-            ours = &ours[..base_at];
-        }
-        let after_mid = &body[mid + 1..];
-        let marker_end = after_mid.find('\n').unwrap_or(after_mid.len());
-        let theirs_and_rest = &after_mid[marker_end + usize::from(marker_end < after_mid.len())..];
-        let end = theirs_and_rest.find(">>>>>>>")?;
-        let theirs = &theirs_and_rest[..end];
-        out.push_str(ours);
-        if !ours.ends_with('\n') && !theirs.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(theirs);
-        let after_end = &theirs_and_rest[end..];
-        let end_line = after_end
-            .find('\n')
-            .map(|index| index + 1)
-            .unwrap_or(after_end.len());
-        rest = &after_end[end_line..];
-    }
-    if !found {
-        return None;
-    }
-    out.push_str(rest);
-    Some(out)
 }

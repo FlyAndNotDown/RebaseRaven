@@ -242,9 +242,7 @@ pub fn manual_resolve_apply(
 ) -> AppResult<()> {
     use std::io::Write;
     merge_text(text.as_bytes().to_vec(), false)?;
-    if text.lines().any(|line| {
-        line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>") || line.starts_with("|||||||")
-    }) {
+    if crate::conflict_markers::has_unresolved_markers(text) {
         return Err(AppError::msg("Remove conflict markers before resolving."));
     }
     let (current, local) = manual_resolve_snapshot(connection, path)?;
