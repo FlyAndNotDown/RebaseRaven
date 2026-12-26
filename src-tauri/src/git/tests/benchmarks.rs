@@ -94,7 +94,7 @@ fn bench_blame_runs() {
             input.push_str("\tsample line\n");
         }
         let start = Instant::now();
-        let hunks = parse_blame_porcelain(input.as_bytes()).unwrap();
+        let hunks = parse_blame_porcelain(input.as_bytes(), "sample.txt").unwrap();
         println!("100k blame lines in runs of {run}: {:?}", start.elapsed());
         assert_eq!(hunks.len(), 100_000 / run);
         assert!(hunks

@@ -66,7 +66,7 @@ export function FilesBrowser() {
   );
   const [mode, setMode] = useState<FileView>(fileFocus?.mode ?? "browse");
   // A commit picked from blame, to select when the history opens.
-  const [pin, setPin] = useState<string | null>(null);
+  const [pin, setPin] = useState<BlameHunk | null>(null);
   const [shownFocus, setShownFocus] = useState(fileFocus?.nonce ?? 0);
   if (fileFocus && fileFocus.nonce !== shownFocus) {
     setShownFocus(fileFocus.nonce);
@@ -85,8 +85,8 @@ export function FilesBrowser() {
     </ContextMenuContent>
   );
 
-  const openBlameCommit = useCallback((commitId: string) => {
-    setPin(commitId);
+  const openBlameCommit = useCallback((hunk: BlameHunk) => {
+    setPin(hunk);
     setMode("history");
   }, []);
 
@@ -223,7 +223,7 @@ export function FilesBrowser() {
             {mode === "browse" ? (
               <FileBrowsePane key={path} repoPath={repoPath} path={path} onOpenCommit={openBlameCommit} />
             ) : (
-              <FileHistoryPane key={`${path}\0${pin ?? ""}`} repoPath={repoPath} path={path} pin={pin} />
+              <FileHistoryPane key={`${path}\0${pin?.commitId ?? ""}`} repoPath={repoPath} path={path} pin={pin} />
             )}
           </div>
         )}
@@ -240,7 +240,7 @@ function FileBrowsePane({
 }: {
   repoPath: string;
   path: string;
-  onOpenCommit: (commitId: string) => void;
+  onOpenCommit: (hunk: BlameHunk) => void;
 }) {
   const { preview, retry } = useGitFilePreview(repoPath, path);
   if (preview.status === "error") {
@@ -261,13 +261,10 @@ function FileBrowsePane({
 }
 
 /** One file's commit history and the selected commit's diff. Keyed by path and pin. */
-function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: string; pin: string | null }) {
+function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: string; pin: BlameHunk | null }) {
   useTranslation();
   const layout = usePanelGroupLayout("fileHistory");
-  const { commits, loading, error, next, selectedId, setSelectedId } = useGitFileHistory(repoPath, path, pin);
-
-  // Before a rename the file had another name, and its diff lives under that one.
-  const diffPath = commits.find((commit) => commit.id === selectedId)?.path ?? path;
+  const { commits, loading, error, next, selectedId, setSelectedId, diffPath } = useGitFileHistory(repoPath, path, pin);
   const ignoreWhitespace = useGitSelect((state) => state.prefs.diffIgnoreWhitespace);
   const loadDiff = useMemo(() => selectedId
     ? () => gitApi.getCommitDiff(repoPath, selectedId, diffPath, ignoreWhitespace)
@@ -383,7 +380,7 @@ function BlameMargin({
   row: BlameRow;
   divided: boolean;
   hot: boolean;
-  onOpenCommit: (commitId: string) => void;
+  onOpenCommit: (hunk: BlameHunk) => void;
 }) {
   useTranslation();
   const { hunk, dirty, label } = row;
@@ -429,7 +426,7 @@ function BlameMargin({
       </HoverTip>
     );
   }
-  const open = () => onOpenCommit(hunk.commitId);
+  const open = () => onOpenCommit(hunk);
   if (!label) {
     return (
       <HoverTip label={row.tip}>
@@ -485,7 +482,7 @@ const FileLine = memo(function FileLine({
   hot: boolean;
   ranges: TokenRange[] | undefined;
   blameLoading: boolean;
-  onOpenCommit: (commitId: string) => void;
+  onOpenCommit: (hunk: BlameHunk) => void;
 }) {
   return (
     <div
@@ -531,7 +528,7 @@ const FileBrowse = memo(function FileBrowse({
   binary: boolean;
   text: string | null;
   hunks: BlameHunk[] | null;
-  onOpenCommit: (commitId: string) => void;
+  onOpenCommit: (hunk: BlameHunk) => void;
 }) {
   const { i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? "en";

@@ -247,6 +247,8 @@ export interface BlameHunk {
   commitId: string;
   author: string;
   time: number;
+  /** Historical filename when the line predates a rename. */
+  path?: string;
 }
 
 export interface SubmoduleInfo {

@@ -1720,6 +1720,41 @@ fn git_log_parser_reads_fields_and_parents() {
 }
 
 #[test]
+fn blame_recovers_the_historical_filename_for_disjoint_lines_after_a_rename() {
+    let (root, repo) = temp_repo();
+    let original = "naïve sample.txt";
+    let current = "current.txt";
+    config_set_local(&repo, "core.quotePath", "true").unwrap();
+    commit_file(&repo, &root, original, "first\nmiddle\nlast\n", "original");
+    let id = head_id(&repo);
+    run_git_stdout(&root, &["mv", "--", original, current]).unwrap();
+    run_git_stdout(&root, &["commit", "-q", "-m", "rename"]).unwrap();
+    commit_file(
+        &repo,
+        &root,
+        current,
+        "first\nedited\nlast\n",
+        "edit middle",
+    );
+    let (_, blame) = FileBlame::preview(&repo, current).unwrap();
+    let hunks = blame.unwrap().read().unwrap();
+    let names = hunks
+        .iter()
+        .map(|hunk| hunk.path.as_deref())
+        .collect::<Vec<_>>();
+    let lookup = names.first().copied().flatten().unwrap_or(current);
+    let diff = commit_file_diff(&root, &id, lookup, false).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(names, [Some(original), None, Some(original)]);
+    assert_eq!(hunks[2].commit_id, id);
+    assert!(diff.lines.iter().any(|line| line.content == "last"));
+    assert!(serde_json::to_value(&hunks[1])
+        .unwrap()
+        .get("path")
+        .is_none());
+}
+
+#[test]
 fn blame_parser_merges_runs_and_skips_uncommitted_lines() {
     let first = "1".repeat(40);
     let second = "2".repeat(40);
@@ -1730,7 +1765,8 @@ fn blame_parser_merges_runs_and_skips_uncommitted_lines() {
          {zero} 3 3 1\nauthor Not Committed Yet\nauthor-time 0\nfilename a.txt\n\tline three\n\
          {second} 4 4 1\nauthor Bob\nauthor-time 200\nfilename a.txt\n\tline four\n"
     );
-    let hunks = parse_blame_porcelain(raw.as_bytes()).unwrap();
+    let hunks = parse_blame_porcelain(raw.as_bytes(), "a.txt").unwrap();
+    assert!(hunks.iter().all(|hunk| hunk.path.is_none()));
     let seen: Vec<_> = hunks
         .iter()
         .map(|hunk| (hunk.start, hunk.count, hunk.author.as_str(), hunk.time))
@@ -1753,7 +1789,8 @@ fn blame_parser_counts_raw_source_lines_without_treating_them_as_metadata() {
         )
         .as_bytes(),
     );
-    let hunks = parse_blame_porcelain(BufReader::with_capacity(3, input.as_slice())).unwrap();
+    let hunks =
+        parse_blame_porcelain(BufReader::with_capacity(3, input.as_slice()), "new.txt").unwrap();
     assert_eq!(hunks.len(), 3);
     assert_eq!((hunks[0].start, hunks[0].count), (0, 2));
     assert_eq!(hunks[1].author, "Other");
@@ -1771,7 +1808,7 @@ fn blame_parser_keeps_author_names_that_start_with_metadata_words() {
             "{id} 1 1 1\nauthor {author}\nauthor-mail <alice@example.com>\nauthor-time 100\nauthor-tz +0000\nfilename a.txt\n\tline one\n\
              {id} 2 2\n\tline two\n"
         );
-        let hunks = parse_blame_porcelain(raw.as_bytes()).unwrap();
+        let hunks = parse_blame_porcelain(raw.as_bytes(), "a.txt").unwrap();
         assert_eq!(hunks.len(), 1);
         assert_eq!(hunks[0].author, author);
         assert_eq!(hunks[0].time, 100);

@@ -37,6 +37,9 @@ pub struct BlameHunk {
     pub commit_id: String,
     pub author: String,
     pub time: i64,
+    /// Name at the blamed commit, omitted when unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 pub fn list_directory(repo: &Repository, path: &str) -> AppResult<Vec<DirEntry>> {
@@ -260,7 +263,7 @@ impl FileBlame {
         )?;
         let stdout = child.stdout.take().expect("piped Git output");
         let child = self.processes.track(child)?;
-        let hunks = parse_blame_porcelain(BufReader::new(stdout))?;
+        let hunks = parse_blame_porcelain(BufReader::new(stdout), &self.path)?;
         self.processes.active()?;
         let result = child
             .lock()
@@ -304,12 +307,16 @@ pub(super) fn read_text_prefix(path: &Path) -> AppResult<(Vec<u8>, bool)> {
     Ok((bytes, truncated))
 }
 
-pub(super) fn parse_blame_porcelain(mut reader: impl BufRead) -> AppResult<Vec<BlameHunk>> {
+pub(super) fn parse_blame_porcelain(
+    mut reader: impl BufRead,
+    current_path: &str,
+) -> AppResult<Vec<BlameHunk>> {
     let mut bytes = Vec::new();
     let mut known = HashMap::new();
     let mut hunks: Vec<BlameHunk> = Vec::new();
     let mut oid = String::new();
     let mut author = None;
+    let mut path = None;
     let mut time = 0_i64;
     let mut line_no = 0_u32;
     while read_git_line(&mut reader, &mut bytes)? {
@@ -323,9 +330,14 @@ pub(super) fn parse_blame_porcelain(mut reader: impl BufRead) -> AppResult<Vec<B
             match key {
                 "author" => author = Some(value.to_owned()),
                 "author-time" => time = value.trim().parse().unwrap_or(0),
+                "filename" => {
+                    let name = unquote_git_path(value);
+                    path = (name != current_path).then_some(name);
+                }
                 id if id == oid || is_full_oid(id) => {
                     id.clone_into(&mut oid);
                     author = None;
+                    path = None;
                     time = 0;
                 }
                 _ => {}
@@ -345,15 +357,16 @@ pub(super) fn parse_blame_porcelain(mut reader: impl BufRead) -> AppResult<Vec<B
         }
         // Porcelain describes each commit once, even across disjoint ranges.
         if let Some(name) = author.take() {
-            known.insert(oid.clone(), (name, time));
+            known.insert(oid.clone(), (name, time, path.take()));
         }
-        let (author, time) = known.get(&oid).cloned().unwrap_or_default();
+        let (author, time, path) = known.get(&oid).cloned().unwrap_or_default();
         hunks.push(BlameHunk {
             start,
             count: 1,
             commit_id: oid.clone(),
             author,
             time,
+            path,
         });
     }
     Ok(hunks)

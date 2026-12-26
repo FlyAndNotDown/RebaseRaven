@@ -677,7 +677,7 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
     Some((old_start, new_start))
 }
 
-fn unquote_git_path(value: &str) -> String {
+pub(super) fn unquote_git_path(value: &str) -> String {
     if !value.starts_with('"') {
         return value.to_string();
     }

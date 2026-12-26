@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { t } from "@/i18n";
 import { errorMessage, gitApi } from "@/lib/git";
-import type { CommitSummary } from "@/types/git";
+import type { BlameHunk, CommitSummary } from "@/types/git";
 import { useActivityActions } from "./activity-context";
 
 const PAGE = 80;
@@ -13,7 +13,8 @@ type History = {
 };
 
 /** The pane remounts on a new file or blame pin. The cursor counts only log rows. */
-export function useGitFileHistory(repoPath: string, path: string, pin: string | null) {
+export function useGitFileHistory(repoPath: string, path: string, blame: Pick<BlameHunk, "commitId" | "path"> | null) {
+  const pin = blame?.commitId ?? null;
   const { beginActivity, endActivity } = useActivityActions();
   const [history, setHistory] = useState<History>({ commits: [], loading: true });
   const [selectedId, setSelectedId] = useState(pin);
@@ -67,5 +68,8 @@ export function useGitFileHistory(repoPath: string, path: string, pin: string | 
     };
   }, [beginActivity, endActivity, repoPath, path, pin]);
 
-  return { ...history, selectedId, setSelectedId };
+  // Blame knows the old name even before the pinned row arrives in the log.
+  const pinnedPath = selectedId === pin ? blame?.path : undefined;
+  const diffPath = history.commits.find(commit => commit.id === selectedId)?.path ?? pinnedPath ?? path;
+  return { ...history, selectedId, setSelectedId, diffPath };
 }
