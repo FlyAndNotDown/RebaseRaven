@@ -286,7 +286,7 @@ fn remove_rule(repo: &Repository, pattern: &str, source: &str) -> AppResult<()> 
 
 fn filters_configured(config: &[u8]) -> bool {
     let present = |key| {
-        repo::config_value(config, key)
+        config::value(config, key)
             .is_some_and(|value| !String::from_utf8_lossy(value).trim().is_empty())
     };
     present("filter.lfs.process") || (present("filter.lfs.clean") && present("filter.lfs.smudge"))
@@ -330,8 +330,7 @@ pub fn lfs_state(repo: &Repository) -> AppResult<LfsState> {
     let remotes = remote_names(repo)?;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     index_patterns(repo, &mut patterns, &mut hash)?;
-    let config = repo::config_matches(
-        repo,
+    let config = Config::Repository(repo).matching(
         &[],
         r"(^lfs\.|^filter\.lfs\.|^core\.hookspath$|^remote\..*\.(url|pushurl|lfsurl|lfspushurl)$)",
     )?;

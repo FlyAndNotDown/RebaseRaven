@@ -92,14 +92,11 @@ pub fn list_submodules(repo: &Repository) -> AppResult<Vec<SubmoduleInfo>> {
 }
 
 fn submodule_definitions(repo: &Repository) -> AppResult<Vec<SubmoduleInfo>> {
-    if !repo.workdir().join(".gitmodules").is_file() {
+    let file = repo.workdir().join(".gitmodules");
+    if !file.is_file() {
         return Ok(Vec::new());
     }
-    let values = repo::config_matches(
-        repo,
-        &["--file", ".gitmodules"],
-        r"^submodule\..*\.(path|url|branch)$",
-    )?;
+    let values = Config::File(&file).matching(&[], r"^submodule\..*\.(path|url|branch)$")?;
     let mut paths = HashMap::new();
     let mut urls = HashMap::new();
     let mut branches = HashMap::new();

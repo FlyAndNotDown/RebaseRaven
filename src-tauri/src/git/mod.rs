@@ -19,6 +19,7 @@ use crate::error::{AppError, AppResult};
 pub(crate) mod browse_commands;
 mod changes;
 mod cli;
+mod config;
 mod config_file;
 mod conflicts;
 mod diff;
@@ -86,15 +87,14 @@ pub use structure::*;
 pub use submodules::*;
 pub use tools::*;
 
+use config::{config_get, Config};
+#[cfg(test)]
+use config::{config_get_local, config_set_local};
 pub(crate) use repo::open_for_detection;
 use repo::{
-    commit_info, config_get, config_get_file, config_get_global, config_get_system,
-    config_set_file, config_set_global, config_unset_file, config_unset_global, head_oid,
-    identity_configured, index_matches_head, object_exists, peel_commit, ref_exists, remote_names,
-    rev_parse, symbolic_branch, CommitInfo,
+    commit_info, head_oid, index_matches_head, object_exists, peel_commit, ref_exists,
+    remote_names, rev_parse, symbolic_branch, CommitInfo,
 };
-#[cfg(test)]
-use repo::{config_get_local, config_set_local};
 pub use repo::{discover, ignored_queries, open_at, Repository};
 
 const MAX_TEXT_BYTES: u64 = 2_000_000;

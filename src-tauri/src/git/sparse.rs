@@ -78,12 +78,11 @@ fn bounded_list(repo: &Repository, args: &[&str]) -> AppResult<Vec<u8>> {
 }
 
 pub fn sparse_checkout_state(repo: &Repository) -> AppResult<SparseCheckoutState> {
-    let config = repo::config_matches(
-        repo,
+    let config = Config::Repository(repo).matching(
         &["--type=bool"],
         r"^(core\.sparsecheckout(cone)?|index\.sparse)$",
     )?;
-    let flag = |key| repo::config_value(&config, key).map(|value| value == b"true");
+    let flag = |key| config::value(&config, key).map(|value| value == b"true");
     let enabled = flag("core.sparsecheckout").unwrap_or(false);
     let configured_cone = flag("core.sparsecheckoutcone");
     let sparse_index = flag("index.sparse").unwrap_or(false);

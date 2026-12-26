@@ -26,7 +26,7 @@ pub struct ToolConfig {
 fn config_value(repo: Option<&Repository>, key: &str) -> Option<String> {
     match repo {
         Some(repo) => config_get(repo, key),
-        None => config_get_global(key).or_else(|| config_get_system(key)),
+        None => Config::Global.get(key).or_else(|| Config::System.get(key)),
     }
 }
 
@@ -117,26 +117,22 @@ fn tool_value(value: &str) -> &str {
 /// only as an application bundle gets that executable path, because the short
 /// name would not be on `PATH`.
 pub fn write_tool_config(config: &ToolConfig) -> AppResult<ToolConfig> {
-    let path = global_gitconfig_path()?;
-    if !path.exists() {
-        fs::write(&path, "")?;
-    }
-    assign_tool(&path, "diff", &config.diff_tool)?;
-    assign_tool(&path, "merge", &config.merge_tool)?;
+    let target = Config::Global;
+    assign_tool(target, "diff", &config.diff_tool)?;
+    assign_tool(target, "merge", &config.merge_tool)?;
     for id in ["vscode", "cursor"] {
+        if config.diff_tool.trim() != id && config.merge_tool.trim() != id {
+            continue;
+        }
         let Some((diff_cmd, merge_cmd)) = launch_commands(id) else {
             continue;
         };
-        if config.diff_tool.trim() == id
-            && config_get_file(&path, &format!("difftool.{id}.cmd")).is_none()
-        {
-            config_set_file(&path, &format!("difftool.{id}.cmd"), &diff_cmd)?;
+        if config.diff_tool.trim() == id && target.get(&format!("difftool.{id}.cmd")).is_none() {
+            target.set(&format!("difftool.{id}.cmd"), &diff_cmd)?;
         }
-        if config.merge_tool.trim() == id
-            && config_get_file(&path, &format!("mergetool.{id}.cmd")).is_none()
-        {
-            config_set_file(&path, &format!("mergetool.{id}.cmd"), &merge_cmd)?;
-            config_set_file(&path, &format!("mergetool.{id}.trustExitCode"), "true")?;
+        if config.merge_tool.trim() == id && target.get(&format!("mergetool.{id}.cmd")).is_none() {
+            target.set(&format!("mergetool.{id}.cmd"), &merge_cmd)?;
+            target.set(&format!("mergetool.{id}.trustExitCode"), "true")?;
         }
     }
     Ok(read_tool_config(None))
@@ -165,17 +161,17 @@ fn quote_git_program(path: &Path) -> String {
 
 /// Writes one tool. A filesystem path becomes a private tool name plus the command
 /// git needs to launch that executable; a bare name is stored as git expects it.
-fn assign_tool(path: &Path, kind: &str, value: &str) -> AppResult<()> {
+fn assign_tool(target: Config<'_>, kind: &str, value: &str) -> AppResult<()> {
     let value = tool_value(value);
     let key = format!("{kind}.tool");
-    config_unset_file(path, &format!("{kind}.guitool"))?;
+    target.unset(&format!("{kind}.guitool"))?;
     if value.is_empty() {
-        config_unset_file(path, &key)?;
+        target.unset(&key)?;
         return Ok(());
     }
     if !looks_like_path(value) {
-        config_set_file(path, &key, value)?;
-        configure_builtin_tool(path, kind, value)?;
+        target.set(&key, value)?;
+        configure_builtin_tool(target, kind, value)?;
         return Ok(());
     }
     let name = if kind == "diff" {
@@ -188,21 +184,20 @@ fn assign_tool(path: &Path, kind: &str, value: &str) -> AppResult<()> {
     } else {
         r#""$BASE" "$LOCAL" "$REMOTE" "$MERGED""#
     };
-    config_set_file(path, &key, name)?;
-    config_set_file(
-        path,
+    target.set(&key, name)?;
+    target.set(
         &format!("{kind}tool.{name}.cmd"),
         &format!("{} {args}", quote_git_program(Path::new(value))),
     )?;
     if kind == "merge" {
-        config_set_file(path, &format!("mergetool.{name}.trustExitCode"), "true")?;
+        target.set(&format!("mergetool.{name}.trustExitCode"), "true")?;
     }
     Ok(())
 }
 
 /// Let Git adapt known tools to their installed version and platform. Only
 /// bind the executable location; arbitrary user-provided commands remain intact.
-fn configure_builtin_tool(path: &Path, kind: &str, id: &str) -> AppResult<()> {
+fn configure_builtin_tool(target: Config<'_>, kind: &str, id: &str) -> AppResult<()> {
     if matches!(id, "vscode" | "cursor") {
         return Ok(());
     }
@@ -211,7 +206,7 @@ fn configure_builtin_tool(path: &Path, kind: &str, id: &str) -> AppResult<()> {
     };
     let path_key = format!("{kind}tool.{id}.path");
     let cmd_key = format!("{kind}tool.{id}.cmd");
-    let legacy_program = config_get_file(path, &cmd_key).and_then(|command| {
+    let legacy_program = target.get(&cmd_key).and_then(|command| {
         let program = path_from_cmd(&command)?;
         let args = legacy_tool_args(id, kind)?;
         (Path::new(&program).is_absolute()
@@ -219,17 +214,17 @@ fn configure_builtin_tool(path: &Path, kind: &str, id: &str) -> AppResult<()> {
                 || command == format!("\"{program}\" {args}")))
         .then_some(program)
     });
-    if config_get_file(path, &path_key).is_none() {
+    if target.get(&path_key).is_none() {
         if let Some(program) = legacy_program.as_deref() {
-            config_set_file(path, &path_key, program)?;
+            target.set(&path_key, program)?;
         } else if let Some(program) =
             gui_tool_path(tool).or_else(|| tool.commands.iter().find_map(|name| which(name)))
         {
-            config_set_file(path, &path_key, &program.to_string_lossy())?;
+            target.set(&path_key, &program.to_string_lossy())?;
         }
     }
     if legacy_program.is_some() {
-        config_unset_file(path, &cmd_key)?;
+        target.unset(&cmd_key)?;
     }
     Ok(())
 }
@@ -767,10 +762,7 @@ pub fn merge_files_external(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        assign_tool, config_get_file, config_set_file, path_from_cmd, quote_git_program,
-        CUSTOM_DIFF,
-    };
+    use super::{assign_tool, path_from_cmd, quote_git_program, Config, CUSTOM_DIFF};
 
     #[test]
     fn external_diff_arguments_preserve_literal_paths_for_gui_tools() {
@@ -833,16 +825,16 @@ mod tests {
         let file = folder.path().join("example.gitconfig");
         let lock = folder.path().join("example.gitconfig.lock");
         std::fs::write(&file, "").unwrap();
-        assign_tool(&file, "diff", "").unwrap();
-        config_set_file(&file, "diff.tool", "custom").unwrap();
+        assign_tool(Config::File(&file), "diff", "").unwrap();
+        Config::File(&file).set("diff.tool", "custom").unwrap();
         std::fs::write(&lock, "another writer").unwrap();
         let original = std::fs::read(&file).unwrap();
-        assert!(assign_tool(&file, "diff", "").is_err());
+        assert!(assign_tool(Config::File(&file), "diff", "").is_err());
         assert_eq!(std::fs::read(&file).unwrap(), original);
         assert_eq!(std::fs::read_to_string(&lock).unwrap(), "another writer");
         std::fs::remove_file(lock).unwrap();
-        assign_tool(&file, "diff", "").unwrap();
-        assert!(config_get_file(&file, "diff.tool").is_none());
+        assign_tool(Config::File(&file), "diff", "").unwrap();
+        assert!(Config::File(&file).get("diff.tool").is_none());
     }
 
     #[test]
@@ -851,7 +843,7 @@ mod tests {
         let file = folder.path().join("example.gitconfig");
         let original = "[diff]\n guitool = first\n guitool = second\n tool = fallback\n";
         std::fs::write(&file, original).unwrap();
-        assert!(assign_tool(&file, "diff", "replacement").is_err());
+        assert!(assign_tool(Config::File(&file), "diff", "replacement").is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     }
 
@@ -861,13 +853,15 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let exe = exe.to_string_lossy().to_string();
         {
-            assign_tool(&path, "diff", &exe).unwrap();
-            assign_tool(&path, "merge", "kdiff3").unwrap();
+            assign_tool(Config::File(&path), "diff", &exe).unwrap();
+            assign_tool(Config::File(&path), "merge", "kdiff3").unwrap();
             assert_eq!(
-                config_get_file(&path, "diff.tool").as_deref(),
+                Config::File(&path).get("diff.tool").as_deref(),
                 Some(CUSTOM_DIFF)
             );
-            let command = config_get_file(&path, "difftool.rebaseraven-diff.cmd").unwrap();
+            let command = Config::File(&path)
+                .get("difftool.rebaseraven-diff.cmd")
+                .unwrap();
             let expected = if cfg!(windows) {
                 exe.replace('\\', "/")
             } else {
@@ -875,7 +869,7 @@ mod tests {
             };
             assert_eq!(path_from_cmd(&command), Some(expected));
             assert_eq!(
-                config_get_file(&path, "merge.tool").as_deref(),
+                Config::File(&path).get("merge.tool").as_deref(),
                 Some("kdiff3")
             );
         }
@@ -909,13 +903,13 @@ mod tests {
     #[test]
     fn saving_a_tool_clears_the_gui_override_that_would_hide_the_selection() {
         let path = test_config("override");
-        config_set_file(&path, "diff.guitool", "meld").unwrap();
-        assign_tool(&path, "diff", "kdiff3").unwrap();
+        Config::File(&path).set("diff.guitool", "meld").unwrap();
+        assign_tool(Config::File(&path), "diff", "kdiff3").unwrap();
         assert_eq!(
-            config_get_file(&path, "diff.tool").as_deref(),
+            Config::File(&path).get("diff.tool").as_deref(),
             Some("kdiff3")
         );
-        assert!(config_get_file(&path, "diff.guitool").is_none());
+        assert!(Config::File(&path).get("diff.guitool").is_none());
         std::fs::remove_file(path).unwrap();
     }
 
@@ -926,18 +920,22 @@ mod tests {
         for quoted in [quote_git_program(&program), double_quoted] {
             let path = test_config("adapter");
             let generated = format!("{quoted} diff --wait \"$LOCAL\" \"$REMOTE\"");
-            config_set_file(&path, "difftool.smerge.cmd", &generated).unwrap();
-            assign_tool(&path, "diff", "smerge").unwrap();
-            assert!(config_get_file(&path, "difftool.smerge.cmd").is_none());
+            Config::File(&path)
+                .set("difftool.smerge.cmd", &generated)
+                .unwrap();
+            assign_tool(Config::File(&path), "diff", "smerge").unwrap();
+            assert!(Config::File(&path).get("difftool.smerge.cmd").is_none());
             assert_eq!(
-                config_get_file(&path, "difftool.smerge.path"),
+                Config::File(&path).get("difftool.smerge.path"),
                 path_from_cmd(&generated)
             );
 
             let custom = format!("{quoted} --custom \"$LOCAL\" \"$REMOTE\"");
-            config_set_file(&path, "difftool.smerge.cmd", &custom).unwrap();
-            assign_tool(&path, "diff", "smerge").unwrap();
-            assert_eq!(config_get_file(&path, "difftool.smerge.cmd"), Some(custom));
+            Config::File(&path)
+                .set("difftool.smerge.cmd", &custom)
+                .unwrap();
+            assign_tool(Config::File(&path), "diff", "smerge").unwrap();
+            assert_eq!(Config::File(&path).get("difftool.smerge.cmd"), Some(custom));
             std::fs::remove_file(path).unwrap();
         }
     }
@@ -946,12 +944,12 @@ mod tests {
     fn generated_commands_without_an_absolute_executable_remain_intact() {
         let path = test_config("relative-adapter");
         let configured_program = std::env::temp_dir().join("example-tools/smerge");
-        config_set_file(
-            &path,
-            "difftool.smerge.path",
-            &configured_program.to_string_lossy(),
-        )
-        .unwrap();
+        Config::File(&path)
+            .set(
+                "difftool.smerge.path",
+                &configured_program.to_string_lossy(),
+            )
+            .unwrap();
         for command in [
             format!(
                 "{} diff --wait \"$LOCAL\" \"$REMOTE\"",
@@ -961,11 +959,16 @@ mod tests {
             "\"/work/$(example)/smerge\" diff --wait \"$LOCAL\" \"$REMOTE\"".to_string(),
             "\"/work/`example`/smerge\" diff --wait \"$LOCAL\" \"$REMOTE\"".to_string(),
         ] {
-            config_set_file(&path, "difftool.smerge.cmd", &command).unwrap();
-            assign_tool(&path, "diff", "smerge").unwrap();
-            assert_eq!(config_get_file(&path, "difftool.smerge.cmd"), Some(command));
+            Config::File(&path)
+                .set("difftool.smerge.cmd", &command)
+                .unwrap();
+            assign_tool(Config::File(&path), "diff", "smerge").unwrap();
             assert_eq!(
-                config_get_file(&path, "difftool.smerge.path"),
+                Config::File(&path).get("difftool.smerge.cmd"),
+                Some(command)
+            );
+            assert_eq!(
+                Config::File(&path).get("difftool.smerge.path"),
                 Some(configured_program.to_string_lossy().into_owned())
             );
         }

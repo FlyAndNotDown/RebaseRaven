@@ -68,25 +68,14 @@ fn config_path(repo: &Repository, worktree: bool) -> PathBuf {
 }
 
 fn records(repo: &Repository) -> AppResult<Vec<Record>> {
-    let output = run_git(
-        repo.workdir(),
-        &[
-            "config",
-            "--null",
-            "--includes",
-            "--show-origin",
-            "--show-scope",
-            "--get-regexp",
-            r"^(user\.name|user\.email)$",
-        ],
+    let output = Config::Repository(repo).matching(
+        &["--includes", "--show-origin", "--show-scope"],
+        identity::IDENTITY_PATTERN,
     )?;
-    if !output.status.success() && output.status.code() != Some(1) {
-        return Err(git_output_error(output));
-    }
-    if output.stdout.is_empty() {
+    if output.is_empty() {
         return Ok(Vec::new());
     }
-    let text = String::from_utf8(output.stdout)
+    let text = String::from_utf8(output)
         .map_err(|_| AppError::msg("Repository configuration requires UTF-8 values."))?;
     let fields: Vec<_> = text
         .strip_suffix('\0')

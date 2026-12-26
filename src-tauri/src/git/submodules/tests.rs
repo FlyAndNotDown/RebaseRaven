@@ -199,7 +199,9 @@ fn submodule_configuration_preserves_custom_names_fields_and_staging() {
     assert_eq!(updated.module.branch.as_deref(), Some("."));
     assert_eq!(updated.module.url.as_deref(), alternate.to_str());
     assert_eq!(
-        config_get_file(&file, "submodule.portable-core.ignore").as_deref(),
+        Config::File(&file)
+            .get("submodule.portable-core.ignore")
+            .as_deref(),
         Some("untracked")
     );
     assert!(fs::read_to_string(&file)

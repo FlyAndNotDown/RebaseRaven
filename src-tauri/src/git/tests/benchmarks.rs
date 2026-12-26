@@ -4,6 +4,35 @@ use std::fmt::Write;
 use std::time::Instant;
 
 #[test]
+#[ignore = "reads effective Git identity and tool settings"]
+fn bench_repository_config_queries() {
+    let (root, repo) = temp_repo();
+    for (key, value) in [
+        ("diff.guitool", ""),
+        ("diff.tool", "rebaseraven-diff"),
+        (
+            "difftool.rebaseraven-diff.cmd",
+            "compare \"$LOCAL\" \"$REMOTE\"",
+        ),
+        ("merge.guitool", ""),
+        ("merge.tool", "review"),
+    ] {
+        config_set_local(&repo, key, value).unwrap();
+    }
+    for _ in 0..9 {
+        let start = Instant::now();
+        assert!(identity_configured(&repo));
+        let identity = start.elapsed();
+        let start = Instant::now();
+        let tools = read_tool_config(Some(&repo));
+        println!("Identity {identity:?}, tools {:?}", start.elapsed());
+        assert_eq!(tools.diff_tool, "compare");
+        assert_eq!(tools.merge_tool, "review");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 #[ignore = "pages through a repository with 10,000 tags"]
 fn bench_history_ref_pages() {
     let (root, repo) = temp_repo();
