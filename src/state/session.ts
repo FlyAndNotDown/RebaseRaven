@@ -156,10 +156,32 @@ export function relocatedSession(session: RepoSession, path: string, name: strin
   };
 }
 
-export function lookupPathList(map: Record<string, string[]>, path: string): string[] | null {
-  if (Object.prototype.hasOwnProperty.call(map, path)) return map[path] ?? [];
-  const key = Object.keys(map).find((item) => sameRepoPath(item, path));
-  return key ? (map[key] ?? []) : null;
+type PathLists = Readonly<Record<string, string[]>>;
+// Saved lists are immutable. Build the fallback index once per snapshot, and
+// only when an exact path misses during restoration or a later update.
+const pathKeys = new WeakMap<PathLists, Map<string, string>>();
+
+function pathListKey(lists: PathLists, path: string) {
+  if (Object.prototype.hasOwnProperty.call(lists, path)) return path;
+  let index = pathKeys.get(lists);
+  if (!index) {
+    index = new Map();
+    for (const key of Object.keys(lists)) {
+      const normalized = normalizeRepoPath(key);
+      if (!index.has(normalized)) index.set(normalized, key);
+    }
+    pathKeys.set(lists, index);
+  }
+  return index.get(normalizeRepoPath(path));
+}
+
+export function lookupPathList(lists: PathLists, path: string): string[] | null {
+  const key = pathListKey(lists, path);
+  return key === undefined ? null : lists[key] ?? [];
+}
+
+export function withPathList(lists: PathLists, path: string, values: string[]) {
+  return { ...lists, [pathListKey(lists, path) ?? path]: values };
 }
 
 export function repoNameFromPath(path: string): string {

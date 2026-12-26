@@ -12,6 +12,7 @@ import {
   relocatedSession,
   emptySession,
   tabFromPath,
+  withPathList,
   type AppTab,
 } from "./session";
 
@@ -163,6 +164,17 @@ describe("opening into tabs", () => {
 });
 
 describe("lookupPathList", () => {
+  it("preserves exact matches and indexes newly added paths without changing previous snapshots", () => {
+    const original = { "E:\\Repo": ["main"], "e:/repo": ["topic"] };
+    expect(lookupPathList(original, "E:/other/")).toBeNull();
+    const next = withPathList(original, "E:/Other", []);
+    expect(lookupPathList(next, "e:\\other")).toEqual([]);
+    expect(lookupPathList(original, "E:/other/")).toBeNull();
+    expect(lookupPathList(next, "e:/repo")).toEqual(["topic"]);
+    expect(lookupPathList(next, "E:/REPO/")).toEqual(["main"]);
+    expect(lookupPathList(next, "constructor")).toBeNull();
+  });
+
   it("matches the stored key by normalized path", () => {
     const map = { "E:\\Repo": ["main"] };
     expect(lookupPathList(map, "e:/repo")).toEqual(["main"]);

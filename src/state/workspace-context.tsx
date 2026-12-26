@@ -4,7 +4,7 @@ import { gitApi, GIT_MISSING, subscribeGitMissing } from "@/lib/git";
 import { defaultPrefs, normalizePrefs, sameLayout } from "@/lib/prefs";
 import { sameRepoPath } from "@/lib/format";
 import type { AppPrefs, AppSession, PanelLayout, PanelLayoutId, RecentRepo } from "@/types/git";
-import { lookupPathList, restoreWorkspaceTabs, tabFromPath, WELCOME_TAB_ID, type AppTab, type RepoTab } from "./session";
+import { lookupPathList, restoreWorkspaceTabs, tabFromPath, WELCOME_TAB_ID, withPathList, type AppTab, type RepoTab } from "./session";
 import { ActivityProvider, useActivityActions } from "./activity-context";
 import { usePublishedStore, useStorePick, useStoreSelector, type Store } from "./store";
 import { OPEN_SETTINGS_EVENT, reportError } from "./repository-error";
@@ -95,7 +95,7 @@ function useWorkspaceState() {
       if (preserveSession && !duplicate) {
         for (const map of [historyRevsMapRef, historyExpandedMapRef]) {
           const saved = lookupPathList(map.current, tab.path);
-          if (saved) map.current = { ...map.current, [path]: saved };
+          if (saved) map.current = withPathList(map.current, path, saved);
         }
       }
       commitTabs(next);
@@ -114,7 +114,7 @@ function useWorkspaceState() {
 
   const saveHistory = useCallback((path: string, field: "revs" | "expanded", values: string[]) => {
     const map = field === "revs" ? historyRevsMapRef : historyExpandedMapRef;
-    map.current = { ...map.current, [path]: values };
+    map.current = withPathList(map.current, path, values);
     persistSession();
   }, [persistSession]);
 
@@ -196,8 +196,9 @@ function useWorkspaceState() {
   }, []);
 
   const setP4PendingExpanded = useCallback((path: string, update: (current: string[] | undefined) => string[]) => {
-    const next = [...new Set(update(p4PendingExpandedRef.current[path]))];
-    p4PendingExpandedRef.current = {...p4PendingExpandedRef.current, [path]:next};
+    const lists = p4PendingExpandedRef.current;
+    const next = [...new Set(update(lookupPathList(lists, path) ?? undefined))];
+    p4PendingExpandedRef.current = withPathList(lists, path, next);
     setP4PendingExpandedState(p4PendingExpandedRef.current);
     persistSession();
   }, [persistSession]);
