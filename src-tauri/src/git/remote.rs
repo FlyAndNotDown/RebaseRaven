@@ -132,7 +132,8 @@ pub fn clone_repository(
     if url.is_empty() {
         return Err(AppError::msg("A repository URL is required"));
     }
-    let dest = PathBuf::from(destination.trim());
+    let destination = destination.trim();
+    let dest = Path::new(destination);
     if dest.as_os_str().is_empty() {
         return Err(AppError::msg("A destination folder is required"));
     }
@@ -143,32 +144,23 @@ pub fn clone_repository(
     if !parent.is_dir() {
         return Err(AppError::msg("The parent folder does not exist"));
     }
-    let existed = dest.exists();
-    if existed {
+    if dest.exists() {
         if !dest.is_dir() {
             return Err(AppError::msg("Destination already exists"));
         }
-        let mut entries = fs::read_dir(&dest).map_err(|err| AppError::msg(err.to_string()))?;
+        let mut entries = fs::read_dir(dest).map_err(|err| AppError::msg(err.to_string()))?;
         if entries.next().is_some() {
             return Err(AppError::msg("Destination already exists and is not empty"));
         }
     }
-    let dest_arg = dest.to_string_lossy().into_owned();
-    if let Err(err) = run_git_progress(
+    // Let Git clean up its own interrupted clone. By the time we see a
+    // cancellation, the destination may already contain another writer's files.
+    run_git_progress(
         None,
-        &["clone", "--progress", "--", url, &dest_arg],
+        &["clone", "--progress", "--", url, destination],
         on_progress,
-    ) {
-        // A killed clone cannot clean up after itself.
-        if err.is_cancelled() {
-            let _ = fs::remove_dir_all(&dest);
-            if existed {
-                let _ = fs::create_dir(&dest);
-            }
-        }
-        return Err(err);
-    }
-    let canonical = dest.canonicalize().unwrap_or(dest);
+    )?;
+    let canonical = dest.canonicalize().unwrap_or_else(|_| dest.to_owned());
     Ok(strip_verbatim_prefix(&canonical.to_string_lossy()))
 }
 

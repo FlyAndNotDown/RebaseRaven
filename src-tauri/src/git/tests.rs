@@ -2742,19 +2742,68 @@ fn conflicts_from_a_stash_apply_can_be_resolved() {
 }
 
 #[test]
-fn cancelling_a_clone_stops_git_and_removes_the_folder() {
-    let (root, repo) = temp_repo();
-    commit_file(&repo, &root, "a.txt", "a\n", "a");
-    let dest = PathBuf::from(format!("{}-clone", root.display()));
-    let _ = fs::remove_dir_all(&dest);
+fn cancelling_before_a_clone_starts_does_not_create_the_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp.path().join("checkout");
     let result = with_cancel(Some("test-cancel-clone"), || {
         assert!(cancel_activity("test-cancel-clone"));
-        clone_repository(&root.to_string_lossy(), &dest.to_string_lossy(), |_| {})
+        clone_repository("source", &dest.to_string_lossy(), |_| {})
     });
     assert!(result.unwrap_err().is_cancelled());
     assert!(!dest.exists());
     assert!(!cancel_activity("test-cancel-clone"));
-    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_a_clone_preserves_the_original_empty_directory() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp.path().join("checkout");
+    fs::create_dir(&dest).unwrap();
+    let original = fs::File::open(&dest).unwrap();
+    let operation = "cancel-existing-clone";
+    let result = with_cancel(Some(operation), || {
+        assert!(cancel_activity(operation));
+        clone_repository("source", &dest.to_string_lossy(), |_| {})
+    });
+    assert!(result.unwrap_err().is_cancelled());
+    assert_eq!(
+        fs::metadata(dest).unwrap().ino(),
+        original.metadata().unwrap().ino()
+    );
+}
+
+#[test]
+fn cancelling_a_clone_after_checkout_preserves_concurrent_writes() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "note", "base\n", "base");
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp.path().join("checkout");
+    let other = dest.join("other.txt");
+    let operation = "cancel-completed-clone";
+    let mut cancelled = false;
+    let result = with_cancel(Some(operation), || {
+        clone_repository(&root.to_string_lossy(), &dest.to_string_lossy(), |_| {
+            if cancelled {
+                return;
+            }
+            // Progress can still be in the channel after Git has checked out the files.
+            let started = std::time::Instant::now();
+            while !dest.join(".git/index").is_file() && started.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if dest.join("note").is_file() {
+                fs::write(&other, "another writer").unwrap();
+                cancelled = cancel_activity(operation);
+            }
+        })
+    });
+    fs::remove_dir_all(root).unwrap();
+    assert!(cancelled);
+    assert!(result.unwrap_err().is_cancelled());
+    assert_eq!(fs::read_to_string(other).unwrap(), "another writer");
 }
 
 #[cfg(unix)]
