@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { deferred } from "@/test/deferred";
 import { stubResizeObserver } from "@/test/resize-observer";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -77,6 +78,47 @@ it.each(["clean", "reconcile"] as const)("requires explicit folders and Scan fro
   else expect(api.previewReconcile).toHaveBeenCalledExactlyOnceWith(scopes, ...args);
   expect(api.applyClean).not.toHaveBeenCalled();
   expect(api.applyReconcile).not.toHaveBeenCalled();
+});
+
+it("launches a single picker and waits for its folders before scanning", async () => {
+  const folders = deferred<string[]>();
+  api.open.mockReturnValue(folders.promise);
+  await render("reconcile", "/work/art");
+  await act(async () => {
+    button("Add folders").click();
+    button("Add folders").click();
+    button("Scan").click();
+  });
+  expect(api.open).toHaveBeenCalledOnce();
+  expect(api.previewReconcile).not.toHaveBeenCalled();
+  expect(button("Scan").disabled).toBe(true);
+  await act(async () => folders.resolve(["/work/docs"]));
+  await click("Scan");
+  expect(api.previewReconcile).toHaveBeenCalledExactlyOnceWith(
+    ["/work/art", "/work/docs"], expect.any(AbortSignal), expect.any(Function),
+  );
+});
+
+it("does not open a picker during a scan or publish folder updates after cancellation", async () => {
+  const scan = deferred<typeof result>();
+  api.previewClean.mockReturnValueOnce(scan.promise);
+  await render("clean", "/work/art");
+  await act(async () => {
+    button("Scan").click();
+    button("Add folders").click();
+  });
+  expect(api.open).not.toHaveBeenCalled();
+  const [, signal, reportFolder] = api.previewClean.mock.calls[0];
+  await act(async () => reportFolder("/work/art"));
+  expect(document.querySelector('[aria-label="Scanning folders…"]')).not.toBeNull();
+  await click("Cancel");
+  expect(signal.aborted).toBe(true);
+  await act(async () => {
+    reportFolder("/work/art");
+    scan.resolve(result);
+  });
+  expect(document.body.textContent).not.toContain("art/material");
+  expect(api.close).toHaveBeenCalledOnce();
 });
 
 it("reconciles only the picked changes in the right-clicked folder", async () => {
