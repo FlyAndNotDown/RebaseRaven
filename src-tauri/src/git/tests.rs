@@ -1117,6 +1117,57 @@ fn blame_of_a_file_not_in_head_is_empty_but_other_failures_surface() {
 }
 
 #[test]
+fn editing_a_staged_rename_keeps_the_source_only_on_the_index_side() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "old.txt", "original\n", "base");
+    run_git_stdout(&root, &["mv", "old.txt", "new.txt"]).unwrap();
+    fs::write(root.join("new.txt"), "modified\n").unwrap();
+    let status = status_snapshot(&repo).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(status.staged.len(), 1);
+    assert_eq!(status.staged[0].kind, "renamed");
+    assert_eq!(status.staged[0].old_path.as_deref(), Some("old.txt"));
+    assert_eq!(status.unstaged.len(), 1);
+    assert_eq!(status.unstaged[0].kind, "modified");
+    assert_eq!(status.unstaged[0].path, "new.txt");
+    assert!(status.unstaged[0].old_path.is_none());
+}
+
+#[test]
+fn porcelain_keeps_filename_whitespace_and_skips_ignored_entries() {
+    let status = parse_porcelain(b"!! ignored\0CM  new\tfile\0old\nname\0?? next\nname\0").unwrap();
+    assert_eq!(status.staged.len(), 1);
+    assert_eq!(status.staged[0].kind, "copied");
+    assert_eq!(status.staged[0].path, " new\tfile");
+    assert_eq!(status.staged[0].old_path.as_deref(), Some("old\nname"));
+    assert_eq!(status.unstaged.len(), 2);
+    assert!(status.unstaged[0].old_path.is_none());
+    assert_eq!(status.unstaged[1].path, "next\nname");
+}
+
+#[test]
+fn git_status_and_diff_reject_incomplete_paths_instead_of_reporting_partial_changes() {
+    for truncated in [
+        &b" M ok\0 M"[..],
+        b" M missing-terminator",
+        b"R  new\0",
+        b"C  new\0\0",
+        b" M \0",
+        b" M:missing-space\0",
+    ] {
+        assert!(parse_porcelain(truncated).is_err(), "{truncated:?}");
+    }
+    for truncated in [
+        &b"M\0ok\0M\0"[..],
+        b"R100\0old\0",
+        b"C100\0old\0\0",
+        b"M\0missing-terminator",
+    ] {
+        assert!(parse_name_status_z(truncated).is_err(), "{truncated:?}");
+    }
+}
+
+#[test]
 fn worktree_rename_and_copy_consume_the_source_before_the_next_status() {
     let status =
         parse_porcelain(b" R moved.txt\0first.txt\0 C copy.txt\0original.txt\0 M second.txt\0")

@@ -141,35 +141,23 @@ pub(super) fn commit_files_from_git(root: &Path, oid: &str) -> AppResult<Vec<Com
 
 pub(super) fn parse_name_status_z(bytes: &[u8]) -> AppResult<Vec<CommitFile>> {
     let mut files = Vec::new();
-    let mut parts = bytes.split(|b| *b == 0);
+    let mut parts = status_fields(bytes)?;
     while let Some(status) = parts.next() {
-        if status.is_empty() {
+        let Some(&code) = status.first() else {
             continue;
-        }
-        let status = std::str::from_utf8(status).unwrap_or("");
-        let kind = match status.as_bytes().first() {
-            Some(b'A') => "added",
-            Some(b'D') => "deleted",
-            Some(b'R') => "renamed",
-            Some(b'C') => "copied",
-            Some(b'T') => "typechange",
-            Some(b'U') => "conflicted",
-            _ => "modified",
         };
-        let first = match parts.next() {
-            Some(path) if !path.is_empty() => String::from_utf8_lossy(path).into_owned(),
-            _ => continue,
-        };
-        let (path, old_path) = if matches!(kind, "renamed" | "copied") {
-            match parts.next() {
-                Some(path) if !path.is_empty() => {
-                    (String::from_utf8_lossy(path).into_owned(), Some(first))
-                }
-                _ => (first, None),
-            }
+        let kind = kind_from_xy(code);
+        let first = status_path(parts.next())?;
+        // --name-status lists the source before the destination, unlike status -z.
+        let (path, old_path) = if matches!(code, b'R' | b'C') {
+            (
+                status_path(parts.next())?,
+                Some(String::from_utf8_lossy(first).into_owned()),
+            )
         } else {
             (first, None)
         };
+        let path = String::from_utf8_lossy(path).into_owned();
         files.push(CommitFile {
             binary: looks_binary_path(&path),
             path,

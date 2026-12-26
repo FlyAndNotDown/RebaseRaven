@@ -82,93 +82,73 @@ pub(super) fn status_from_git(root: &Path) -> AppResult<StatusSnapshot> {
     parse_porcelain(&output.stdout)
 }
 
+pub(super) fn status_fields(bytes: &[u8]) -> AppResult<impl Iterator<Item = &[u8]>> {
+    if !bytes.is_empty() && !bytes.ends_with(&[0]) {
+        return Err(AppError::msg("Incomplete Git file status"));
+    }
+    Ok(bytes.split(|&byte| byte == 0))
+}
+
+pub(super) fn status_path(field: Option<&[u8]>) -> AppResult<&[u8]> {
+    field
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| AppError::msg("Missing path in Git file status"))
+}
+
 pub(super) fn parse_porcelain(bytes: &[u8]) -> AppResult<StatusSnapshot> {
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
-    let mut rest = bytes;
-
-    while !rest.is_empty() {
-        if rest[0] == 0 {
-            rest = &rest[1..];
+    let mut fields = status_fields(bytes)?;
+    while let Some(record) = fields.next() {
+        if record.is_empty() {
             continue;
         }
-        if rest.len() < 3 {
-            break;
-        }
-        let x = rest[0] as char;
-        let y = rest[1] as char;
-        rest = &rest[3..];
-        let (first, next) = split_z(rest);
-        let first = String::from_utf8_lossy(first).into_owned();
-        // With -z a rename is written as `XY new\0old\0`.
-        let (path, old_path, next) = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
-            let (second, next) = split_z(next);
-            (
-                first,
-                Some(String::from_utf8_lossy(second).into_owned()),
-                next,
-            )
-        } else {
-            (first, None, next)
+        let &[x, y, b' ', ref name @ ..] = record else {
+            return Err(AppError::msg("Invalid Git status record"));
         };
-        rest = next;
-
-        if x == '?' || y == '?' {
-            unstaged.push(FileStatus {
-                path,
-                old_path: None,
-                kind: "untracked".to_string(),
-                staged: false,
-            });
-            continue;
-        }
-
-        if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
-            unstaged.push(FileStatus {
-                path,
-                old_path,
-                kind: "conflicted".to_string(),
-                staged: false,
-            });
-            continue;
-        }
-
-        if x != ' ' {
-            staged.push(FileStatus {
-                path: path.clone(),
-                old_path: old_path.clone(),
-                kind: kind_from_xy(x).to_string(),
-                staged: true,
-            });
-        }
-        if y != ' ' {
-            unstaged.push(FileStatus {
-                path,
-                old_path,
-                kind: kind_from_xy(y).to_string(),
-                staged: false,
-            });
+        let path = status_path(Some(name))?;
+        // Porcelain -z puts the destination first. Only the side reporting a
+        // rename or copy should display its source, even when both sides changed.
+        let has_source = |code| matches!(code, b'R' | b'C');
+        let source = if has_source(x) || has_source(y) {
+            Some(status_path(fields.next())?)
+        } else {
+            None
+        };
+        let file = |code, staged| FileStatus {
+            path: String::from_utf8_lossy(path).into_owned(),
+            old_path: source
+                .filter(|_| has_source(code))
+                .map(|old| String::from_utf8_lossy(old).into_owned()),
+            kind: kind_from_xy(code).to_owned(),
+            staged,
+        };
+        match (x, y) {
+            (b'!', b'!') => continue,
+            (b'?', _) | (_, b'?') => unstaged.push(file(b'?', false)),
+            (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => unstaged.push(file(b'U', false)),
+            _ => {
+                if x != b' ' {
+                    staged.push(file(x, true));
+                }
+                if y != b' ' {
+                    unstaged.push(file(y, false));
+                }
+            }
         }
     }
-
     Ok(StatusSnapshot { staged, unstaged })
 }
 
-pub(super) fn split_z(bytes: &[u8]) -> (&[u8], &[u8]) {
-    match bytes.iter().position(|&byte| byte == 0) {
-        Some(index) => (&bytes[..index], &bytes[index + 1..]),
-        None => (bytes, &[]),
-    }
-}
-
-pub(super) fn kind_from_xy(code: char) -> &'static str {
+pub(super) fn kind_from_xy(code: u8) -> &'static str {
     match code {
-        'A' => "added",
-        'D' => "deleted",
-        'R' => "renamed",
-        'C' => "copied",
-        'T' => "typechange",
-        'U' => "conflicted",
+        b'?' => "untracked",
+        b'A' => "added",
+        b'D' => "deleted",
+        b'R' => "renamed",
+        b'C' => "copied",
+        b'T' => "typechange",
+        b'U' => "conflicted",
         _ => "modified",
     }
 }
