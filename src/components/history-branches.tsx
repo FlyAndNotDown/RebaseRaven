@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { indexRemoteBranches, shortRemoteName } from "@/lib/branches";
 import { historyRefs } from "@/lib/git";
+import { isComposingKey } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DEFAULT_HISTORY_EXPANDED } from "@/lib/remote-refs";
 import { useGitPick } from "@/state/git-context";
@@ -209,6 +210,7 @@ export function HistoryBranches() {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (isComposingKey(event.nativeEvent)) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 setNeedle(query.trim().toLowerCase());
