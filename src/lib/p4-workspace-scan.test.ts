@@ -66,6 +66,27 @@ it("releases a reservation cancelled before the native read starts", async () =>
   expect(read).not.toHaveBeenCalled();
 });
 
+it("preserves the native read error when releasing its reservation also fails", async () => {
+  const error = new Error("Read failed");
+  const close = vi.fn(async () => { throw new Error("Already closed"); });
+  vi.spyOn(activityApi, "reserve").mockResolvedValue({ close });
+  const pending = withP4Read(new AbortController().signal, async () => { throw error; });
+  await expect(pending).rejects.toBe(error);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("honors cancellation while releasing the reservation", async () => {
+  const controller = new AbortController();
+  const close = vi.fn(async () => {
+    controller.abort();
+    throw new Error("Already closed");
+  });
+  vi.spyOn(activityApi, "reserve").mockResolvedValue({ close });
+  const pending = withP4Read(controller.signal, async () => "stale");
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it("discards a read that resolves after native cancellation", async () => {
   const controller = new AbortController();
   const close = vi.fn(async () => {});

@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { t } from "@/i18n";
-import { activityApi } from "@/lib/activity";
+import { activityApi, withActivityReservation } from "@/lib/activity";
 import { queueProgress, type ProgressEvent } from "./activity-progress";
 import type { Activity } from "@/types/git";
 
@@ -24,16 +24,16 @@ function useActivityController(initialOwner: string) {
     ) => {
       const id = crypto.randomUUID();
       const owner = tabId ?? activeTabIdRef.current;
-      const reservation = cancellable ? await activityApi.reserve(id) : null;
-      if (cancellable) activityStops.current.set(id, "ready");
-      setActivities((current) => [...current, { id, label, detail, cancellable, tabId: owner }]);
-      try {
-        return await fn(id);
-      } finally {
-        activityStops.current.delete(id);
-        setActivities((current) => current.filter((item) => item.id !== id));
-        await reservation?.close();
-      }
+      return withActivityReservation(cancellable ? id : null, async () => {
+        if (cancellable) activityStops.current.set(id, "ready");
+        setActivities((current) => [...current, { id, label, detail, cancellable, tabId: owner }]);
+        try {
+          return await fn(id);
+        } finally {
+          activityStops.current.delete(id);
+          setActivities((current) => current.filter((item) => item.id !== id));
+        }
+      });
     },
     [],
   );

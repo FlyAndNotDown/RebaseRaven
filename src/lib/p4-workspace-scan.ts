@@ -1,4 +1,4 @@
-import { activityApi } from "./activity";
+import { activityApi, withActivityReservation } from "./activity";
 import { pathsIgnoreCase } from "@/lib/format";
 import { relativeToRepo } from "@/lib/repo-paths";
 
@@ -44,13 +44,7 @@ export async function abortableScan<T>(signal: AbortSignal, id: string, read: ()
 export async function withP4Read<T>(signal: AbortSignal, read: (id: string) => Promise<T>) {
   signal.throwIfAborted();
   const id = crypto.randomUUID();
-  const reservation = await activityApi.reserve(id);
-  let result: T;
-  try {
-    result = await abortableScan(signal, id, () => read(id));
-  } finally {
-    await reservation.close();
-  }
+  const result = await withActivityReservation(id, () => abortableScan(signal, id, () => read(id)));
   // Native completion can race cancellation or the release of the reservation.
   signal.throwIfAborted();
   return result;
