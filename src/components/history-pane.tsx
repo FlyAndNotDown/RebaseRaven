@@ -72,6 +72,7 @@ export function HistoryPane() {
     commitsError,
     historySelection,
     selectCommit,
+    closeCommit,
     ensureHistory,
     loadMoreCommits,
     historyRevs,
@@ -92,6 +93,7 @@ export function HistoryPane() {
     "commitsError",
     "historySelection",
     "selectCommit",
+    "closeCommit",
     "ensureHistory",
     "loadMoreCommits",
     "historyRevs",
@@ -124,7 +126,7 @@ export function HistoryPane() {
   const currentBranch = snapshot?.repo.currentBranch;
   const selectedId = historySelection?.id ?? null;
   const repoPath = snapshot?.repo.path;
-  const { setApplied, searchingMode, searching, results, searchHasMore, loadMoreSearch, searchError, retry } =
+  const { setApplied, selectionScope, searchingMode, searching, results, searchHasMore, loadMoreSearch, searchError, retry } =
     useHistorySearch(repoPath, historyRevs, snapshot?.branches, snapshot?.repo.headId);
   const visible = searchingMode ? (results ?? NO_COMMITS) : commits;
   const graphSource = searchingMode || !visible.length ? NO_COMMITS : visible;
@@ -135,7 +137,7 @@ export function HistoryPane() {
   const readError = searchingMode ? undefined : commitsError;
   const hasMore = searchingMode ? searchHasMore : commitsHasMore;
   const { effectiveSelection, selectRows, selectedCommits } =
-    useHistorySelection(visible, historyRevs, selectedId, selectCommit);
+    useHistorySelection(visible, historyRevs, selectedId, selectCommit, closeCommit, selectionScope);
   const rows = useWindowedRows(visible.length, ROW_HEIGHT);
   const onRowAction = useCallback(
     (action: CommitRowAction) => {

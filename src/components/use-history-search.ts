@@ -93,7 +93,7 @@ export function useHistorySearch(repoPath: string | undefined, historyRevs: stri
       submit({ query });
     },
     retry: answered?.invalidFilters ? undefined : () => submit({ ...submission }),
-    searchingMode: Boolean(request), searching,
+    selectionScope: request, searchingMode: Boolean(request), searching,
     results: answered?.items ?? null, searchHasMore: answered?.hasMore ?? false,
     searchError: searching ? null : answered?.invalidFilters ? t("git.ui.conflicting_history_filters") : answered?.error,
     loadMoreSearch,
