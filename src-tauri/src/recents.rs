@@ -81,7 +81,7 @@ pub fn remember_repo(
             path,
             name: name.to_string(),
             last_opened: now,
-            vcs: normalize_vcs(vcs),
+            vcs: normalize_vcs(vcs).to_owned(),
         },
     );
     recents.truncate(MAX_RECENTS);

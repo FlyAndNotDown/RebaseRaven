@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use tauri::AppHandle;
 
@@ -18,11 +18,11 @@ pub(crate) fn default_vcs() -> String {
     "git".to_string()
 }
 
-pub(crate) fn normalize_vcs(vcs: &str) -> String {
+pub(crate) fn normalize_vcs(vcs: &str) -> &'static str {
     if vcs == "perforce" {
-        "perforce".to_string()
+        "perforce"
     } else {
-        "git".to_string()
+        "git"
     }
 }
 
@@ -68,7 +68,7 @@ pub fn load_session(app: &AppHandle) -> AppResult<AppSession> {
 }
 
 fn normalize_session(mut session: AppSession) -> AppSession {
-    session.open_repos = normalize_open_repos(session.open_repos, &session.open_paths);
+    session.open_repos = normalize_open_repos(session.open_repos, session.open_paths);
     session.open_paths = session
         .open_repos
         .iter()
@@ -84,33 +84,28 @@ fn normalize_session(mut session: AppSession) -> AppSession {
     session
 }
 
-fn normalize_open_repos(repos: Vec<OpenRepo>, paths: &[String]) -> Vec<OpenRepo> {
-    let mut source = repos;
-    if source.is_empty() {
-        source = paths
-            .iter()
+fn normalize_open_repos(mut repos: Vec<OpenRepo>, paths: Vec<String>) -> Vec<OpenRepo> {
+    if repos.is_empty() {
+        repos = paths
+            .into_iter()
             .map(|path| OpenRepo {
-                path: path.clone(),
+                path,
                 vcs: default_vcs(),
             })
             .collect();
     }
-    let mut kept = Vec::new();
-    for repo in source {
-        let path = strip_verbatim_prefix(&repo.path);
-        if path.is_empty() {
-            continue;
+    let mut seen = HashSet::with_capacity(repos.len());
+    repos.retain_mut(|repo| {
+        if cfg!(windows) {
+            repo.path = strip_verbatim_prefix(&repo.path);
         }
         let vcs = normalize_vcs(&repo.vcs);
-        if kept
-            .iter()
-            .any(|item: &OpenRepo| item.path == path && item.vcs == vcs)
-        {
-            continue;
+        if repo.vcs != vcs {
+            repo.vcs = vcs.to_owned();
         }
-        kept.push(OpenRepo { path, vcs });
-    }
-    kept
+        !repo.path.is_empty() && seen.insert((repo.path.clone(), vcs))
+    });
+    repos
 }
 
 fn normalize_path_lists(map: HashMap<String, Vec<String>>) -> HashMap<String, Vec<String>> {
@@ -145,6 +140,66 @@ pub fn save_session(app: &AppHandle, session: AppSession) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "measures tab normalization with repeated entries and mixed version control systems"]
+    fn bench_session_tabs() {
+        for count in [12, 100, 1_000, 5_000] {
+            let tabs: Vec<_> = (0..count)
+                .map(|i| OpenRepo {
+                    path: format!("projects/folder-{:05}", i / 2),
+                    vcs: if i % 2 == 0 { "git" } else { "perforce" }.into(),
+                })
+                .collect();
+            let mut input = tabs.clone();
+            input.extend(tabs.iter().step_by(4).cloned());
+            for _ in 0..5 {
+                let session = AppSession {
+                    open_repos: input.clone(),
+                    ..AppSession::default()
+                };
+                let start = std::time::Instant::now();
+                let result = normalize_session(session);
+                let elapsed = start.elapsed();
+                assert_eq!(result.open_repos.len(), count);
+                assert_eq!(result.open_paths.len(), count);
+                println!("{count} tabs: {elapsed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_first_occurrence_per_system_and_treats_unknown_systems_as_git() {
+        let repos = [
+            ("", "perforce"),
+            ("second", "git"),
+            ("first", "other"),
+            ("first", "perforce"),
+            ("second", "perforce"),
+            ("first", "git"),
+            ("second", "other"),
+        ]
+        .into_iter()
+        .map(|(path, vcs)| OpenRepo {
+            path: path.into(),
+            vcs: vcs.into(),
+        })
+        .collect();
+        let session = normalize_session(AppSession {
+            open_repos: repos,
+            open_paths: vec!["legacy".into()],
+            active: "p4:first".into(),
+            ..AppSession::default()
+        });
+        assert_eq!(session.active, "p4:first");
+        assert_eq!(session.open_paths, ["second", "first", "first", "second"]);
+        let systems: Vec<_> = session
+            .open_repos
+            .iter()
+            .map(|repo| repo.vcs.as_str())
+            .collect();
+        assert_eq!(systems, ["git", "git", "perforce", "perforce"]);
+    }
 
     #[test]
     fn migrates_legacy_paths_and_keeps_both_systems_at_the_same_root() {
