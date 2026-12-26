@@ -58,6 +58,35 @@ fn apply(repo: &mut Repository, request: &SparseCheckoutRequest) -> SparseChecko
 }
 
 #[test]
+#[ignore = "times repeated sparse checkout settings reads"]
+fn bench_sparse_checkout_state() {
+    let (_directory, repo) = fixture();
+    for _ in 0..7 {
+        let start = std::time::Instant::now();
+        let state = sparse_checkout_state(&repo).unwrap();
+        println!("Read sparse settings: {:?}", start.elapsed());
+        assert!(!state.enabled);
+    }
+}
+
+#[test]
+fn sparse_settings_use_native_boolean_parsing_and_the_last_override() {
+    let (_directory, repo) = fixture();
+    let config = repo.commondir().join("config");
+    let mut file = fs::OpenOptions::new().append(true).open(&config).unwrap();
+    writeln!(file, "[core]\n sparseCheckout = yes\n sparseCheckout = 0\n sparseCheckoutCone\n[index]\n sparse = on").unwrap();
+    drop(file);
+    let initial = sparse_checkout_state(&repo).unwrap();
+    assert!(!initial.enabled);
+    assert!(initial.sparse_index);
+    config_set_local(&repo, "core.sparseCheckoutCone", "off").unwrap();
+    let changed = sparse_checkout_state(&repo).unwrap();
+    assert_ne!(initial.fingerprint, changed.fingerprint);
+    config_set_local(&repo, "index.sparse", "not-a-boolean").unwrap();
+    assert!(sparse_checkout_state(&repo).is_err());
+}
+
+#[test]
 fn directory_selection_and_full_checkout_preserve_head_and_root_files() {
     let (_directory, mut repo) = fixture();
     let head = head_oid(&repo).unwrap();

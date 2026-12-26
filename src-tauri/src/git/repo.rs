@@ -383,6 +383,34 @@ pub(super) fn config_get(repo: &Repository, key: &str) -> Option<String> {
     config_output(repo.workdir(), &["config", "--get", key])
 }
 
+/// Preserve all records in Git's order for callers that fingerprint the settings.
+pub(super) fn config_matches(
+    repo: &Repository,
+    options: &[&str],
+    pattern: &str,
+) -> AppResult<Vec<u8>> {
+    let mut args = vec!["config", "--null"];
+    args.extend_from_slice(options);
+    args.extend(["--get-regexp", pattern]);
+    let output = run_git(repo.workdir(), &args)?;
+    if !output.status.success() && output.status.code() != Some(1) {
+        return Err(git_output_error(output));
+    }
+    Ok(output.stdout)
+}
+
+/// Match a known key in plain `--null --get-regexp` output. The final
+/// definition wins, including a bare key that clears a previous value.
+pub(super) fn config_value<'a>(records: &'a [u8], key: &str) -> Option<&'a [u8]> {
+    records.rsplit(|&byte| byte == 0).find_map(|record| {
+        match record.strip_prefix(key.as_bytes())? {
+            [] => Some(&[][..]),
+            [b'\n', value @ ..] => Some(value),
+            _ => None,
+        }
+    })
+}
+
 #[cfg(test)]
 pub(super) fn config_get_local(repo: &Repository, key: &str) -> Option<String> {
     config_output(repo.workdir(), &["config", "--local", "--get", key])

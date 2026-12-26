@@ -53,6 +53,30 @@ fn track(pattern: &str) -> LfsAction {
 }
 
 #[test]
+fn filter_status_uses_the_last_complete_setting_from_the_fingerprinted_config() {
+    assert!(!filters_configured(b""));
+    assert!(filters_configured(b"filter.lfs.process\ncommand\0"));
+    assert!(!filters_configured(
+        b"filter.lfs.process\ncommand\0filter.lfs.process\n  \0"
+    ));
+    assert!(!filters_configured(
+        b"filter.lfs.process\ncommand\0filter.lfs.process\0"
+    ));
+    assert!(!filters_configured(
+        b"filter.lfs.processor\ncommand\0filter.lfs.clean\nclean\0"
+    ));
+    assert!(!filters_configured(
+        b"lfs.other\nfirst\nfilter.lfs.process\ncommand\0"
+    ));
+    assert!(filters_configured(
+        b"filter.lfs.clean\nclean\0filter.lfs.smudge\nsmudge\0"
+    ));
+    assert!(!filters_configured(
+        b"filter.lfs.clean\nclean\0filter.lfs.smudge\nsmudge\0filter.lfs.smudge\n\0"
+    ));
+}
+
+#[test]
 fn failed_commands_and_invalid_json_have_distinct_diagnostics() {
     let root = tempfile::tempdir().unwrap();
     run_git_stdout(root.path(), &["init", "-b", "main"]).unwrap();

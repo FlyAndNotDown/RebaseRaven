@@ -63,17 +63,6 @@ pub struct SparseCheckoutOutcome {
     pub snapshot: WorkspaceSnapshot,
 }
 
-fn config_bool(repo: &Repository, key: &str) -> AppResult<Option<bool>> {
-    let output = run_git(repo.workdir(), &["config", "--type=bool", "--get", key])?;
-    if output.status.code() == Some(1) {
-        return Ok(None);
-    }
-    if !output.status.success() {
-        return Err(git_output_error(output));
-    }
-    Ok(Some(output.stdout.starts_with(b"true")))
-}
-
 fn utf8(bytes: Vec<u8>) -> AppResult<String> {
     String::from_utf8(bytes)
         .map_err(|_| AppError::msg("Sparse checkout requires UTF-8 paths and rules."))
@@ -89,9 +78,15 @@ fn bounded_list(repo: &Repository, args: &[&str]) -> AppResult<Vec<u8>> {
 }
 
 pub fn sparse_checkout_state(repo: &Repository) -> AppResult<SparseCheckoutState> {
-    let enabled = config_bool(repo, "core.sparseCheckout")?.unwrap_or(false);
-    let configured_cone = config_bool(repo, "core.sparseCheckoutCone")?;
-    let sparse_index = config_bool(repo, "index.sparse")?.unwrap_or(false);
+    let config = repo::config_matches(
+        repo,
+        &["--type=bool"],
+        r"^(core\.sparsecheckout(cone)?|index\.sparse)$",
+    )?;
+    let flag = |key| repo::config_value(&config, key).map(|value| value == b"true");
+    let enabled = flag("core.sparsecheckout").unwrap_or(false);
+    let configured_cone = flag("core.sparsecheckoutcone");
+    let sparse_index = flag("index.sparse").unwrap_or(false);
     let pattern_path = repo.path().join("info/sparse-checkout");
     let bytes = match fs::File::open(pattern_path) {
         Ok(file) => crate::command_io::read_bounded_bytes(file, 1_048_576)?

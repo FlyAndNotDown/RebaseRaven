@@ -284,16 +284,20 @@ fn remove_rule(repo: &Repository, pattern: &str, source: &str) -> AppResult<()> 
     Ok(())
 }
 
+fn filters_configured(config: &[u8]) -> bool {
+    let present = |key| {
+        repo::config_value(config, key)
+            .is_some_and(|value| !String::from_utf8_lossy(value).trim().is_empty())
+    };
+    present("filter.lfs.process") || (present("filter.lfs.clean") && present("filter.lfs.smudge"))
+}
+
 pub fn lfs_state(repo: &Repository) -> AppResult<LfsState> {
     let output = run_git(repo.workdir(), &["lfs", "version"])?;
     let version = output
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string());
-    let configured = config_get(repo, "filter.lfs.process").is_some_and(|value| !value.is_empty())
-        || ["filter.lfs.clean", "filter.lfs.smudge"]
-            .iter()
-            .all(|key| config_get(repo, key).is_some_and(|value| !value.is_empty()));
     let mut patterns = Vec::new();
     let mut files = Vec::new();
     if version.is_some() {
@@ -326,6 +330,12 @@ pub fn lfs_state(repo: &Repository) -> AppResult<LfsState> {
     let remotes = remote_names(repo)?;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     index_patterns(repo, &mut patterns, &mut hash)?;
+    let config = repo::config_matches(
+        repo,
+        &[],
+        r"(^lfs\.|^filter\.lfs\.|^core\.hookspath$|^remote\..*\.(url|pushurl|lfsurl|lfspushurl)$)",
+    )?;
+    let configured = filters_configured(&config);
     (
         repo.workdir(),
         repo.path(),
@@ -338,11 +348,7 @@ pub fn lfs_state(repo: &Repository) -> AppResult<LfsState> {
         &remotes,
     )
         .hash(&mut hash);
-    let config = run_git(repo.workdir(), &["config", "--null", "--get-regexp", "(^lfs\\.|^filter\\.lfs\\.|^core\\.hookspath$|^remote\\..*\\.(url|pushurl|lfsurl|lfspushurl)$)"])?;
-    if !config.status.success() && config.status.code() != Some(1) {
-        return Err(git_output_error(config));
-    }
-    config.stdout.hash(&mut hash);
+    config.hash(&mut hash);
     hash_file(&repo.workdir().join(".lfsconfig"), &mut hash)?;
     Ok(LfsState {
         version,
