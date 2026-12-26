@@ -1,26 +1,27 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 #[derive(Debug, Clone)]
-pub(super) struct ParsedDiff {
+pub(super) struct ParsedDiff<'a> {
     pub path: String,
     pub old_path: Option<String>,
     pub binary: bool,
-    pub hunks: Vec<ParsedHunk>,
+    pub hunks: Vec<ParsedHunk<'a>>,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ParsedHunk {
+pub(super) struct ParsedHunk<'a> {
     pub header: String,
     pub old_start: u32,
     pub new_start: u32,
-    pub lines: Vec<ParsedLine>,
+    pub lines: Vec<ParsedLine<'a>>,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ParsedLine {
+pub(super) struct ParsedLine<'a> {
     pub origin: u8,
-    pub content: Vec<u8>,
+    pub content: Cow<'a, [u8]>,
     pub old_lineno: Option<u32>,
     pub new_lineno: Option<u32>,
 }
@@ -468,24 +469,19 @@ pub(super) fn file_diff_from_parsed(parsed: &ParsedDiff, fallback: &str) -> File
     }
 }
 
-pub(super) fn parse_unified_diff(bytes: &[u8], fallback: &str) -> ParsedDiff {
-    let text = String::from_utf8_lossy(bytes);
-    let mut raw: Vec<&str> = text.split('\n').collect();
-    if raw.last().is_some_and(|line| line.is_empty()) {
-        raw.pop();
+/// Keep hunk contents byte-for-byte for partial staging. Git metadata and
+/// display strings may be decoded lossily, but patch data must round-trip.
+pub(super) fn parse_unified_diff<'a>(bytes: &'a [u8], fallback: &str) -> ParsedDiff<'a> {
+    // String splitting uses the standard library's optimized newline search.
+    match std::str::from_utf8(bytes) {
+        Ok(text) => parse_patch_lines(text.split_inclusive('\n').map(str::as_bytes), fallback),
+        Err(_) => parse_patch_lines(bytes.split_inclusive(|byte| *byte == b'\n'), fallback),
     }
-    let crlf = raw.first().is_some_and(|line| line.ends_with('\r'));
-    let lines: Vec<String> = raw
-        .into_iter()
-        .map(|line| {
-            if crlf {
-                line.strip_suffix('\r').unwrap_or(line).to_string()
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
+}
 
+fn parse_patch_lines<'a>(lines: impl Iterator<Item = &'a [u8]>, fallback: &str) -> ParsedDiff<'a> {
+    let mut lines = lines.peekable();
+    let crlf = lines.peek().is_some_and(|line| line.ends_with(b"\r\n"));
     let mut parsed = ParsedDiff {
         path: fallback.to_string(),
         old_path: None,
@@ -497,8 +493,26 @@ pub(super) fn parse_unified_diff(bytes: &[u8], fallback: &str) -> ParsedDiff {
     let mut new_no = 0_u32;
     let mut saw_file = false;
 
-    for line in &lines {
-        if line.starts_with("diff --git ") {
+    for raw in lines {
+        if let (Some(current), [b'+' | b'-' | b' ', ..]) = (hunk.as_mut(), raw) {
+            if raw.contains(&0) {
+                parsed.binary = true;
+                parsed.hunks.clear();
+                hunk = None;
+            } else {
+                current
+                    .lines
+                    .push(parse_hunk_line(raw, crlf, &mut old_no, &mut new_no));
+            }
+            continue;
+        }
+        let line = raw.strip_suffix(b"\n").unwrap_or(raw);
+        let line = if crlf {
+            line.strip_suffix(b"\r").unwrap_or(line)
+        } else {
+            line
+        };
+        if line.starts_with(b"diff --git ") {
             if let Some(done) = hunk.take() {
                 parsed.hunks.push(done);
             }
@@ -512,91 +526,51 @@ pub(super) fn parse_unified_diff(bytes: &[u8], fallback: &str) -> ParsedDiff {
             parsed.path = fallback.to_string();
             continue;
         }
-        if let Some(name) = line.strip_prefix("rename from ") {
-            let name = unquote_git_path(name.trim());
+        if let Some(name) = line.strip_prefix(b"rename from ") {
+            let name = unquote_git_path(&String::from_utf8_lossy(name));
             if name != parsed.path {
                 parsed.old_path = Some(name);
             }
             continue;
         }
-        if let Some(name) = line.strip_prefix("rename to ") {
-            parsed.path = unquote_git_path(name.trim());
+        if let Some(name) = line.strip_prefix(b"rename to ") {
+            parsed.path = unquote_git_path(&String::from_utf8_lossy(name));
             continue;
         }
-        if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") {
+        if line.starts_with(b"Binary files ") || line.starts_with(b"GIT binary patch") {
             parsed.binary = true;
             parsed.hunks.clear();
             hunk = None;
             continue;
         }
-        if line.starts_with("@@") {
+        if line.starts_with(b"@@") {
             if let Some(done) = hunk.take() {
                 parsed.hunks.push(done);
             }
-            let Some((old_start, new_start)) = parse_hunk_header(line) else {
+            let header = String::from_utf8_lossy(line);
+            let Some((old_start, new_start)) = parse_hunk_header(&header) else {
                 continue;
             };
             old_no = old_start;
             new_no = new_start;
             hunk = Some(ParsedHunk {
-                header: line.clone(),
+                header: header.into_owned(),
                 old_start,
                 new_start,
                 lines: Vec::new(),
             });
             continue;
         }
-        if line.starts_with('\\') {
+        if line.starts_with(b"\\") {
             if let Some(current) = hunk.as_mut() {
                 if let Some(last) = current.lines.last_mut() {
                     if last.content.ends_with(b"\n") {
-                        last.content.pop();
+                        last.content.to_mut().pop();
                     }
                 }
             }
             continue;
         }
-        let Some(current) = hunk.as_mut() else {
-            continue;
-        };
-        let Some(origin) = line.as_bytes().first().copied() else {
-            continue;
-        };
-        if !matches!(origin, b'+' | b'-' | b' ') {
-            continue;
-        }
-        let mut content = line.as_bytes()[1..].to_vec();
-        content.push(b'\n');
-        if content.contains(&0) {
-            parsed.binary = true;
-            parsed.hunks.clear();
-            hunk = None;
-            continue;
-        }
-        let (old_lineno, new_lineno) = match origin {
-            b' ' => {
-                let pair = (Some(old_no), Some(new_no));
-                old_no = old_no.saturating_add(1);
-                new_no = new_no.saturating_add(1);
-                pair
-            }
-            b'-' => {
-                let pair = (Some(old_no), None);
-                old_no = old_no.saturating_add(1);
-                pair
-            }
-            _ => {
-                let pair = (None, Some(new_no));
-                new_no = new_no.saturating_add(1);
-                pair
-            }
-        };
-        current.lines.push(ParsedLine {
-            origin,
-            content,
-            old_lineno,
-            new_lineno,
-        });
     }
     if let Some(done) = hunk.take() {
         if !parsed.binary {
@@ -607,6 +581,36 @@ pub(super) fn parse_unified_diff(bytes: &[u8], fallback: &str) -> ParsedDiff {
         parsed.hunks.clear();
     }
     parsed
+}
+
+fn parse_hunk_line<'a>(raw: &'a [u8], crlf: bool, old: &mut u32, new: &mut u32) -> ParsedLine<'a> {
+    fn advance(number: &mut u32) -> u32 {
+        let current = *number;
+        *number = current.saturating_add(1);
+        current
+    }
+    let origin = raw[0];
+    let content = &raw[1..];
+    let content = if !crlf && content.ends_with(b"\n") {
+        Cow::Borrowed(content)
+    } else {
+        let content = content.strip_suffix(b"\n").unwrap_or(content);
+        let content = if crlf {
+            content.strip_suffix(b"\r").unwrap_or(content)
+        } else {
+            content
+        };
+        let mut line = Vec::with_capacity(content.len() + 1);
+        line.extend_from_slice(content);
+        line.push(b'\n');
+        Cow::Owned(line)
+    };
+    ParsedLine {
+        origin,
+        content,
+        old_lineno: (origin != b'+').then(|| advance(old)),
+        new_lineno: (origin != b'-').then(|| advance(new)),
+    }
 }
 
 fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
@@ -669,6 +673,19 @@ mod tests {
     use super::parse_unified_diff;
 
     #[test]
+    #[ignore = "parses a large synthetic patch for line staging"]
+    fn bench_unified_diff() {
+        let mut patch = b"diff --git a/note b/note\n@@ -0,0 +1,100000 @@\n".to_vec();
+        for _ in 0..100_000 {
+            patch.extend_from_slice(b"+example setting is enabled\n");
+        }
+        let start = std::time::Instant::now();
+        let parsed = parse_unified_diff(&patch, "note");
+        assert_eq!(parsed.hunks[0].lines.len(), 100_000);
+        eprintln!("Parsed 100k patch lines in {:?}", start.elapsed());
+    }
+
+    #[test]
     fn preview_hashes_the_full_patch_with_bounded_display_lines() {
         let mut patch = b"@@ -0,0 +1,400000 @@\n".to_vec();
         for _ in 0..400_000 {
@@ -729,6 +746,23 @@ index 1111111..2222222 100644
         assert!(!hunk.lines[3].content.ends_with(b"\n"));
         assert_eq!(hunk.lines[3].old_lineno, Some(3));
         assert_eq!(hunk.lines[3].new_lineno, Some(3));
+    }
+
+    #[test]
+    fn transport_crlf_does_not_replace_the_files_own_line_endings() {
+        let patch = b"@@ -1,2 +1,2 @@\r\n base\r\n-before\r\r\n+after\xe9\r\n\\ No newline at end of file\r\n";
+        let parsed = parse_unified_diff(patch, "note");
+        let lines = &parsed.hunks[0].lines;
+        assert_eq!(lines[0].content.as_ref(), b"base\n");
+        assert_eq!(lines[1].content.as_ref(), b"before\r\n");
+        assert_eq!(lines[2].content.as_ref(), b"after\xe9");
+    }
+
+    #[test]
+    fn a_nul_in_an_otherwise_text_patch_suppresses_all_hunks() {
+        let parsed = parse_unified_diff(b"@@ -1 +1,2 @@\n line\n+bin\0ary\n", "note");
+        assert!(parsed.binary);
+        assert!(parsed.hunks.is_empty());
     }
 
     #[test]

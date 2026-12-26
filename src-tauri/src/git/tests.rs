@@ -2856,6 +2856,50 @@ fn pick_lines(
 }
 
 #[test]
+fn line_staging_preserves_bytes_outside_utf8() {
+    let (root, mut repo) = temp_repo();
+    config_set_local(&repo, "core.autocrlf", "false").unwrap();
+    commit_file(&repo, &root, "note.txt", "base\n", "base");
+    let edited = b"base\ncaf\xe9\nunselected\n";
+    fs::write(root.join("note.txt"), edited).unwrap();
+    let (lines, fingerprint) = pick_lines(&repo, "note.txt", false, |line| line.starts_with("caf"));
+    let result = apply_lines(&mut repo, "note.txt", false, "stage", &lines, &fingerprint);
+    let indexed = run_git_stdout(&root, &["show", ":note.txt"]).unwrap();
+    let worktree = fs::read(root.join("note.txt")).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    result.unwrap();
+    assert_eq!(indexed, b"base\ncaf\xe9\n");
+    assert_eq!(worktree, edited);
+}
+
+#[test]
+fn reverse_line_actions_restore_non_utf8_files_without_a_final_newline() {
+    for action in ["unstage", "discard"] {
+        let (root, mut repo) = temp_repo();
+        config_set_local(&repo, "core.autocrlf", "false").unwrap();
+        let original = b"context \xe9\nold \xe0";
+        fs::write(root.join("note.txt"), original).unwrap();
+        stage_paths(&repo, &["note.txt".into()]).unwrap();
+        commit(&repo, "base", false).unwrap();
+        fs::write(root.join("note.txt"), b"context \xe9\nnew \xe8").unwrap();
+        let staged = action == "unstage";
+        if staged {
+            stage_paths(&repo, &["note.txt".into()]).unwrap();
+        }
+        let (lines, fingerprint) = pick_lines(&repo, "note.txt", staged, |_| true);
+        let result = apply_lines(&mut repo, "note.txt", staged, action, &lines, &fingerprint);
+        let restored = if staged {
+            run_git_stdout(&root, &["show", ":note.txt"]).unwrap()
+        } else {
+            fs::read(root.join("note.txt")).unwrap()
+        };
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        assert_eq!(restored, original, "{action}");
+    }
+}
+
+#[test]
 fn staging_selected_lines_leaves_the_rest_unstaged() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "file.txt", &numbered_lines(20), "base");
@@ -4108,5 +4152,5 @@ fn diff_preview_keeps_line_endings_separate_from_patch_bytes() {
     assert_eq!(preview.lines[1].crlf, Some(true));
     assert_eq!(preview.lines[2].crlf, None);
     assert_eq!(preview.lines[3].crlf, Some(false));
-    assert_eq!(parsed.hunks[0].lines[0].content, b"old\r\n");
+    assert_eq!(parsed.hunks[0].lines[0].content.as_ref(), b"old\r\n");
 }

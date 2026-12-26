@@ -96,7 +96,7 @@ pub(super) fn selected_patch(
                 new_count += 1;
             }
             body.push(mark);
-            let content = line.content.as_slice();
+            let content = line.content.as_ref();
             body.extend_from_slice(content);
             if !content.ends_with(b"\n") {
                 body.extend_from_slice(b"\n\\ No newline at end of file\n");
