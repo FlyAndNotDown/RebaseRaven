@@ -32,7 +32,9 @@ import { cn } from "@/lib/utils";
 import { type useP4, useP4Pick } from "@/state/p4-context";
 import type { P4Changelist } from "@/types/p4";
 
-export type SubmittedHistoryModel = Pick<ReturnType<typeof useP4>, "submitted" | "submittedHasMore" | "submittedUser" | "submittedClient" | "selectedSubmitted" | "submittedDetail" | "submittedLoading" | "submittedDescribing" | "loadSubmitted" | "selectSubmitted" | "setSubmittedFilter" | "searchSubmitted">;
+export type SubmittedHistoryModel = Pick<ReturnType<typeof useP4>, "submitted" | "submittedHasMore" | "submittedUser" | "submittedClient" | "selectedSubmitted" | "submittedDetail" | "submittedLoading" | "submittedDescribing" | "loadSubmitted" | "selectSubmitted" | "setSubmittedFilter" | "searchSubmitted"> & {
+  failure?: { message: string; retry: () => void };
+};
 
 export function P4Submitted({history, historyScope, layout = "columns"}: {history?: SubmittedHistoryModel; historyScope?: string; layout?: "columns" | "stacked"} = {}) {
   const stacked = layout === "stacked";
@@ -56,7 +58,10 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     if (!needle) return p4.submitted;
     return p4.submitted.filter((change) => changeMatches(change, needle));
   }, [needle, p4.submitted]);
-  const { page: search, searching, loadMore: loadSearchPage } = useSubmittedSearch(needle, scope, p4);
+  const { page: search, searching, loadMore: loadSearchPage, failure: searchFailure } = useSubmittedSearch(needle, scope, p4);
+  const failure = searchFailure
+    ? { message: p4DisplayError(searchFailure.error), retry: searchFailure.retry }
+    : history?.failure;
   const changes = useMemo(() => search ? mergeById(search.changes, localMatches) : localMatches, [localMatches, search]);
   const hasMore = needle ? !!search?.hasMore : p4.submittedHasMore;
   const { viewportRef, viewport, start, end, before, after } = useWindowedRows(changes.length, 28, 12, 640);
@@ -100,13 +105,19 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   }
 
   const page = needle ? search : changes.length ? changes : null;
-  useHistoryPaging(viewport, page, hasMore && !searching && !submittedLoading, loadMore);
+  useHistoryPaging(viewport, page, hasMore && !searching && !submittedLoading && !searchFailure, loadMore);
 
   const detailError = history ? null : context.submittedError;
   const describing = p4.submittedDescribing && !detail && !detailError;
   const listBusy = needle ? searching : submittedLoading;
 
-  return (
+  return <>
+    {failure ? (
+      <div role="alert" className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs text-destructive">
+        <span className="min-w-0 flex-1 break-words">{failure.message}</span>
+        <Button size="xs" variant="outline" onClick={failure.retry}>{t("common.retry")}</Button>
+      </div>
+    ) : null}
     <ResizablePanelGroup orientation={stacked ? "vertical" : "horizontal"} className="min-h-0 min-w-0 flex-1">
       <ResizablePanel id="p4-submitted-list" defaultSize={stacked ? "48%" : "40%"} minSize={stacked ? "22%" : "28%"} maxSize={stacked ? "75%" : "56%"}>
         <div className="absolute inset-0 flex min-h-0 flex-col">
@@ -211,8 +222,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
         </ResizablePanelGroup>
       </ResizablePanel>
     </ResizablePanelGroup>
-
-  );
+  </>;
 }
 
 function changeMatches(change: P4Changelist, needle: string) {

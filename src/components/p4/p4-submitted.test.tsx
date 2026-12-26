@@ -3,6 +3,8 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { P4Submitted } from "./p4-submitted";
+import { P4DirectoryHistory } from "./p4-directory-history";
+import { fillText } from "@/test/input";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 const model = vi.hoisted(() => ({ useP4Pick: vi.fn((): object => ({})) }));
@@ -91,6 +93,47 @@ it("offers a retry for the selected change when describe fails", async () => {
   } finally {
     await act(async () => root.unmount());
     model.useP4Pick.mockReset();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("retries the current folder search and clears its failure when the query is removed", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.useFakeTimers();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const empty = { changes: [], hasMore: false, scannedThrough: null };
+  const pathHistory = vi.fn().mockResolvedValueOnce(empty)
+    .mockRejectedValueOnce(new Error("Search failed")).mockResolvedValueOnce(empty)
+    .mockRejectedValueOnce(new Error("Other failure"));
+  model.useP4Pick.mockReturnValue({
+    connection: { port: "example.invalid", client: "work", user: "alice" }, pathHistory,
+  });
+  const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(300); });
+  try {
+    await act(async () => root.render(<TooltipProvider><P4DirectoryHistory path="//depot/docs" /></TooltipProvider>));
+    const input = host.querySelector<HTMLInputElement>('input[placeholder="Filter changelists"]')!;
+    await fillText(input, "settings");
+    await advance();
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("Search failed");
+    await act(async () => alert!.querySelector("button")!.click());
+    await advance();
+    expect(pathHistory.mock.calls.map(([path, request]) => [path, request.query])).toEqual([
+      ["//depot/docs", ""], ["//depot/docs", "settings"], ["//depot/docs", "settings"],
+    ]);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    await fillText(input, "other");
+    await advance();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Other failure");
+    await fillText(input, "");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(pathHistory).toHaveBeenCalledTimes(4);
+  } finally {
+    await act(async () => root.unmount());
+    model.useP4Pick.mockReset();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   }
 });

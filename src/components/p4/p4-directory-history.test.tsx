@@ -53,9 +53,9 @@ it("discards late pages after switching folders and late details after selecting
 
 it("shows a retry for failed folder history without falling back to unscoped history",async()=>{
   actions.history.mockRejectedValueOnce(new Error("History unavailable"));await render();
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain("History unavailable");
-  await act(async()=>container.querySelector<HTMLButtonElement>('button')!.click());
-  expect(model.submitted.map(change=>change.id)).toEqual(["80","70"]);expect(container.querySelector('[role="alert"]')).toBeNull();expect(actions.globalLoad).not.toHaveBeenCalled();
+  expect(model.failure?.message).toContain("History unavailable");
+  await act(async()=>model.failure!.retry());
+  expect(model.submitted.map(change=>change.id)).toEqual(["80","70"]);expect(model.failure).toBeUndefined();expect(actions.globalLoad).not.toHaveBeenCalled();
 });
 
 it("retries the failed cursor without discarding loaded changes or the selected detail", async () => {
@@ -64,13 +64,13 @@ it("retries the failed cursor without discarding loaded changes or the selected 
   await render();
   await act(async () => model.selectSubmitted("70"));
   await act(async () => model.loadSubmitted(true));
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Connection lost");
-  await act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
+  expect(model.failure?.message).toContain("Connection lost");
+  await act(async () => model.failure!.retry());
   expect(actions.history.mock.calls.map(call => call[1].before)).toEqual([null, 70, 70]);
   expect(model.submitted.map(item => item.id)).toEqual(["80", "70", "60"]);
   expect(model.submittedDetail?.id).toBe("70");
   expect(actions.describe).toHaveBeenCalledOnce();
-  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(model.failure).toBeUndefined();
 });
 
 it("aborts the old page and selection when a folder filter changes", async () => {
@@ -94,7 +94,7 @@ it("aborts the old page and selection when a folder filter changes", async () =>
   expect(model.submittedLoading).toBe(true);
   expect(model.submittedDescribing).toBe(false);
   expect(model.selectedSubmitted).toBeNull();
-  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(model.failure).toBeUndefined();
   await act(async () => latest.resolve(page(["15"])));
   expect(model.submitted.map(item => item.id)).toEqual(["15"]);
   expect(model.submittedLoading).toBe(false);
@@ -104,10 +104,10 @@ it("retries a failed detail independently of pagination", async () => {
   actions.describe.mockRejectedValueOnce(new Error("Unavailable"));
   await render();
   await act(async () => model.selectSubmitted("80"));
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Unavailable");
-  await act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
+  expect(model.failure?.message).toContain("Unavailable");
+  await act(async () => model.failure!.retry());
   expect(actions.history).toHaveBeenCalledOnce();
   expect(actions.describe).toHaveBeenCalledTimes(2);
   expect(model.submittedDetail?.id).toBe("80");
-  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(model.failure).toBeUndefined();
 });

@@ -78,3 +78,20 @@ it("stops sparse paging on filter replacement without cancelling the new search"
   expect(results.page?.scannedThrough).toBe(30);
   expect(results.searching).toBe(false);
 });
+
+it("retries only the failed search cursor after advancing through sparse matches", async () => {
+  api.searchSubmitted.mockResolvedValueOnce({ changes: [], hasMore: true, scannedThrough: 100 })
+    .mockResolvedValueOnce({ changes: [], hasMore: true, scannedThrough: 65 })
+    .mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValueOnce({ changes: [], hasMore: false, scannedThrough: 1 });
+  await render("alice", "term");
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  await act(async () => results.loadMore());
+  expect(results.page?.scannedThrough).toBe(65);
+  expect(results.failure?.error).toMatchObject({ message: "Offline" });
+  expect(results.searching).toBe(false);
+  await act(async () => results.failure!.retry());
+  expect(api.searchSubmitted.mock.calls.map(([, before]) => before)).toEqual([null, 100, 65, 65]);
+  expect(results.page?.hasMore).toBe(false);
+  expect(results.failure).toBeNull();
+});

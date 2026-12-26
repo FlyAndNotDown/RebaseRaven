@@ -5,10 +5,12 @@ import type { SubmittedHistoryModel } from "./p4-submitted";
 
 export function useSubmittedSearch(query: string, scope: string, model: Pick<SubmittedHistoryModel, "submittedUser" | "submittedClient" | "searchSubmitted">) {
   const { submittedUser, submittedClient, searchSubmitted } = model;
+  const [attempt, setAttempt] = useState(0);
   // A second visit to the same filters must not accept the first visit's requests.
-  const request = useMemo(() => ({ scope, query, submittedUser, submittedClient, searchSubmitted }),
-    [scope, query, submittedUser, submittedClient, searchSubmitted]);
+  const request = useMemo(() => ({ scope, query, submittedUser, submittedClient, searchSubmitted, attempt }),
+    [scope, query, submittedUser, submittedClient, searchSubmitted, attempt]);
   const [result, setResult] = useState<{ request: typeof request; page: P4ChangePage } | null>(null);
+  const [failure, setFailure] = useState<{ request: typeof request; error: unknown } | null>(null);
   const [busy, setBusy] = useState<typeof request | null>(null);
   const current = useRef<{ request: typeof request; signal: AbortSignal; paging: boolean } | null>(null);
   const page = result?.request === request ? result.page : null;
@@ -23,6 +25,8 @@ export function useSubmittedSearch(query: string, scope: string, model: Pick<Sub
       try {
         const first = await request.searchSubmitted(request.query, null, 40, 500, signal);
         if (!signal.aborted && first) setResult({ request, page: mergeChangePage([], first, null) });
+      } catch (error) {
+        if (!signal.aborted) setFailure({ request, error });
       } finally {
         if (!signal.aborted) setBusy(null);
       }
@@ -39,8 +43,9 @@ export function useSubmittedSearch(query: string, scope: string, model: Pick<Sub
     if (!page?.hasMore || owner?.request !== request || owner.paging || busy === request) return;
     owner.paging = true;
     setBusy(request);
+    setFailure(null);
+    let merged = page;
     try {
-      let merged = page;
       for (let round = 0; round < 6 && merged.hasMore && merged.scannedThrough != null; round++) {
         const before = merged.scannedThrough;
         const next = await searchSubmitted(query, before, 40, 400, owner.signal);
@@ -49,14 +54,24 @@ export function useSubmittedSearch(query: string, scope: string, model: Pick<Sub
         merged = mergeChangePage(merged.changes, next, before);
         if (merged.changes.length > page.changes.length) break;
       }
-      setResult({ request, page: merged });
+    } catch (error) {
+      if (!owner.signal.aborted) setFailure({ request, error });
     } finally {
       if (!owner.signal.aborted) {
+        // Keep any cursor progress from sparse pages before a failed request.
+        if (merged !== page) setResult({ request, page: merged });
         owner.paging = false;
         setBusy(null);
       }
     }
   }
 
-  return { page, searching: busy === request, loadMore };
+  const retry = () => {
+    if (page) void loadMore();
+    else setAttempt(value => value + 1);
+  };
+  return {
+    page, searching: busy === request, loadMore,
+    failure: failure?.request === request ? { error: failure.error, retry } : null,
+  };
 }
