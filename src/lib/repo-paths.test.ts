@@ -1,25 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { pathsIgnoreCase } from "./format";
-import { dirsToReload, repoRelative, touchesFile } from "./repo-paths";
+import { dirsToReload, relativeToRepo, touchesFile } from "./repo-paths";
 
 const repo = "C:\\work\\Repo";
 
 beforeEach(() => vi.stubGlobal("navigator", { userAgent: "Windows" }));
 afterEach(() => vi.unstubAllGlobals());
 
-describe("repoRelative", () => {
+describe("relativeToRepo", () => {
   it("maps paths inside the repo and rejects the rest", () => {
-    expect(repoRelative(repo, "c:/work/repo/Src/A.ts")).toBe(pathsIgnoreCase() ? "src/a.ts" : null);
-    expect(repoRelative(repo, "C:\\work\\Repo\\Src\\A.ts")).toBe(pathsIgnoreCase() ? "src/a.ts" : "Src/A.ts");
-    expect(repoRelative(repo, "C:\\work\\Repo")).toBe("");
-    expect(repoRelative(repo, "C:\\work\\RepoOther\\a.ts")).toBeNull();
+    const relative = relativeToRepo(repo);
+    expect(relative("c:/work/repo/Src/A.ts")).toBe("src/a.ts");
+    expect(relative("C:\\work\\Repo\\Src\\A.ts")).toBe("src/a.ts");
+    expect(relative("\\\\?\\C:\\work\\Repo\\Src\\A.ts")).toBe("src/a.ts");
+    expect(relative("C:\\work\\Repo")).toBe("");
+    expect(relative("C:\\work\\RepoOther\\a.ts")).toBeNull();
   });
 
   it("keeps POSIX backslashes as file-name characters and respects case", () => {
     vi.stubGlobal("navigator", { userAgent: "Linux" });
-    expect(repoRelative("/work/Repo", "/work/Repo/src/a\\b.ts")).toBe("src/a\\b.ts");
-    expect(repoRelative("/work/Repo", "/work/repo/src/a.ts")).toBeNull();
-    expect(repoRelative("/", "/file.txt")).toBe("file.txt");
+    const relative = relativeToRepo("/work/Repo");
+    expect(relative("/work/Repo/src/a\\b.ts")).toBe("src/a\\b.ts");
+    expect(relative("/work/repo/src/a.ts")).toBeNull();
+    expect(relativeToRepo("/")("/file.txt")).toBe("file.txt");
     expect(touchesFile("/work/Repo", ["/work/Repo/.git/HEAD"], "src/a\\b.ts")).toBe(true);
   });
 });
@@ -37,9 +39,24 @@ describe("dirsToReload", () => {
     expect(dirsToReload(repo, ["C:\\work\\Repo\\.git\\index"], loaded)).toEqual([]);
     expect(dirsToReload(repo, null, loaded)).toEqual(loaded);
   });
+
+  it("invalidates the loaded subtree when a directory is replaced", () => {
+    const expanded = [...loaded, "Src2", "Other"];
+    expect(dirsToReload(repo, ["C:/work/repo/src"], expanded)).toEqual(loaded);
+    expect(dirsToReload(repo, [repo], expanded)).toEqual(expanded);
+    expect(dirsToReload(repo, ["C:/work/repository/src"], expanded)).toEqual([]);
+  });
 });
 
 describe("touchesFile", () => {
+  it("includes ancestor directories but excludes similarly named siblings", () => {
+    const file = "Src/Nested/file.txt";
+    expect(touchesFile(repo, ["C:/WORK/Repo/src"], file)).toBe(true);
+    expect(touchesFile(repo, ["C:/work/Repo/Src/Nest"], file)).toBe(false);
+    expect(touchesFile(repo, [repo], file)).toBe(true);
+    expect(touchesFile(repo, ["C:/work"], file)).toBe(false);
+  });
+
   it("is true for the file itself or a HEAD, ref, or index change", () => {
     expect(touchesFile(repo, ["C:\\work\\Repo\\src\\a.ts"], "src/a.ts")).toBe(true);
     expect(touchesFile(repo, ["C:\\work\\Repo\\.git\\HEAD"], "src/a.ts")).toBe(true);

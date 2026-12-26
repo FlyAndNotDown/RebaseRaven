@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileDiff } from "@/types/diff";
 import {
   historyGraphChanged,
+  isStatusRefresh,
   keepRemoteBranches,
   mergeRefreshHint,
   sameDiff,
@@ -89,6 +90,34 @@ describe("historyGraphChanged", () => {
 });
 
 describe("refresh hints", () => {
+  it("reloads both previews when a selected file's parent is replaced", () => {
+    for (const refresh of [shouldReloadWorkdirDiff, shouldRefreshBinaryDiff]) {
+      const reload = (path: string) => refresh({ paths: [path], overflow: false }, "E:/repo/", "Assets/icon.png");
+      expect(reload("e:\\Repo\\Assets")).toBe(true);
+      expect(reload("E:/repo/Asset")).toBe(false);
+      expect(reload("E:/repo/Assets2")).toBe(false);
+      expect(reload("E:/repo")).toBe(true);
+      expect(reload("E:/")).toBe(false);
+    }
+  });
+
+  it("allows a linked worktree's external Git directory to trigger a diff read", () => {
+    const hint = { paths: ["E:/main/.git/worktrees/topic/index"], overflow: false };
+    expect(shouldReloadWorkdirDiff(hint, "E:/topic", "a.txt")).toBe(true);
+    expect(shouldRefreshBinaryDiff(hint, "E:/topic", "a.txt")).toBe(false);
+    expect(isStatusRefresh(hint, "E:/topic")).toBe(false);
+  });
+
+  it("uses a status-only refresh for worktree paths and the repository index", () => {
+    const statusOnly = (...paths: string[]) => isStatusRefresh({ paths, overflow: false }, "E:/repo");
+    expect(statusOnly("e:/REPO/.git/index", "E:/repo/src/thing")).toBe(true);
+    expect(statusOnly("E:/repo/.git/HEAD")).toBe(false);
+    expect(statusOnly("E:/repo/module/.git/index")).toBe(false);
+    expect(statusOnly("E:/repo")).toBe(false);
+    expect(statusOnly("E:/repo/.gitignore")).toBe(true);
+    expect(statusOnly("E:/repo/other", "E:/other/file")).toBe(false);
+  });
+
   it("refreshes unchanged binary metadata only for the selected file or owned Git metadata", () => {
     const only = (paths: string[]) => ({ paths, overflow: false });
     expect(shouldRefreshBinaryDiff(only(["E:/repo/pixel.png"]), "E:/repo", "pixel.png")).toBe(true);
