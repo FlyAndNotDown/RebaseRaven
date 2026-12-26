@@ -10,6 +10,40 @@ export function changeStarts(lines: DiffLine[]) {
   return starts;
 }
 
+function converted(left: DiffLine, right: DiffLine) {
+  return left.content === right.content && left.crlf !== undefined && right.crlf !== undefined && left.crlf !== right.crlf;
+}
+
+function* conversions(before: DiffLine[], after: DiffLine[]): Generator<[number, number]> {
+  if (!after.length) return;
+  const parts = diffArrays(before, after, { maxEditLength: 128, comparator: converted });
+  if (parts) {
+    let old = 0, next = 0;
+    for (const part of parts) {
+      if (part.removed) old += part.count;
+      else if (part.added) next += part.count;
+      else for (let j = 0; j < part.count; j++) yield [old++, next++];
+    }
+    return;
+  }
+
+  // Above the edit budget, align exact matches in linear time. Only unique
+  // lines may shift the alignment. Leave ambiguous replacements as edits.
+  const unique = new Map<string, number>();
+  after.forEach(({ content }, i) => unique.set(content, unique.has(content) ? -1 : i));
+  let next = 0, offset = 0;
+  for (let old = 0; old < before.length && next < after.length; old++) {
+    const left = before[old];
+    const aligned = old + offset;
+    const right = aligned < after.length && converted(left, after[aligned])
+      ? aligned : unique.get(left.content) ?? -1;
+    if (right < next || !converted(left, after[right])) continue;
+    yield [old, right];
+    next = right + 1;
+    offset = right - old;
+  }
+}
+
 // Compare only adjacent delete/add runs within a hunk. Never infer a conversion
 // from a missing final newline, an incomplete patch, or different indentation.
 export function lineEndingPreview(diff: FileDiff) {
@@ -31,31 +65,18 @@ export function lineEndingPreview(diff: FileDiff) {
     while (lines[i]?.kind === "add") i++;
     const before = lines.slice(start, middle);
     const after = lines.slice(middle, i);
-    // Keep complex replacements intact instead of blocking the UI.
-    const parts = after.length && diffArrays(before, after, {
-      maxEditLength: 128,
-      comparator: (a, b) => a.content === b.content && a.crlf !== undefined && b.crlf !== undefined && a.crlf !== b.crlf,
-    });
-    if (!parts) {
-      filtered.push(...before, ...after);
-      continue;
-    }
     let old = 0, next = 0;
-    for (const part of parts) {
-      if (part.removed || part.added) {
-        filtered.push(...part.value);
-        if (part.removed) old += part.count;
-        else next += part.count;
-        continue;
-      }
-      for (let j = 0; j < part.count; j++) {
-        const left = before[old++];
-        const right = after[next++];
-        if (right.crlf) toCRLF = true;
-        else toLF = true;
-        filtered.push({ kind: "context", content: left.content, oldLineno: left.oldLineno, newLineno: right.newLineno });
-      }
+    for (const [leftIndex, rightIndex] of conversions(before, after)) {
+      while (old < leftIndex) filtered.push(before[old++]);
+      while (next < rightIndex) filtered.push(after[next++]);
+      const left = before[old++];
+      const right = after[next++];
+      if (right.crlf) toCRLF = true;
+      else toLF = true;
+      filtered.push({ kind: "context", content: left.content, oldLineno: left.oldLineno, newLineno: right.newLineno });
     }
+    while (old < before.length) filtered.push(before[old++]);
+    while (next < after.length) filtered.push(after[next++]);
   }
   if (!toLF && !toCRLF) return null;
   const direction = toLF && toCRLF ? "CRLF ↔ LF" : toLF ? "CRLF → LF" : "LF → CRLF";

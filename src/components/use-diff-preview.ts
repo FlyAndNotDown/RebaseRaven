@@ -3,14 +3,14 @@ import { changeStarts, lineEndingPreview } from "@/lib/diff-preview";
 import { isChange } from "@/lib/diff-select";
 import type { FileDiff } from "@/types/diff";
 
-export function useDiffPreview(source: FileDiff | null) {
+export function useDiffPreview(source: FileDiff | null, navigationId: number) {
   const endings = useMemo(() => source && lineEndingPreview(source), [source]);
-  const [hiddenFor, setHiddenFor] = useState<FileDiff | null>(null);
-  const hidden = !!endings && hiddenFor === source;
+  const [preview, setPreview] = useState({ source, hidden: false, index: -1, navigationId });
+  if (preview.source !== source) setPreview({ source, hidden: false, index: -1, navigationId });
+  const hidden = !!endings && preview.hidden;
   const diff = hidden ? endings.diff : source;
   const starts = useMemo(() => diff ? changeStarts(diff.lines) : [], [diff]);
-  const [target, setTarget] = useState<{ diff: FileDiff; index: number }>();
-  const index = target && target.diff === diff ? target.index : -1;
+  const index = preview.index;
   const line: number | undefined = starts[index];
   const end = useMemo(() => {
     if (!diff || line === undefined) return 0;
@@ -21,12 +21,12 @@ export function useDiffPreview(source: FileDiff | null) {
   if (!diff) return null;
   return {
     diff, hidden, direction: endings?.direction,
-    toggle: () => setHiddenFor(hidden ? null : source),
+    toggle: () => setPreview({ source, hidden: !hidden, index: -1, navigationId }),
+    ownsScroll: index >= 0 && preview.navigationId === navigationId,
     starts, index, line, end,
-    move: (step: number) => setTarget(previous => {
-      const current = previous?.diff === diff ? previous.index : -1;
-      const next = current + step;
-      return next < 0 || next >= starts.length ? previous : { diff, index: next };
+    move: (step: number) => setPreview(previous => {
+      const next = previous.index + step;
+      return next < 0 || next >= starts.length ? previous : { source, hidden, index: next, navigationId };
     }),
   };
 }

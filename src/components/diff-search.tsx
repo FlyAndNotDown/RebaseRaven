@@ -47,7 +47,7 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
   const [matchCase, setMatchCase] = useState(false);
   const [position, setPosition] = useState(0);
   const [navigationId, requestNavigation] = useReducer((id: number) => id + 1, 0);
-  const preview = useDiffPreview(enabled && !Array.isArray(lines) ? lines : null);
+  const preview = useDiffPreview(enabled && !Array.isArray(lines) ? lines : null, navigationId);
   const { matches, pending } = useTextSearch(enabled && open ? preview?.diff ?? lines : null, query, matchCase);
   const active = matchAt(matches, Math.min(position, matches.length - 1));
   const show = () => {

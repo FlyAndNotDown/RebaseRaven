@@ -113,7 +113,7 @@ it("uses the rendered height of wrapped split rows when jumping to a distant mat
   });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   const lines = Array.from({ length: 200 }, (_, index) => ({
-    kind: "context", content: index === 150 ? "destination" : "sample", oldLineno: index + 1, newLineno: index + 1,
+    kind: index === 50 || index === 90 ? "add" : "context", content: index === 150 ? "destination" : "sample", oldLineno: index + 1, newLineno: index + 1,
   }));
   const diff = { path: "notes.txt", oldPath: null, binary: false, truncated: false, lines };
   await act(async () => root.render(<TooltipProvider>
@@ -126,10 +126,22 @@ it("uses the rendered height of wrapped split rows when jumping to a distant mat
   const first = viewport.querySelector<HTMLElement>("[data-split-row]")!;
   expect(first.style.height).toBe("");
   const resize = observers.get(first)!;
+  await key(document.body, "F7");
+  expect(jump).toHaveBeenCalledOnce();
   await act(async () => resize(60));
+  expect(jump).toHaveBeenCalledOnce();
   await key(document.body, "f", { ctrlKey: true });
   await query("destination");
   expect(jump).toHaveBeenCalledWith({ top: 60 + 149 * 20 - 80 });
+  jump.mockClear();
+  await act(async () => resize(80));
+  expect(jump).not.toHaveBeenCalled();
+  await act(async () => root.render(<TooltipProvider>
+    <DiffSearchScope lines={diff}><DiffSearchBar /><DiffCode diff={diff} /></DiffSearchScope>
+  </TooltipProvider>));
+  expect(jump).toHaveBeenCalledExactlyOnceWith({ top: 150 * 20 - 80 });
+  await key(document.body, "F7");
+  expect(jump).toHaveBeenLastCalledWith({ top: 90 * 20 - 160 / 3 });
 });
 
 it("ignores retained inactive workspaces even when they still have layout rectangles", async () => {

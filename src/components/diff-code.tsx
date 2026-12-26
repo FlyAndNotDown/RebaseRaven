@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { useDiffSearch } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ const NO_PICKS: ReadonlySet<number> = new Set();
 // to its taller side, then reuse that height for scroll padding and search.
 function useDiffRows(count: number, estimates: number[] | null) {
   const [measured, setMeasured] = useState<{ estimates: number[]; heights: number[] } | null>(null);
+  if (measured && measured.estimates !== estimates) setMeasured(null);
   const heights = measured?.estimates === estimates ? measured.heights : estimates;
   const rows = useWindowedRows(heights ?? count, heights ? 8 : DIFF_ROW_HEIGHT);
   const { viewport, start, end } = rows;
@@ -114,10 +115,12 @@ export const DiffCode = memo(function DiffCode({
   const { id: matchId, line: matchLine, start: matchStart, end: matchEnd } = search?.active ?? {};
   const pendingJump = useRef<"requested" | "waitingForRow" | null>(null);
   const viewport = rows.viewport;
+  const target = search?.preview?.line;
+  const jumpToChange = search?.preview?.ownsScroll ? target : undefined;
 
   useLayoutEffect(() => {
-    pendingJump.current = matchId === undefined ? null : "requested";
-  }, [viewport, matchId, matchLine, matchStart, matchEnd, search?.navigationId, diff.path, split]);
+    pendingJump.current = jumpToChange !== undefined || matchId === undefined ? null : "requested";
+  }, [viewport, matchId, matchLine, matchStart, matchEnd, search?.navigationId, diff.path, split, jumpToChange]);
 
   // A distant match takes two renders: scroll to its virtual row, then align the mark once it mounts.
   useLayoutEffect(() => {
@@ -134,28 +137,32 @@ export const DiffCode = memo(function DiffCode({
       viewport.scrollTo({ top: Math.max(0, top - viewport.clientHeight / 2) });
     }
   });
-  const target = search?.preview?.line;
   const targetRow = useMemo(() => {
     if (target === undefined) return -1;
     return pairs ? pairs.findIndex(row => row.kind === "pair" && (row.left === target || row.right === target)) : target;
   }, [pairs, target]);
   const targetTop = targetRow >= 0 ? rows.offsetAt(targetRow) : undefined;
+  // Measurements refine offsets without issuing another navigation request.
+  const scrollToChange = useEffectEvent((node: HTMLElement) => {
+    if (targetTop !== undefined) node.scrollTo({ top: Math.max(0, targetTop - node.clientHeight / 3) });
+  });
   useLayoutEffect(() => {
-    if (viewport && targetTop !== undefined) {
-      viewport.scrollTo({ top: Math.max(0, targetTop - viewport.clientHeight / 3) });
-    }
-  }, [viewport, targetTop, target, split]);
+    if (viewport && jumpToChange !== undefined) scrollToChange(viewport);
+  }, [viewport, jumpToChange, split]);
 
   // Picks belong to one diff; a reloaded diff starts with none.
   const [picks, setPicks] = useState<{ diff: FileDiff; set: ReadonlySet<number>; anchor: number | null }>(
     () => ({ diff, set: NO_PICKS, anchor: null }),
   );
+  if (picks.diff !== diff) setPicks({ diff, set: NO_PICKS, anchor: null });
   const picked = picks.diff === diff ? picks.set : NO_PICKS;
   const anchor = picks.diff === diff ? picks.anchor : null;
   const drag = useRef<{ base: ReadonlySet<number>; from: number; adding: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [pendingDiscard, setConfirmDiscard] = useState<{ diff: FileDiff; indices: number[] } | null>(null);
+  if (pendingDiscard && pendingDiscard.diff !== diff) setConfirmDiscard(null);
   const confirmDiscard = pendingDiscard?.diff === diff ? pendingDiscard.indices : null;
+  useLayoutEffect(() => { drag.current = null; }, [diff]);
 
   useEffect(() => {
     const end = () => {
@@ -219,7 +226,9 @@ export const DiffCode = memo(function DiffCode({
     if (!lineActions || indices.length === 0) return;
     setBusy(true);
     try {
-      if (await lineActions.onApply(action, lineRefs(diff.lines, indices))) setPicked(NO_PICKS, null);
+      if (await lineActions.onApply(action, lineRefs(diff.lines, indices))) {
+        setPicks(current => current.diff === diff ? { diff, set: NO_PICKS, anchor: null } : current);
+      }
     } finally {
       setBusy(false);
     }

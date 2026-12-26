@@ -2,6 +2,8 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { DiffSearchScope } from "@/components/diff-search";
+import { p4ComparisonDiff } from "@/lib/p4-comparison";
 import { DiffLines } from "@/components/diff-viewer";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
@@ -64,6 +66,37 @@ it("stages a changed line selected with the keyboard", async () => {
   } finally {
     await act(async () => root.unmount());
     host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("does not restore stale picks or hidden endings when revisiting the same diff object", async () => {
+  setLanguagePreference("en");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const source = p4ComparisonDiff({ kind: "text", path: "sample.txt", before: "a\r\nb\r\n", after: "a\nc\n" });
+  const actions = { staged: false, allowDiscard: true, onApply: vi.fn() };
+  const render = (diff: FileDiff) => act(async () => root.render(<TooltipProvider><DiffSearchScope lines={diff}>
+    <DiffLines diff={diff} lineActions={actions} />
+  </DiffSearchScope></TooltipProvider>));
+  const toggle = () => act(async () => host.querySelector<HTMLButtonElement>('[role="status"] button')!.click());
+  const line = () => host.querySelector<HTMLElement>('[role="checkbox"]')!;
+  try {
+    await render(source);
+    await act(async () => line().dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    expect(line().getAttribute("aria-checked")).toBe("true");
+    await toggle();
+    expect(line()).toBeNull();
+    await toggle();
+    expect(line().getAttribute("aria-checked")).toBe("false");
+    await toggle();
+    await render({ ...source, path: "another.txt" });
+    await render(source);
+    expect(line().getAttribute("aria-checked")).toBe("false");
+  } finally {
+    await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
 });
