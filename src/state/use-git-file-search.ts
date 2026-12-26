@@ -14,6 +14,8 @@ export function useGitFileSearch(repoPath: string, query: string) {
   const generation = useRef(0);
   const key = JSON.stringify([repoPath, term]);
   const retained = useRef<{ key: string; result: FileSearch } | null>(null);
+  // Only revalidation of the same query may retain hits during the debounce.
+  if (view && view.key !== key) setView(null);
   const invalidate = useCallback(() => {
     if (active) setRevision(value => value + 1);
   }, [active, setRevision]);
@@ -43,8 +45,9 @@ export function useGitFileSearch(repoPath: string, query: string) {
       busy = true;
       setView(previous => previous?.key === key ? { ...previous, error: undefined, next: undefined } : previous);
       const resource = index.current ??= gitApi.openFileSearch(repoPath);
+      let handle: Index | undefined;
       try {
-        const handle = await resource;
+        handle = await resource;
         if (!live) return;
         const resume = restart && result
           ? { count: result.hits.length, cursor: result.cursor, refreshOnly } : undefined;
@@ -62,11 +65,13 @@ export function useGitFileSearch(repoPath: string, query: string) {
         refreshOnly = false;
         setView({ key, revision, result, next: result.truncated ? next : undefined });
       } catch (error) {
-        if (!live) return;
-        if (index.current === resource) {
+        // A failed open cannot be reused. A superseded page, however, can
+        // fail because the next query is already reading the same handle.
+        if (index.current === resource && (live || !handle)) {
           index.current = null;
-          void resource.then(handle => handle.close()).catch(() => {});
+          void handle?.close().catch(() => {});
         }
+        if (!live) return;
         const message = errorMessage(error);
         restart = true;
         setView({ key, revision, error: message, result, next });
