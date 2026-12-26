@@ -2594,6 +2594,13 @@ fn applying_plain_and_empty_patches_preserves_head() {
     let bytes = run_git_stdout(&root, &["diff", "--", "note"]).unwrap();
     fs::write(&patch, bytes).unwrap();
     fs::write(root.join("note"), "before\n").unwrap();
+    // Restoring identical bytes in a later second leaves Git's cached stat stale.
+    fs::File::options()
+        .write(true)
+        .open(root.join("note"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
     let result = apply_patch(&mut repo, dest).unwrap();
     assert_eq!(result.repo.head_id, Some(initial));
     assert_eq!(result.status.staged[0].path, "note");
@@ -2601,6 +2608,43 @@ fn applying_plain_and_empty_patches_preserves_head() {
         fs::read_to_string(root.join("note")).unwrap().trim(),
         "after"
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn plain_patches_respect_unstaged_edits_and_unrelated_index_entries() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "note", "base\n", "base");
+    let files = tempfile::tempdir().unwrap();
+    let patch = files.path().join("change.patch");
+    let dest = patch.to_str().unwrap();
+    fs::write(root.join("note"), "incoming\n").unwrap();
+    fs::write(
+        &patch,
+        run_git_stdout(&root, &["diff", "--", "note"]).unwrap(),
+    )
+    .unwrap();
+    fs::write(root.join("other"), "staged\n").unwrap();
+    run_git_stdout(&root, &["add", "other"]).unwrap();
+    fs::write(root.join("other"), "unstaged\n").unwrap();
+    fs::write(root.join("note"), "local edit\n").unwrap();
+    assert!(apply_patch(&mut repo, dest).is_err());
+    assert_eq!(fs::read(root.join("note")).unwrap(), b"local edit\n");
+    assert_eq!(
+        run_git_stdout(&root, &["show", ":note"]).unwrap(),
+        b"base\n"
+    );
+    fs::write(root.join("note"), "base\n").unwrap();
+    apply_patch(&mut repo, dest).unwrap();
+    assert_eq!(
+        run_git_stdout(&root, &["show", ":note"]).unwrap(),
+        b"incoming\n"
+    );
+    assert_eq!(
+        run_git_stdout(&root, &["show", ":other"]).unwrap(),
+        b"staged\n"
+    );
+    assert_eq!(fs::read(root.join("other")).unwrap(), b"unstaged\n");
     fs::remove_dir_all(root).unwrap();
 }
 

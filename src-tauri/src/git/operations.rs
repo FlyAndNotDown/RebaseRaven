@@ -662,6 +662,9 @@ pub fn apply_patch(repo: &mut Repository, patch_path: &str) -> AppResult<Workspa
         ensure_clean_for_replay(repo)?;
         run_git_stdout(root, &["am", "--3way", "--", &path])?;
     } else {
+        // --3way implies --index. A file saved and restored byte-for-byte can
+        // still have stale stat data. Refresh it without staging local edits.
+        run_git_stdout(root, &["update-index", "-q", "--refresh"])?;
         run_git_stdout(root, &["apply", "--3way", "--", &path])?;
     }
     snapshot(repo)
