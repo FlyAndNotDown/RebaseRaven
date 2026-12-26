@@ -77,15 +77,48 @@ async function render() {
 const input = () => host.querySelector("input")!;
 const button = (text: string) => [...host.querySelectorAll("button")].find(node => node.textContent === text)!;
 
-async function openReset() {
+async function chooseCommitAction(label: string) {
   const row = host.querySelector('[title="Change 2"]')!.closest("button")!;
   await act(async () => {
     row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
   });
-  const reset = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Reset")!;
-  await act(async () => reset.click());
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === label)!;
+  await act(async () => item.click());
+}
+
+async function openReset() {
+  await chooseCommitAction("Reset");
   expect(dialog().textContent).toContain("Reset main?");
 }
+
+it("does not offer a stale HEAD row as the target of a later Undo", async () => {
+  commits[1].refs = [{ name: "main", kind: "head" }];
+  data.repo.ahead = 1;
+  await render();
+  await chooseCommitAction("Undo");
+  expect(actions.undoLastCommit).not.toHaveBeenCalled();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("confirms a pushed commit only while its branch and tip are unchanged", async () => {
+  commits[1].refs = [{ name: "main", kind: "head" }];
+  data.repo.headId = commits[1].id;
+  data.headCommit = commits[1];
+  await render();
+  await chooseCommitAction("Undo");
+  expect(dialog().textContent).toContain("Change 2");
+  data.repo.currentBranch = "other";
+  await render();
+  expect(document.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
+  expect(actions.undoLastCommit).not.toHaveBeenCalled();
+  data.repo.currentBranch = "main";
+  await render();
+  await chooseCommitAction("Undo");
+  await click("Undo commit");
+  expect(actions.undoLastCommit).toHaveBeenCalledExactlyOnceWith({
+    tabId: "project", repoPath: data.repo.path, branch: "main", headId: commits[1].id,
+  });
+});
 
 it("preserves a reviewed reset across status-only updates and defaults to mixed", async () => {
   await render();

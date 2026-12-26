@@ -539,6 +539,7 @@
     "discarding_changes": "Discarding changes",
     "discarded_changes": "Discarded changes",
     "undoing_the_last_commit": "Undoing the last commit",
+    "undo_unavailable": "Cannot undo this commit. Check the current branch and its latest commit.",
     "undid_the_last_commit_its_changes_are_staged": "Undid the last commit; its changes are staged",
     "amending_commit": "Amending commit",
     "creating_commit": "Creating commit",

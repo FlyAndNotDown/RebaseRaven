@@ -1,7 +1,13 @@
 import { t } from "@/i18n";
-/** Delayed notifications keep the repository that created them. */
-export function repositoryUndoAction(tabId: string, undo: (tabId: string) => Promise<boolean>) {
-  return { label: t("operations.undo"), onClick: () => { void undo(tabId); } };
+import type { HeadScope } from "./use-head-scope";
+
+/** A notification can outlive its tab, even if the same path is opened again. */
+export function repositoryUndoAction(
+  scope: HeadScope,
+  ownsSession: () => boolean,
+  undo: (scope: HeadScope) => Promise<boolean>,
+) {
+  return { label: t("operations.undo"), onClick: () => { if (ownsSession()) void undo(scope); } };
 }
 
 /** The history list supplies selected rows in Git order, descendant first. */

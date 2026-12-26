@@ -63,6 +63,10 @@ const RESET_MODES: { id: ResetMode; labelKey: string; detailKey: string }[] = [
 
 const NO_COMMITS: CommitSummary[] = [];
 
+type HeadConfirmation =
+  | { kind: "reset"; commit: CommitSummary; scope: HeadScope }
+  | { kind: "undo"; scope: HeadScope };
+
 export function HistoryPane() {
   useTranslation();
   const {
@@ -115,14 +119,14 @@ export function HistoryPane() {
     null,
   );
   const scope = useHeadScope(activeTabId, snapshot);
-  const [reset, setReset] = useState<{ commit: CommitSummary; scope: HeadScope } | null>(null);
-  const resetTarget = reset?.scope === scope ? reset.commit : null;
-  if (reset && !resetTarget) setReset(null);
+  const [pendingHead, setPendingHead] = useState<HeadConfirmation | null>(null);
+  const reviewed = pendingHead?.scope === scope ? pendingHead : null;
+  if (pendingHead && !reviewed) setPendingHead(null);
+  const resetTarget = reviewed?.kind === "reset" ? reviewed.commit : null;
   const [resetMode, setResetMode] = useState<ResetMode>("mixed");
   const [rebaseTarget, setRebaseTarget] = useState<CommitSummary | null>(null);
   const [mergeTarget, setMergeTarget] = useState<CommitSummary | null>(null);
   const [interactiveTarget, setInteractiveTarget] = useState<CommitSummary | null>(null);
-  const [confirmUndo, setConfirmUndo] = useState(false);
   const headPushed = Boolean(snapshot?.repo.upstream) && snapshot?.repo.ahead === 0;
   const canResetBranch = Boolean(snapshot?.repo.currentBranch) && !snapshot?.repo.isDetached;
   const canRebase = canResetBranch && !snapshot?.repo.operation;
@@ -196,7 +200,7 @@ export function HistoryPane() {
           break;
         case "reset":
           setResetMode("mixed");
-          setReset({ commit: action.commit, scope });
+          setPendingHead({ kind: "reset", commit: action.commit, scope });
           break;
         case "patch":
           void createPatch(action.commit);
@@ -211,8 +215,9 @@ export function HistoryPane() {
           setInteractiveTarget(action.commit);
           break;
         case "undo":
-          if (headPushed) setConfirmUndo(true);
-          else void undoLastCommit();
+          if (action.id !== scope.headId) return;
+          if (headPushed) setPendingHead({ kind: "undo", scope });
+          else void undoLastCommit(scope);
           break;
       }
     },
@@ -311,7 +316,7 @@ export function HistoryPane() {
           if (!open) setBranchCommit(null);
         }}
       />
-      <Dialog open={confirmUndo} onOpenChange={setConfirmUndo}>
+      <Dialog open={reviewed?.kind === "undo"} onOpenChange={open => { if (!open) setPendingHead(null); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("git.ui.undo_a_pushed_commit")}</DialogTitle>
@@ -320,12 +325,13 @@ export function HistoryPane() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmUndo(false)}>{t("git.ui.cancel")}</Button>
+            <Button variant="outline" onClick={() => setPendingHead(null)}>{t("git.ui.cancel")}</Button>
             <Button
               variant="destructive"
               onClick={() => {
-                setConfirmUndo(false);
-                void undoLastCommit();
+                if (reviewed?.kind !== "undo") return;
+                setPendingHead(null);
+                void undoLastCommit(reviewed.scope);
               }}
             >{t("git.ui.undo_commit")}</Button>
           </DialogFooter>
@@ -386,7 +392,7 @@ export function HistoryPane() {
       <Dialog
         open={Boolean(resetTarget)}
         onOpenChange={(open) => {
-          if (!open) setReset(null);
+          if (!open) setPendingHead(null);
         }}
       >
         <DialogContent className="overflow-hidden sm:max-w-md">
@@ -396,7 +402,7 @@ export function HistoryPane() {
               event.preventDefault();
               const commit = resetTarget;
               if (!commit) return;
-              setReset(null);
+              setPendingHead(null);
               void resetCommit(commit.id, resetMode, scope);
             }}
           >
@@ -428,7 +434,7 @@ export function HistoryPane() {
               })}
             </div>
             <DialogFooter className="mt-4">
-              <Button type="button" variant="outline" onClick={() => setReset(null)}>{t("git.ui.cancel")}</Button>
+              <Button type="button" variant="outline" onClick={() => setPendingHead(null)}>{t("git.ui.cancel")}</Button>
               <Button type="submit" variant={resetMode === "hard" ? "destructive" : "default"}>
                 {resetMode === "hard" ? t("git.ui.hard_reset") : t("git.ui.reset")}
               </Button>

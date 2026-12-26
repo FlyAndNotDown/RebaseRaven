@@ -111,35 +111,27 @@ fn ensure_initial_commit(root: &Path, head: &str) -> AppResult<()> {
 }
 
 /// Moves the branch back one commit and keeps that commit's changes staged.
-pub fn undo_last_commit(repo: &mut Repository) -> AppResult<UndoneCommit> {
+pub fn undo_last_commit(repo: &mut Repository, expected: &ReviewedHead) -> AppResult<UndoneCommit> {
     if git_operation(repo).is_some() {
         return Err(AppError::msg("Finish or abort the current operation first"));
     }
-    let head = head_oid(repo).ok_or_else(|| AppError::msg("There is no commit to undo"))?;
-    let (message, refname, parent) = {
-        let branch = symbolic_branch(repo)
-            .ok_or_else(|| AppError::msg("Undo needs a checked-out branch"))?;
-        let commit = commit_info(repo, &head)?;
-        (
-            commit.message.trim().to_string(),
-            format!("refs/heads/{branch}"),
-            commit.parents.first().cloned(),
-        )
-    };
-    let root = workdir_owned(repo)?;
-    match parent {
-        Some(parent) => {
-            run_git_stdout(&root, &["reset", "--soft", &parent])?;
-        }
-        // The first commit: drop the branch and leave its files in the index.
-        None => {
-            ensure_initial_commit(&root, &head)?;
-            run_git_stdout(&root, &["update-ref", "-d", &refname, &head])?;
-        }
+    let root = workdir(repo)?;
+    let commit = commit_info(repo, &expected.head_id)?;
+    let parent = commit.parents.first();
+    if parent.is_none() {
+        ensure_initial_commit(root, &commit.id)?;
+    }
+    expected.verify(repo)?;
+    if let Some(parent) = parent {
+        run_git_stdout(root, &["reset", "--soft", parent])?;
+    } else {
+        // Delete only the reviewed first commit and keep its files staged.
+        let refname = format!("refs/heads/{}", expected.branch);
+        run_git_stdout(root, &["update-ref", "-d", &refname, &expected.head_id])?;
     }
     Ok(UndoneCommit {
         snapshot: snapshot(repo)?,
-        message,
+        message: commit.message,
     })
 }
 

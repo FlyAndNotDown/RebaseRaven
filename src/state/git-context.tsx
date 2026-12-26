@@ -1,7 +1,7 @@
 import { useGitWorktreeActions } from "./use-git-worktree-actions";
 import { useGitWorkspace } from "./use-git-workspace";
 import { useGitRefs } from "./use-git-refs";
-import { reviewedHead, type HeadScope } from "./use-head-scope";
+import { captureHead, reviewedHead, type HeadScope } from "./use-head-scope";
 import { useGitRevisionDetails } from "./use-git-revision-details";
 import { useGitRefresh } from "./use-git-refresh";
 import { useGitRemotes } from "./use-git-remotes";
@@ -161,7 +161,7 @@ interface GitContextValue {
   applyLines: (path: string, staged: boolean, action: LineAction, lines: LineRef[], fingerprint: string) => Promise<boolean>;
   commit: (message: string, amend?: boolean) => Promise<boolean>;
   commitAndPush: (message: string, amend?: boolean) => Promise<boolean>;
-  undoLastCommit: (tabId?: string) => Promise<boolean>;
+  undoLastCommit: (scope?: HeadScope) => Promise<boolean>;
   checkoutDetached: (oid: string) => Promise<boolean>;
   updateSubmodules: (paths: string[], options?: SubmoduleUpdateOptions) => Promise<boolean>;
   changeSubmodule: (change: SubmoduleChange) => Promise<boolean>;
@@ -392,16 +392,23 @@ export function GitProvider({children}: {children: ReactNode}) {
   const mutations = useGitMutations(runMutation);
 
   const commitDraftNonce = useRef(0);
-  const undoLastCommit = useCallback(async (tabId = activeTabIdRef.current) => {
+  const undoLastCommit = useCallback(async (scope?: HeadScope) => {
+    const tabId = scope?.tabId ?? activeTabIdRef.current;
+    const snapshot = sessionsRef.current[tabId]?.snapshot;
+    const expected = reviewedHead(scope ?? captureHead(tabId, snapshot), tabId, snapshot);
+    if (!expected) {
+      toast.error(t("operations.undo_unavailable"));
+      return false;
+    }
     const ownsSession = operations.owner(tabId);
     let message = "";
     const ok = await runMutation(
       t("operations.undoing_the_last_commit"),
-      (repoPath) =>
-        gitApi.undoLastCommit(repoPath).then((undone) => {
-          message = undone.message;
-          return undone.snapshot;
-        }),
+      async repoPath => {
+        const undone = await gitApi.undoLastCommit(repoPath, expected);
+        message = undone.message;
+        return undone.snapshot;
+      },
       t("operations.undid_the_last_commit_its_changes_are_staged"),
       { tabId },
     );
@@ -413,23 +420,31 @@ export function GitProvider({children}: {children: ReactNode}) {
       });
     }
     return ok;
-  }, [activeTabIdRef, operations, patchSession, runMutation]);
+  }, [activeTabIdRef, operations, patchSession, runMutation, sessionsRef]);
 
   const commit = useCallback(
     async (message: string, amend = false) => {
       const tabId = activeTabIdRef.current;
       const ownsSession = operations.owner(tabId);
-      const submission = commitEditorSubmission(sessionsRef.current[tabId], message);
       const session = sessionsRef.current[tabId];
       if (!session) return false;
-      const ok = await runMutation(amend ? t("operations.amending_commit") : t("operations.creating_commit"), (repoPath) =>
-        gitApi.commit(repoPath, message, amend),
+      const submission = commitEditorSubmission(session, message);
+      let created: HeadScope | undefined;
+      const ok = await runMutation(
+        amend ? t("operations.amending_commit") : t("operations.creating_commit"),
+        async repoPath => {
+          const result = await gitApi.commit(repoPath, message, amend);
+          created = captureHead(tabId, result);
+          return result;
+        },
         undefined, { tabId },
       );
       if (ok && ownsSession()) {
         clearSubmittedEditor(tabId, submission);
         if (amend) toast.success(t("operations.amended_commit"));
-        else toast.success(t("operations.created_commit"), { action: repositoryUndoAction(tabId, undoLastCommit) });
+        else if (created) toast.success(t("operations.created_commit"), {
+          action: repositoryUndoAction(created, ownsSession, undoLastCommit),
+        });
       }
       return ok;
     },

@@ -539,6 +539,7 @@
     "discarding_changes": "正在丢弃更改",
     "discarded_changes": "已丢弃更改",
     "undoing_the_last_commit": "正在撤销上次提交",
+    "undo_unavailable": "无法撤销此提交，请检查当前分支及其最新提交。",
     "undid_the_last_commit_its_changes_are_staged": "已撤销上次提交，更改已保留在暂存区",
     "amending_commit": "正在修订提交",
     "creating_commit": "正在创建提交",

@@ -249,7 +249,7 @@ export const gitApi = {
   removeWorktree: (repoPath: string, path: string, force: boolean, fingerprint: string) =>
     call<void>("remove_worktree", { repoPath, path, force, fingerprint }),
   pruneWorktrees: (repoPath: string) => call<void>("prune_worktrees", { repoPath }),
-  undoLastCommit: (repoPath: string) => call<UndoneCommit>("undo_last_commit", { repoPath }),
+  undoLastCommit: (repoPath: string, expected: ReviewedHead) => call<UndoneCommit>("undo_last_commit", { repoPath, expected }),
   fetchRemote: (
     repoPath: string,
     activityId?: string,

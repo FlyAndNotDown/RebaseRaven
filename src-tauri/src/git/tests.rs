@@ -4023,7 +4023,8 @@ fn commit_details_and_undo_preserve_separator_characters_in_messages() {
     assert_eq!(info.summary, subject);
     assert_eq!(info.body, body);
     assert_eq!(info.message, message);
-    let undone = undo_last_commit(&mut repo).unwrap();
+    let expected = review_head(&repo);
+    let undone = undo_last_commit(&mut repo, &expected).unwrap();
     assert_eq!(undone.message, message);
     fs::remove_dir_all(root).unwrap();
 }
@@ -4112,6 +4113,29 @@ fn reflog_keeps_the_selector_and_subject_when_the_message_contains_separators() 
 }
 
 #[test]
+fn undo_rejects_a_changed_tip_or_a_different_branch_at_the_same_commit() {
+    let (root, mut repo) = temp_repo();
+    initial_commit(&root);
+    let first = review_head(&repo);
+    commit_file(&repo, &root, "notes.txt", "updated\n", "later");
+    let second = review_head(&repo);
+    assert!(matches!(
+        undo_last_commit(&mut repo, &first),
+        Err(AppError::StaleReview(_))
+    ));
+    assert_eq!(head_id(&repo), second.head_id);
+    branch_here(&repo, "other");
+    switch_to(&repo, "other");
+    assert!(matches!(
+        undo_last_commit(&mut repo, &second),
+        Err(AppError::StaleReview(_))
+    ));
+    assert_eq!(head_id(&repo), second.head_id);
+    assert_eq!(blob_text(&repo, ":notes.txt"), "updated\n");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn undo_does_not_delete_a_branch_at_a_shallow_boundary() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "notes.txt", "older\n", "older");
@@ -4120,7 +4144,8 @@ fn undo_does_not_delete_a_branch_at_a_shallow_boundary() {
     fs::write(repo.commondir().join("shallow"), format!("{tip}\n")).unwrap();
     assert!(commit_info(&repo, &tip).unwrap().parents.is_empty());
     fs::write(root.join("notes.txt"), "draft\n").unwrap();
-    let undone = undo_last_commit(&mut repo);
+    let expected = review_head(&repo);
+    let undone = undo_last_commit(&mut repo, &expected);
     let after = head_oid(&repo);
     let index = blob_text(&repo, ":notes.txt");
     let draft = fs::read_to_string(root.join("notes.txt")).unwrap();
@@ -4139,7 +4164,8 @@ fn undo_does_not_delete_a_branch_when_a_replacement_hides_the_parent() {
     let tip = head_id(&repo);
     run_git_stdout(&root, &["replace", "--graft", &tip]).unwrap();
     assert!(commit_info(&repo, &tip).unwrap().parents.is_empty());
-    let undone = undo_last_commit(&mut repo);
+    let expected = review_head(&repo);
+    let undone = undo_last_commit(&mut repo, &expected);
     let after = head_oid(&repo);
     fs::remove_dir_all(root).unwrap();
     assert!(undone.is_err());
@@ -4156,7 +4182,8 @@ fn undoing_commits_keeps_their_changes_staged_and_shows_in_the_reflog() {
     stage_paths(&repo, &["a.txt".into()]).unwrap();
     commit(&repo, "second\n\nwith a body", false).unwrap();
 
-    let undone = undo_last_commit(&mut repo).unwrap();
+    let expected = review_head(&repo);
+    let undone = undo_last_commit(&mut repo, &expected).unwrap();
     assert_eq!(undone.message, "second\n\nwith a body");
     assert_eq!(head_summary(&repo), "first");
     assert_eq!(undone.snapshot.status.staged.len(), 1);
@@ -4171,7 +4198,8 @@ fn undoing_commits_keeps_their_changes_staged_and_shows_in_the_reflog() {
     );
     assert!(reflog.iter().any(|entry| entry.summary == "second"));
 
-    let undone = undo_last_commit(&mut repo).unwrap();
+    let expected = review_head(&repo);
+    let undone = undo_last_commit(&mut repo, &expected).unwrap();
     assert_eq!(undone.message, "first");
     assert!(head_oid(&repo).is_none());
     assert_eq!(undone.snapshot.status.staged.len(), 1);

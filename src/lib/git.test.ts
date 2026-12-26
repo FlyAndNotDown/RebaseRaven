@@ -28,6 +28,13 @@ describe("Git preview readers", () => {
     });
   });
 
+  it("sends the exact branch and commit to undo", async () => {
+    const expected = { branch: "review/main", headId: "b".repeat(64) };
+    vi.mocked(invoke).mockResolvedValueOnce({});
+    await gitApi.undoLastCommit("/project", expected);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("undo_last_commit", { repoPath: "/project", expected });
+  });
+
   it("passes the listed worktree path and fingerprint even for forced removal", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
     await gitApi.removeWorktree("/project", "/review tree ", true, "listed");

@@ -380,8 +380,14 @@ pub(crate) async fn head_reflog(
 }
 
 #[tauri::command]
-pub(crate) async fn undo_last_commit(repo_path: String) -> AppResult<git::UndoneCommit> {
-    with_repo_async(repo_path, git::undo_last_commit).await
+pub(crate) async fn undo_last_commit(
+    repo_path: String,
+    expected: git::ReviewedHead,
+) -> AppResult<git::UndoneCommit> {
+    with_repo_async(repo_path, move |repo| {
+        git::undo_last_commit(repo, &expected)
+    })
+    .await
 }
 
 #[tauri::command]

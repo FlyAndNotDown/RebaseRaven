@@ -48,7 +48,7 @@ export type CommitRowAction =
   | { type: "rebase"; commit: CommitSummary }
   | { type: "merge"; commit: CommitSummary }
   | { type: "interactive"; commit: CommitSummary }
-  | { type: "undo" };
+  | { type: "undo"; id: string };
 
 export const ROW_HEIGHT = 32;
 const LANE_GAP = 14;
@@ -195,7 +195,7 @@ const CommitRow = memo(function CommitRow({
         ) : (
         <>
         {isHead ? (
-          <ContextMenuItem onClick={() => onAction({ type: "undo" })}>
+          <ContextMenuItem onClick={() => onAction({ type: "undo", id: commit.id })}>
             <UndoDotIcon />{t("git.ui.undo")}</ContextMenuItem>
         ) : null}
         {canResetBranch ? (

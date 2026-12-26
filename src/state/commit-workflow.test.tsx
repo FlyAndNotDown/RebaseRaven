@@ -641,6 +641,54 @@ it("keeps the editor and amend choice on a failed commit", async () => {
   expect(resolveCommitEditor(model).amend).toBe(true);
 });
 
+async function notificationUndo() {
+  vi.mocked(toast.success).mockClear();
+  await type("Ready");
+  const operation = await start();
+  await finish();
+  expect(await operation.result).toBe(true);
+  const action = vi.mocked(toast.success).mock.calls.at(-1)?.[1]?.action;
+  if (!action || typeof action !== "object" || !("onClick" in action)) throw new Error("Missing Undo action");
+  expect(action.label).toBe("Undo");
+  return async () => {
+    const host = document.createElement("div");
+    const notification = createRoot(host);
+    try {
+      await act(async () => notification.render(<button onClick={action.onClick}>{action.label}</button>));
+      await act(async () => host.querySelector("button")!.click());
+    } finally {
+      await act(async () => notification.unmount());
+    }
+  };
+}
+
+it.each(["new commit", "other branch", "reopen"])("rejects an old Undo notification after %s", async kind => {
+  const undo = await notificationUndo();
+  if (kind === "reopen") {
+    await act(async () => model.closeTab(model.activeTabId));
+    await open(A);
+  } else {
+    const update = kind === "new commit" ? { headId: "later" } : { currentBranch: "other" };
+    snapshots[A] = { ...snapshots[A], repo: { ...snapshots[A].repo, ...update } };
+    await act(async () => { await model.refreshRepository(); });
+  }
+  await type("Do not replace this draft");
+  await undo();
+  expect(gitApi.undoLastCommit).not.toHaveBeenCalled();
+  expect(input().value).toBe("Do not replace this draft");
+});
+
+it("allows a notification to undo its own commit after switching tabs", async () => {
+  const undo = await notificationUndo();
+  await open(B);
+  await undo();
+  expect(gitApi.undoLastCommit).toHaveBeenCalledExactlyOnceWith(A, { branch: "main", headId: "committed" });
+  expect(model.activeTabId).toBe("repo:" + B);
+  expect(model.commitDraft).toBeNull();
+  await switchTo(A);
+  expect(input().value).toContain("Recovered summary");
+});
+
 it("restores Undo messages on remount and respects an explicit clear", async () => {
   await act(async () => {
     await model.undoLastCommit();
