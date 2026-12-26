@@ -1418,6 +1418,32 @@ fn keeping_both_sides_drops_markers_and_the_diff3_base() {
 }
 
 #[test]
+fn default_history_includes_unreferenced_detached_head_but_respects_branch_filters() {
+    let (root, repo) = temp_repo();
+    assert!(commits(&repo, 10, 0, None, &[], |_| {}).unwrap().is_empty());
+    commit_file(&repo, &root, "note", "base", "base");
+    let base = head_id(&repo);
+    branch_here(&repo, "saved");
+    run_git_stdout(&root, &["switch", "--detach", "HEAD"]).unwrap();
+    commit_file(&repo, &root, "note", "draft", "detached work");
+    let detached = head_id(&repo);
+
+    let rows = commits(&repo, 10, 0, None, &[], |_| {}).unwrap();
+    let matches = commits(&repo, 10, 0, Some("detached"), &[], |_| {}).unwrap();
+    let selected = commits(&repo, 10, 0, None, &["refs/heads/saved".into()], |_| {}).unwrap();
+    fs::remove_dir_all(root).unwrap();
+
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, detached);
+    assert!(rows[0].refs.iter().any(|label| label.name == "HEAD"));
+    assert!(rows.iter().all(|item| item.on_current_branch));
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].id, detached);
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].id, base);
+}
+
+#[test]
 fn history_search_never_reuses_a_page_from_another_worktree() {
     let (one, first) = temp_repo();
     let (two, second) = temp_repo();

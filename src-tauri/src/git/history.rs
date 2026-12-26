@@ -116,13 +116,13 @@ pub fn read_commits(
             catalog.branch_list(current, detached),
         ));
     }
-    let args = git_log_args(&revs, &parsed);
+    let args = git_log_args(&revs, tips.head.as_deref(), &parsed);
     let needle = parsed.text.to_lowercase();
     // With all branch tips in the log, its existing child-before-parent walk
     // can carry both membership bits across pages without a second process.
     let in_log = query.is_none()
         && revs.is_empty()
-        && tips.head.iter().chain(&tips.upstream).all(|tip| {
+        && tips.upstream.iter().all(|tip| {
             labels
                 .get(tip)
                 .is_some_and(|refs| refs.iter().any(|r| r.kind == "branch"))
@@ -222,7 +222,7 @@ pub(super) fn parse_search_query(query: &str) -> SearchQuery {
     parsed
 }
 
-fn git_log_args(revs: &[String], query: &SearchQuery) -> Vec<String> {
+fn git_log_args(revs: &[String], head: Option<&str>, query: &SearchQuery) -> Vec<String> {
     let mut args = vec![
         "-c".to_string(),
         "log.showSignature=false".to_string(),
@@ -260,7 +260,14 @@ fn git_log_args(revs: &[String], query: &SearchQuery) -> Vec<String> {
         args.push(format!("--until={until}"));
     }
     args.push("--pretty=format:%H%x00%h%x00%s%x00%an%x00%ae%x00%at%x00%P".to_string());
-    args.extend(revs.iter().cloned());
+    args.push("--end-of-options".to_string());
+    if revs.is_empty() {
+        // A detached HEAD can be unreachable from every branch. Use the
+        // resolved tip so an unborn repository still has an empty history.
+        args.extend(head.map(str::to_owned));
+    } else {
+        args.extend(revs.iter().cloned());
+    }
     args.push("--".to_string());
     args.extend(query.paths.iter().cloned());
     args
