@@ -1503,6 +1503,54 @@ fn status_and_search_keep_literal_backslashes_through_file_actions() {
 }
 
 #[test]
+fn revision_comparison_shows_only_the_edit_inside_a_rename() {
+    let (root, repo) = temp_repo();
+    let original = numbered_lines(30);
+    commit_file(&repo, &root, "old name.txt", &original, "base");
+    let base = head_id(&repo);
+    run_git_stdout(&root, &["mv", "old name.txt", "new name.txt"]).unwrap();
+    commit_file(
+        &repo,
+        &root,
+        "new name.txt",
+        &original.replace("line 9\n", "edited\n"),
+        "rename",
+    );
+    let files = compare_files(&repo, &base, "HEAD").unwrap();
+    let file = &files[0];
+    let diff = compare_file_diff(
+        &repo,
+        &base,
+        "HEAD",
+        &file.path,
+        file.old_path.as_deref(),
+        false,
+    );
+    let stale = compare_file_diff(
+        &repo,
+        &base,
+        "HEAD",
+        &file.path,
+        Some("obsolete.txt"),
+        false,
+    );
+    fs::remove_dir_all(root).unwrap();
+    assert!(stale.is_err());
+    assert_eq!(files.len(), 1);
+    assert_eq!(file.old_path.as_deref(), Some("old name.txt"));
+    let diff = diff.unwrap();
+    assert_eq!(diff.path, file.path);
+    assert_eq!(diff.old_path, file.old_path);
+    let changes = diff
+        .lines
+        .iter()
+        .filter(|line| matches!(line.kind.as_str(), "add" | "delete"))
+        .map(|line| line.content.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(changes, ["line 9", "edited"]);
+}
+
+#[test]
 fn staged_rename_is_listed_under_its_new_name() {
     let (root, repo) = temp_repo();
     commit_file(&repo, &root, "old.txt", "one\ntwo\nthree\nfour\n", "base");

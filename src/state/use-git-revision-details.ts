@@ -105,7 +105,7 @@ export function useGitRevisionDetails({
         });
         if (!file || file.binary) return;
         const historyDiff = await gitApi.compareFileDiff(
-          owner.path, base.rev, head.rev, file.path, prefsRef.current.diffIgnoreWhitespace,
+          owner.path, base.rev, head.rev, file.path, prefsRef.current.diffIgnoreWhitespace, file.oldPath,
         );
         if (valid()) patchSession(tab, { historyDiff });
       } catch (error) {

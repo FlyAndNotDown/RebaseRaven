@@ -197,11 +197,35 @@ pub fn compare_file_diff(
     base: &str,
     head: &str,
     path: &str,
+    old_path: Option<&str>,
     ignore_whitespace: bool,
 ) -> AppResult<FileDiff> {
     let base = peel_commit(repo, base.trim())?.id().to_string();
     let head = peel_commit(repo, head.trim())?.id().to_string();
-    diff_between(repo, &base, &head, path, ignore_whitespace)
+    let Some(old_path) = old_path.filter(|old| !old.is_empty() && *old != path) else {
+        return diff_between(repo, &base, &head, path, ignore_whitespace);
+    };
+    let path = to_git_path(path);
+    let source = to_git_path(old_path);
+    // The comparison already identified a rename. Restrict Git to this pair
+    // so the source is available for similarity detection without a tree scan.
+    let mut args = diff_args(ignore_whitespace);
+    args.extend(["--find-renames", &base, &head, "--", &source, &path]);
+    let diff = patch_preview(
+        repo.workdir(),
+        &args,
+        &path,
+        false,
+        false,
+        &ReadProcesses::default(),
+    )?
+    .diff;
+    if diff.path != path || diff.old_path.as_deref() != Some(source.as_str()) {
+        return Err(AppError::msg(
+            "The rename changed. Refresh the comparison and try again.",
+        ));
+    }
+    Ok(diff)
 }
 
 pub fn commit_file_diff(
@@ -624,7 +648,6 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
 }
 
 fn unquote_git_path(value: &str) -> String {
-    let value = value.trim();
     if !value.starts_with('"') {
         return value.to_string();
     }
@@ -640,6 +663,10 @@ fn unquote_git_path(value: &str) -> String {
             match bytes[index] {
                 b'\\' => out.push(b'\\'),
                 b'"' => out.push(b'"'),
+                b'a' => out.push(7),
+                b'b' => out.push(8),
+                b'f' => out.push(12),
+                b'v' => out.push(11),
                 b'n' => out.push(b'\n'),
                 b't' => out.push(b'\t'),
                 b'r' => out.push(b'\r'),
@@ -746,6 +773,19 @@ index 1111111..2222222 100644
         assert!(!hunk.lines[3].content.ends_with(b"\n"));
         assert_eq!(hunk.lines[3].old_lineno, Some(3));
         assert_eq!(hunk.lines[3].new_lineno, Some(3));
+    }
+
+    #[test]
+    fn rename_paths_keep_significant_spaces_and_git_escapes() {
+        let raw = b"diff --git a/ old  b/ new \nrename from  old \nrename to  new \n";
+        let parsed = parse_unified_diff(raw, " new ");
+        assert_eq!(parsed.old_path.as_deref(), Some(" old "));
+        assert_eq!(parsed.path, " new ");
+        let quoted = r#""old\a\b\f\v\t\n\r\\\"\040""#;
+        assert_eq!(
+            super::unquote_git_path(quoted),
+            "old\x07\x08\x0c\x0b\t\n\r\\\" "
+        );
     }
 
     #[test]

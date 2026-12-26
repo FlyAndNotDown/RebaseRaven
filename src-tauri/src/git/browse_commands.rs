@@ -243,11 +243,19 @@ pub(crate) async fn compare_file_diff(
     base: String,
     head: String,
     path: String,
+    old_path: Option<String>,
     ignore_whitespace: Option<bool>,
 ) -> AppResult<FileDiff> {
     let ignore_whitespace = ignore_whitespace.unwrap_or(false);
     with_repo_async(repo_path, move |repo| {
-        git::compare_file_diff(repo, &base, &head, &path, ignore_whitespace)
+        git::compare_file_diff(
+            repo,
+            &base,
+            &head,
+            &path,
+            old_path.as_deref(),
+            ignore_whitespace,
+        )
     })
     .await
 }

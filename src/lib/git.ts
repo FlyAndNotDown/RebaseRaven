@@ -198,8 +198,8 @@ export const gitApi = {
     call<ImagePair>("get_image_pair", { repoPath, source }),
   compareRevisions: (repoPath: string, base: string, head: string) =>
     call<CommitFile[]>("compare_revisions", { repoPath, base, head }),
-  compareFileDiff: (repoPath: string, base: string, head: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("compare_file_diff", { repoPath, base, head, path, ignoreWhitespace }),
+  compareFileDiff: (repoPath: string, base: string, head: string, path: string, ignoreWhitespace = false, oldPath: string | null = null) =>
+    call<FileDiff>("compare_file_diff", { repoPath, base, head, path, oldPath, ignoreWhitespace }),
   stagePaths: (repoPath: string, paths: string[]) =>
     call<StatusSnapshot>("stage_paths", { repoPath, paths }),
   unstagePaths: (repoPath: string, paths: string[]) =>

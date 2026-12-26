@@ -52,6 +52,15 @@ describe("worktree diff reader", () => {
   });
 });
 
+it("includes the rename source when requesting a native revision diff", async () => {
+  const result = { ...emptyBinaryDiff("new.txt", "old.txt"), binary: false };
+  vi.mocked(invoke).mockResolvedValueOnce(result);
+  await expect(gitApi.compareFileDiff("/project", "base", "head", "new.txt", true, "old.txt")).resolves.toBe(result);
+  expect(invoke).toHaveBeenLastCalledWith("compare_file_diff", {
+    repoPath: "/project", base: "base", head: "head", path: "new.txt", oldPath: "old.txt", ignoreWhitespace: true,
+  });
+});
+
 function branch(name: string, upstream: string | null): BranchInfo {
   return { name, fullRef: `refs/heads/${name}`, isHead: false, isRemote: false, upstream };
 }

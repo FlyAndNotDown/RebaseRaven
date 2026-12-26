@@ -125,8 +125,18 @@ it("retains both comparison endpoints when reads fail and retries the selected p
   expect(session.historyDiffError).toBe("Diff failed");
   await actions.retryRevision("history");
   expect(list).toHaveBeenCalledTimes(2);
-  expect(diff).toHaveBeenLastCalledWith("/repo", "base", "head", "scene.txt", true);
+  expect(diff).toHaveBeenLastCalledWith("/repo", "base", "head", "scene.txt", true, null);
   expect(session.historyDiffError).toBeNull();
+});
+
+it("passes both paths of a renamed text file to the comparison", async () => {
+  const rename = { path: "after.txt", oldPath: "before.txt", binary: false, kind: "renamed" };
+  vi.spyOn(gitApi, "compareRevisions").mockResolvedValue([rename]);
+  const preview = { ...emptyBinaryDiff(rename.path, rename.oldPath), binary: false };
+  const diff = vi.spyOn(gitApi, "compareFileDiff").mockResolvedValue(preview);
+  await actions.loadComparison({ rev: "base", label: "base" }, { rev: "head", label: "head" });
+  expect(diff).toHaveBeenCalledExactlyOnceWith("/repo", "base", "head", rename.path, true, rename.oldPath);
+  expect(session.historyDiff).toEqual(preview);
 });
 
 it("retains the stash after a failed diff and retries only the selected file", async () => {
