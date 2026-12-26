@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use notify::event::{CreateKind, ModifyKind, RenameMode};
 use notify::{
     Config, ErrorKind, Event, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher,
 };
@@ -277,15 +278,33 @@ fn relative_path(root: &Path, path: &Path) -> Option<String> {
     })
 }
 
-fn relative_depth(root: &str, path: &Path) -> Option<usize> {
-    relative_path(Path::new(root), path).map(|rel| rel.split('/').count())
+fn attachment_depth(root: &Path, path: &Path) -> Option<u8> {
+    let relative = relative_path(root, path)?;
+    let mut depth = 0;
+    for part in relative.split('/') {
+        if matches!(part, ".git" | "..") || depth == WATCH_SPLIT_DEPTH {
+            return None;
+        }
+        depth += 1;
+    }
+    // A queued directory or one of its parents may have been replaced by a link.
+    path.ancestors()
+        .take(depth as usize)
+        .all(|dir| dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
+        .then_some(depth)
 }
 
-fn should_attach(root: &str, path: &Path) -> bool {
-    let Some(depth) = relative_depth(root, path) else {
-        return false;
-    };
-    depth <= WATCH_SPLIT_DEPTH as usize && path.is_dir()
+fn created_paths(event: &Event) -> &[PathBuf] {
+    match event.kind {
+        EventKind::Modify(ModifyKind::Name(RenameMode::From))
+        | EventKind::Create(CreateKind::File) => &[],
+        // Paired rename notifications list the old name first.
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
+            event.paths.get(1..).unwrap_or_default()
+        }
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)) => &event.paths,
+        _ => &[],
+    }
 }
 
 fn is_watch_limit(err: &notify::Error) -> bool {
@@ -328,11 +347,11 @@ fn watch_tree(
                         .into_iter()
                         .flatten()
                         .flatten()
+                        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
                         .map(|entry| entry.path())
                         .filter(|path| {
                             path.file_name().is_some_and(|name| name != ".git")
                                 && !ignored(&rules.root, path)
-                                && path.is_dir()
                         }),
                 );
             }
@@ -441,21 +460,18 @@ fn event_handler(
         ) {
             return;
         }
-        event.paths.retain(|path| !ignored(&rules.root, path));
-        if event.paths.is_empty() {
-            return;
-        }
-        if matches!(event.kind, EventKind::Create(_)) {
-            for changed in &event.paths {
-                if should_attach(&path, changed) {
-                    let _ = attach.send(AttachRequest {
-                        root: path.clone(),
-                        path: changed.clone(),
-                    });
-                }
+        for changed in created_paths(&event) {
+            if !ignored(&rules.root, changed) && attachment_depth(&rules.root, changed).is_some() {
+                let _ = attach.send(AttachRequest {
+                    root: path.clone(),
+                    path: changed.clone(),
+                });
             }
         }
-        note_change(&pending, &path, &event.paths, &rules, false);
+        event.paths.retain(|path| !ignored(&rules.root, path));
+        if !event.paths.is_empty() {
+            note_change(&pending, &path, &event.paths, &rules, false);
+        }
     }
 }
 
@@ -540,6 +556,9 @@ fn ensure_debouncer(app: &AppHandle, state: &WatchState) {
                 continue;
             };
             for path in rules.visible_paths(paths.into_iter().collect(), true) {
+                let Some(depth) = attachment_depth(&rules.root, &path) else {
+                    continue;
+                };
                 let mut map = watchers.lock().unwrap_or_else(|err| err.into_inner());
                 let Some(entry) = map
                     .get_mut(&root)
@@ -547,9 +566,7 @@ fn ensure_debouncer(app: &AppHandle, state: &WatchState) {
                 else {
                     break;
                 };
-                let depth = relative_depth(&root, &path)
-                    .expect("attached directory must be in the repository");
-                let _ = watch_tree(&mut *entry.watcher, &path, depth as u8, &rules);
+                let _ = watch_tree(&mut *entry.watcher, &path, depth, &rules);
             }
         }
 
@@ -653,14 +670,14 @@ pub fn sync_watches(app: &AppHandle, state: &WatchState, paths: Vec<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::{ignored, IgnoreRules};
+    use notify::event::{CreateKind, ModifyKind, RenameMode};
+    use notify::{Event, EventKind};
     use std::fs;
     use std::path::Path;
+    use std::sync::{mpsc, Arc, Mutex};
 
     #[test]
     fn event_filter_keeps_worktree_lockfiles_and_refs_named_like_build_folders() {
-        use notify::{event::ModifyKind, Event, EventKind};
-        use std::sync::{mpsc, Arc, Mutex};
-
         for root in ["repo", "Build/repo", "work/target/repo"] {
             let pending = Arc::new(Mutex::new(std::collections::HashMap::new()));
             let (attach, _receiver) = mpsc::channel();
@@ -691,6 +708,57 @@ mod tests {
                 keep.map(|name| Path::new(root).join(name).to_string_lossy().into_owned());
             assert_eq!(pending.lock().unwrap()[root].paths, expected);
         }
+    }
+
+    #[test]
+    fn moving_directories_into_a_split_watch_attaches_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let source = dir.path().join("outside");
+        let target = root.join("module");
+        fs::create_dir_all(source.join("src")).unwrap();
+        fs::rename(&source, &target).unwrap();
+        fs::create_dir(&source).unwrap();
+        let (attach, receiver) = mpsc::channel();
+        let handler = super::event_handler(
+            root.to_string_lossy().into_owned(),
+            Arc::default(),
+            attach,
+            Arc::new(IgnoreRules {
+                root: root.clone(),
+                ..IgnoreRules::fixed_only()
+            }),
+        );
+        let rename = |mode| Event::new(EventKind::Modify(ModifyKind::Name(mode)));
+        for event in [
+            rename(RenameMode::To).add_path(target.clone()),
+            rename(RenameMode::Any).add_path(target.clone()),
+            rename(RenameMode::Both)
+                .add_path(source.clone())
+                .add_path(target.clone()),
+            Event::new(EventKind::Create(CreateKind::Folder)).add_path(target.clone()),
+        ] {
+            handler(Ok(event));
+            assert_eq!(receiver.try_recv().unwrap().path, target);
+            assert!(receiver.try_recv().is_err());
+        }
+        handler(Ok(rename(RenameMode::From).add_path(target.clone())));
+        handler(Ok(rename(RenameMode::To).add_path(source)));
+        for name in [".git/refs", "target/tmp", "a/b/c/d/e"] {
+            let directory = root.join(name);
+            fs::create_dir_all(&directory).unwrap();
+            handler(Ok(
+                Event::new(EventKind::Create(CreateKind::Folder)).add_path(directory)
+            ));
+        }
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+            handler(Ok(rename(RenameMode::To).add_path(link)));
+        }
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]
