@@ -22,11 +22,16 @@ vi.mock("@/components/p4/p4-revision-picker", () => ({P4RevisionPicker:() => nul
 let root:Root, container:HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   actions.activities = [];
   actions.getRevision.mockResolvedValue("Preview result");actions.revisionTargets.mockResolvedValue(["//depot/a.txt"]);
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
-afterEach(async () => {await act(async () => root.unmount());container.remove();});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
 async function render(target:P4RevisionTarget) {await act(async () => root.render(<TooltipProvider><P4GetRevisionDialog target={target} onClose={actions.closed} /></TooltipProvider>));}
 function button(label:string) {return [...document.querySelectorAll("button")].find(item => item.textContent?.trim() === label)!;}
 async function click(label:string) {await act(async () => button(label).click());}
@@ -101,6 +106,30 @@ it("deduplicates changelist targets and discards picker results after switching 
       { path: "//depot/b", recursive: false }, { path: "//depot/a", recursive: false },
     ],
   });
+});
+
+it("keeps a large target list bounded and removes the right row after scrolling", async () => {
+  const paths = Array.from({ length: 2000 }, (_, index) => `//depot/asset-${index}.txt`);
+  actions.revisionTargets.mockResolvedValueOnce(paths);
+  await render({ changeId: "42" });
+  const rows = () => [...document.querySelectorAll<HTMLButtonElement>('button[aria-label="Remove"]')];
+  expect(rows().length).toBeLessThan(30);
+  expect(rows()[0].parentElement?.textContent).toContain("asset-0.txt");
+  expect(rows().at(-1)?.parentElement?.textContent).toContain("asset-1999.txt");
+  expect(rows().at(-2)?.parentElement?.textContent).not.toContain("asset-1998.txt");
+  const viewport = rows()[0].parentElement!.parentElement!;
+  await act(async () => {
+    viewport.scrollTop = (paths.length - 4) * 36;
+    viewport.dispatchEvent(new Event("scroll"));
+  });
+  expect(rows()[0].parentElement?.textContent).toContain("asset-0.txt");
+  expect(rows().at(-2)?.parentElement?.textContent).toContain("asset-1998.txt");
+  await act(async () => rows().at(-1)!.click());
+  await click("Preview");
+  const targets = actions.getRevision.mock.lastCall?.[0].targets;
+  expect(targets).toHaveLength(1999);
+  expect(targets[0].path).toBe(paths[0]);
+  expect(targets.at(-1).path).toBe(paths[1998]);
 });
 
 it("preselects a changelist and previews mixed file and folder targets before syncing", async () => {

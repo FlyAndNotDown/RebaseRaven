@@ -2,7 +2,7 @@ import { ActivityProgress } from "@/components/activity-progress";
 import { PathLabel } from "@/components/path-label";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { t, useTranslation } from "@/i18n";
-import { useEffect, useId, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useId, useState } from "react";
 import { useDialogAction } from "@/components/use-dialog-action";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FileIcon, FolderIcon, Loader2Icon, PlusIcon, Trash2Icon } from "lucide-react";
@@ -15,6 +15,7 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { P4RevisionPicker } from "@/components/p4/p4-revision-picker";
 import { p4Api, relativeToRoot } from "@/lib/p4";
 import { isComposingKey } from "@/lib/shortcuts";
+import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { errorMessage } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import { useActivities, useActivityActions } from "@/state/activity-context";
@@ -43,6 +44,43 @@ function appendTargets(current: P4RevisionPath[], paths: string[], recursive: bo
   }
   return added.length ? current.concat(added) : current;
 }
+
+const RevisionTargets = memo(function RevisionTargets({ targets, root, disabled, onRemove, children }: {
+  targets: P4RevisionPath[];
+  root: string;
+  disabled: boolean;
+  onRemove: (target: P4RevisionPath) => void;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const rowHeight = 36;
+  const { viewportRef, start, end, before, after } = useWindowedRows(targets.length, rowHeight, 6, 144);
+  const last = targets.length - 1;
+
+  function renderTarget(item: P4RevisionPath) {
+    const Icon = item.recursive ? FolderIcon : FileIcon;
+    const label = relativeToRoot(root, item.path) || item.path;
+    return <div key={`${item.path}:${item.recursive}`} className="flex h-9 items-center gap-2 px-2 text-xs">
+      <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+      <PathLabel path={item.recursive ? `${label}/...` : label} title={item.path} className="flex-1" />
+      <HoverTip label={t("common.remove")}>
+        <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label={t("common.remove")} onClick={() => onRemove(item)}>
+          <Trash2Icon />
+        </Button>
+      </HoverTip>
+    </div>;
+  }
+
+  // Keep both ends mounted so Tab and Shift+Tab enter at the same targets after scrolling.
+  return <div ref={viewportRef} className="max-h-36 overflow-auto rounded-lg border">
+    {targets[0] && renderTarget(targets[0])}
+    {before > rowHeight && <div aria-hidden className="transition-none" style={{ height: before - rowHeight }} />}
+    {targets.slice(Math.max(start, 1), Math.min(end, last)).map(renderTarget)}
+    {after > rowHeight && <div aria-hidden className="transition-none" style={{ height: after - rowHeight }} />}
+    {last > 0 && renderTarget(targets[last])}
+    {children}
+  </div>;
+});
 
 function RevisionForm({ target, onClose }: RevisionDialogProps) {
   useTranslation();
@@ -94,6 +132,11 @@ function RevisionForm({ target, onClose }: RevisionDialogProps) {
   const invalid = !targets.length || (!latest && (!value.trim() || (["revision","changelist"].includes(kind) && !/^[1-9]\d*$/.test(value.trim()))));
   const canBrowse = kind === "changelist" || kind === "label" || kind === "workspace";
   function invalidate() {setPreview("");}
+  const removeTarget = useCallback((item: P4RevisionPath) => {
+    setTargets(current => current.filter(target => target !== item));
+    setPreview("");
+  }, []);
+
   function addPaths(paths: string[]) {
     setTargets(current => appendTargets(current, paths, folder));
     setNewPath("");
@@ -146,10 +189,18 @@ function RevisionForm({ target, onClose }: RevisionDialogProps) {
       <div className="grid gap-4">
         <section className="grid gap-2">
           <div className="flex items-center justify-between"><h3 className="text-xs font-medium">{t("p4.revisionTargets")}</h3><Button variant="ghost" size="xs" disabled={blocked} onClick={() => setAdding(value => !value)}><PlusIcon />{t("common.add")}</Button></div>
-          <div className="max-h-36 overflow-auto rounded-lg border">
-            {targets.map((item,index) => <div key={`${item.path}:${item.recursive}`} className="flex h-9 items-center gap-2 px-2 text-xs">{item.recursive ? <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />}<PathLabel path={(relativeToRoot(connection?.root ?? "", item.path) || item.path) + (item.recursive ? "/..." : "")} title={item.path} className="flex-1" /><HoverTip label={t("common.remove")}><Button variant="ghost" size="icon-xs" disabled={blocked} aria-label={t("common.remove")} onClick={() => {setTargets(current => current.filter((_,position) => index !== position));invalidate();}}><Trash2Icon /></Button></HoverTip></div>)}
-            {scopeLoading ? <p role="status" className="p-3 text-xs text-muted-foreground">{t("p4.revisionTargetsLoading")}</p> : scopeError ? <div className="grid gap-2 p-3"><p role="alert" className="text-xs text-destructive">{scopeError}</p><Button variant="outline" size="sm" onClick={() => {setScopeLoading(true);setScopeAttempt(value => value+1);}}>{t("common.retry")}</Button></div> : !targets.length ? <p className="p-3 text-xs text-muted-foreground">{t("p4.emptyRevisionTargets")}</p> : null}
-          </div>
+          <RevisionTargets targets={targets} root={connection?.root ?? ""} disabled={blocked} onRemove={removeTarget}>
+            {scopeLoading ? (
+              <p role="status" className="p-3 text-xs text-muted-foreground">{t("p4.revisionTargetsLoading")}</p>
+            ) : scopeError ? (
+              <div className="grid gap-2 p-3">
+                <p role="alert" className="text-xs text-destructive">{scopeError}</p>
+                <Button variant="outline" size="sm" onClick={() => { setScopeLoading(true); setScopeAttempt(value => value + 1); }}>
+                  {t("common.retry")}
+                </Button>
+              </div>
+            ) : !targets.length ? <p className="p-3 text-xs text-muted-foreground">{t("p4.emptyRevisionTargets")}</p> : null}
+          </RevisionTargets>
           {adding ? (
             <div className="flex flex-wrap gap-2">
               <ChoiceSelect
