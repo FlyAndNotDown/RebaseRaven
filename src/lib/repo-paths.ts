@@ -2,6 +2,9 @@ import { foldRepoPath, pathsIgnoreCase } from "@/lib/format";
 
 /** Normalize the root once for a batch of absolute watcher paths. */
 export function relativeToRepo(repoPath: string, ignoreCase = pathsIgnoreCase()) {
+  if (!repoPath || (repoPath.includes("..") && repoPath.split(ignoreCase ? /[\\/]/ : "/").includes(".."))) {
+    return () => null;
+  }
   const root = foldRepoPath(repoPath, ignoreCase);
   const separator = ignoreCase ? "\\" : "/";
   const prefix = root.endsWith(separator) ? root : `${root}${separator}`;
@@ -9,8 +12,9 @@ export function relativeToRepo(repoPath: string, ignoreCase = pathsIgnoreCase())
     const norm = foldRepoPath(changed, ignoreCase);
     if (norm === root) return "";
     if (!norm.startsWith(prefix)) return null;
-    const relative = norm.slice(prefix.length);
-    return ignoreCase ? relative.replace(/\\/g, "/") : relative;
+    const suffix = norm.slice(prefix.length);
+    const relative = ignoreCase ? suffix.replace(/\\/g, "/") : suffix;
+    return relative.includes("..") && /(?:^|\/)\.\.(?:\/|$)/.test(relative) ? null : relative;
   };
 }
 

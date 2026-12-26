@@ -1,15 +1,16 @@
-import { relativeToRoot } from "@/lib/p4";
+import { relativeToRepo } from "./repo-paths";
 
-export function refreshDirectories(root: string, open: Set<string>, files?: string[]) {
+export function refreshDirectories(root: string, open: ReadonlySet<string>, files?: string[]) {
   const directories = ["", ...open];
   if (!files?.length) return directories;
-  const paths = files.map(file => relativeToRoot(root, file));
-  if (paths.some(path => !path || path.includes("...") || path.includes("*"))) return directories;
+  const relative = relativeToRepo(root);
   const parents = new Set<string>();
-  for (const path of paths) {
+  for (const file of files) {
+    const path = relative(file)?.toLowerCase();
+    if (!path || path.includes("...") || path.includes("*")) return directories;
     for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
-      parents.add(path.slice(0, i).toLowerCase());
+      parents.add(path.slice(0, i));
     }
   }
-  return directories.filter(dir => !dir || parents.has(relativeToRoot(root, dir).toLowerCase()));
+  return directories.filter(dir => !dir || parents.has(relative(dir)?.toLowerCase() ?? ""));
 }

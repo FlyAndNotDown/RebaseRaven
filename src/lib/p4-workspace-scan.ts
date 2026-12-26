@@ -1,5 +1,4 @@
 import { activityApi, withActivityReservation } from "./activity";
-import { pathsIgnoreCase } from "@/lib/format";
 import { relativeToRepo } from "@/lib/repo-paths";
 
 function hasSelectedParent(path: string, selected: Map<string, string>) {
@@ -11,13 +10,12 @@ function hasSelectedParent(path: string, selected: Map<string, string>) {
 
 /** A recursive scan needs each subtree only once. Reject the entire pick if any folder is outside. */
 export function addScanFolders(root: string, current: string[], chosen: string[]): string[] | null {
-  const ignoreCase = pathsIgnoreCase();
-  if (!root || root.split(ignoreCase ? /[\\/]/ : "/").includes("..")) return null;
-  const relative = relativeToRepo(root, ignoreCase);
+  const relative = relativeToRepo(root);
+  if (relative(root) === null) return null;
   const selected = new Map<string, string>();
   for (const path of [...current, ...chosen]) {
     const key = relative(path);
-    if (key === null || key.split("/").includes("..")) return null;
+    if (key === null) return null;
     if (!selected.has(key)) selected.set(key, path);
   }
   const whole = selected.get("");

@@ -16,6 +16,15 @@ describe("relativeToRepo", () => {
     expect(relative("C:\\work\\RepoOther\\a.ts")).toBeNull();
   });
 
+  it("rejects empty roots and parent segments without rejecting literal dots", () => {
+    expect(relativeToRepo("", false)("/src")).toBeNull();
+    expect(relativeToRepo("C:\\repo\\..\\other", true)("C:\\repo\\..\\other\\file")).toBeNull();
+    expect(relativeToRepo(repo, true)("C:/work/repo/src/../outside")).toBeNull();
+    expect(relativeToRepo("/work", false)("/work/..")).toBeNull();
+    expect(relativeToRepo("/work", false)("/work/docs/a..b")).toBe("docs/a..b");
+    expect(relativeToRepo("/work", false)("/work/a\\..\\b")).toBe("a\\..\\b");
+  });
+
   it("keeps POSIX backslashes as file-name characters and respects case", () => {
     vi.stubGlobal("navigator", { userAgent: "Linux" });
     const relative = relativeToRepo("/work/Repo");
