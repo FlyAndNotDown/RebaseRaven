@@ -7,7 +7,7 @@ use crate::error::{AppError, AppResult};
 use super::cli::{
     git_output_error, require_git, run_git, run_git_env, run_git_input_output, run_git_stdout,
 };
-use super::strip_verbatim_prefix;
+use super::{git_path_string, strip_verbatim_prefix, INVALID_GIT_PATH};
 
 /// A non-bare repository addressed by the paths git itself reports.
 ///
@@ -67,7 +67,10 @@ pub fn discover(path: &str) -> AppResult<Repository> {
     let path = strip_verbatim_prefix(path);
     require_git()?;
     open_repository(Path::new(&path)).map_err(|err| {
-        if err.to_string() == "Bare repositories are not supported yet" {
+        if matches!(
+            err.to_string().as_str(),
+            "Bare repositories are not supported yet" | INVALID_GIT_PATH
+        ) {
             err
         } else {
             AppError::msg(format!("No Git repository found at {path}"))
@@ -76,7 +79,7 @@ pub fn discover(path: &str) -> AppResult<Repository> {
 }
 
 pub fn open_at(path: &Path) -> AppResult<Repository> {
-    let path = strip_verbatim_prefix(&path.to_string_lossy());
+    let path = git_path_string(path)?;
     open_repository(Path::new(&path))
 }
 
@@ -84,7 +87,7 @@ pub fn open_at(path: &Path) -> AppResult<Repository> {
 /// these read-only invocations to C; regular commands and hooks retain the
 /// user's language and environment.
 pub(crate) fn open_for_detection(path: &Path) -> AppResult<Repository> {
-    let path = strip_verbatim_prefix(&path.to_string_lossy());
+    let path = git_path_string(path)?;
     open_repository_with_env(
         Path::new(&path),
         &[("LC_ALL", "C"), ("LANG", "C"), ("LANGUAGE", "C")],
@@ -113,7 +116,7 @@ fn open_repository_with_env(path: &Path, env: &[(&str, &str)]) -> AppResult<Repo
         ],
         env,
     )?;
-    let stdout = String::from_utf8_lossy(&paths.stdout);
+    let stdout = git_path_output(&paths.stdout)?;
     let lines = stdout.split_terminator('\n').map(|line| {
         if cfg!(windows) {
             line.strip_suffix('\r').unwrap_or(line)
@@ -152,27 +155,33 @@ fn open_repository_with_env(path: &Path, env: &[(&str, &str)]) -> AppResult<Repo
     })
 }
 
+fn git_path_output(bytes: &[u8]) -> AppResult<&str> {
+    std::str::from_utf8(bytes).map_err(|_| AppError::msg(INVALID_GIT_PATH))
+}
+
+fn single_git_path(bytes: &[u8], absolute: bool) -> AppResult<Option<PathBuf>> {
+    let text = git_path_output(bytes)?;
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    #[cfg(windows)]
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    let path = PathBuf::from(strip_verbatim_prefix(text));
+    // An older Git can echo the unknown path-format option before the path.
+    // Retry with the plain flag instead of treating that output as a name.
+    Ok((!text.is_empty() && (!absolute || path.is_absolute())).then_some(path))
+}
+
 fn require_git_path(root: &Path, flag: &str, env: &[(&str, &str)]) -> AppResult<PathBuf> {
     let absolute = ["rev-parse", "--path-format=absolute", flag];
     let plain = ["rev-parse", flag];
-    for args in [absolute.as_slice(), plain.as_slice()] {
+    for (args, expect_absolute) in [(absolute.as_slice(), true), (plain.as_slice(), false)] {
         let output = run_git_env(root, args, env)?;
         if !output.status.success() {
             continue;
         }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let text = text.strip_suffix('\n').unwrap_or(&text);
-        #[cfg(windows)]
-        let text = text.strip_suffix('\r').unwrap_or(text);
-        if text.is_empty() {
+        let Some(path) = single_git_path(&output.stdout, expect_absolute)? else {
             continue;
-        }
-        let path = PathBuf::from(strip_verbatim_prefix(text));
-        return Ok(if path.is_absolute() {
-            path
-        } else {
-            root.join(path)
-        });
+        };
+        return Ok(root.join(path));
     }
     Err(AppError::msg("No Git repository found"))
 }
@@ -415,4 +424,32 @@ pub fn ignored_queries(repo: &Repository, queries: &[String]) -> AppResult<HashS
         .filter(|query| reported.contains(key(query)))
         .cloned()
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repository_paths_require_lossless_output_even_in_fallback_queries() {
+        assert!(git_path_output(b"false\n/repo\n/repo/.git\n/bad-\xff\n").is_err());
+        assert!(single_git_path(b".git/bad-\xff\n", false).is_err());
+        assert_eq!(
+            single_git_path("nested\nname-\u{fffd} \n".as_bytes(), false).unwrap(),
+            Some(PathBuf::from("nested\nname-\u{fffd} "))
+        );
+    }
+
+    #[test]
+    fn absolute_path_queries_retry_when_git_echoes_the_option() {
+        assert_eq!(
+            single_git_path(b"--path-format=absolute\n.git\n", true).unwrap(),
+            None
+        );
+        assert_eq!(
+            single_git_path(b".git\n", false).unwrap(),
+            Some(".git".into())
+        );
+        assert_eq!(single_git_path(b"\n", false).unwrap(), None);
+    }
 }

@@ -155,6 +155,7 @@ pub fn clone_repository(
             return Err(AppError::msg("Destination already exists and is not empty"));
         }
     }
+    check_git_destination(dest)?;
     // Let Git clean up its own interrupted clone. By the time we see a
     // cancellation, the destination may already contain another writer's files.
     run_git_progress(
@@ -163,7 +164,7 @@ pub fn clone_repository(
         on_progress,
     )?;
     let canonical = dest.canonicalize().unwrap_or_else(|_| dest.to_owned());
-    Ok(strip_verbatim_prefix(&canonical.to_string_lossy()))
+    git_path_string(&canonical)
 }
 
 pub fn list_remotes(repo: &Repository) -> AppResult<Vec<RemoteInfo>> {

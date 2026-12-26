@@ -1,11 +1,11 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 use crate::error::{AppError, AppResult};
 
 use super::cli::{git_command, git_output_error, require_git};
-use super::strip_verbatim_prefix;
+use super::git_path_string;
 
 const EXISTING_REPOSITORY: &str =
     "This directory is already in a Git repository. Open the existing repository instead.";
@@ -37,8 +37,9 @@ fn initialize_with(
     // A marker may be a linked-worktree file or even damaged metadata. Never
     // treat Git's failure to recognize one as permission to initialize over it.
     reject_repository_markers(&root)?;
-    let root = PathBuf::from(strip_verbatim_prefix(&root.to_string_lossy()));
-    let probe = run(&mut command(&root), &["rev-parse", "--git-dir"])?;
+    let directory = git_path_string(&root)?;
+    let root = Path::new(&directory);
+    let probe = run(&mut command(root), &["rev-parse", "--git-dir"])?;
     if probe.status.success() {
         return Err(AppError::msg(EXISTING_REPOSITORY));
     }
@@ -46,20 +47,20 @@ fn initialize_with(
         return Err(git_output_error(probe));
     }
     let valid = run(
-        &mut command(&root),
+        &mut command(root),
         &["check-ref-format", "--branch", branch],
     )?;
     if !valid.status.success() {
         return Err(git_output_error(valid));
     }
 
-    reject_repository_markers(&root)?;
-    let mut initialize = command(&root);
+    reject_repository_markers(root)?;
+    let mut initialize = command(root);
     initialize
         .arg("--git-dir")
         .arg(root.join(".git"))
         .arg("--work-tree")
-        .arg(&root);
+        .arg(root);
     let result = run(
         &mut initialize,
         &[
@@ -76,7 +77,7 @@ fn initialize_with(
     if !result.status.success() {
         return Err(git_output_error(result));
     }
-    Ok(root.to_string_lossy().into_owned())
+    Ok(directory)
 }
 
 fn reject_repository_markers(root: &Path) -> AppResult<()> {
@@ -129,6 +130,8 @@ fn run(command: &mut Command, args: &[&str]) -> AppResult<Output> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::strip_verbatim_prefix;
+    use std::path::PathBuf;
 
     struct Fixture {
         temporary: tempfile::TempDir,
@@ -185,6 +188,41 @@ mod tests {
         fn git(&self, root: &Path, args: &[&str]) -> Output {
             run(&mut self.command(root), args).unwrap()
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_an_invalid_native_path_never_redirects_to_a_replacement_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let fixture = Fixture::new();
+        let other = fixture.directory("project-\u{fffd}");
+        fixture.initialize(&other, "main").unwrap();
+        let invalid = fixture
+            .temporary
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"project-\xff"));
+        assert!(crate::git::open_at(&invalid).is_err());
+        assert!(crate::git::open_for_detection(&invalid).is_err());
+        assert!(crate::git::open_at(&other).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_non_unicode_symlink_targets_before_creating_metadata() {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
+        let fixture = Fixture::new();
+        let other = fixture.directory("project-\u{fffd}");
+        let target = fixture
+            .temporary
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"project-\xff"));
+        let alias = fixture.temporary.path().join("alias");
+        fs::create_dir(&target).unwrap();
+        symlink(&target, &alias).unwrap();
+        assert!(fixture.initialize(&alias, "main").is_err());
+        assert!(crate::git::check_git_destination(&alias.join("new/worktree")).is_err());
+        assert!(!other.join(".git").exists());
+        assert!(!target.join(".git").exists());
     }
 
     #[test]

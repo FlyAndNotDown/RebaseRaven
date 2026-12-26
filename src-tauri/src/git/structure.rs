@@ -83,16 +83,21 @@ pub(super) fn folder_key(path: &Path) -> impl Eq {
     let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     #[cfg(windows)]
     {
-        strip_verbatim_prefix(&resolved.to_string_lossy())
-            .replace('\\', "/")
-            .to_lowercase()
+        match resolved.to_str() {
+            Some(path) => PathBuf::from(
+                strip_verbatim_prefix(path)
+                    .replace('\\', "/")
+                    .to_lowercase(),
+            ),
+            None => resolved,
+        }
     }
     #[cfg(not(windows))]
     resolved
 }
 
-pub(super) fn same_folder(left: &str, right: &Path) -> bool {
-    folder_key(Path::new(left)) == folder_key(right)
+pub(super) fn same_folder(left: impl AsRef<Path>, right: &Path) -> bool {
+    folder_key(left.as_ref()) == folder_key(right)
 }
 
 pub fn list_worktrees(repo: &Repository) -> AppResult<Vec<WorktreeInfo>> {
@@ -141,16 +146,10 @@ pub fn add_worktree(
         }
         (None, None) => return Err(AppError::msg("Choose a branch or name a new one")),
     }
+    let created = workdir(repo)?.join(path);
+    check_git_destination(&created)?;
     run_git_stdout(workdir(repo)?, &args)?;
-    let created = PathBuf::from(path);
-    let created = if created.is_absolute() {
-        created
-    } else {
-        workdir(repo)?.join(created)
-    };
-    Ok(strip_verbatim_prefix(
-        &created.canonicalize().unwrap_or(created).to_string_lossy(),
-    ))
+    git_path_string(&created.canonicalize().unwrap_or(created))
 }
 
 pub fn remove_worktree(

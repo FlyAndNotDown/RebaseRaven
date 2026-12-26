@@ -278,8 +278,27 @@ pub struct StashInfo {
 
 pub use crate::fsutil::strip_verbatim_prefix;
 
-fn strip_verbatim_path(path: PathBuf) -> PathBuf {
-    PathBuf::from(strip_verbatim_prefix(&path.to_string_lossy()))
+const INVALID_GIT_PATH: &str = "A Git repository path is not valid UTF-8.";
+
+// These strings can come back from the UI as command targets. A replacement
+// character could redirect the command to a different, existing directory.
+fn git_path_string(path: &Path) -> AppResult<String> {
+    path.to_str()
+        .map(strip_verbatim_prefix)
+        .ok_or_else(|| AppError::msg(INVALID_GIT_PATH))
+}
+
+// A selected symlink can resolve to an unrepresentable directory. Check the
+// existing part before Git creates files or registers a new worktree.
+fn check_git_destination(path: &Path) -> AppResult<()> {
+    for ancestor in path.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(resolved) => return git_path_string(&resolved).map(drop),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 fn to_git_path(path: &str) -> String {
@@ -370,11 +389,6 @@ fn ensure_inside_workdir(repo: &Repository, relative: &str) -> AppResult<PathBuf
             Err(error) => return Err(error.into()),
         }
     }
-}
-
-pub fn canonical_workdir(repo: &Repository) -> AppResult<PathBuf> {
-    let path = workdir_owned(repo)?;
-    Ok(strip_verbatim_path(path.canonicalize().unwrap_or(path)))
 }
 
 fn safe_repo_path(path: &str) -> AppResult<String> {

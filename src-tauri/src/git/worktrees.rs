@@ -253,10 +253,7 @@ pub(super) fn validate_removal(repo: &Repository, path: &str, fingerprint: &str)
     match fs::symlink_metadata(source) {
         Ok(meta) if meta.is_dir() => {
             let pointer = read_link(&source.join(".git"), "gitdir: ")?;
-            if !same_folder(
-                &pointer.to_string_lossy(),
-                &administrative_path(repo, tree)?,
-            ) {
+            if !same_folder(&pointer, &administrative_path(repo, tree)?) {
                 return Err(AppError::msg(STALE));
             }
         }
@@ -270,7 +267,7 @@ fn repair_target(repo: &Repository, tree: &WorktreeInfo, destination: &Path) -> 
     let administrative = administrative_path(repo, tree)?;
     let pointer = read_link(&destination.join(".git"), "gitdir: ")?;
     if pointer.exists() {
-        if !same_folder(&pointer.to_string_lossy(), &administrative) {
+        if !same_folder(&pointer, &administrative) {
             return Err(AppError::msg(
                 "That folder belongs to another worktree or repository.",
             ));
@@ -291,7 +288,7 @@ fn repair_target(repo: &Repository, tree: &WorktreeInfo, destination: &Path) -> 
         }
     }
     if !same_folder(
-        &read_link(&administrative.join("commondir"), "")?.to_string_lossy(),
+        &read_link(&administrative.join("commondir"), "")?,
         repo.commondir(),
     ) {
         return Err(AppError::msg(
@@ -352,7 +349,7 @@ pub fn preview_worktree_change(
                 ));
             }
             let linked = open_at(source)?;
-            if !same_folder(&linked.commondir().to_string_lossy(), repo.commondir()) {
+            if !same_folder(linked.commondir(), repo.commondir()) {
                 return Err(AppError::msg(
                     "The worktree folder now belongs to another repository.",
                 ));
@@ -386,7 +383,7 @@ pub fn preview_worktree_change(
             }
             hash_directory(source, &mut hash)?;
             hash_directory(&parent, &mut hash)?;
-            destination = strip_verbatim_prefix(&target.to_string_lossy());
+            destination = git_path_string(&target)?;
         }
         WorktreeAction::Repair => {
             let tree = tree.as_ref().unwrap();
@@ -415,7 +412,7 @@ pub fn preview_worktree_change(
             repair_target(repo, tree, &target)?;
             hash_metadata_file(&target.join(".git"), &mut hash)?;
             hash_directory(&target, &mut hash)?;
-            destination = strip_verbatim_prefix(&target.to_string_lossy());
+            destination = git_path_string(&target)?;
         }
         WorktreeAction::RepairAll => {
             for tree in trees.iter().filter(|tree| !tree.main && !tree.missing) {
@@ -510,8 +507,7 @@ pub fn change_worktree(
 
 fn verify_connection(repo: &Repository, target: &str) -> AppResult<()> {
     let linked = open_at(Path::new(target))?;
-    if !same_folder(&linked.commondir().to_string_lossy(), repo.commondir())
-        || !same_folder(target, linked.workdir())
+    if !same_folder(linked.commondir(), repo.commondir()) || !same_folder(target, linked.workdir())
     {
         return Err(AppError::msg(
             "The repaired worktree points to another repository.",

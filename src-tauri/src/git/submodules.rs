@@ -371,7 +371,7 @@ fn child_repo(repo: &Repository, path: &str) -> AppResult<Option<Repository>> {
         return Ok(None);
     }
     let child = open_at(&directory)?;
-    if !super::structure::same_folder(&directory.to_string_lossy(), child.workdir()) {
+    if !super::structure::same_folder(directory, child.workdir()) {
         return Err(AppError::msg(
             "The submodule checkout points to a different repository",
         ));

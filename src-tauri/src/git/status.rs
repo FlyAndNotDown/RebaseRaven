@@ -1,7 +1,8 @@
 use super::*;
 
 fn read_repo_info(repo: &Repository, catalog: &refs::RefCatalog) -> AppResult<RepoInfo> {
-    let path = canonical_workdir(repo)?;
+    let path = workdir_owned(repo)?;
+    let path = path.canonicalize().unwrap_or(path);
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -24,7 +25,7 @@ fn read_repo_info(repo: &Repository, catalog: &refs::RefCatalog) -> AppResult<Re
     let rebase = rebase_progress(repo);
     let operation = operation_with_progress(repo, rebase.as_ref());
     Ok(RepoInfo {
-        path: path.to_string_lossy().into_owned(),
+        path: git_path_string(&path)?,
         name,
         current_branch,
         head_id,
