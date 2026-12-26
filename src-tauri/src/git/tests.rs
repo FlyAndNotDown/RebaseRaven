@@ -4112,6 +4112,41 @@ fn reflog_keeps_the_selector_and_subject_when_the_message_contains_separators() 
 }
 
 #[test]
+fn undo_does_not_delete_a_branch_at_a_shallow_boundary() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "notes.txt", "older\n", "older");
+    commit_file(&repo, &root, "notes.txt", "shallow\n", "shallow");
+    let tip = head_id(&repo);
+    fs::write(repo.commondir().join("shallow"), format!("{tip}\n")).unwrap();
+    assert!(commit_info(&repo, &tip).unwrap().parents.is_empty());
+    fs::write(root.join("notes.txt"), "draft\n").unwrap();
+    let undone = undo_last_commit(&mut repo);
+    let after = head_oid(&repo);
+    let index = blob_text(&repo, ":notes.txt");
+    let draft = fs::read_to_string(root.join("notes.txt")).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert!(undone.is_err());
+    assert_eq!(after.as_deref(), Some(tip.as_str()));
+    assert_eq!(index, "shallow\n");
+    assert_eq!(draft, "draft\n");
+}
+
+#[test]
+fn undo_does_not_delete_a_branch_when_a_replacement_hides_the_parent() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "notes.txt", "first\n", "first");
+    commit_file(&repo, &root, "notes.txt", "second\n", "second");
+    let tip = head_id(&repo);
+    run_git_stdout(&root, &["replace", "--graft", &tip]).unwrap();
+    assert!(commit_info(&repo, &tip).unwrap().parents.is_empty());
+    let undone = undo_last_commit(&mut repo);
+    let after = head_oid(&repo);
+    fs::remove_dir_all(root).unwrap();
+    assert!(undone.is_err());
+    assert_eq!(after.as_deref(), Some(tip.as_str()));
+}
+
+#[test]
 fn undoing_commits_keeps_their_changes_staged_and_shows_in_the_reflog() {
     let (root, mut repo) = temp_repo();
     fs::write(root.join("a.txt"), "a\n").unwrap();

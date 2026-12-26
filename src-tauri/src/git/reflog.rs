@@ -82,13 +82,41 @@ pub struct UndoneCommit {
     pub message: String,
 }
 
+/// A shallow boundary or replacement can hide the real parents from git log.
+/// Only a root commit has an author immediately after its tree header.
+fn ensure_initial_commit(root: &Path, head: &str) -> AppResult<()> {
+    let mut child = spawn_git_stdout(root, &["--no-replace-objects", "cat-file", "commit", head])?;
+    let mut stdout = child.stdout.take().expect("piped Git output");
+    let mut header = Vec::new();
+    // Enough for a SHA-256 tree header and the next field name.
+    stdout.by_ref().take(96).read_to_end(&mut header)?;
+    std::io::copy(&mut stdout, &mut std::io::sink())?;
+    let mut lines = header.split(|byte| *byte == b'\n');
+    let tree = lines
+        .next()
+        .and_then(|line| line.strip_prefix(b"tree "))
+        .and_then(|id| std::str::from_utf8(id).ok());
+    if !child.wait()?.success() || !tree.is_some_and(is_full_oid) {
+        return Err(AppError::msg("Could not verify the initial commit."));
+    }
+    if !lines
+        .next()
+        .is_some_and(|line| line.starts_with(b"author "))
+    {
+        return Err(AppError::msg(
+            "The parent commit is unavailable. Check the repository history before undoing.",
+        ));
+    }
+    Ok(())
+}
+
 /// Moves the branch back one commit and keeps that commit's changes staged.
 pub fn undo_last_commit(repo: &mut Repository) -> AppResult<UndoneCommit> {
     if git_operation(repo).is_some() {
         return Err(AppError::msg("Finish or abort the current operation first"));
     }
+    let head = head_oid(repo).ok_or_else(|| AppError::msg("There is no commit to undo"))?;
     let (message, refname, parent) = {
-        let head = head_oid(repo).ok_or_else(|| AppError::msg("There is no commit to undo"))?;
         let branch = symbolic_branch(repo)
             .ok_or_else(|| AppError::msg("Undo needs a checked-out branch"))?;
         let commit = commit_info(repo, &head)?;
@@ -105,7 +133,8 @@ pub fn undo_last_commit(repo: &mut Repository) -> AppResult<UndoneCommit> {
         }
         // The first commit: drop the branch and leave its files in the index.
         None => {
-            run_git_stdout(&root, &["update-ref", "-d", &refname])?;
+            ensure_initial_commit(&root, &head)?;
+            run_git_stdout(&root, &["update-ref", "-d", &refname, &head])?;
         }
     }
     Ok(UndoneCommit {
