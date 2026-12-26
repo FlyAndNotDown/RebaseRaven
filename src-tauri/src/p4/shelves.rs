@@ -22,6 +22,34 @@ pub fn list_shelves(
     })
 }
 
+/// A deep scan includes shelves already returned on earlier pages. Skip their
+/// standard "change first" records without building maps for the discarded
+/// fields. Leave other formats to the regular tagged parser and cursor check.
+fn shelf_suffix(output: &str, before: Option<u64>) -> (usize, &str) {
+    const HEADER: &str = "... change ";
+    let Some(cursor) = before.filter(|_| output.starts_with(HEADER)) else {
+        return (0, output);
+    };
+    let mut remaining = output;
+    let mut skipped = 0;
+    for line in output.split_inclusive('\n') {
+        if let Some(value) = line.strip_prefix(HEADER) {
+            if !value
+                .trim_end_matches(['\r', '\n'])
+                .parse::<u64>()
+                .is_ok_and(|id| id >= cursor)
+            {
+                break;
+            }
+            skipped += 1;
+        } else if line.starts_with("... ... ") {
+            return (0, output);
+        }
+        remaining = &remaining[line.len()..];
+    }
+    (skipped, remaining)
+}
+
 fn list_shelves_with(
     user: &str,
     client: &str,
@@ -65,9 +93,9 @@ fn list_shelves_with(
         // File revision ranges only select submitted changes. Shelf pagination
         // scans metadata and filters by the changelist id instead.
         let output = allow_empty(run(&args))?;
-        let mut rows = 0;
+        let (mut rows, remaining) = shelf_suffix(&output, before);
         let mut changes = Vec::new();
-        for record in ztag_records(&output) {
+        for record in ztag_records(remaining) {
             let Some(value) = record.get("change") else {
                 continue;
             };
@@ -155,6 +183,22 @@ mod tests {
         assert_eq!(page.changes.first().unwrap().id, "59");
         assert_eq!(page.scanned_through, Some(10));
         assert!(page.has_more);
+    }
+
+    #[test]
+    fn shelf_pagination_uses_actual_ids_and_preserves_multiline_descriptions() {
+        for text in [
+            "... change 105\r\n... desc text ... change 8\r\n... change 97\r\n... desc one\r\n  two",
+            "... user alice\n... change 105\n... user bob\n... change 97\n... desc one\ntwo",
+            "... change 105\n... ... change 97\n... desc one\ntwo",
+        ] {
+            let page = list_shelves_with("", "", Some(100), 50, &mut |_| Ok(text.into())).unwrap();
+            assert_eq!(page.changes.len(), 1);
+            assert_eq!(page.changes[0].id, "97");
+            assert_eq!(page.changes[0].description, "one\ntwo");
+            assert_eq!(page.scanned_through, Some(97));
+            assert!(!page.has_more);
+        }
     }
 
     #[test]
