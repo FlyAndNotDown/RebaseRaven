@@ -148,14 +148,17 @@ export const gitApi = {
     let closing: Promise<void> | undefined;
     const close = () => { closing ??= reader.close().catch(() => {}); };
     signal.addEventListener("abort", close, { once: true });
+    let diff: FileDiff;
     try {
       signal.throwIfAborted();
-      return await call<FileDiff>("get_workdir_diff", { repoPath, path, staged, ignoreWhitespace, rid: reader.rid });
+      diff = await call<FileDiff>("get_workdir_diff", { repoPath, path, staged, ignoreWhitespace, rid: reader.rid });
     } finally {
       signal.removeEventListener("abort", close);
       close();
       await closing;
     }
+    signal.throwIfAborted();
+    return diff;
   },
   listDirectory: (repoPath: string, path: string) =>
     call<DirEntry[]>("list_directory", { repoPath, path }),

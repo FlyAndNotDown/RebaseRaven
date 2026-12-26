@@ -1,6 +1,56 @@
-import { describe, expect, it } from "vitest";
+import { Resource, invoke } from "@tauri-apps/api/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BranchInfo } from "@/types/git";
-import { emptyBinaryDiff, errorMessage, expandHistoryRevs, isCancelled, isRemoteTrackingBranch } from "./git";
+import { emptyBinaryDiff, errorMessage, expandHistoryRevs, gitApi, isCancelled, isRemoteTrackingBranch } from "./git";
+
+vi.mock("@tauri-apps/api/core", async original => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn(),
+}));
+
+describe("worktree diff reader", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.mocked(invoke).mockReset();
+  });
+
+  function read(signal: AbortSignal) {
+    return gitApi.getWorkdirDiff("/project", "note.txt", true, false, signal);
+  }
+
+  it("does not open a reader for an already cancelled request", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(read(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each(["open", "read", "close"])("discards a result cancelled during %s and releases the reader once", async phase => {
+    const controller = new AbortController();
+    vi.mocked(invoke).mockImplementationOnce(async () => {
+      if (phase === "open") controller.abort();
+      return 18;
+    }).mockImplementationOnce(async () => {
+      if (phase === "read") controller.abort();
+      return emptyBinaryDiff("note.txt");
+    });
+    const close = vi.spyOn(Resource.prototype, "close").mockImplementation(async () => {
+      if (phase === "close") controller.abort();
+    });
+    await expect(read(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(invoke).toHaveBeenCalledTimes(phase === "open" ? 1 : 2);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("closes the matching reader without masking the original diff error", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(29).mockRejectedValueOnce(new Error("File changed"));
+    const close = vi.spyOn(Resource.prototype, "close").mockRejectedValue(new Error("Already closed"));
+    await expect(read(new AbortController().signal)).rejects.toThrow("File changed");
+    expect(invoke).toHaveBeenLastCalledWith("get_workdir_diff", {
+      repoPath: "/project", path: "note.txt", staged: true, ignoreWhitespace: false, rid: 29,
+    });
+    expect(close).toHaveBeenCalledOnce();
+  });
+});
 
 function branch(name: string, upstream: string | null): BranchInfo {
   return { name, fullRef: `refs/heads/${name}`, isHead: false, isRemote: false, upstream };
