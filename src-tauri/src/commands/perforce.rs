@@ -77,19 +77,12 @@ pub(crate) async fn p4_pending_files(
 #[tauri::command]
 pub(crate) async fn p4_submitted(
     connection: p4::P4Connection,
-    user: Option<String>,
-    client: Option<String>,
-    limit: Option<usize>,
-    before: Option<i64>,
+    path: Option<String>,
+    request: p4::P4HistoryRequest,
+    activity_id: String,
 ) -> AppResult<p4::P4ChangePage> {
-    blocking(move || {
-        p4::submitted(
-            &connection,
-            user.as_deref().unwrap_or(""),
-            client.as_deref().unwrap_or(""),
-            limit.unwrap_or(50),
-            before,
-        )
+    cancellable_read(activity_id, move || {
+        p4::submitted(&connection, path.as_deref(), &request)
     })
     .await
 }
@@ -111,8 +104,9 @@ pub(crate) async fn p4_list_clients(
 pub(crate) async fn p4_describe(
     connection: p4::P4Connection,
     change_id: String,
+    activity_id: String,
 ) -> AppResult<p4::P4Describe> {
-    blocking(move || p4::describe(&connection, &change_id)).await
+    cancellable_read(activity_id, move || p4::describe(&connection, &change_id)).await
 }
 
 #[tauri::command]
@@ -176,15 +170,6 @@ pub(crate) async fn p4_compare_files(
 ) -> AppResult<p4::P4Comparison> {
     blocking(move || p4::compare_files(&connection, &request, ignore_whitespace.unwrap_or(false)))
         .await
-}
-
-#[tauri::command]
-pub(crate) async fn p4_path_history(
-    connection: p4::P4Connection,
-    path: String,
-    request: p4::P4PathHistoryRequest,
-) -> AppResult<p4::P4ChangePage> {
-    blocking(move || p4::path_history(&connection, &path, &request)).await
 }
 
 #[tauri::command]
@@ -277,30 +262,6 @@ pub(crate) async fn p4_search_files(
         search.page(|page| {
             let _ = names.send(page.clone());
         })
-    })
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn p4_search_submitted(
-    connection: p4::P4Connection,
-    user: Option<String>,
-    client: Option<String>,
-    query: String,
-    before: Option<i64>,
-    match_limit: Option<usize>,
-    scan_limit: Option<usize>,
-) -> AppResult<p4::P4ChangePage> {
-    blocking(move || {
-        p4::search_submitted(
-            &connection,
-            user.as_deref().unwrap_or(""),
-            client.as_deref().unwrap_or(""),
-            &query,
-            before,
-            match_limit.unwrap_or(40),
-            scan_limit.unwrap_or(400),
-        )
     })
     .await
 }

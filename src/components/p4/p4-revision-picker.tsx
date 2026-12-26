@@ -16,9 +16,11 @@ type Item = { value: string; detail: string };
 type Page = { items: Item[]; cursor: number | null };
 type Kind = "changelist" | "label" | "workspace";
 
-async function loadPage(connection: P4Connection, kind: Kind, query: string, before: number | null): Promise<Page> {
+async function loadPage(connection: P4Connection, kind: Kind, query: string, before: number | null, signal: AbortSignal): Promise<Page> {
   if (kind === "changelist") {
-    const result = await p4Api.searchSubmitted(connection, "", "", query, before, 50, 500);
+    const result = await p4Api.submitted(connection, null, {
+      user: "", client: "", query, before, limit: 50, scanLimit: 500,
+    }, signal);
     return {
       items: result.changes.map(change => ({ value: change.id, detail: changeSummary(change.description) })),
       cursor: nextChangeCursor(result, before),
@@ -55,22 +57,22 @@ function RevisionResults({ kind, connection, query, localFilter, onPick }: {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!busy) return;
-    let live = true;
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const next = await loadPage(connection, kind, query, page.cursor);
-        if (live) setPage(current => ({
+        const next = await loadPage(connection, kind, query, page.cursor, controller.signal);
+        if (!controller.signal.aborted) setPage(current => ({
           items: appendUnique(current.items, next.items, item => item.value),
           cursor: next.cursor,
         }));
       } catch (caught) {
-        if (live) setError(errorMessage(caught));
+        if (!controller.signal.aborted) setError(errorMessage(caught));
       } finally {
-        if (live) setBusy(false);
+        if (!controller.signal.aborted) setBusy(false);
       }
     }, 200);
     return () => {
-      live = false;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [busy, connection, kind, page.cursor, query]);

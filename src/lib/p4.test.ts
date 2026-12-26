@@ -76,7 +76,11 @@ describe("file history activities", () => {
   };
   const path = "//depot/app.ts";
   const cursor = { depotPath: "//depot/before.ts", beforeRevision: 5 };
+  const request = { user: "", client: "client", query: "term", before: 123, limit: 50, scanLimit: 500 };
   it.each([
+    ["p4_submitted", { path: null, request }, (signal: AbortSignal) => p4Api.submitted(connection, null, request, signal)],
+    ["p4_submitted", { path, request }, (signal: AbortSignal) => p4Api.submitted(connection, path, request, signal)],
+    ["p4_describe", { changeId: "42" }, (signal: AbortSignal) => p4Api.describe(connection, "42", signal)],
     ["p4_filelog", { path, cursor }, (signal: AbortSignal) => p4Api.filelog(connection, path, cursor, signal)],
     ["p4_annotate", { depotPath: path, revision: "3" }, (signal: AbortSignal) => p4Api.annotate(connection, path, "3", signal)],
     ["p4_revision_diff", { depotPath: path, rev: "3", ignoreWhitespace: true },

@@ -34,8 +34,8 @@ export function useP4Queries(
     listDir: (relative, onNames) => read(c => p4Api.listDir(c, relative, onNames), []),
     listDepot: path => read(c => p4Api.listDepot(c, path), []),
     filelog: (path, cursor, signal) => read(c => p4Api.filelog(c, path, cursor, signal)),
-    pathHistory: (path, request) => read(c => p4Api.pathHistory(c, path, request)),
-    describeSubmitted: async id => (await read(c => p4Api.describe(c, id))).change,
+    pathHistory: (path, request, signal) => read(c => p4Api.submitted(c, path, request, signal)),
+    describeSubmitted: async (id, signal) => (await read(c => p4Api.describe(c, id, signal))).change,
     annotate: (path, revision, signal) => read(c => p4Api.annotate(c, path, revision, signal)),
     manualResolveView: path => read(c => p4Api.manualResolveView(c, path)),
     listShelves: (user, client, before, loaded, signal) => read(connection =>

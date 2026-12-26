@@ -10,49 +10,49 @@ export function useSubmittedSearch(query: string, scope: string, model: Pick<Sub
     [scope, query, submittedUser, submittedClient, searchSubmitted]);
   const [result, setResult] = useState<{ request: typeof request; page: P4ChangePage } | null>(null);
   const [busy, setBusy] = useState<typeof request | null>(null);
-  const current = useRef<typeof request | null>(null);
-  const paging = useRef(false);
+  const current = useRef<{ request: typeof request; signal: AbortSignal; paging: boolean } | null>(null);
   const page = result?.request === request ? result.page : null;
 
   useLayoutEffect(() => {
     if (!request.scope || !request.query) return;
-    current.current = request;
-    let live = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    current.current = { request, signal, paging: false };
     const timer = window.setTimeout(async () => {
       setBusy(request);
       try {
-        const first = await request.searchSubmitted(request.query, null, 40, 500);
-        if (live && first) setResult({ request, page: mergeChangePage([], first, null) });
+        const first = await request.searchSubmitted(request.query, null, 40, 500, signal);
+        if (!signal.aborted && first) setResult({ request, page: mergeChangePage([], first, null) });
       } finally {
-        if (live) setBusy(null);
+        if (!signal.aborted) setBusy(null);
       }
     }, 250);
     return () => {
-      live = false;
       current.current = null;
-      paging.current = false;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [request]);
 
   async function loadMore() {
-    if (!page?.hasMore || paging.current || busy === request || current.current !== request) return;
-    paging.current = true;
+    const owner = current.current;
+    if (!page?.hasMore || owner?.request !== request || owner.paging || busy === request) return;
+    owner.paging = true;
     setBusy(request);
     try {
       let merged = page;
       for (let round = 0; round < 6 && merged.hasMore && merged.scannedThrough != null; round++) {
         const before = merged.scannedThrough;
-        const next = await searchSubmitted(query, before, 40, 400);
-        if (current.current !== request) return;
+        const next = await searchSubmitted(query, before, 40, 400, owner.signal);
+        if (owner.signal.aborted) return;
         if (!next) break;
         merged = mergeChangePage(merged.changes, next, before);
         if (merged.changes.length > page.changes.length) break;
       }
       setResult({ request, page: merged });
     } finally {
-      if (current.current === request) {
-        paging.current = false;
+      if (!owner.signal.aborted) {
+        owner.paging = false;
         setBusy(null);
       }
     }

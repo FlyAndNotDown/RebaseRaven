@@ -46,7 +46,7 @@ import type {
   P4FileSource,
   P4RevisionPage,
   P4HistoryCursor,
-  P4PathHistoryRequest,
+  P4HistoryRequest,
 } from "@/types/p4";
 import type { FileDiff, ImagePair } from "@/types/diff";
 import { reportP4Availability, reportP4Error } from "./executable-availability";
@@ -100,36 +100,13 @@ export const p4Api = {
   pendingFiles: (connection: P4Connection, paths: string[]) => call<{ change: string; file: P4File }[]>("p4_pending_files", { connection, paths }),
   refreshPending: (connection: P4Connection, onPreview?: (partial: P4Changelist[]) => void, activityId?: string, fresh = false) =>
     readWithPreview<P4Changelist[], P4Changelist[]>("p4_refresh_pending", { connection, fresh, activityId: activityId ?? null }, onPreview),
-  submitted: (
-    connection: P4Connection,
-    user: string,
-    client: string,
-    limit = 50,
-    before?: number | null,
-  ) => call<P4ChangePage>("p4_submitted", { connection, user, client, limit, before: before ?? null }),
-  searchSubmitted: (
-    connection: P4Connection,
-    user: string,
-    client: string,
-    query: string,
-    before: number | null,
-    matchLimit: number,
-    scanLimit: number,
-  ) =>
-    call<P4ChangePage>("p4_search_submitted", {
-      connection,
-      user,
-      client,
-      query,
-      before,
-      matchLimit,
-      scanLimit,
-    }),
+  submitted: (connection: P4Connection, path: string | null, request: P4HistoryRequest, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<P4ChangePage>("p4_submitted", { connection, path, request, activityId })),
   listUsers: (connection: P4Connection) => call<string[]>("p4_list_users", { connection }),
   listClients: (connection: P4Connection, user: string) =>
     call<string[]>("p4_list_clients", { connection, user }),
-  describe: (connection: P4Connection, changeId: string) =>
-    call<P4Describe>("p4_describe", { connection, changeId }),
+  describe: (connection: P4Connection, changeId: string, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<P4Describe>("p4_describe", { connection, changeId, activityId })),
   openedDiff: (connection: P4Connection, path: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
     withCancellableRead(signal, activityId => call<P4OpenedDiff>("p4_opened_diff", { connection, path, ignoreWhitespace, activityId })),
   revisionTargets: (connection: P4Connection, changeId: string) => call<string[]>("p4_revision_targets", { connection, changeId }),
@@ -145,8 +122,6 @@ export const p4Api = {
     withCancellableRead(signal, activityId => call<FileDiff>("p4_revision_diff", { connection, depotPath, rev, ignoreWhitespace, activityId })),
   filelog: (connection: P4Connection, path: string, cursor: P4HistoryCursor | null, signal: AbortSignal) =>
     withCancellableRead(signal, activityId => call<P4RevisionPage>("p4_filelog", { connection, path, cursor, activityId })),
-  pathHistory: (connection: P4Connection, path: string, request: P4PathHistoryRequest) =>
-    call<P4ChangePage>("p4_path_history", {connection, path, request}),
   locate: (connection: P4Connection, path: string) =>
     call<P4Location>("p4_locate", { connection, path }),
   listDir: (connection: P4Connection, relative: string, onNames?: (entries: P4DirEntry[]) => void) =>

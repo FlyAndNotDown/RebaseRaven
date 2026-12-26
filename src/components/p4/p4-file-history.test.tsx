@@ -36,7 +36,7 @@ it("shows the clicked revision immediately and lets its changelist files drive t
   await render(); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "3", expect.any(AbortSignal));
   expect(document.querySelector('input')).toBeNull(); expect(document.body.textContent).not.toContain("Compare");
   await act(async () => button("theme.ts").click()); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "3", expect.any(AbortSignal));
-  await clickRevision(1, true); expect(calls.describeSubmitted).toHaveBeenLastCalledWith("2"); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "2", expect.any(AbortSignal));
+  await clickRevision(1, true); expect(calls.describeSubmitted).toHaveBeenLastCalledWith("2", expect.any(AbortSignal)); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "2", expect.any(AbortSignal));
 });
 
 it("cancels an unfinished page when closing history before the first response", async () => {
@@ -61,6 +61,8 @@ it("discards late changelist details and diffs after another revision is selecte
   const first = calls.revisionDiff.mock.calls.at(-1)![2];
   await clickRevision(1);
   expect(first.aborted).toBe(true);
+  expect(calls.describeSubmitted.mock.calls[0][1].aborted).toBe(true);
+  expect(calls.describeSubmitted.mock.calls[1][1].aborted).toBe(false);
   expect(calls.revisionDiff.mock.calls.at(-1)![2].aborted).toBe(false);
   await act(async () => { oldDetail(details("3")); oldDiff(diff("stale")); });
   expect(document.body.textContent).not.toContain("stale");

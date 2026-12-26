@@ -20,35 +20,29 @@ import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4Changelist, P4File, P4HistoryCursor, P4Revision } from "@/types/p4";
 import { DiffReadError } from "@/components/diff-read-error";
+import { useP4HistoryDetail } from "./use-p4-history-detail";
 import { useP4RevisionDiff } from "./use-p4-revision-diff";
 
 export function P4FileHistory({ path }: { path: string }) {
   const { t } = useTranslation();
-  const { filelog, describeSubmitted, selectSubmitted, setView } = useP4Pick(["filelog", "describeSubmitted", "selectSubmitted", "setView"]);
+  const { filelog, selectSubmitted, setView } = useP4Pick(["filelog", "selectSubmitted", "setView"]);
   const [revisions, setRevisions] = useState<P4Revision[] | null>(null);
   const [next, setNext] = useState<P4HistoryCursor | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<P4Revision | null>(null);
-  const [detail, setDetail] = useState<P4Changelist | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
+  const { detail, loading: detailLoading, error: detailError, select } = useP4HistoryDetail();
   const [picked, setPicked] = useState<string | null>(null);
   const [revisionTarget, setRevisionTarget] = useState<P4RevisionTarget | null>(null);
   const mounted = useRef(false);
   const pendingPage = useRef<AbortController | null>(null);
-  const detailToken = useRef(0);
   const { viewportRef, viewport, start, end, before, after } = useWindowedRows(revisions?.length ?? 0, 32);
 
-  const showRevision = useCallback(async (revision: P4Revision) => {
-    const token = ++detailToken.current;
-    setSelected(revision); setPicked(revision.depotPath); setDetail(null); setDetailError(null); setDetailLoading(true);
-    try {
-      const value = await describeSubmitted(revision.change);
-      if (mounted.current && token === detailToken.current) setDetail(value);
-    } catch (caught) { if (mounted.current && token === detailToken.current) setDetailError(p4DisplayError(caught)); }
-    finally { if (mounted.current && token === detailToken.current) setDetailLoading(false); }
-  }, [describeSubmitted]);
+  const showRevision = useCallback((revision: P4Revision) => {
+    setSelected(revision);
+    setPicked(revision.depotPath);
+    select(revision.change);
+  }, [select]);
 
   const load = useCallback(async (cursor: P4HistoryCursor | null) => {
     if (!mounted.current || pendingPage.current) return;
@@ -61,7 +55,7 @@ export function P4FileHistory({ path }: { path: string }) {
       if (controller.signal.aborted) return;
       setRevisions((current) => cursor && current ? appendRevisions(current, page.revisions) : page.revisions);
       setNext(page.next);
-      if (!cursor && page.revisions[0]) void showRevision(page.revisions[0]);
+      if (!cursor && page.revisions[0]) showRevision(page.revisions[0]);
     } catch (caught) {
       if (!controller.signal.aborted) setError(p4DisplayError(caught));
     } finally {
@@ -79,7 +73,6 @@ export function P4FileHistory({ path }: { path: string }) {
     return () => {
       current = false;
       mounted.current = false;
-      detailToken.current++;
       pendingPage.current?.abort();
       pendingPage.current = null;
     };
@@ -114,7 +107,7 @@ export function P4FileHistory({ path }: { path: string }) {
           {loadingRevisions ? <HistorySkeleton fill label={t("p4.loadingHistory")} /> : revisions?.length === 0 ? <p className="p-3 text-xs text-muted-foreground">{t("p4.noRevisions")}</p> : <>
             <div aria-hidden style={{ height: before }} />
             {revisions?.slice(start, end).map((revision, index) => <ContextMenu key={`${revision.depotPath}#${revision.rev}`}><ContextMenuTrigger asChild>
-              <button type="button" title={revision.depotPath} aria-pressed={selected?.rev === revision.rev && selected.depotPath === revision.depotPath} className={cn("flex h-8 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-muted/70", selected?.rev === revision.rev && selected.depotPath === revision.depotPath && "bg-muted")} onClick={() => void showRevision(revision)}>
+              <button type="button" title={revision.depotPath} aria-pressed={selected?.rev === revision.rev && selected.depotPath === revision.depotPath} className={cn("flex h-8 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-muted/70", selected?.rev === revision.rev && selected.depotPath === revision.depotPath && "bg-muted")} onClick={() => showRevision(revision)}>
                 <SubmittedHistoryMarker before={start + index > 0} after={start + index < revisions.length - 1 || !!next} /><span className="w-10 shrink-0 font-mono text-xs">#{revision.rev}</span><ChangeNumber id={revision.change} /><span title={revision.description} className="min-w-0 flex-1 truncate text-xs">{changeSummary(revision.description) || t("p4.noDescription")}</span><HistoryMetadata vcs="perforce" name={revision.user} time={revision.time} />
               </button></ContextMenuTrigger><ContextMenuContent>
                 <ContextMenuItem onClick={() => setRevisionTarget({path:revision.depotPath,recursive:false,revision:revision.rev})}><DownloadIcon />{t("p4.getRevision")}</ContextMenuItem>
@@ -134,7 +127,7 @@ export function P4FileHistory({ path }: { path: string }) {
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0">
         <ResizablePanel id="p4-file-change-files" defaultSize="34%" minSize="20%" maxSize="55%">
           <div className="absolute inset-0 flex min-h-0 flex-col">
-            {detailError ? <div role="alert" className="flex shrink-0 items-center gap-2 border-b px-3 py-2 text-xs text-destructive"><span className="min-w-0 flex-1 break-words">{detailError}</span><Button size="xs" variant="outline" onClick={() => { if (selected) void showRevision(selected); }}>{t("common.retry")}</Button></div> : null}
+            {detailError ? <div role="alert" className="flex shrink-0 items-center gap-2 border-b px-3 py-2 text-xs text-destructive"><span className="min-w-0 flex-1 break-words">{detailError}</span><Button size="xs" variant="outline" onClick={() => { if (selected) showRevision(selected); }}>{t("common.retry")}</Button></div> : null}
             <div className="relative min-h-0 flex-1"><P4ChangeFiles detail={change} file={file?.depotPath ?? null} loading={loadingRevisions || detailLoading} binaryPath={diff?.binary ? diff.path : undefined} onSelect={setPicked} /></div>
           </div>
         </ResizablePanel>

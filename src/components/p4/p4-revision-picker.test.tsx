@@ -9,7 +9,7 @@ import { P4RevisionPicker } from "./p4-revision-picker";
 
 const actions = vi.hoisted(() => ({
   connection: { client: "studio", user: "alice" },
-  api: { searchSubmitted: vi.fn(), listSpecs: vi.fn(), listClients: vi.fn() },
+  api: { submitted: vi.fn(), listSpecs: vi.fn(), listClients: vi.fn() },
   select: vi.fn(),
   close: vi.fn(),
 }));
@@ -66,7 +66,7 @@ async function click(label: string) {
 }
 
 it("drops previous paging controls before a new search can use the wrong cursor", async () => {
-  actions.api.searchSubmitted.mockResolvedValueOnce(page([120], 100)).mockResolvedValueOnce(page([150]));
+  actions.api.submitted.mockResolvedValueOnce(page([120], 100)).mockResolvedValueOnce(page([150]));
   await render();
   await advance();
   expect(button("Load more")).toBeDefined();
@@ -74,14 +74,15 @@ it("drops previous paging controls before a new search can use the wrong cursor"
   expect(button("Load more")).toBeUndefined();
   expect(document.body.textContent).not.toContain("No matches");
   await advance();
-  expect(actions.api.searchSubmitted).toHaveBeenLastCalledWith(actions.connection, "", "", "150", null, 50, 500);
+  expect(actions.api.submitted).toHaveBeenLastCalledWith(actions.connection, null,
+    { user: "", client: "", query: "150", before: null, limit: 50, scanLimit: 500 }, expect.any(AbortSignal));
   await click("#150Change 150");
   expect(actions.select).toHaveBeenCalledExactlyOnceWith("150");
   expect(actions.close).toHaveBeenCalledOnce();
 });
 
 it("ignores overlap and stops when the server repeats a scan cursor", async () => {
-  actions.api.searchSubmitted.mockResolvedValueOnce(page([120, 100], 100))
+  actions.api.submitted.mockResolvedValueOnce(page([120, 100], 100))
     .mockResolvedValueOnce(page([100, 90, 90], 100));
   await render();
   await advance();
@@ -93,7 +94,7 @@ it("ignores overlap and stops when the server repeats a scan cursor", async () =
 });
 
 it("retains matches and retries the same page after a failed scan", async () => {
-  actions.api.searchSubmitted.mockResolvedValueOnce(page([70], 65))
+  actions.api.submitted.mockResolvedValueOnce(page([70], 65))
     .mockRejectedValueOnce(new Error("Lookup failed")).mockResolvedValueOnce(page([61]));
   await render();
   await advance();
@@ -103,26 +104,29 @@ it("retains matches and retries the same page after a failed scan", async () => 
   expect(button("#70Change 70")).toBeDefined();
   await click("Retry");
   await advance();
-  expect(actions.api.searchSubmitted.mock.calls.map(args => args[4])).toEqual([null, 65, 65]);
+  expect(actions.api.submitted.mock.calls.map(args => args[2].before)).toEqual([null, 65, 65]);
   expect(document.body.textContent?.match(/#\d+/g)).toEqual(["#70", "#61"]);
 });
 
 it("ignores an older response even when returning to the original filter", async () => {
   const old = deferred<ReturnType<typeof page>>();
-  actions.api.searchSubmitted.mockReturnValueOnce(old.promise).mockResolvedValueOnce(page([22]));
+  actions.api.submitted.mockReturnValueOnce(old.promise).mockResolvedValueOnce(page([22]));
   await render();
   await advance();
+  const signal = actions.api.submitted.mock.calls[0][3];
+  expect(signal.aborted).toBe(false);
   await search("test");
+  expect(signal.aborted).toBe(true);
   await search("");
   await advance();
   await act(async () => old.resolve(page([11], 10)));
   expect(button("#22Change 22")).toBeDefined();
   expect(button("#11Change 11")).toBeUndefined();
-  expect(actions.api.searchSubmitted).toHaveBeenCalledTimes(2);
+  expect(actions.api.submitted).toHaveBeenCalledTimes(2);
 });
 
 it("never offers a stale selection from another connection or revision kind", async () => {
-  actions.api.searchSubmitted.mockResolvedValueOnce(page([30], 20)).mockResolvedValueOnce(page([50]));
+  actions.api.submitted.mockResolvedValueOnce(page([30], 20)).mockResolvedValueOnce(page([50]));
   actions.api.listSpecs.mockResolvedValueOnce({ items: [{ name: "release", description: "\nShipped\nFull notes" }] });
   await render();
   await advance();

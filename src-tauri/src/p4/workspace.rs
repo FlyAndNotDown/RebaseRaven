@@ -18,10 +18,7 @@ pub use changelists::{
 mod submission;
 pub use submission::{submit, submit_shelf, P4SubmitSelection};
 mod submitted;
-pub use submitted::{
-    describe, filelog, path_history, revision_diff, search_submitted, submitted, P4HistoryCursor,
-    P4RevisionPage,
-};
+pub use submitted::{describe, filelog, revision_diff, submitted, P4HistoryCursor, P4RevisionPage};
 mod pending;
 use pending::load_pending_summary;
 pub use pending::{pending_files, refresh_pending, OpenedFile};
@@ -173,7 +170,7 @@ pub struct P4ChangePage {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct P4PathHistoryRequest {
+pub struct P4HistoryRequest {
     pub user: String,
     pub client: String,
     pub query: String,

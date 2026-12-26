@@ -134,12 +134,40 @@ it("invalidates the actual destination tab when saving a client retargets to an 
 
 it("drops a submitted history failure after closing the workspace", async () => {
   let fail!: (error: Error) => void;
-  vi.spyOn(p4Api, "submitted").mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  const submitted = vi.spyOn(p4Api, "submitted").mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
   let read!: Promise<void>;
   await act(async () => { read = state.loadSubmitted(); });
   expect(state.submittedLoading).toBe(true);
   await closeWorkspace();
+  expect(submitted.mock.calls[0][3].aborted).toBe(true);
   await act(async () => { fail(new Error("Disconnected")); await read; });
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("cancels both submitted reads on a filter change and keeps the replacement page active", async () => {
+  const page = deferred<Awaited<ReturnType<typeof p4Api.submitted>>>();
+  const detail = deferred<Awaited<ReturnType<typeof p4Api.describe>>>();
+  const submitted = vi.spyOn(p4Api, "submitted").mockReturnValueOnce(page.promise)
+    .mockResolvedValueOnce({ changes: [], hasMore: false, scannedThrough: null });
+  const describe = vi.spyOn(p4Api, "describe").mockReturnValueOnce(detail.promise);
+  await act(async () => {
+    void state.loadSubmitted();
+    void state.selectSubmitted("10");
+  });
+  expect(submitted.mock.calls[0][3].aborted).toBe(false);
+  expect(describe.mock.calls[0][2].aborted).toBe(false);
+  await act(async () => state.setSubmittedFilter("alice", "example"));
+  expect(submitted.mock.calls[0][3].aborted).toBe(true);
+  expect(describe.mock.calls[0][2].aborted).toBe(true);
+  expect(submitted.mock.calls[1][2]).toMatchObject({ user: "alice", client: "example", before: null });
+  expect(submitted.mock.calls[1][3].aborted).toBe(false);
+  await act(async () => {
+    page.reject(new Error("Stale page"));
+    detail.reject(new Error("Stale detail"));
+  });
+  expect(state.submittedLoading).toBe(false);
+  expect(state.submittedDescribing).toBe(false);
+  expect(state.submittedError).toBeNull();
   expect(toast.error).not.toHaveBeenCalled();
 });
 
@@ -525,7 +553,7 @@ it("removes an obsolete pending diff after a quiet failure and retries just the 
 
 it("keeps the newest submitted selection when delayed reads settle out of order", async () => {
   const reads: Array<() => void> = [];
-  vi.spyOn(p4Api, "describe").mockImplementation((_connection, id) => new Promise(resolve => {
+  const describe = vi.spyOn(p4Api, "describe").mockImplementation((_connection, id) => new Promise(resolve => {
     reads.push(() => resolve({
       change: { id, user: "alice", client: "example", status: "submitted", description: id, time: 0, shelved: false, files: [] },
       diffs: [],
@@ -536,6 +564,8 @@ it("keeps the newest submitted selection when delayed reads settle out of order"
   });
   expect(state.submittedLoading).toBe(false);
   expect(state.submittedDescribing).toBe(true);
+  expect(describe.mock.calls.slice(0, -1).every(([, , signal]) => signal.aborted)).toBe(true);
+  expect(describe.mock.calls[19][2].aborted).toBe(false);
   await act(async () => reads[0]());
   expect(state.submittedDescribing).toBe(true);
   await act(async () => reads[19]());

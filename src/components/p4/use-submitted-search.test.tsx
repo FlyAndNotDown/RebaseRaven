@@ -3,6 +3,7 @@ import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { P4ChangePage } from "@/types/p4";
+import { deferred } from "@/test/deferred";
 import { useP4FilterOptions } from "./use-p4-filter-options";
 import { useSubmittedSearch } from "./use-submitted-search";
 
@@ -49,8 +50,31 @@ it("releases search busy state immediately and ignores an old page after clearin
   await render("alice", "file");
   await act(async () => { await vi.advanceTimersByTimeAsync(250); });
   expect(results.searching).toBe(true);
+  const signal = api.searchSubmitted.mock.calls[0][4];
+  expect(signal.aborted).toBe(false);
   await render("alice");
+  expect(signal.aborted).toBe(true);
   expect(results.searching).toBe(false);
   await act(async () => finish({ changes: [], hasMore: true, scannedThrough: 10 }));
   expect(results.page).toBeNull();
+});
+
+it("stops sparse paging on filter replacement without cancelling the new search", async () => {
+  const next = deferred<P4ChangePage>();
+  api.searchSubmitted.mockResolvedValueOnce({ changes: [], hasMore: true, scannedThrough: 80 })
+    .mockReturnValueOnce(next.promise).mockResolvedValue({ changes: [], hasMore: false, scannedThrough: 30 });
+  await render("alice", "term");
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  const first = api.searchSubmitted.mock.calls[0][4];
+  await act(async () => { void results.loadMore(); void results.loadMore(); });
+  expect(api.searchSubmitted).toHaveBeenCalledTimes(2);
+  expect(api.searchSubmitted).toHaveBeenLastCalledWith("term", 80, 40, 400, first);
+  await render("bob", "term");
+  expect(first.aborted).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  await act(async () => next.resolve({ changes: [], hasMore: true, scannedThrough: 57 }));
+  expect(api.searchSubmitted).toHaveBeenCalledTimes(3);
+  expect(api.searchSubmitted.mock.calls[2][4].aborted).toBe(false);
+  expect(results.page?.scannedThrough).toBe(30);
+  expect(results.searching).toBe(false);
 });

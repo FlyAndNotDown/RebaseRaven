@@ -47,7 +47,7 @@ import type {
   P4BlameLine,
   P4RevisionPage,
   P4HistoryCursor,
-  P4PathHistoryRequest,
+  P4HistoryRequest,
   P4StreamOption,
 } from "@/types/p4";
 import type { P4SpecActions } from "@/types/p4-specs";
@@ -147,8 +147,8 @@ export interface P4ContextValue {
   listDir: (relative: string, onNames?: (entries: P4DirEntry[]) => void) => Promise<P4DirEntry[]>;
   listDepot: (path: string) => Promise<P4DirEntry[]>;
   filelog: (path: string, cursor: P4HistoryCursor | null, signal: AbortSignal) => Promise<P4RevisionPage>;
-  pathHistory: (path: string, request: P4PathHistoryRequest) => Promise<P4ChangePage>;
-  describeSubmitted: (id: string) => Promise<P4Changelist>;
+  pathHistory: (path: string, request: P4HistoryRequest, signal: AbortSignal) => Promise<P4ChangePage>;
+  describeSubmitted: (id: string, signal: AbortSignal) => Promise<P4Changelist>;
   annotate: (depotPath: string, revision: string, signal: AbortSignal) => Promise<P4BlameLine[]>;
   compareFiles: (request: P4CompareRequest) => Promise<FileDiff>;
   revisionDiff: (depotPath: string, rev: string, signal: AbortSignal) => Promise<FileDiff | null>;
@@ -157,6 +157,7 @@ export interface P4ContextValue {
     before: number | null,
     matchLimit: number,
     scanLimit: number,
+    signal: AbortSignal,
   ) => Promise<P4ChangePage | null>;
   reconnect: () => void;
   connectionOpen: boolean;
@@ -299,23 +300,14 @@ export function P4Provider({ children }: { children: ReactNode }) {
   }, [sessionRef, mutate, guard, refreshFiles]);
 
   const searchSubmitted = useCallback(
-    async (query: string, before: number | null, matchLimit: number, scanLimit: number) => {
+    async (query: string, before: number | null, limit: number, scanLimit: number, signal: AbortSignal) => {
       const current = sessionRef.current;
       if (!current) return null;
+      const request = { user: current.submittedUser, client: current.submittedClient, query, before, limit, scanLimit };
       try {
-        return await guard(current.connection, () =>
-          p4Api.searchSubmitted(
-            current.connection,
-            current.submittedUser,
-            current.submittedClient,
-            query,
-            before,
-            matchLimit,
-            scanLimit,
-          ),
-        );
+        return await guard(current.connection, () => p4Api.submitted(current.connection, null, request, signal));
       } catch (caught) {
-        report(caught);
+        if (!signal.aborted) report(caught);
         return null;
       }
     },

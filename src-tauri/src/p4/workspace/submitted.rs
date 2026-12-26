@@ -1,16 +1,6 @@
 //! Changelist, directory and file history for the active workspace.
 use super::*;
 
-pub fn submitted(
-    connection: &P4Connection,
-    user: &str,
-    client: &str,
-    limit: usize,
-    before: Option<i64>,
-) -> AppResult<P4ChangePage> {
-    SubmittedQuery::new(connection, user, client)?.page(limit, before)
-}
-
 struct SubmittedQuery {
     env: P4Env,
     user: Option<String>,
@@ -109,20 +99,10 @@ fn directory_history_spec(connection: &P4Connection, path: &str) -> AppResult<St
     revision_file_spec(&connection.root, &path, true, "")
 }
 
-pub fn path_history(
-    connection: &P4Connection,
-    path: &str,
-    request: &P4PathHistoryRequest,
-) -> AppResult<P4ChangePage> {
-    path_history_with(connection, path, request, |env, args| {
-        run_owned(env, args, None)
-    })
-}
-
 fn path_history_with(
     connection: &P4Connection,
     path: &str,
-    request: &P4PathHistoryRequest,
+    request: &P4HistoryRequest,
     mut run: impl FnMut(&P4Env, &[String]) -> AppResult<String>,
 ) -> AppResult<P4ChangePage> {
     let scope = directory_history_spec(connection, path)?;
@@ -157,22 +137,23 @@ fn path_history_with(
     )
 }
 
-pub fn search_submitted(
+pub fn submitted(
     connection: &P4Connection,
-    user: &str,
-    client: &str,
-    query: &str,
-    before: Option<i64>,
-    match_limit: usize,
-    scan_limit: usize,
+    path: Option<&str>,
+    request: &P4HistoryRequest,
 ) -> AppResult<P4ChangePage> {
-    let submitted = SubmittedQuery::new(connection, user, client)?;
-    let query = query.trim();
+    if let Some(path) = path {
+        return path_history_with(connection, path, request, |env, args| {
+            run_owned(env, args, None)
+        });
+    }
+    let submitted = SubmittedQuery::new(connection, &request.user, &request.client)?;
+    let query = request.query.trim();
     if query.is_empty() {
-        return submitted.page(match_limit, before);
+        return submitted.page(request.limit, request.before);
     }
     let mut matches = Vec::new();
-    if before.is_none() {
+    if request.before.is_none() {
         if let Some(id) = query
             .parse::<i64>()
             .ok()
@@ -183,9 +164,9 @@ pub fn search_submitted(
     }
     scan_submitted(
         query,
-        before,
-        match_limit,
-        scan_limit,
+        request.before,
+        request.limit,
+        request.scan_limit,
         matches,
         |limit, cursor| submitted.page(limit, cursor),
     )
@@ -522,10 +503,30 @@ mod tests {
     }
 
     #[test]
+    fn submitted_history_never_falls_back_from_an_invalid_directory_to_global_history() {
+        let root = tempfile::tempdir().unwrap();
+        let connection = mutation_connection(root.path());
+        for query in ["", "42"] {
+            let request = P4HistoryRequest {
+                user: String::new(),
+                client: String::new(),
+                query: query.into(),
+                before: Some(1),
+                limit: 50,
+                scan_limit: 500,
+            };
+            let page = super::submitted(&connection, None, &request).unwrap();
+            assert!(page.changes.is_empty());
+            assert!(!page.has_more);
+            assert!(super::submitted(&connection, Some("//depot/../other"), &request).is_err());
+        }
+    }
+
+    #[test]
     fn directory_history_scopes_pages_and_search_to_the_selected_subtree() {
         let root = tempfile::tempdir().unwrap();
         let connection = mutation_connection(root.path());
-        let request = P4PathHistoryRequest {
+        let request = P4HistoryRequest {
             user: "alice".into(),
             client: "work".into(),
             query: "42".into(),
@@ -549,7 +550,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let connection = mutation_connection(root.path());
         for (before, expected) in [(None, "//..."), (Some(100), "//...@1,@99")] {
-            let request = P4PathHistoryRequest {
+            let request = P4HistoryRequest {
                 user: String::new(),
                 client: String::new(),
                 query: String::new(),
@@ -586,7 +587,7 @@ mod tests {
     fn directory_history_finishes_paging_at_the_first_changelist() {
         let root = tempfile::tempdir().unwrap();
         let connection = mutation_connection(root.path());
-        let request = P4PathHistoryRequest {
+        let request = P4HistoryRequest {
             user: String::new(),
             client: String::new(),
             query: String::new(),
