@@ -42,7 +42,7 @@ pub fn list_dir(
             detail: String::new(),
         });
     }
-    entries.sort_by_cached_key(|entry| (!entry.dir, entry.name.to_lowercase()));
+    sort_dir_entries(&mut entries);
     names(&entries);
     annotate_ignored(&env_for(connection), &mut entries);
     // Icons come from a later fstat so the names can paint without a server round trip.
@@ -177,46 +177,38 @@ pub fn list_depot(connection: &P4Connection, path: &str) -> AppResult<Vec<P4DirE
         ));
     }
     let spec = format!("{path}/*");
-    let env_files = env.clone();
-    let spec_files = spec.clone();
     let (dir_records, file_records) = std::thread::scope(|scope| {
         let dirs = scope.spawn(|| depot_listing(&env, &["-ztag", "dirs", &spec]));
-        let files = scope.spawn(|| depot_listing(&env_files, &["-ztag", "files", &spec_files]));
+        let files = scope.spawn(|| depot_listing(&env, &["-ztag", "files", &spec]));
         (dirs.join(), files.join())
     });
     let dir_records = dir_records.map_err(|_| AppError::msg("Could not list depot folders."))??;
     let file_records = file_records.map_err(|_| AppError::msg("Could not list depot files."))??;
-    let mut entries = Vec::new();
-    for record in dir_records {
-        let dir = field(&record, "dir");
-        if !valid_depot_path(&dir) {
-            continue;
+    Ok(depot_children(dir_records, file_records))
+}
+
+fn depot_children(dirs: Vec<ZtagRecord>, files: Vec<ZtagRecord>) -> Vec<P4DirEntry> {
+    let mut entries = Vec::with_capacity(dirs.len() + files.len());
+    for (records, key, dir) in [(dirs, "dir", true), (files, "depotFile", false)] {
+        for mut record in records {
+            if let Some(path) = record.remove(key).filter(|path| valid_depot_path(path)) {
+                entries.push(depot_entry(path, dir));
+            }
         }
-        entries.push(P4DirEntry {
-            ignored: false,
-            name: depot_base(&dir),
-            path: dir,
-            dir: true,
-            status: String::new(),
-            detail: String::new(),
-        });
-    }
-    for record in file_records {
-        let file = field(&record, "depotFile");
-        if !valid_depot_path(&file) {
-            continue;
-        }
-        entries.push(P4DirEntry {
-            ignored: false,
-            name: depot_base(&file),
-            path: file,
-            dir: false,
-            status: String::new(),
-            detail: String::new(),
-        });
     }
     sort_dir_entries(&mut entries);
-    Ok(entries)
+    entries
+}
+
+fn depot_entry(path: String, dir: bool) -> P4DirEntry {
+    P4DirEntry {
+        ignored: false,
+        name: depot_base(&path),
+        path,
+        dir,
+        status: String::new(),
+        detail: String::new(),
+    }
 }
 
 pub fn cancel_depot_search(connection: &P4Connection) {
@@ -268,14 +260,7 @@ fn collect_depot_files(
                     scope: plan.scope,
                 });
             }
-            hits.push(P4DirEntry {
-                ignored: false,
-                name: depot_base(&file),
-                path: file,
-                dir: false,
-                status: String::new(),
-                detail: String::new(),
-            });
+            hits.push(depot_entry(file, false));
         }
     }
     Ok(P4FileSearch {
@@ -499,12 +484,7 @@ fn depot_base(path: &str) -> String {
 }
 
 fn sort_dir_entries(entries: &mut [P4DirEntry]) {
-    entries.sort_by(|left, right| {
-        right
-            .dir
-            .cmp(&left.dir)
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-    });
+    entries.sort_by_cached_key(|entry| (!entry.dir, entry.name.to_lowercase()));
 }
 
 /// Have/head and open state for one directory. The file list itself does not wait on this.
@@ -1436,6 +1416,30 @@ Revision 4"
         ]));
         assert_eq!(status, "other");
         assert_eq!(detail, "Opened by another user\nRevision 3");
+    }
+
+    #[test]
+    fn depot_children_sort_by_decoded_name_with_directories_first() {
+        let dirs = parse_ztag("... dir //project/zeta\n... dir //project/Alpha\n... dir invalid\n");
+        let files = parse_ztag(
+            "... depotFile //project/aZ.txt\n... depotFile //project/Az.txt\n... depotFile //project/a%23.txt\n",
+        );
+        let entries = depot_children(dirs, files);
+        let names: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.dir, entry.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (true, "Alpha"),
+                (true, "zeta"),
+                (false, "a#.txt"),
+                (false, "aZ.txt"),
+                (false, "Az.txt")
+            ]
+        );
+        assert_eq!(entries[2].path, "//project/a%23.txt");
     }
 
     fn overlapping_views() -> DepotSearchPlan {
