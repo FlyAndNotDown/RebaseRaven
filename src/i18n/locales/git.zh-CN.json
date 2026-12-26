@@ -163,6 +163,7 @@
     "branchLabel": "分支 {{name}}"
   },
   "rebasePlan": {
+    "loadFailed": "无法加载变基计划。",
     "drop": "丢弃提交",
     "onto": "重放到 {{target}}",
     "commits_one": "{{count}} 个提交",

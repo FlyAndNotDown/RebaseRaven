@@ -163,6 +163,7 @@
     "branchLabel": "Branch {{name}}"
   },
   "rebasePlan": {
+    "loadFailed": "Could not load the rebase plan.",
     "drop": "Drop",
     "onto": "Replay onto {{target}}",
     "commits_one": "{{count}} commit",
