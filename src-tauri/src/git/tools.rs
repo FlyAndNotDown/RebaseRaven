@@ -633,7 +633,7 @@ pub fn launch_file_difftool(
 
 /// Runs the configured merge tool on one conflicted file and waits for it.
 pub fn run_mergetool(repo: &mut Repository, path: &str) -> AppResult<WorkspaceSnapshot> {
-    let rel = safe_repo_path(path)?;
+    let rel = conflict_path(path)?;
     let tool = ToolSettings::read(Some(repo)).select("merge");
     if tool.value.is_empty() {
         return Err(AppError::msg(
