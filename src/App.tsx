@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useSyncExternalStore } from "react";
+import { Suspense, useEffect, useSyncExternalStore } from "react";
 import { setLanguagePreference, t, useTranslation } from "@/i18n";
 import { CircleAlertIcon } from "lucide-react";
 import { AppHeader } from "@/components/app-header";
@@ -10,14 +10,15 @@ import { AddSubmoduleDialog, LfsDialog, ReflogDialog, SparseCheckoutDialog } fro
 import { RepoKindDialog } from "@/components/repo-kind-dialog";
 import { WelcomeScreen } from "@/components/welcome-screen";
 import { WorkspaceSkeleton } from "@/components/skeletons";
+import { workspacePane } from "@/components/workspace-pane";
 import { Button } from "@/components/ui/button";
 import { isP4Missing, subscribeP4Availability } from "@/lib/p4";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { WELCOME_TAB_ID } from "@/state/session";
 import { useAnalytics } from "@/state/use-analytics";
 
-const Workspace = lazy(() => import("@/components/workspace").then((module) => ({ default: module.Workspace })));
-const P4Workspace = lazy(() => import("@/components/p4/p4-workspace").then((module) => ({ default: module.P4Workspace })));
+const Workspace = workspacePane(() => import("@/components/workspace").then(module => module.Workspace));
+const P4Workspace = workspacePane(() => import("@/components/p4/p4-workspace").then(module => module.P4Workspace));
 
 export default function App() {
   useAnalytics();
