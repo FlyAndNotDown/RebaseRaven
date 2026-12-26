@@ -114,6 +114,7 @@
     "inheritedPushHint": "These addresses are defined in another configuration source. Edit that source to change them.",
     "inherited": "Inherited",
     "usingFetchUrls": "Using fetch URLs",
+    "pushLoadFailed": "Could not load push URLs.",
     "pushSaveFailed": "Could not save push URLs. Review the error or reload the configuration.",
     "reload": "Reload configuration",
     "updatingPush": "Updating push URLs for {{name}}",

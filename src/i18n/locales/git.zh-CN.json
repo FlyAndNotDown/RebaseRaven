@@ -114,6 +114,7 @@
     "inheritedPushHint": "这些地址来自其他配置源，请在原配置中修改。",
     "inherited": "继承的配置",
     "usingFetchUrls": "使用获取地址",
+    "pushLoadFailed": "无法加载推送地址。",
     "pushSaveFailed": "无法保存推送地址，请查看错误或重新加载配置。",
     "reload": "重新加载配置",
     "updatingPush": "正在更新 {{name}} 的推送地址",
