@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::parse::{parse_ztag, spec_field, valid_depot_path};
+use super::parse::{parse_ztag, spec_field, stable_spec, valid_depot_path};
 use super::review::{allow_empty, hash_file, pending_change, run, P4ReconcileFile, STALE};
 use super::workspace::P4Connection;
 use crate::error::{AppError, AppResult};
@@ -24,13 +24,6 @@ pub struct P4StreamRequest {
 pub struct P4StreamPreview {
     pub files: Vec<P4ReconcileFile>,
     pub fingerprint: String,
-}
-
-fn stable_spec(spec: &str) -> String {
-    spec.lines()
-        .filter(|line| !line.trim_start().starts_with("Access:"))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn stream_args(
@@ -156,6 +149,10 @@ mod tests {
         assert_ne!(
             stable_spec("Stream: //depot/dev\nParent: //depot/main\n"),
             stable_spec("Stream: //depot/dev\nParent: //depot/release\n")
+        );
+        assert_ne!(
+            stable_spec("Description:\n\tAccess: restricted\n"),
+            stable_spec("Description:\n\tAccess: public\n")
         );
     }
 }

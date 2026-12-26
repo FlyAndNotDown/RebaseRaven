@@ -5,8 +5,10 @@ use std::hash::{Hash, Hasher};
 use serde::{Deserialize, Serialize};
 
 use super::cli;
-use super::client::{block, set_block, stable_spec};
-use super::parse::{parse_ztag, read_description, set_description, set_spec_field, spec_field};
+use super::parse::{
+    block, block_lines, parse_ztag, read_description, set_block, set_description, set_spec_field,
+    spec_field, stable_spec,
+};
 use super::review::{allow_empty, number, run, STALE};
 use super::workspace::{env_for, P4Connection};
 use crate::error::{AppError, AppResult};
@@ -188,13 +190,10 @@ fn label_revision(spec: &str) -> String {
         return inline.trim_matches('"').to_string();
     }
     // A revision such as #1 is a value, whereas View treats # as a comment.
-    spec.lines()
-        .skip_while(|line| !line.starts_with("Revision:"))
-        .skip(1)
-        .take_while(|line| line.is_empty() || line.starts_with(char::is_whitespace))
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("")
+    block_lines(spec, "Revision")
+        .next()
+        .unwrap_or_default()
+        .trim_end()
         .trim_matches('"')
         .to_string()
 }
@@ -460,6 +459,10 @@ mod tests {
 
     #[test]
     fn automatic_label_revision_is_not_a_view_comment() {
+        assert_eq!(
+            label_revision("REVISION:\r\n\t\r\n  \"#2\"  \r\nView:\r\n\t//depot/...\r\n"),
+            "#2"
+        );
         assert_eq!(
             label_revision("Revision:\n\t#1\nView:\n\t//depot/...\n"),
             "#1"

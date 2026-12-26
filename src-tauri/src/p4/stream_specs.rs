@@ -4,8 +4,10 @@ use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
 
-use super::client::{block, set_block, stable_spec};
-use super::parse::{parse_ztag, read_description, set_description, set_spec_field, spec_field};
+use super::parse::{
+    block, block_lines, parse_ztag, read_description, set_block, set_description, set_spec_field,
+    spec_field, stable_spec,
+};
 use super::review::run;
 use super::workspace::{env_for, P4Connection};
 use crate::error::{AppError, AppResult};
@@ -127,14 +129,7 @@ pub(super) fn fingerprint(connection: &P4Connection, spec: &str) -> String {
 
 // Preserve stream mapping comments, including inherited ## source annotations.
 fn mapping(spec: &str, field: &str) -> Vec<String> {
-    spec.lines()
-        .skip_while(|line| !line.starts_with(&format!("{field}:")))
-        .skip(1)
-        .take_while(|line| line.is_empty() || line.starts_with(char::is_whitespace))
-        .map(str::trim_start)
-        .filter(|line| !line.is_empty())
-        .map(String::from)
-        .collect()
+    block_lines(spec, field).map(String::from).collect()
 }
 
 pub(super) fn parsed(connection: &P4Connection, spec: &str) -> P4StreamSpec {
@@ -458,6 +453,16 @@ mod tests {
             .split_whitespace()
             .any(|word| word == "allsubmit" || word == "unlocked"));
     }
+    #[test]
+    fn stream_blocks_keep_comments_and_stop_before_other_fields() {
+        let spec = "Description:\n\tPaths: example\nPATHS:\n  # note\n\t## inherited\n\tshare ...\nIgnored:\n\t.cache\n";
+        assert_eq!(
+            mapping(spec, "Paths"),
+            ["# note", "## inherited", "share ..."]
+        );
+        assert!(mapping(spec, "Remapped").is_empty());
+    }
+
     #[test]
     fn rejects_form_injection_invalid_lineage_and_parent_view_conversion() {
         for value in [

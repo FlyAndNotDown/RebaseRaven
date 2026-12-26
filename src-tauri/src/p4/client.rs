@@ -1,6 +1,6 @@
 //! Workspace settings preserve server-managed and unexposed form fields.
 use super::config::ConfigUpdate;
-use super::parse::{parse_ztag, set_spec_field, spec_field};
+use super::parse::{block, parse_ztag, set_block, set_spec_field, spec_field, stable_spec};
 use super::review::{allow_empty, run};
 use super::workspace::{connection_after_create, env_for, validate_workspace_root, P4Connection};
 use crate::error::{AppError, AppResult};
@@ -27,60 +27,6 @@ pub struct P4WorkspaceSettings {
     pub stream: String,
     pub limit_view_supported: bool,
     pub fingerprint: String,
-}
-
-pub(super) fn stable_spec(spec: &str) -> String {
-    spec.lines()
-        .filter(|line| !line.starts_with("Access:"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-pub(super) fn block(spec: &str, field: &str) -> Vec<String> {
-    let mut active = false;
-    let mut lines = Vec::new();
-    for line in spec.lines() {
-        if line.starts_with(&format!("{field}:")) {
-            active = true;
-            continue;
-        }
-        if active && !line.is_empty() && !line.starts_with(char::is_whitespace) {
-            break;
-        }
-        if active
-            && !line.trim().is_empty()
-            && (!line.trim_start().starts_with('#')
-                || (field == "View" && line.trim_start().starts_with("##")))
-        {
-            lines.push(line.trim_start().to_string());
-        }
-    }
-    lines
-}
-
-pub(super) fn set_block(spec: &str, field: &str, lines: &[String]) -> String {
-    let mut result = String::new();
-    let mut active = false;
-    for line in spec.lines() {
-        if line.starts_with(&format!("{field}:")) {
-            active = true;
-            continue;
-        }
-        if active && !line.is_empty() && !line.starts_with(char::is_whitespace) {
-            active = false;
-        }
-        if !active {
-            result.push_str(line);
-            result.push('\n');
-        }
-    }
-    result.push_str(&format!("{field}:\n"));
-    for line in lines {
-        result.push('\t');
-        result.push_str(line);
-        result.push('\n');
-    }
-    result
 }
 
 fn fingerprint(connection: &P4Connection, spec: &str) -> String {
@@ -239,6 +185,20 @@ mod tests {
         assert_eq!(spec_field(&updated, "LineEnd"), "unix");
         assert_eq!(block(&updated, "LimitView"), edit().limit_view);
     }
+    #[test]
+    fn block_updates_use_the_same_field_boundaries_as_scalar_edits() {
+        let source = "Description:\r\n\tView: example\r\nVIEW: \r\n  # note\r\n\t## inherited\r\n\r\n\t//depot/... //test/...\r\nChangeView:\r\n\t//depot/...@10\r\n";
+        assert_eq!(
+            block(source, "View"),
+            ["## inherited", "//depot/... //test/..."]
+        );
+        let updated = edited_spec(source, &edit()).unwrap();
+        assert!(!updated.contains("VIEW:"));
+        assert_eq!(block(&updated, "View"), edit().view);
+        assert!(updated.contains("\tView: example\n"));
+        assert_eq!(block(&updated, "ChangeView"), ["//depot/...@10"]);
+    }
+
     #[test]
     fn stream_overrides_are_editable_without_rewriting_the_generated_view_or_flags() {
         let spec = format!("{SPEC}Stream: //depot/main\nLimitView:\n\t//depot/main/...\n");
