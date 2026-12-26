@@ -232,15 +232,10 @@ pub(crate) async fn p4_listing_status(
 pub(crate) async fn p4_search_depot(
     connection: p4::P4Connection,
     query: String,
+    activity_id: String,
 ) -> AppResult<p4::P4FileSearch> {
-    blocking(move || p4::search_depot(&connection, &query)).await
-}
-
-#[tauri::command]
-pub(crate) async fn p4_cancel_depot_search(connection: p4::P4Connection) -> AppResult<()> {
     blocking(move || {
-        p4::cancel_depot_search(&connection);
-        Ok(())
+        crate::activity::with_cancel(Some(&activity_id), || p4::search_depot(&connection, &query))
     })
     .await
 }

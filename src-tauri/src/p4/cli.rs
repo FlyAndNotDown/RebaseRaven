@@ -7,13 +7,11 @@ pub(in crate::p4) mod read_session;
 
 use crate::command_io::{read_record, CaptureLimits, OwnedChild, Record};
 use crate::locate::Tool::Perforce;
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -106,179 +104,6 @@ pub fn prepare_p4_prefs(path: &str, extras: Vec<String>) -> AppResult<(String, V
 
 pub fn check_p4_executable(path: &str) -> AppResult<()> {
     Perforce.check_version(path)
-}
-
-pub(crate) fn kill_pid(pid: u32) {
-    crate::platform::kill_process_tree(pid);
-}
-
-/// One `p4` invocation that a newer call can cancel.
-///
-/// Depot filename search scans a large `db.rev` range. Typing again has to
-/// kill the previous child or several full scans pile up on the server.
-pub struct P4Job {
-    generation: AtomicU64,
-    pid: Mutex<Option<u32>>,
-}
-
-impl P4Job {
-    pub const fn new() -> Self {
-        Self {
-            generation: AtomicU64::new(0),
-            pid: Mutex::new(None),
-        }
-    }
-
-    pub fn cancel(&self) {
-        self.advance();
-    }
-
-    pub fn begin(&self) -> u64 {
-        self.advance()
-    }
-
-    pub fn current(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
-    }
-
-    pub fn run(&self, env: &P4Env, args: &[&str], generation: u64) -> AppResult<Option<String>> {
-        if self.current() != generation {
-            return Ok(None);
-        }
-        let Some(output) = self.spawn_wait(env, args, generation)? else {
-            return Ok(None);
-        };
-        if self.current() != generation {
-            return Ok(None);
-        }
-        match finish(output) {
-            Ok(text) if self.current() == generation => Ok(Some(text)),
-            Ok(_) => Ok(None),
-            Err(_) if self.current() != generation => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn advance(&self) -> u64 {
-        let mut current = self.pid.lock().unwrap_or_else(|err| err.into_inner());
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let previous = current.take();
-        drop(current);
-        if let Some(pid) = previous {
-            kill_pid(pid);
-        }
-        generation
-    }
-
-    fn clear_pid(&self, pid: u32) {
-        let mut current = self.pid.lock().unwrap_or_else(|err| err.into_inner());
-        if *current == Some(pid) {
-            *current = None;
-        }
-    }
-
-    fn spawn_wait(
-        &self,
-        env: &P4Env,
-        args: &[&str],
-        generation: u64,
-    ) -> AppResult<Option<std::process::Output>> {
-        if self.current() != generation {
-            return Ok(None);
-        }
-        let program = require_p4()?;
-        let mut command = prepared(program, env, args);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut trace = CommandTrace::new(diagnostic_code(args), &command);
-        let mut child = command
-            .spawn()
-            .map_err(|err| trace.failed(p4_start_error(command.get_program(), err)))?;
-        let pid = child.id();
-        let mut current = self.pid.lock().unwrap_or_else(|err| err.into_inner());
-        if self.current() != generation {
-            drop(current);
-            kill_pid(pid);
-            let _ = child.wait();
-            return Ok(None);
-        }
-        *current = Some(pid);
-        drop(current);
-        match child.wait_with_output() {
-            Ok(output) => {
-                trace.finish(
-                    if self.current() != generation {
-                        Status::Cancelled
-                    } else if output.status.success() {
-                        Status::Success
-                    } else {
-                        Status::Failure
-                    },
-                    (&output).into(),
-                    None,
-                );
-                self.clear_pid(pid);
-                if self.current() != generation {
-                    Ok(None)
-                } else {
-                    Ok(Some(output))
-                }
-            }
-            Err(err) => {
-                self.clear_pid(pid);
-                if self.current() != generation {
-                    Ok(None)
-                } else {
-                    Err(AppError::msg(err.to_string()))
-                }
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct P4Jobs {
-    jobs: Mutex<HashMap<P4Env, Weak<P4Job>>>,
-}
-
-impl P4Jobs {
-    fn get(&self, env: &P4Env) -> Arc<P4Job> {
-        let mut jobs = self.jobs.lock().unwrap_or_else(|err| err.into_inner());
-        jobs.retain(|_, job| job.strong_count() != 0);
-        if let Some(job) = jobs.get(env).and_then(Weak::upgrade) {
-            return job;
-        }
-        let job = Arc::new(P4Job::new());
-        jobs.insert(env.clone(), Arc::downgrade(&job));
-        job
-    }
-
-    fn cancel(&self, env: &P4Env) {
-        let job = self
-            .jobs
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .get(env)
-            .and_then(Weak::upgrade);
-        if let Some(job) = job {
-            job.cancel();
-        }
-    }
-}
-
-fn depot_search_jobs() -> &'static P4Jobs {
-    static JOBS: OnceLock<P4Jobs> = OnceLock::new();
-    JOBS.get_or_init(P4Jobs::default)
-}
-
-pub fn depot_search_job(env: &P4Env) -> Arc<P4Job> {
-    depot_search_jobs().get(env)
-}
-
-pub fn cancel_depot_search(env: &P4Env) {
-    depot_search_jobs().cancel(env);
 }
 
 fn p4_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -1077,13 +902,12 @@ mod tests {
     }
     #[cfg(unix)]
     use super::collect_activity_output;
-    use super::{prepared, P4Env, P4Jobs, Perforce};
+    use super::{prepared, P4Env, Perforce};
     #[cfg(unix)]
     use crate::activity;
     use std::path::Path;
     #[cfg(unix)]
     use std::process::Stdio;
-    use std::sync::Arc;
     #[cfg(unix)]
     use std::thread;
     #[cfg(unix)]
@@ -1379,48 +1203,6 @@ mod tests {
                 "-d",
             ]
         );
-    }
-
-    #[test]
-    fn depot_search_replacements_and_cancellation_stay_in_their_workspace() {
-        let jobs = P4Jobs::default();
-        let first = P4Env {
-            cwd: Path::new("/work/client").to_path_buf(),
-            port: "ssl:perforce.example.com:1666".into(),
-            user: "alice".into(),
-            client: "dev-pc".into(),
-            charset: "utf8".into(),
-        };
-        let first_job = jobs.get(&first);
-        let first_generation = first_job.begin();
-
-        let mut second = first.clone();
-        second.client = "build-pc".into();
-        let second_job = jobs.get(&second);
-        let second_generation = second_job.begin();
-        assert!(!Arc::ptr_eq(&first_job, &second_job));
-        assert_eq!(first_job.current(), first_generation);
-
-        let replacement = jobs.get(&first);
-        assert!(Arc::ptr_eq(&first_job, &replacement));
-        assert_ne!(replacement.begin(), first_generation);
-        assert_eq!(second_job.current(), second_generation);
-
-        jobs.cancel(&first);
-        assert_eq!(second_job.current(), second_generation);
-        jobs.cancel(&second);
-        assert_ne!(second_job.current(), second_generation);
-
-        for index in 0..4 {
-            let mut different = first.clone();
-            match index {
-                0 => different.cwd = Path::new("/work/other").to_path_buf(),
-                1 => different.port = "ssl:other.example.com:1666".into(),
-                2 => different.user = "bob".into(),
-                _ => different.charset.clear(),
-            }
-            assert!(!Arc::ptr_eq(&first_job, &jobs.get(&different)));
-        }
     }
 
     #[test]

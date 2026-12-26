@@ -10,7 +10,7 @@ use browse::{
     annotate_ignored, annotate_paths, clear_versioned_ignores, generated_dir,
     include_search_parents, local_path_key, plain_dir,
 };
-pub use browse::{cancel_depot_search, list_depot, list_dir, listing_status, search_depot};
+pub use browse::{list_depot, list_dir, listing_status, search_depot};
 mod changelists;
 pub use changelists::{
     delete_change, delete_shelf, new_change, reopen, revert, revert_unchanged, save_change, shelve,

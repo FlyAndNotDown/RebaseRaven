@@ -154,9 +154,8 @@ export const p4Api = {
     call<P4DirEntry[]>("p4_list_depot", { connection, path }),
   listingStatus: (connection: P4Connection, directory: string, depot: boolean) =>
     call<P4EntryStatus[]>("p4_listing_status", { connection, directory, depot }),
-  searchDepot: (connection: P4Connection, query: string) =>
-    call<P4FileSearch>("p4_search_depot", { connection, query }),
-  cancelDepotSearch: (connection: P4Connection) => call<void>("p4_cancel_depot_search", { connection }),
+  searchDepot: (connection: P4Connection, query: string, signal: AbortSignal) =>
+    withP4Read(signal, activityId => call<P4FileSearch>("p4_search_depot", { connection, query, activityId })),
   openWorkspaceSearch: async (connection: P4Connection, query: string) => {
     const rid = await call<number>("p4_open_workspace_search", {connection, query});
     const resource = new Resource(rid);

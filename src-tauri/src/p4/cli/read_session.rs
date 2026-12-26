@@ -3,6 +3,7 @@
 use super::*;
 use crate::p4::parse::ZtagRecord;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::time::SystemTime;
 
 const CAPACITY: usize = 4;

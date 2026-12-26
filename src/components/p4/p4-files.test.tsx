@@ -9,9 +9,9 @@ import { setLanguagePreference } from "@/i18n";
 import type { P4DirEntry, P4EntryStatus, P4FileSearch } from "@/types/p4";
 import { analyticsP4FilesMode } from "@/state/analytics-screen";
 
-const actions=vi.hoisted(()=>({listDir:vi.fn(),listDepot:vi.fn(),status:vi.fn(),search:vi.fn(),closeSearch:vi.fn(),cancel:vi.fn(),reconcile:vi.fn(),openClean:vi.fn(),epoch:0,connection:{root:"/workspace",port:"server:1666",user:"alice",client:"client",stream:""}}));
+const actions=vi.hoisted(()=>({listDir:vi.fn(),listDepot:vi.fn(),status:vi.fn(),search:vi.fn(),depotSearch:vi.fn(),closeSearch:vi.fn(),reconcile:vi.fn(),openClean:vi.fn(),epoch:0,connection:{root:"/workspace",port:"server:1666",user:"alice",client:"client",stream:""}}));
 vi.mock("@/state/p4-context",()=>({useP4Pick:()=>({connection:actions.connection,listDir:actions.listDir,listDepot:actions.listDepot,reconcile:actions.reconcile,openClean:actions.openClean,filesEpoch:actions.epoch,busy:false})}));
-vi.mock("@/lib/p4",async importOriginal=>({...await importOriginal<typeof import("@/lib/p4")>(),p4Api:{listingStatus:actions.status,openWorkspaceSearch:async()=>({page:actions.search,close:actions.closeSearch}),cancelDepotSearch:actions.cancel}}));
+vi.mock("@/lib/p4",async importOriginal=>({...await importOriginal<typeof import("@/lib/p4")>(),p4Api:{searchDepot:actions.depotSearch,listingStatus:actions.status,openWorkspaceSearch:async()=>({page:actions.search,close:actions.closeSearch})}}));
 vi.mock("./p4-move-dialog", () => ({
   P4MoveDialog: ({ onMoved, onClose }: { onMoved: (path: string) => void; onClose: () => void }) =>
     <button data-move onClick={() => { onMoved("cache/child.txt"); onClose(); }}>Confirm move</button>,
@@ -27,7 +27,7 @@ async function render(visible = true) {await act(async()=>root.render(<TooltipPr
 beforeEach(()=>{
   vi.stubGlobal("ResizeObserver",class {observe(){} unobserve(){} disconnect(){}});
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();actions.epoch=0;actions.connection={...actions.connection,root:"/workspace",client:`client-${++sequence}`};
-  actions.listDir.mockImplementation(async (relative:string)=>relative ? [entry(`${relative}/child.txt`)] : [entry("cache",true,true),entry("output.tmp",false,true)]);actions.status.mockResolvedValue([]);actions.cancel.mockResolvedValue(undefined);
+  actions.listDir.mockImplementation(async (relative:string)=>relative ? [entry(`${relative}/child.txt`)] : [entry("cache",true,true),entry("output.tmp",false,true)]);actions.status.mockResolvedValue([]);
   actions.listDepot.mockResolvedValue([]);
   actions.closeSearch.mockResolvedValue(undefined);
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
@@ -103,14 +103,82 @@ it.each([false,true])("keeps containers of versioned files visible (Windows: %s)
   expect(rows(path("cache/local.tmp"))[0].classList.contains("text-muted-foreground")).toBe(true);
 });
 
-async function filterFiles(term: string) {
-  const input = container.querySelector<HTMLInputElement>('input[placeholder="Filter files"]')!;
+async function filterFiles(term: string, delay = 250) {
+  const input = container.querySelector<HTMLInputElement>("input")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, term);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await act(async () => vi.advanceTimersByTimeAsync(250));
+  await act(async () => vi.advanceTimersByTimeAsync(delay));
 }
+
+async function openDepot() {
+  await render();
+  await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Depot")!.click());
+}
+
+function depotPage(name: string): P4FileSearch {
+  return { hits: [{ ...entry(name), path: `//lib/${name}` }], truncated: false, scope: "" };
+}
+
+it("keeps the active depot request when only the surrounding whitespace changes", async () => {
+  vi.useFakeTimers();
+  let finish!: (value: P4FileSearch) => void;
+  actions.depotSearch.mockReturnValueOnce(new Promise<P4FileSearch>(resolve => { finish = resolve; }));
+  await openDepot();
+  await filterFiles("code", 500);
+  await filterFiles(" code ", 500);
+  expect(actions.depotSearch).toHaveBeenCalledTimes(1);
+  const [connection, term, signal] = actions.depotSearch.mock.calls[0];
+  expect(connection).toBe(actions.connection);
+  expect(term).toBe("code");
+  expect(signal.aborted).toBe(false);
+  await act(async () => finish(depotPage("code.ts")));
+  expect(rows("//lib/code.ts")).toHaveLength(1);
+});
+
+it("aborts a superseded depot search and ignores its late response", async () => {
+  vi.useFakeTimers();
+  let finish!: (value: P4FileSearch) => void;
+  actions.depotSearch
+    .mockReturnValueOnce(new Promise<P4FileSearch>(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(depotPage("new.ts"));
+  await openDepot();
+  await filterFiles("never dispatched", 100);
+  await filterFiles("old", 500);
+  expect(actions.depotSearch).toHaveBeenCalledTimes(1);
+  const [, term, signal] = actions.depotSearch.mock.calls[0];
+  expect(term).toBe("old");
+  await filterFiles("new", 100);
+  expect(signal.aborted).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(400));
+  expect(rows("//lib/new.ts")).toHaveLength(1);
+  await act(async () => finish(depotPage("old.ts")));
+  expect(rows("//lib/old.ts")).toHaveLength(0);
+  expect(rows("//lib/new.ts")).toHaveLength(1);
+});
+
+it("starts a fresh depot lookup when returning to a failed or completed term", async () => {
+  vi.useFakeTimers();
+  actions.depotSearch
+    .mockRejectedValueOnce(new Error("Login cancelled"))
+    .mockResolvedValueOnce(depotPage("file.ts"))
+    .mockResolvedValueOnce(depotPage("file.txt"));
+  await openDepot();
+  await filterFiles("file", 500);
+  const loading = () => container.querySelector("[data-loading-placeholder]");
+  expect(loading()).toBeNull();
+  for (const file of ["file.ts", "file.txt"]) {
+    await filterFiles("");
+    await filterFiles("file", 100);
+    expect(loading()).not.toBeNull();
+    expect(rows("//lib/file.ts")).toHaveLength(0);
+    await act(async () => vi.advanceTimersByTimeAsync(400));
+    expect(loading()).toBeNull();
+    expect(rows(`//lib/${file}`)).toHaveLength(1);
+  }
+  expect(actions.depotSearch).toHaveBeenCalledTimes(3);
+});
 
 it("limits filtered directory reads across searches and skips stale status requests", async () => {
   vi.useFakeTimers();

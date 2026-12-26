@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import { invoke } from "@tauri-apps/api/core";
+import { activityApi } from "./activity";
 import { isP4Missing, P4_MISSING, p4Api, relativeToRoot, subscribeP4Availability, syncSummary } from "./p4";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undefined) }));
@@ -8,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undef
 const initialLanguage = i18n.language;
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await i18n.changeLanguage(initialLanguage);
 });
@@ -35,13 +37,26 @@ it("keeps case-sensitive workspace boundaries and rejects parent traversal", () 
   expect(relativeToRoot("C:\\work\\client", "c:/WORK/client/src/file.txt", true)).toBe("src/file.txt");
 });
 
-it("cancels only the depot search belonging to the supplied connection", async () => {
+it("routes depot search cancellation to the reserved request on the same connection", async () => {
   const connection = {
     root: "C:\\work\\client", port: "ssl:perforce.example.com:1666", user: "alice", client: "dev-pc",
     charset: "utf8", stream: null, server: "",
   };
-  await p4Api.cancelDepotSearch(connection);
-  expect(invoke).toHaveBeenLastCalledWith("p4_cancel_depot_search", { connection });
+  const controller = new AbortController();
+  const close = vi.fn(async () => {});
+  const reserve = vi.spyOn(activityApi, "reserve").mockResolvedValue({ close });
+  const cancel = vi.spyOn(activityApi, "cancel").mockResolvedValue(true);
+  vi.mocked(invoke).mockImplementationOnce(async () => { controller.abort(); });
+  await expect(p4Api.searchDepot(connection, "first", controller.signal))
+    .rejects.toMatchObject({ name: "AbortError" });
+  const activityId = reserve.mock.calls[0][0];
+  expect(invoke).toHaveBeenLastCalledWith("p4_search_depot", { connection, query: "first", activityId });
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(activityId);
+  await p4Api.searchDepot(connection, "next", new AbortController().signal);
+  const replacement = reserve.mock.calls[1][0];
+  expect(replacement).not.toBe(activityId);
+  expect(invoke).toHaveBeenLastCalledWith("p4_search_depot", { connection, query: "next", activityId: replacement });
+  expect(close).toHaveBeenCalledTimes(2);
 });
 
 describe("syncSummary", () => {

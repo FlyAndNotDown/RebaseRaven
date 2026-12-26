@@ -211,23 +211,15 @@ fn depot_entry(path: String, dir: bool) -> P4DirEntry {
     }
 }
 
-pub fn cancel_depot_search(connection: &P4Connection) {
-    cli::cancel_depot_search(&env_for(connection));
-}
-
 pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileSearch> {
     let env = env_for(connection);
-    let job = cli::depot_search_job(&env);
-    let generation = job.begin();
     let plan = depot_search_plan(connection, &env, query)?;
-    collect_depot_files(plan, |spec, limit| {
-        tracked_depot_files(&job, &env, spec, limit, generation)
-    })
+    collect_depot_files(plan, |spec, limit| depot_files(&env, spec, limit))
 }
 
 fn collect_depot_files(
     plan: DepotSearchPlan,
-    mut list: impl FnMut(&str, usize) -> AppResult<Option<Vec<ZtagRecord>>>,
+    mut list: impl FnMut(&str, usize) -> AppResult<Vec<ZtagRecord>>,
 ) -> AppResult<P4FileSearch> {
     // `//.../*name*` walks every depot, including engine depots that are not in
     // this stream. Scan the stream (or an explicit //depot prefix) instead, and
@@ -239,13 +231,9 @@ fn collect_depot_files(
         let spec = format!("{root}/.../*{}*", plan.needle);
         // A parent mapping can repeat every match from a more specific
         // mapping. Allow each root one bounded page plus a lookahead row.
-        let Some(records) = list(&spec, DEPOT_SEARCH_LIMIT + 1)? else {
-            return Ok(P4FileSearch {
-                hits: Vec::new(),
-                truncated: false,
-                scope: String::new(),
-            });
-        };
+        crate::activity::check_cancelled()?;
+        let records = list(&spec, DEPOT_SEARCH_LIMIT + 1)?;
+        crate::activity::check_cancelled()?;
         for mut record in records {
             let Some(file) = record.remove("depotFile") else {
                 continue;
@@ -382,23 +370,14 @@ fn plain_depot_name(name: &str) -> bool {
             .any(|ch| matches!(ch, ' ' | '\\' | '/' | '?' | '#' | '@' | '*' | '\n' | '\r'))
 }
 
-fn tracked_depot_files(
-    job: &cli::P4Job,
-    env: &P4Env,
-    spec: &str,
-    limit: usize,
-    generation: u64,
-) -> AppResult<Option<Vec<ZtagRecord>>> {
+fn depot_files(env: &P4Env, spec: &str, limit: usize) -> AppResult<Vec<ZtagRecord>> {
     let limit = limit.to_string();
-    match job.run(env, &["-ztag", "files", "-m", &limit, spec], generation) {
-        Ok(None) => Ok(None),
-        Ok(Some(stdout)) => Ok(Some(parse_ztag(&stdout))),
+    match run_ok(env, &["-ztag", "files", "-m", &limit, spec], None) {
+        Ok(stdout) => Ok(parse_ztag(&stdout)),
         Err(error) => {
             let message = error.to_string().to_lowercase();
             if message.contains("no such file") || message.contains("no file(s)") {
-                Ok(Some(Vec::new()))
-            } else if job.current() != generation {
-                Ok(None)
+                Ok(Vec::new())
             } else {
                 Err(error)
             }
@@ -1461,7 +1440,7 @@ Revision 4"
         for total in [199, 200, 201] {
             let result = collect_depot_files(overlapping_views(), |_, limit| {
                 assert!(limit <= DEPOT_SEARCH_LIMIT + 1);
-                Ok(Some(search_records(total.min(limit))))
+                Ok(search_records(total.min(limit)))
             })
             .unwrap();
             assert_eq!(result.hits.len(), total.min(DEPOT_SEARCH_LIMIT));
@@ -1477,7 +1456,7 @@ Revision 4"
                 rows.push(record(&[("depotFile", "//project/tools/file-new.txt")]));
             }
             rows.truncate(limit);
-            Ok(Some(rows))
+            Ok(rows)
         })
         .unwrap();
         assert_eq!(result.hits.len(), 151);
@@ -1487,15 +1466,38 @@ Revision 4"
 
     #[test]
     fn cancelling_depot_search_discards_earlier_roots() {
-        let result = collect_depot_files(overlapping_views(), |spec, _| {
-            Ok(spec
-                .starts_with("//project/src/")
-                .then(|| search_records(1)))
+        let id = "depot-search-multiple-roots";
+        let mut calls = 0;
+        let result = crate::activity::with_cancel(Some(id), || {
+            collect_depot_files(overlapping_views(), |_, _| {
+                calls += 1;
+                if calls == 2 {
+                    assert!(crate::activity::cancel_activity(id));
+                }
+                Ok(search_records(calls))
+            })
+        });
+        assert_eq!(calls, 2);
+        assert!(matches!(result, Err(AppError::Cancelled)));
+    }
+
+    #[test]
+    fn late_cancellation_cannot_interrupt_a_replacement_depot_search() {
+        let old = "depot-search-earlier";
+        let new = "depot-search-replacement";
+        let _reservation = crate::activity::Reservation::new(old.into()).unwrap();
+        let result = crate::activity::with_cancel(Some(new), || {
+            collect_depot_files(overlapping_views(), |_, _| {
+                assert!(crate::activity::cancel_activity(old));
+                Ok(search_records(2))
+            })
         })
         .unwrap();
-        assert!(result.hits.is_empty());
-        assert!(result.scope.is_empty());
-        assert!(!result.truncated);
+        assert_eq!(result.hits.len(), 2);
+        let cancelled = crate::activity::with_cancel(Some(old), || {
+            collect_depot_files(overlapping_views(), |_, _| panic!("cancelled scan started"))
+        });
+        assert!(matches!(cancelled, Err(AppError::Cancelled)));
     }
 
     #[test]

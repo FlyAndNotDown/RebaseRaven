@@ -398,7 +398,6 @@ pub fn run() {
             commands::perforce::p4_list_depot,
             commands::perforce::p4_listing_status,
             commands::perforce::p4_search_depot,
-            commands::perforce::p4_cancel_depot_search,
             commands::perforce::p4_open_workspace_search,
             commands::perforce::p4_search_files,
             commands::perforce::p4_search_submitted,

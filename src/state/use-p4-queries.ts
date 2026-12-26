@@ -7,7 +7,7 @@ import type { P4ContextValue } from "./p4-context";
 import type { P4Session } from "./p4-session";
 
 type Queries = Pick<P4ContextValue,
-  | "listUsers" | "listClients" | "listStreams" | "listDir" | "listDepot" | "searchDepot"
+  | "listUsers" | "listClients" | "listStreams" | "listDir" | "listDepot"
   | "filelog" | "pathHistory" | "describeSubmitted" | "annotate" | "manualResolveView"
   | "listShelves" | "shelfDetail" | "workspaceSettings" | "previewUnshelve"
   | "previewIntegrate" | "previewUndo" | "previewStream" | "previewIntegration"
@@ -33,7 +33,6 @@ export function useP4Queries(
     listStreams: () => read(({ port, user, charset }) => p4Api.listStreams({ port, user, charset, password: "" }), []),
     listDir: (relative, onNames) => read(c => p4Api.listDir(c, relative, onNames), []),
     listDepot: path => read(c => p4Api.listDepot(c, path), []),
-    searchDepot: query => read(c => p4Api.searchDepot(c, query), null),
     filelog: (path, cursor = null) => read(c => p4Api.filelog(c, path, cursor)),
     pathHistory: (path, request) => read(c => p4Api.pathHistory(c, path, request)),
     describeSubmitted: async id => (await read(c => p4Api.describe(c, id))).change,

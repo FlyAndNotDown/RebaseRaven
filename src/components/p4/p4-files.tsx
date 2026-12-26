@@ -60,11 +60,12 @@ export function P4Files() {
   const connection = p4.connection;
   const connectionKey = JSON.stringify(connection);
   const searchFiles = useCallback(
-    async (needle: string) => {
+    async (needle: string, signal: AbortSignal) => {
       if (!connection) return { hits: [], truncated: false, scope: "" };
       try {
-        return await p4Api.searchDepot(connection, needle);
+        return await p4Api.searchDepot(connection, needle, signal);
       } catch (caught) {
+        if (signal.aborted) throw caught;
         const message = errorMessage(caught);
         if (message && message !== "Login cancelled" && !isCancelled(caught)) notifyP4Error(message);
         throw caught;
@@ -104,12 +105,6 @@ export function P4Files() {
     }
   }
 
-  useEffect(() => {
-    const target = JSON.parse(connectionKey) as P4Connection | null;
-    if (!target || mode !== "depot" || !query.trim()) return;
-    const cancel = () => { void p4Api.cancelDepotSearch(target).catch(() => {}); };
-    return cancel;
-  }, [connectionKey, mode, query]);
   const searchNodes = useMemo<SearchNode[]>(() => {
     if (!fileQuery.result) return [];
     return fileQuery.result.hits

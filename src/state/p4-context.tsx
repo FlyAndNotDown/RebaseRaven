@@ -38,7 +38,6 @@ import type {
   P4SubmitSelection,
   P4Connection,
   P4DirEntry,
-  P4FileSearch,
   P4GetRevision,
   P4IntegrateRequest,
   P4UndoRequest,
@@ -148,7 +147,6 @@ export interface P4ContextValue {
   selectSubmitted: (id: string) => void;
   listDir: (relative: string, onNames?: (entries: P4DirEntry[]) => void) => Promise<P4DirEntry[]>;
   listDepot: (path: string) => Promise<P4DirEntry[]>;
-  searchDepot: (query: string) => Promise<P4FileSearch | null>;
   filelog: (path: string, cursor?: P4HistoryCursor | null) => Promise<P4RevisionPage>;
   pathHistory: (path: string, request: P4PathHistoryRequest) => Promise<P4ChangePage>;
   describeSubmitted: (id: string) => Promise<P4Changelist>;
