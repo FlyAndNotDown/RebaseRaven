@@ -482,7 +482,7 @@ mod tests {
             kind: P4SpecKind::Label,
             name: "release".into(),
             owner: "bob".into(),
-            description: "New\nSecond line".into(),
+            description: "New\nOptions: example\nRevision: release notes\nSecond line".into(),
             view: vec!["//depot/main/...".into()],
             locked: true,
             revision: String::new(),
@@ -490,7 +490,7 @@ mod tests {
         let output = edited_spec(spec, &edit).unwrap();
         assert_eq!(spec_field(&output, "Options"), "locked autoreload");
         assert_eq!(spec_field(&output, "ServerID"), "edge");
-        assert_eq!(read_description(&output), "New\nSecond line");
+        assert_eq!(read_description(&output), edit.description);
         assert!(label_revision(&output).is_empty());
         assert_eq!(block(&output, "View"), edit.view);
     }

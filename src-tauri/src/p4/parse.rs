@@ -160,11 +160,10 @@ pub(super) fn normalize_description<'a>(lines: impl Iterator<Item = &'a str>) ->
 }
 
 pub fn set_description(spec: &str, description: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(spec.len());
     let mut skipping = false;
     let mut wrote = false;
-    for raw in spec.split('\n') {
-        let line = raw.trim_end_matches('\r');
+    for line in spec.lines() {
         if skipping {
             if is_indented(line) || line.is_empty() {
                 continue;
@@ -181,9 +180,6 @@ pub fn set_description(spec: &str, description: &str) -> String {
         out.push('\n');
     }
     if !wrote {
-        if !out.ends_with('\n') && !out.is_empty() {
-            out.push('\n');
-        }
         push_description(&mut out, description);
     }
     out
@@ -204,24 +200,17 @@ fn push_description(out: &mut String, description: &str) {
 }
 
 pub fn spec_field(spec: &str, field: &str) -> String {
-    for raw in spec.split('\n') {
-        let line = raw.trim_end_matches('\r');
-        if !is_field(line, field) {
-            continue;
-        }
-        let Some((_, value)) = line.split_once(':') else {
-            continue;
-        };
-        return value.trim().to_string();
-    }
-    String::new()
+    spec.lines()
+        .find_map(|line| field_value(line, field))
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
 }
 
 #[cfg(test)]
 pub fn remove_spec_field(spec: &str, field: &str) -> String {
     let mut out = String::new();
-    for raw in spec.split('\n') {
-        let line = raw.trim_end_matches('\r');
+    for line in spec.lines() {
         if is_field(line, field) {
             continue;
         }
@@ -232,15 +221,12 @@ pub fn remove_spec_field(spec: &str, field: &str) -> String {
 }
 
 pub fn set_spec_field(spec: &str, field: &str, value: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(spec.len());
     let mut wrote = false;
-    for raw in spec.split('\n') {
-        let line = raw.trim_end_matches('\r');
+    let replacement = format!("{field}:\t{value}\n");
+    for line in spec.lines() {
         if is_field(line, field) {
-            out.push_str(field);
-            out.push_str(":\t");
-            out.push_str(value);
-            out.push('\n');
+            out.push_str(&replacement);
             wrote = true;
             continue;
         }
@@ -248,10 +234,7 @@ pub fn set_spec_field(spec: &str, field: &str, value: &str) -> String {
         out.push('\n');
     }
     if !wrote {
-        out.push_str(field);
-        out.push_str(":\t");
-        out.push_str(value);
-        out.push('\n');
+        out.push_str(&replacement);
     }
     out
 }
@@ -600,10 +583,16 @@ fn range_start(text: &str) -> u32 {
 }
 
 fn is_field(line: &str, field: &str) -> bool {
-    let Some((name, _)) = line.split_once(':') else {
-        return false;
-    };
-    name.trim().eq_ignore_ascii_case(field)
+    field_value(line, field).is_some()
+}
+
+fn field_value<'a>(line: &'a str, field: &str) -> Option<&'a str> {
+    // Continuation lines are data, even when they start with a field name.
+    if is_indented(line) {
+        return None;
+    }
+    let (name, value) = line.split_once(':')?;
+    name.trim_end().eq_ignore_ascii_case(field).then_some(value)
 }
 
 fn is_indented(line: &str) -> bool {
@@ -751,6 +740,37 @@ Files:
         assert!(next.contains("Files:"));
         assert!(next.contains("//depot/foo"));
         assert!(read_description(spec).is_empty());
+    }
+
+    #[test]
+    fn field_reads_and_updates_leave_indented_text_in_its_own_block() {
+        let source = "Description:\r\n\tOwner: sample\r\n  Root: not a field\r\n\tStatus: submitted\r\n\r\nOWNER: original\r\nRoot: folder\r\n";
+        assert_eq!(spec_field(source, "Owner"), "original");
+        assert_eq!(spec_field(source, "Root"), "folder");
+        assert!(spec_field(source, "Status").is_empty());
+        let updated = set_spec_field(source, "Owner", "changed");
+        assert_eq!(spec_field(&updated, "owner"), "changed");
+        assert_eq!(read_description(&updated), read_description(source));
+        assert_eq!(
+            updated
+                .lines()
+                .filter(|line| line.starts_with("Owner:"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            read_description(&remove_spec_field(source, "Root")),
+            read_description(source)
+        );
+    }
+
+    #[test]
+    fn scalar_updates_do_not_accumulate_blank_lines() {
+        let spec = "Root:\tfirst\n\nView:\n\t//depot/... //example/...\n";
+        let changed = set_spec_field(spec, "Root", "next");
+        assert_eq!(changed, spec.replace("first", "next"));
+        assert_eq!(set_spec_field(&changed, "Root", "next"), changed);
+        assert_eq!(set_spec_field("", "User", "example"), "User:\texample\n");
     }
 
     #[test]

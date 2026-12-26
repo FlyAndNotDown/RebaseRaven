@@ -439,6 +439,7 @@ mod tests {
     fn edits_preserve_components_custom_fields_comments_and_unknown_options() {
         let mut edit = parsed(&connection(), SPEC).edit;
         edit.name = "Feature work".into();
+        edit.description = "Options: keep this line\nName: sample".into();
         edit.options.owner_submit = true;
         edit.options.locked = true;
         edit.paths.push("exclude build/...".into());
@@ -448,6 +449,7 @@ mod tests {
         assert!(saved.contains("## keep source annotation\n"));
         let reread = parsed(&connection(), &saved);
         assert_eq!(reread.edit.name, "Feature work");
+        assert_eq!(reread.edit.description, edit.description);
         assert_eq!(reread.edit.paths, edit.paths);
         let options = spec_field(&saved, "Options");
         assert!(options.contains("futureoption"));
