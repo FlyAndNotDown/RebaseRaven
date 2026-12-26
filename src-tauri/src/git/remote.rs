@@ -166,48 +166,57 @@ pub fn clone_repository(
 
 pub fn list_remotes(repo: &Repository) -> AppResult<Vec<RemoteInfo>> {
     let stdout = run_git_stdout(workdir(repo)?, &["remote", "-v"])?;
-    let mut by_name: Vec<(String, Option<String>, Option<String>)> = Vec::new();
-    for line in String::from_utf8_lossy(&stdout).lines() {
+    Ok(parse_remotes(&String::from_utf8_lossy(&stdout)))
+}
+
+fn parse_remotes(output: &str) -> Vec<RemoteInfo> {
+    let mut remotes = Vec::new();
+    let mut positions = HashMap::new();
+    for line in output.lines() {
         let Some((name, rest)) = line.split_once('\t') else {
             continue;
         };
-        let Some((url, kind)) = rest.rsplit_once(' ') else {
+        let (url, push) = if let Some(url) = rest.strip_suffix(" (fetch)") {
+            (url, false)
+        } else if let Some(url) = rest.strip_suffix(" (push)") {
+            (url, true)
+        } else if let Some((url, _)) = rest
+            .strip_suffix(']')
+            .and_then(|line| line.rsplit_once(" (fetch) ["))
+        {
+            // Partial clones append the active filter, e.g. (fetch) [blob:none].
+            (url, false)
+        } else {
             continue;
         };
-        let entry = if let Some(found) = by_name.iter_mut().find(|item| item.0 == name) {
-            found
-        } else {
-            by_name.push((name.to_string(), None, None));
-            by_name.last_mut().expect("just pushed")
-        };
-        match kind {
-            "(fetch)" if entry.1.is_none() => entry.1 = Some(url.to_string()),
-            "(push)" if entry.2.is_none() => entry.2 = Some(url.to_string()),
-            _ => {}
-        }
-    }
-    let mut remotes = Vec::new();
-    for (name, url, push) in by_name {
-        let push_url = push.filter(|value| url.as_ref() != Some(value));
-        remotes.push(RemoteInfo {
-            name,
-            url,
-            push_url,
+        let position = *positions.entry(name).or_insert_with(|| {
+            remotes.push(RemoteInfo {
+                name: name.to_owned(),
+                url: None,
+                push_url: None,
+            });
+            remotes.len() - 1
         });
+        let remote = &mut remotes[position];
+        let target = if push {
+            &mut remote.push_url
+        } else {
+            &mut remote.url
+        };
+        target.get_or_insert_with(|| url.to_owned());
     }
-    remotes.sort_by(|left, right| {
-        fn rank(name: &str) -> u8 {
-            if name.eq_ignore_ascii_case("origin") {
-                0
-            } else {
-                1
-            }
+    for remote in &mut remotes {
+        if remote.push_url == remote.url {
+            remote.push_url = None;
         }
-        rank(&left.name)
-            .cmp(&rank(&right.name))
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    }
+    remotes.sort_by_cached_key(|remote| {
+        (
+            !remote.name.eq_ignore_ascii_case("origin"),
+            remote.name.to_lowercase(),
+        )
     });
-    Ok(remotes)
+    remotes
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -326,4 +335,61 @@ pub fn rename_remote(repo: &Repository, name: &str, new_name: &str) -> AppResult
 pub fn delete_remote(repo: &Repository, name: &str) -> AppResult<()> {
     run_git_stdout(workdir(repo)?, &["remote", "remove", "--", name])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_clone_filters_do_not_hide_fetch_urls_or_replace_the_first_push_url() {
+        let root = tempfile::tempdir().unwrap();
+        run_git_stdout(root.path(), &["init", "-q"]).unwrap();
+        let repo = open_at(root.path()).unwrap();
+        let address = "https://git.example.invalid/group/project.git";
+        add_remote(&repo, "origin", address).unwrap();
+        config_set_local(&repo, "remote.origin.promisor", "true").unwrap();
+        config_set_local(&repo, "remote.origin.partialclonefilter", "blob:none").unwrap();
+        for target in ["first destination", "second destination"] {
+            run_git_stdout(
+                root.path(),
+                &["config", "--add", "remote.origin.pushurl", target],
+            )
+            .unwrap();
+        }
+        let remotes = list_remotes(&repo).unwrap();
+        assert_eq!(remotes.len(), 1);
+        assert_eq!(remotes[0].url.as_deref(), Some(address));
+        assert_eq!(remotes[0].push_url.as_deref(), Some("first destination"));
+    }
+
+    #[test]
+    fn remote_labels_respect_case_and_ignore_only_the_trailing_fetch_annotation() {
+        let remotes = parse_remotes(
+            "work\tone (fetch) [saved] (fetch) [tree:0]\r\n\
+             Work\tfolder (push) (fetch)\r\n\
+             origin\tbare name (fetch) [blob:none]\r\n\
+             Work\tfolder (push) (push)\r\n\
+             work\tdestination (push)\r\n\
+             origin\tbare name (push)\r\n",
+        );
+        let entries: Vec<_> = remotes
+            .iter()
+            .map(|item| {
+                (
+                    item.name.as_str(),
+                    item.url.as_deref(),
+                    item.push_url.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("origin", Some("bare name"), None),
+                ("work", Some("one (fetch) [saved]"), Some("destination")),
+                ("Work", Some("folder (push)"), None),
+            ]
+        );
+    }
 }
