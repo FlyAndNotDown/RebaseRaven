@@ -6,14 +6,26 @@ import { toast } from "sonner";
 import { setLanguagePreference } from "@/i18n";
 import { activityApi } from "@/lib/activity";
 import { gitApi } from "@/lib/git";
+import { p4Api } from "@/lib/p4";
 import { ActivityProvider } from "@/state/activity-context";
 import { deferred } from "@/test/deferred";
 import { button, click, dialog, field, input } from "@/test/dialog";
+import type { P4CheckedConnection } from "@/types/p4";
 import { TooltipProvider } from "./ui/tooltip";
 import { CloneRepositoryDialog } from "./clone-repository-dialog";
 
 const { browse, openPath } = vi.hoisted(() => ({ browse: vi.fn(), openPath: vi.fn() }));
+const workspace = vi.hoisted(() => ({
+  prefs: { p4Port: "example.invalid:1666", p4User: "example", p4Charset: "utf8" },
+  updatePrefs: vi.fn(),
+  beginActivity: vi.fn(),
+  endActivity: vi.fn(),
+}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: browse }));
+vi.mock("@/state/git-context", async () => ({
+  useActivities: (await import("@/state/activity-context")).useActivities,
+  useGitPick: () => workspace,
+}));
 vi.mock("@/state/workspace-navigation", () => ({ useWorkspaceNavigation: () => ({ openPath }) }));
 vi.mock("@/state/native-events", () => ({ subscribeNativeEvent: () => () => {} }));
 vi.mock("sonner", () => ({ toast: { info: vi.fn(), error: vi.fn() } }));
@@ -196,5 +208,113 @@ describe("Git clone", () => {
     await act(async () => second.resolve("/sample/work/project"));
     expect(release).toHaveBeenCalledTimes(2);
     expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+});
+
+describe("Perforce workspaces", () => {
+  const connection = {
+    server: "sample",
+    clients: [{ name: "project", root: "/sample/project", stream: "", description: "" }],
+  };
+  const auth = { port: "example.invalid:1666", user: "example", charset: "utf8", password: "" };
+
+  beforeEach(async () => {
+    workspace.updatePrefs.mockResolvedValue(undefined);
+    workspace.beginActivity.mockReturnValue("opening");
+    vi.spyOn(p4Api, "checkConnection").mockResolvedValue(connection);
+    vi.spyOn(p4Api, "prepareClient").mockResolvedValue("/sample/project");
+    vi.spyOn(p4Api, "listStreams").mockResolvedValue([{ path: "//sample/main", kind: "mainline" }]);
+    await click("Perforce");
+  });
+
+  async function chooseClient(name: string) {
+    await click("Check connection");
+    const trigger = button("Select a client");
+    await act(async () => {
+      trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    const option = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(item => item.textContent?.startsWith(name));
+    expect(option).toBeDefined();
+    await act(async () => option!.click());
+  }
+
+  it("only saves the current connection and clears the client when credentials change", async () => {
+    const first = deferred<P4CheckedConnection>();
+    vi.mocked(p4Api.checkConnection).mockReturnValueOnce(first.promise);
+    await click("Check connection");
+    expect(field("p4-user").disabled).toBe(true);
+    await click("Git");
+    await click("Perforce");
+    await input("p4-user", " next ");
+    await chooseClient("project");
+    expect(button("Open").disabled).toBe(false);
+    await act(async () => first.resolve(connection));
+    expect(workspace.updatePrefs).toHaveBeenCalledExactlyOnceWith({ ...workspace.prefs, p4User: "next" });
+    await input("p4-password", "sample");
+    expect(button("Open").disabled).toBe(true);
+    expect(button("Check the connection first").disabled).toBe(true);
+  });
+
+  it("allows retrying a failed login and still opens when preferences cannot be saved", async () => {
+    vi.mocked(p4Api.checkConnection).mockRejectedValueOnce({ code: "p4LoginRequired" });
+    workspace.updatePrefs.mockRejectedValueOnce(new Error("Read only"));
+    await click("Check connection");
+    expect(toast.error).toHaveBeenCalledWith("Enter the password for this user and try again.");
+    expect(button("Open").disabled).toBe(true);
+    await input("p4-password", " sample ");
+    await chooseClient("project");
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Read only"));
+    expect(workspace.updatePrefs).toHaveBeenCalledExactlyOnceWith(workspace.prefs);
+    await click("Open");
+    expect(p4Api.prepareClient).toHaveBeenCalledExactlyOnceWith({ ...auth, password: " sample " }, "project");
+    expect(openPath).toHaveBeenCalledExactlyOnceWith("/sample/project", "perforce");
+    expect(workspace.endActivity).toHaveBeenCalledExactlyOnceWith("opening");
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("rejects names that the workspace command cannot accept", async () => {
+    await chooseClient("Create");
+    await input("new-p4-root", "/sample/project");
+    await act(async () => dialog().querySelector('[title="//sample/main"]')!.closest("button")!.click());
+    for (const name of ["client", "client.name-2", "a".repeat(128)]) {
+      await input("new-p4-client", name);
+      expect(button("Create").disabled).toBe(false);
+    }
+    for (const name of [".hidden", "two words", "bad#name", "a".repeat(129)]) {
+      await input("new-p4-client", name);
+      expect(button("Create").disabled).toBe(true);
+    }
+  });
+
+  it("creates a mapped workspace from a depot folder containing spaces after a listing retry", async () => {
+    const depotPath = "//sample/shared files";
+    vi.spyOn(p4Api, "listDepotDirs")
+      .mockResolvedValueOnce([{ path: "//sample", dir: true }])
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockResolvedValueOnce([{ path: depotPath, dir: true }])
+      .mockResolvedValueOnce([]);
+    const create = vi.spyOn(p4Api, "createWorkspace").mockResolvedValue({
+      server: "sample", port: auth.port, user: auth.user, charset: auth.charset,
+      root: "/sample/work", client: "workspace", stream: null,
+    });
+    await chooseClient("Create");
+    await input("new-p4-client", "workspace");
+    await click("Browse");
+    await act(async () => dialog().querySelectorAll<HTMLInputElement>('[type="radio"]')[1].click());
+    await click("Choose depot path");
+    expect(button("Use this path").disabled).toBe(true);
+    await click("//sample");
+    expect(button("Use this path").disabled).toBe(true);
+    await click("Retry");
+    await click(depotPath);
+    await click("Use this path");
+    expect(button("Create").disabled).toBe(false);
+    await click("Create");
+    expect(create).toHaveBeenCalledExactlyOnceWith({
+      ...auth, client: "workspace", root: "/sample/work", stream: "", depotPath,
+    }, "opening");
+    expect(openPath).toHaveBeenCalledExactlyOnceWith("/sample/work", "perforce");
+    expect(workspace.endActivity).toHaveBeenCalledExactlyOnceWith("opening");
   });
 });

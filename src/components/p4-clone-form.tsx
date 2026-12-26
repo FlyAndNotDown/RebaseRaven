@@ -20,9 +20,15 @@ import { Label } from "@/components/ui/label";
 import { errorMessage } from "@/lib/git";
 import { createExclusiveAction, createLatestRequest } from "@/lib/async-scope";
 import { p4Api } from "@/lib/p4";
-import type { P4Auth, P4ClientOption } from "@/types/p4";
+import type { P4Auth, P4ClientOption, P4CreateRequest } from "@/types/p4";
 import { PathLabel } from "@/components/path-label";
 import { useGitPick } from "@/state/git-context";
+
+function connectionError(error: unknown) {
+  return errorCode(error) === "p4LoginRequired"
+    ? t("desktop.cloneRepositoryDialog.enter_the_password_for_this_user_and_try")
+    : errorMessage(error);
+}
 
 export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProps) {
   useTranslation();
@@ -65,10 +71,6 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
     setClient("");
   }
 
-  function auth(): P4Auth {
-    return credentials;
-  }
-
   const selected = clients?.find((item) => item.name === client) ?? null;
 
   function check() {
@@ -86,8 +88,7 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
       },
       (error) => {
         checkingRequest.current = false;
-        const message = errorMessage(error);
-        const detail = errorCode(error) === "p4LoginRequired" ? t("desktop.cloneRepositoryDialog.enter_the_password_for_this_user_and_try") : message;
+        const detail = connectionError(error);
         setCheckResult({
           scope: credentials,
           status: "error",
@@ -107,33 +108,39 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
         ? t("desktop.cloneRepositoryDialog.connection_check_failed")
         : "";
 
-  async function openClient() {
-    if (!selected || checking) return;
+  async function openWorkspace(request?: P4CreateRequest) {
+    const name = request?.client ?? selected?.name;
+    if (!name || checking || cloning) return;
     await mutation.run(async () => {
+      const label = request
+        ? t("desktop.cloneRepositoryDialog.creating_workspace")
+        : t("desktop.cloneRepositoryDialog.opening_workspace");
+      const id = beginActivity(label, name);
       setCloning(true);
-      const id = beginActivity(t("desktop.cloneRepositoryDialog.opening_workspace"), selected.name);
+      if (request) setCreateActivityId(id);
       try {
-        const root = await p4Api.prepareClient(auth(), selected.name);
+        const root = request
+          ? (await p4Api.createWorkspace(request, id)).root
+          : await p4Api.prepareClient(credentials, name);
         await openPath(root, "perforce");
+        if (request) setCreateOpen(false);
         onOpenChange(false);
       } catch (error) {
-        const message = errorMessage(error);
-        toast.error(errorCode(error) === "p4LoginRequired" ? t("desktop.cloneRepositoryDialog.enter_the_password_for_this_user_and_try") : message);
+        toast.error(connectionError(error));
       } finally {
         endActivity(id);
+        setCreateActivityId(null);
         setCloning(false);
       }
     });
   }
-
-  function startCreate() { setCreateOpen(true); }
 
   return (
     <>
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          void openClient();
+          void openWorkspace();
         }}
       >
         <DialogHeader>
@@ -230,7 +237,7 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
                   </DropdownMenuItem>
                 ))}
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => void startCreate()}><PlusIcon />{t("common.create")}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setCreateOpen(true)}><PlusIcon />{t("common.create")}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -246,29 +253,10 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
       <CreateClientDialog
         open={createOpen}
         activityId={createActivityId}
-        auth={auth()}
+        auth={credentials}
         cloning={cloning}
         onOpenChange={setCreateOpen}
-        onCreate={async (request) => {
-          await mutation.run(async () => {
-            setCloning(true);
-            const id = beginActivity(t("desktop.cloneRepositoryDialog.creating_workspace"), request.client);
-            setCreateActivityId(id);
-            try {
-              const connection = await p4Api.createWorkspace(request, id);
-              await openPath(connection.root, "perforce");
-              setCreateOpen(false);
-              onOpenChange(false);
-            } catch (error) {
-              const message = errorMessage(error);
-              toast.error(errorCode(error) === "p4LoginRequired" ? t("desktop.cloneRepositoryDialog.enter_the_password_for_this_user_and_try") : message);
-            } finally {
-              endActivity(id);
-              setCreateActivityId(null);
-              setCloning(false);
-            }
-          });
-        }}
+        onCreate={openWorkspace}
       />
     </>
   );

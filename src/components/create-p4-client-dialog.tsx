@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label";
 import { errorMessage } from "@/lib/git";
 import { createLatestRequest } from "@/lib/async-scope";
 import { p4Api } from "@/lib/p4";
-import type { P4Auth, P4DepotEntry, P4StreamOption } from "@/types/p4";
+import type { P4Auth, P4CreateRequest, P4DepotEntry, P4StreamOption } from "@/types/p4";
 import { PathLabel } from "@/components/path-label";
 import { useActivities } from "@/state/git-context";
 
@@ -27,7 +27,7 @@ interface CreateClientDialogProps {
   auth: P4Auth;
   cloning: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreate: (request: { port: string; user: string; password: string; client: string; root: string; stream: string; depotPath: string; charset: string }) => Promise<void>;
+  onCreate: (request: P4CreateRequest) => Promise<void>;
 }
 
 export function CreateClientDialog(props: CreateClientDialogProps) {
@@ -64,9 +64,15 @@ function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }:
   const streams = currentStreams?.streams ?? null;
   const target = mapping === "stream" ? stream.trim() : depotPath.trim();
   const canCreate = isClientName(client) && isDepotPath(target) && isAbsolutePath(root) && !cloning;
-  const visibleStreams = (streams ?? [])
-    .filter((item) => item.path.toLowerCase().includes(streamQuery.trim().toLowerCase()))
-    .slice(0, 80);
+  const query = streamQuery.trim().toLowerCase();
+  const visibleStreams = useMemo(() => {
+    const matches: P4StreamOption[] = [];
+    for (const item of streams ?? []) {
+      if (!query || item.path.toLowerCase().includes(query)) matches.push(item);
+      if (matches.length === 80) break;
+    }
+    return matches;
+  }, [streams, query]);
 
   async function browse() {
     const selected = await pickPath("folder", { title: t("desktop.cloneRepositoryDialog.choose_workspace_root") });
@@ -253,13 +259,13 @@ function depotParent(path: string) {
   return path.slice(0, slash);
 }
 
+// Match valid_client_name and valid_depot_path in the native P4 parser.
 function isClientName(name: string) {
-  const trimmed = name.trim();
-  return trimmed.length > 0 && !/[\s\\/]/.test(trimmed);
+  return /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(name.trim());
 }
 
 function isDepotPath(value: string) {
-  return /^\/\/\S+$/.test(value);
+  return value.startsWith("//") && value.length > 2 && !/[\\?*#@"\p{Cc}]/u.test(value);
 }
 
 function isAbsolutePath(path: string) {
