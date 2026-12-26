@@ -82,14 +82,11 @@ export const DiffCode = memo(function DiffCode({
   const search = useDiffSearch();
   const lineSpans = useMemo(() => diffLineSpans(diff.lines), [diff]);
   const syntax = useSyntaxRanges(diff);
-  const widest = useMemo(
-    () =>
-      diff.lines.reduce(
-        (max, line) => Math.max(max, textColumns(line.kind === "hunk" ? hunkLabel(line.content) : line.content)),
-        0,
-      ),
-    [diff],
-  );
+  // The text widths are independent of pane size, split mode and font metrics.
+  const columns = useMemo(() => diff.lines.map(line =>
+    textColumns(line.kind === "hunk" ? hunkLabel(line.content) : line.content),
+  ), [diff.lines]);
+  const widest = useMemo(() => columns.reduce((max, width) => Math.max(max, width), 0), [columns]);
   const hunks = useMemo(() => hunkChanges(diff.lines), [diff]);
   const pairs = useMemo(() => (split ? splitRows(diff.lines) : null), [diff, split]);
   const [paneWidth, setPaneWidth] = useState(0);
@@ -104,13 +101,11 @@ export const DiffCode = memo(function DiffCode({
     if (!pairs) return null;
     return pairs.map((row) => {
       if (row.kind === "hunk" || charsPerSide <= 0) return DIFF_ROW_HEIGHT;
-      const wraps = (index: number | null) => {
-        if (index === null) return 1;
-        return Math.max(1, Math.ceil(textColumns(diff.lines[index].content) / charsPerSide));
-      };
-      return Math.max(wraps(row.left), wraps(row.right)) * DIFF_ROW_HEIGHT;
+      const left = row.left === null ? 0 : columns[row.left];
+      const right = row.right === null ? 0 : columns[row.right];
+      return Math.max(1, Math.ceil(Math.max(left, right) / charsPerSide)) * DIFF_ROW_HEIGHT;
     });
-  }, [charsPerSide, diff, pairs]);
+  }, [charsPerSide, columns, pairs]);
   const rows = useDiffRows(diff.lines.length, estimatedHeights);
   const { id: matchId, line: matchLine, start: matchStart, end: matchEnd } = search?.active ?? {};
   const pendingJump = useRef<"requested" | "waitingForRow" | null>(null);

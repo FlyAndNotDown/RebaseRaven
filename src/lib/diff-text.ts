@@ -245,6 +245,8 @@ function changedSpans(content: string, start: number, suffix: number): TextSpan[
 
 /** Approximate monospace width: tabs expand to the next stop of 4, wide CJK characters take two cells. */
 export function textColumns(text: string): number {
+  // Most source lines need no tabs, CR handling or wide/supplementary characters.
+  if (!/[\t\r\u1100-\uffff]/.test(text)) return text.length;
   let columns = 0;
   for (const char of text) {
     if (char === "\t") columns += 4 - (columns % 4);

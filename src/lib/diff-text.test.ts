@@ -205,6 +205,12 @@ describe("textColumns", () => {
   it("counts wide characters as two columns and ignores CR", () => {
     expect(textColumns("ＡＢa\r")).toBe(5);
   });
+  it("keeps tab stops and supplementary character widths consistent on long lines", () => {
+    const prefix = "long ".repeat(500);
+    expect(textColumns(prefix + "éλ")).toBe(prefix.length + 2);
+    expect(textColumns(prefix + "\u{20000}\t\r😀")).toBe(prefix.length + 5);
+    expect(textColumns("a".repeat(4096) + "\u6587")).toBe(4098);
+  });
 });
 
 it("detects languages in Windows paths, versioned depot paths and common configuration files", () => {

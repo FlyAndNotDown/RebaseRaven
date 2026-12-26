@@ -122,6 +122,50 @@ it("releases the viewport after locating a virtual row and can revisit a single 
   }
 });
 
+it("reuses measured columns and wraps the wider side of an offscreen pair after resize", async () => {
+  const listeners: (() => void)[] = [];
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      if (target.getAttribute("data-slot") === "scroll-area-viewport") {
+        listeners.push(() => this.callback([], this));
+      }
+    }
+    unobserve() {}
+    disconnect() {}
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const read = vi.fn(() => "\u6587".repeat(80));
+  const lines = Array.from({ length: 200 }, (_, index) => ({
+    kind: index === 110 ? "delete" : index === 111 ? "add" : "context",
+    get content() { return index === 111 ? read() : index === 151 ? "destination" : "short"; },
+    oldLineno: index === 111 ? null : index + 1, newLineno: index === 110 ? null : index + 1,
+  }));
+  const diff = { path: "notes.txt", oldPath: null, binary: false, truncated: false, lines };
+  await act(async () => root.render(<TooltipProvider>
+    <DiffSearchScope lines={diff}><DiffSearchBar /><DiffCode diff={diff} split /></DiffSearchScope>
+  </TooltipProvider>));
+  const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  const scrollTo = vi.fn();
+  Object.assign(viewport, { scrollTo });
+  Object.defineProperty(viewport, "clientHeight", { value: 160 });
+  let width = 816;
+  Object.defineProperty(viewport, "clientWidth", { get: () => width });
+  read.mockClear();
+  await act(async () => listeners.forEach(resize => resize()));
+  expect(read).not.toHaveBeenCalled();
+  await key(document.body, "f", { ctrlKey: true });
+  const input = await query("destination");
+  // The pair occupies one row with four wrapped lines at 45 columns per side.
+  expect(scrollTo).toHaveBeenLastCalledWith({ top: (149 + 4) * 20 - 80 });
+  width = 1600;
+  read.mockClear();
+  await act(async () => listeners.forEach(resize => resize()));
+  await key(input, "Enter");
+  expect(read).not.toHaveBeenCalled();
+  expect(scrollTo).toHaveBeenLastCalledWith({ top: (149 + 2) * 20 - 80 });
+});
+
 it("uses the rendered height of wrapped split rows when jumping to a distant match", async () => {
   const observers = new Map<Element, (height: number) => void>();
   vi.stubGlobal("ResizeObserver", class {
