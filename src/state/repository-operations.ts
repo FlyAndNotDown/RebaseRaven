@@ -8,7 +8,7 @@ export interface GitSessionAccess {
   patchSession: (id: string, patch: Partial<RepoSession>) => void;
 }
 
-type ReadScope = "commits" | "history" | "stash" | "change";
+type ReadScope = "workspace" | "commits" | "history" | "stash" | "change";
 
 // A tab can close and reopen at the same path while a native command is running.
 // Keep its write queue until it drains, but revoke the old tab's publication rights.
@@ -59,8 +59,14 @@ export class RepositoryOperations {
 
   read(id: string) {
     const session = this.session(id);
-    const revision = ++session.revision;
-    return () => this.sessions.get(id) === session && !session.writing && session.revision === revision;
+    const revision = session.revision;
+    const latest = this.latestRead(id, "workspace");
+    // A newer read supersedes this one. A write may update only a subset of
+    // the snapshot, so a watcher must retain changes that the write interrupted.
+    return {
+      valid: () => latest() && !session.writing && session.revision === revision,
+      interrupted: () => latest() && session.revision !== revision,
+    };
   }
 
   write<T>(id: string, obsolete: T, task: (ownsSession: () => boolean) => Promise<T>): Promise<T> {

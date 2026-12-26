@@ -22,6 +22,92 @@ vi.mock("./workspace-context", () => ({ useWorkspacePick: () => ({
 }) }));
 afterEach(() => { vi.restoreAllMocks(); });
 
+async function watchSession() {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.spyOn(gitApi, "syncWatches").mockResolvedValue(undefined);
+  const session = { ...emptySession(tab.path), snapshot: snapshot() };
+  const sessions = { repo: session };
+  const operations = new RepositoryOperations();
+  const publish = vi.fn();
+  function Probe() {
+    useGitRefresh({
+      operations, sessions, sessionsRef: { current: sessions },
+      patchSession: publish, invalidateHistory: vi.fn(), refetchStaleHistory: vi.fn(),
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+  return {
+    operations, publish,
+    notify: (...paths: string[]) => changed({ payload: { path: tab.path, paths, overflow: false } }),
+    unmount: () => act(async () => root.unmount()),
+  };
+}
+
+it("retries an interrupted HEAD read even if the next event only touches the worktree", async () => {
+  const { operations, notify, publish, unmount } = await watchSession();
+  const base = snapshot();
+  const latest = snapshot({ repo: { ...base.repo, headId: "current" } });
+  let finish!: () => void;
+  const full = vi.spyOn(gitApi, "refreshWorkspace").mockResolvedValue(latest)
+    .mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(snapshot({ repo: { ...base.repo, headId: "stale" } }));
+    }));
+  const status = vi.spyOn(gitApi, "refreshStatus").mockResolvedValue(base.status);
+  try {
+    notify("/repo/.git/HEAD");
+    await operations.write(tab.id, undefined, async () => {});
+    notify("/repo/edited");
+    finish();
+    await vi.waitFor(() => expect(full).toHaveBeenCalledTimes(2));
+    expect(status).not.toHaveBeenCalled();
+    expect(publish).toHaveBeenCalledExactlyOnceWith(tab.id, expect.objectContaining({ snapshot: latest }));
+  } finally {
+    await unmount();
+  }
+});
+
+it("drops watcher events waiting behind a write when the same tab is reopened", async () => {
+  const { operations, notify, publish, unmount } = await watchSession();
+  const full = vi.spyOn(gitApi, "refreshWorkspace").mockResolvedValue(snapshot());
+  let finish!: () => void;
+  const write = operations.write(tab.id, undefined, () => new Promise<void>(resolve => { finish = resolve; }));
+  try {
+    notify("/repo/.git/HEAD");
+    operations.close(tab.id);
+    operations.owner(tab.id);
+    finish();
+    await write;
+    await Promise.resolve();
+    expect(full).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  } finally {
+    await unmount();
+  }
+});
+
+it("starts a reopened tab's refresh without waiting for the old session", async () => {
+  const { operations, notify, publish, unmount } = await watchSession();
+  const base = snapshot();
+  const refreshed = snapshot({ repo: { ...base.repo, headId: "reopened" } });
+  let finish!: () => void;
+  const full = vi.spyOn(gitApi, "refreshWorkspace").mockResolvedValue(refreshed)
+    .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(base); }));
+  try {
+    notify("/repo/.git/HEAD");
+    operations.close(tab.id);
+    notify("/repo/.git/HEAD");
+    expect(full).toHaveBeenCalledTimes(2);
+    finish();
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledExactlyOnceWith(
+      tab.id, expect.objectContaining({ snapshot: refreshed }),
+    ));
+  } finally {
+    await unmount();
+  }
+});
+
 it("preserves newlines in watched paths and ignores events after cleanup", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const sync = vi.spyOn(gitApi, "syncWatches").mockResolvedValue(undefined);

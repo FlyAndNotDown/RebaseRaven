@@ -32,6 +32,22 @@ type RefreshSource =
   | { kind: "manual" }
   | { kind: "mutation"; paths?: string[] };
 
+interface RefreshFlight {
+  ownsSession: () => boolean;
+  pending?: { hint: RefreshHint; manual: boolean };
+  done: Promise<void>;
+}
+
+function queueRefresh(flight: RefreshFlight, hint?: RefreshHint) {
+  const incoming = hint ?? { paths: [], overflow: true };
+  if (flight.pending) {
+    mergeRefreshHint(flight.pending.hint, incoming);
+    flight.pending.manual ||= !hint;
+  } else {
+    flight.pending = { hint: { ...incoming, paths: [...incoming.paths] }, manual: !hint };
+  }
+}
+
 export function useGitRefresh({
   sessions, operations, sessionsRef, patchSession, invalidateHistory, refetchStaleHistory,
 }: RefreshOptions) {
@@ -119,28 +135,22 @@ export function useGitRefresh({
 
   // Manual refreshes and watcher hints share one worker per tab. A status-only
   // event cannot supersede a full read that also contains HEAD and branch data.
-  const flights = useRef(new Map<string, {
-    pending?: { hint: RefreshHint; manual: boolean };
-    done: Promise<void>;
-  }>());
+  const flights = useRef(new Map<string, RefreshFlight>());
   const refreshRepo = useCallback((requestedPath: string, hint?: RefreshHint) => {
     const tab = findRepoTab(tabsRef.current, requestedPath, "git");
     if (!tab) return Promise.resolve();
     const { id, path } = tab;
-    const incoming = hint ?? { paths: [], overflow: true };
     const existing = flights.current.get(id);
-    const flight = existing ?? { pending: undefined, done: Promise.resolve() };
-    if (flight.pending) {
-      mergeRefreshHint(flight.pending.hint, incoming);
-      flight.pending.manual ||= !hint;
-    } else {
-      flight.pending = { hint: { ...incoming, paths: [...incoming.paths] }, manual: !hint };
+    if (existing?.ownsSession()) {
+      queueRefresh(existing, hint);
+      return existing.done;
     }
-    if (existing) return flight.done;
+    const flight: RefreshFlight = { ownsSession: operations.owner(id), done: Promise.resolve() };
+    queueRefresh(flight, hint);
     flights.current.set(id, flight);
     flight.done = (async () => {
       try {
-        while (flight.pending) {
+        while (flight.pending && flight.ownsSession()) {
           const write = operations.pendingWrite(id);
           if (write) {
             await write;
@@ -149,7 +159,7 @@ export function useGitRefresh({
           const job = flight.pending;
           flight.pending = undefined;
           if (findRepoTab(tabsRef.current, path, "git")?.id !== id) break;
-          const valid = operations.read(id);
+          const { valid, interrupted } = operations.read(id);
           const previous = sessionsRef.current[id]?.snapshot;
           try {
             if (job.manual) {
@@ -164,10 +174,12 @@ export function useGitRefresh({
             }
           } catch (error) {
             if (job.manual && valid()) reportError(error);
+          } finally {
+            if (!job.manual && interrupted()) queueRefresh(flight, job.hint);
           }
         }
       } finally {
-        flights.current.delete(id);
+        if (flights.current.get(id) === flight) flights.current.delete(id);
       }
     })();
     return flight.done;
@@ -200,7 +212,7 @@ export function useGitRefresh({
     const tab = tabsRef.current.find((item) => item.id === tabId);
     const repoPath = tab?.kind === "repo" ? tab.path : null;
     if (!repoPath) return;
-    const valid = operations.read(tabId);
+    const { valid } = operations.read(tabId);
     try {
       const snapshot = keepRemoteBranches(
         sessionsRef.current[tabId]?.snapshot,

@@ -131,7 +131,7 @@ export function useGitWorkspace() {
       const pendingKey = normalizeRepoPath(tab.path);
       if (openingPathsRef.current.has(pendingKey)) return;
       openingPathsRef.current.add(pendingKey);
-      const valid = operations.read(tabId);
+      const { valid } = operations.read(tabId);
       try {
         const snapshot = await runActivity(
           t("operations.opening_repository"),

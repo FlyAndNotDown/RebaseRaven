@@ -1,6 +1,24 @@
 import { expect, it, vi } from "vitest";
 import { RepositoryOperations } from "./repository-operations";
 
+it("distinguishes reads interrupted by a write from superseded and closed reads", async () => {
+  const operations = new RepositoryOperations();
+  const superseded = operations.read("repo");
+  const current = operations.read("repo");
+  expect(current.valid()).toBe(true);
+  expect(superseded.valid()).toBe(false);
+  await operations.write("repo", undefined, async () => {
+    expect(current.valid()).toBe(false);
+    expect(current.interrupted()).toBe(true);
+  });
+  expect(current.interrupted()).toBe(true);
+  expect(superseded.interrupted()).toBe(false);
+  operations.close("repo");
+  expect(operations.read("repo").valid()).toBe(true);
+  expect(current.valid()).toBe(false);
+  expect(current.interrupted()).toBe(false);
+});
+
 it("preempts a background fetch, then waits for native cancellation before writing", async () => {
   const operations = new RepositoryOperations();
   let finish!: () => void;
