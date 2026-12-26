@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { localSyntaxRows } from "./syntax-rows";
 import { useSyntax } from "./use-file-syntax";
 import { requestSyntax, type SyntaxSource } from "./syntax-requests";
 
@@ -26,7 +27,7 @@ it("coalesces edits, cancels obsolete work and drops paint when highlighting is 
     await render(source);
     await tick();
     expect(read).toHaveBeenCalledExactlyOnceWith(source, expect.any(Function));
-    await act(async () => read.mock.calls[0][1]([[]]));
+    await act(async () => read.mock.calls[0][1](localSyntaxRows([[]])));
     expect(host.textContent).toBe("colored");
     await render(null);
     expect(cancel).toHaveBeenCalledOnce();

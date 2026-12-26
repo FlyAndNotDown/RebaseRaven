@@ -10,7 +10,7 @@ export function SyntaxLine({ text, ranges }: { text: string; ranges?: TokenRange
 export function SyntaxText({ text, path }: { text: string; path: string }) {
   const lines = useMemo(() => text.split("\n"), [text]);
   const syntax = useFileSyntax(path, lines);
-  return <>{lines.map((line, index) => <span key={index}><SyntaxLine text={line} ranges={syntax?.[index]} />{index < lines.length - 1 ? "\n" : null}</span>)}</>;
+  return <>{lines.map((line, index) => <span key={index}><SyntaxLine text={line} ranges={syntax?.at(index)} />{index < lines.length - 1 ? "\n" : null}</span>)}</>;
 }
 
 /** Keep native selection, input methods and undo while painting code beneath the field. */

@@ -1,15 +1,15 @@
-import type { TokenRange } from "./diff-text";
+import { localSyntaxRows, syntaxRows, type PackedSyntax, type SyntaxRows } from "./syntax-rows";
 
 export type SyntaxSource =
   | { kind: "text"; language: string; lines: string[] }
   | { kind: "diff"; language: string; lines: { kind: string; text: string }[] };
 
-type Ranges = TokenRange[][] | null;
+type Ranges = SyntaxRows | null;
 type Request = { source: SyntaxSource; paint: (ranges: Ranges) => void };
 
 // Bound retained text and token objects independently. Compare actual input,
 // including the diff sides, so edits at the same path never reuse stale colors.
-const cache = new Map<string, TokenRange[][]>();
+const cache = new Map<string, SyntaxRows>();
 function cacheKey(source: SyntaxSource) {
   if (source.lines.length > 10_000) return null;
   let size = 0;
@@ -48,7 +48,7 @@ function processNext() {
     if (active !== request) return;
     active = null;
     detachRequest();
-    if (key && ranges && ranges.reduce((count, row) => count + row.length, 0) <= 60_000) {
+    if (key && ranges && ranges.tokenCount <= 60_000) {
       cache.delete(key);
       cache.set(key, ranges);
       if (cache.size > 4) cache.delete(cache.keys().next().value!);
@@ -71,12 +71,14 @@ function processNext() {
     if (active !== request) return;
     stopWorker();
     void import("./highlight").then(({ highlightSource }) => {
-      if (active === request) finish(highlightSource(request.source));
+      if (active !== request) return;
+      const rows = highlightSource(request.source);
+      finish(rows && localSyntaxRows(rows));
     }).catch(() => finish(null));
   };
   try {
     worker ??= new Worker(new URL("./syntax-worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = ({ data }: MessageEvent<Ranges>) => finish(data);
+    worker.onmessage = ({ data }: MessageEvent<PackedSyntax | null>) => finish(data && syntaxRows(data));
     worker.onerror = fallback;
     worker.onmessageerror = fallback;
     worker.postMessage(request.source);

@@ -276,7 +276,7 @@ export const DiffCode = memo(function DiffCode({
   }
 
   function lineText(index: number, wrap = false) {
-    const spans = styleSpans(lineSpans[index] ?? [], syntax?.[index]);
+    const spans = styleSpans(lineSpans[index] ?? [], syntax?.at(index));
     const { kind, content } = diff.lines[index];
     const matches = search?.matches;
     if (matches && matches.rows[index + 1] - matches.rows[index] > 256) {

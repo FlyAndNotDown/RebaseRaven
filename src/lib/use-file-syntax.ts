@@ -1,9 +1,10 @@
 import { startTransition, useEffect, useMemo, useState } from "react";
-import { languageFor, type TokenRange } from "@/lib/diff-text";
+import { languageFor } from "@/lib/diff-text";
+import type { SyntaxRows } from "./syntax-rows";
 import { requestSyntax, type SyntaxSource } from "./syntax-requests";
 
 export function useSyntax(source: SyntaxSource | null) {
-  const [paint, setPaint] = useState<{ source: SyntaxSource; ranges: TokenRange[][] | null } | null>(null);
+  const [paint, setPaint] = useState<{ source: SyntaxSource; ranges: SyntaxRows | null } | null>(null);
   // Release the old text and tokens even if the next viewer has no grammar.
   if (paint && paint.source !== source) setPaint(null);
   useEffect(() => {

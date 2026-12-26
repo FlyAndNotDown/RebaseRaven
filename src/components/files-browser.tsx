@@ -505,7 +505,7 @@ const FileBrowse = memo(function FileBrowse({
               {...row}
               index={index}
               hot={hot}
-              ranges={syntax?.[index]}
+              ranges={syntax?.at(index)}
               blameLoading={blameLoading}
               onOpenCommit={onOpenCommit}
             />
