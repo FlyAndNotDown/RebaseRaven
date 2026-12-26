@@ -1,7 +1,20 @@
 use super::*;
 
-/// git's id for the empty tree, the "parent" of a root commit.
-pub(super) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/// Ask Git for the empty tree in this repository's object format. Omitting
+/// -w keeps this a read-only operation.
+fn empty_tree(repo: &Repository) -> AppResult<String> {
+    let bytes = run_git_input(
+        repo.workdir(),
+        &["hash-object", "-t", "tree", "--stdin"],
+        &[],
+    )?;
+    let text = String::from_utf8_lossy(&bytes);
+    let id = text.trim();
+    if !is_full_oid(id) {
+        return Err(AppError::msg("Could not determine the empty tree"));
+    }
+    Ok(id.to_owned())
+}
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -444,10 +457,10 @@ pub(super) fn difftool_args(repo: &Repository, source: &FileSource) -> AppResult
             old_path,
         } => {
             let commit = peel_commit(repo, oid)?;
-            let parent = commit
-                .parent_id(0)
-                .map(|id| id.to_string())
-                .unwrap_or_else(|_| EMPTY_TREE.to_string());
+            let parent = match commit.parents.first() {
+                Some(id) => id.clone(),
+                None => empty_tree(repo)?,
+            };
             args.extend(["-M".to_string(), parent, commit.id().to_string()]);
             paths.extend(
                 old_path
@@ -474,9 +487,18 @@ pub(super) fn difftool_args(repo: &Repository, source: &FileSource) -> AppResult
             paths.push(safe_repo_path(path)?);
         }
         FileSource::Stash { oid, path } => {
+            let path = safe_repo_path(path)?;
             let stash = peel_commit(repo, oid)?;
-            args.extend([stash.parent_id(0)?.to_string(), stash.id().to_string()]);
-            paths.push(safe_repo_path(path)?);
+            if let Some(untracked) = stash
+                .parents
+                .get(2)
+                .filter(|parent| object_exists(repo, &format!("{parent}:{path}")))
+            {
+                args.extend([empty_tree(repo)?, untracked.clone()]);
+            } else {
+                args.extend([stash.parent_id(0)?.to_string(), stash.id().to_string()]);
+            }
+            paths.push(path);
         }
     }
     args.push("--".to_string());

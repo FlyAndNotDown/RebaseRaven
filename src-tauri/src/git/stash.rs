@@ -140,7 +140,9 @@ pub fn stash_file_diff(
         return Ok(tracked);
     }
     if let Some(untracked) = info.parents.get(2) {
-        let file_diff = diff_between(repo, EMPTY_TREE, untracked, path, ignore_whitespace)?;
+        // Git stores the untracked files in a root commit. Let diff-tree
+        // compare it to the empty tree for the repository's object format.
+        let file_diff = commit_file_diff(repo.workdir(), untracked, path, ignore_whitespace)?;
         if file_diff.binary || !file_diff.lines.is_empty() {
             return Ok(file_diff);
         }

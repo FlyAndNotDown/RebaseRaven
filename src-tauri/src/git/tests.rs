@@ -3347,9 +3347,11 @@ fn difftool_arguments_mirror_each_diff_view() {
         path: "a.txt".into(),
         old_path: None,
     };
-    assert!(difftool_args(&repo, &first)
+    let args = difftool_args(&repo, &first).unwrap();
+    assert_eq!(args[4], root_commit);
+    assert!(run_git_stdout(&root, &["ls-tree", &args[3]])
         .unwrap()
-        .contains(&"4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_string()));
+        .is_empty());
     assert!(difftool_args(
         &repo,
         &FileSource::Workdir {
@@ -3806,6 +3808,54 @@ fn sha256_repo() -> (tempfile::TempDir, Repository) {
     run_git_stdout(root.path(), &["config", "user.email", "author@example.com"]).unwrap();
     let repo = open_at(root.path()).unwrap();
     (root, repo)
+}
+
+#[test]
+fn sha256_stash_previews_and_external_diffs_read_the_untracked_parent() {
+    let (root, mut repo) = sha256_repo();
+    commit_file(&repo, root.path(), "tracked.txt", "base\n", "initial");
+    fs::write(root.path().join("tracked.txt"), "edit\n").unwrap();
+    fs::write(root.path().join("extra.txt"), "additional\n").unwrap();
+    stash_save(&mut repo, "review", true, &[]).unwrap();
+    let oid = list_stashes(&repo).unwrap()[0].id.clone();
+    let info = commit_info(&repo, &oid).unwrap();
+    let extra = stash_file_diff(&repo, &oid, "extra.txt", false).unwrap();
+    assert!(extra
+        .lines
+        .iter()
+        .any(|row| row.kind == "add" && row.content == "additional"));
+    for (path, expected) in [("extra.txt", &info.parents[2]), ("tracked.txt", &oid)] {
+        let source = FileSource::Stash {
+            oid: oid.clone(),
+            path: path.into(),
+        };
+        let args = difftool_args(&repo, &source).unwrap();
+        assert_eq!(&args[3], expected);
+        let files = run_git_stdout(
+            root.path(),
+            &["diff", "--name-only", &args[2], &args[3], "--", path],
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&files).trim(), path);
+    }
+}
+
+#[test]
+fn sha256_external_diff_can_compare_a_root_commit() {
+    let (root, repo) = sha256_repo();
+    commit_file(&repo, root.path(), "first.txt", "base\n", "initial");
+    let source = FileSource::Commit {
+        oid: head_id(&repo),
+        path: "first.txt".into(),
+        old_path: None,
+    };
+    let args = difftool_args(&repo, &source).unwrap();
+    let files = run_git_stdout(
+        root.path(),
+        &["diff", "--name-only", &args[3], &args[4], "--", "first.txt"],
+    )
+    .unwrap();
+    assert_eq!(String::from_utf8_lossy(&files).trim(), "first.txt");
 }
 
 #[test]
