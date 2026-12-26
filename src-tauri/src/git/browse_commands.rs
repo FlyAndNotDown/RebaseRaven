@@ -133,12 +133,13 @@ pub(crate) async fn search_files(
     rid: tauri::ResourceId,
     query: String,
     generation: u32,
+    resume: Option<git::FileSearchResume>,
 ) -> AppResult<git::FileSearch> {
     let index = webview
         .resources_table()
         .get::<git::FileSearchIndex>(rid)
         .map_err(|_| AppError::cancelled())?;
-    blocking(move || index.page(&query, generation)).await
+    blocking(move || index.read_page(&query, generation, resume)).await
 }
 
 #[tauri::command]

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { gitApi } from "@/lib/git";
@@ -7,7 +7,7 @@ import type { FileSearch } from "@/types/git";
 import { useGitFileSearch } from "./use-git-file-search";
 
 function page(path: string, truncated = false): FileSearch {
-  return { hits: [{ path, dir: false, kind: "regular" }], truncated };
+  return { cursor: path, resumed: false, hits: [{ path, dir: false, kind: "regular" }], truncated };
 }
 
 function Search({ term }: { term: string }) {
@@ -40,6 +40,7 @@ it("reuses the listing across terms, drops late rows and reopens it after extern
     expect(container.textContent).toBe("first,second");
     expect(open).toHaveBeenCalledTimes(1);
     await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(container.textContent).toBe("first,second");
     await settle();
     expect(container.textContent).toBe("new-file");
     expect(close).toHaveBeenCalledTimes(1);
@@ -59,7 +60,7 @@ it("keeps previous hits on failure and resumes with a new index without duplicat
   const root = createRoot(host);
   const close = vi.fn(async () => {});
   const read = vi.fn().mockResolvedValueOnce(page("a", true)).mockRejectedValueOnce(new Error("Unavailable"))
-    .mockResolvedValueOnce(page("a", true)).mockResolvedValueOnce(page("b"));
+    .mockResolvedValueOnce({ ...page("b"), resumed: true });
   const open = vi.spyOn(gitApi, "openFileSearch").mockResolvedValue({ page: read, close });
   try {
     await act(async () => root.render(<Search term="test" />));
@@ -70,6 +71,8 @@ it("keeps previous hits on failure and resumes with a new index without duplicat
     expect(host.querySelector("button")!.title).toBe("Unavailable");
     await act(async () => host.querySelector("button")!.click());
     expect(host.textContent).toBe("a,b");
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenLastCalledWith("test", 1, { count: 1, cursor: "a", refreshOnly: false });
     expect(host.querySelector("button")!.title).toBe("");
     expect(open).toHaveBeenCalledTimes(2);
   } finally {
@@ -97,6 +100,52 @@ it("does not present a failed index as an empty result and retries on focus", as
     await act(async () => window.dispatchEvent(new Event("focus")));
     await act(async () => vi.advanceTimersByTimeAsync(201));
     expect(host.textContent).toBe("1");
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});
+
+it("revalidates 10,000 retained hits on focus and retries a failed page in one request", async () => {
+  vi.useFakeTimers();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  let model!: ReturnType<typeof useGitFileSearch>;
+  function Probe() {
+    const value = useGitFileSearch("/repo", "path");
+    useLayoutEffect(() => { model = value; });
+    return null;
+  }
+  let offset = 0;
+  const read = vi.fn(async (): Promise<FileSearch> => {
+    const hits = Array.from({ length: 200 }, () => ({ path: String(++offset), kind: "regular" as const, dir: false }));
+    return { hits, cursor: String(offset), truncated: true, resumed: false };
+  });
+  vi.spyOn(gitApi, "openFileSearch").mockResolvedValue({ page: read, close: async () => {} });
+  try {
+    await act(async () => root.render(<Probe />));
+    await act(async () => vi.advanceTimersByTimeAsync(201));
+    for (let i = 1; i < 50; i++) await act(async () => model.next!());
+    const retained = model.result!;
+    expect(retained.hits).toHaveLength(10_000);
+    read.mockResolvedValueOnce({ ...retained, hits: [], resumed: true })
+      .mockRejectedValueOnce(new Error("Unavailable"))
+      .mockResolvedValueOnce({ ...page("10001"), resumed: true });
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(model.result).toBe(retained);
+    expect(model.next).toBeUndefined();
+    await act(async () => vi.advanceTimersByTimeAsync(201));
+    expect(read).toHaveBeenLastCalledWith("path", 2, { cursor: "10000", count: 10000, refreshOnly: true });
+    expect(model.result).toBe(retained);
+    await act(async () => model.next!());
+    expect(model.error).toBe("Unavailable");
+    await act(async () => model.next!());
+    expect(read).toHaveBeenCalledTimes(53);
+    expect(read).toHaveBeenLastCalledWith("path", 2, { cursor: "10000", count: 10000, refreshOnly: false });
+    expect(model.result?.hits).toHaveLength(10001);
+    expect(model.result?.hits.at(-1)?.path).toBe("10001");
   } finally {
     await act(async () => root.unmount());
     vi.useRealTimers();

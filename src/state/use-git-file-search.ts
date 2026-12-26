@@ -3,7 +3,7 @@ import { errorMessage, gitApi } from "@/lib/git";
 import type { FileSearch } from "@/types/git";
 
 type Index = Awaited<ReturnType<typeof gitApi.openFileSearch>>;
-type View = { key: string; error?: string; result?: FileSearch; next?: () => void };
+type View = { key: string; revision: number; error?: string; result?: FileSearch; next?: () => void };
 
 export function useGitFileSearch(repoPath: string, query: string) {
   const term = query.trim();
@@ -12,7 +12,8 @@ export function useGitFileSearch(repoPath: string, query: string) {
   const [view, setView] = useState<View | null>(null);
   const index = useRef<Promise<Index> | null>(null);
   const generation = useRef(0);
-  const key = JSON.stringify([repoPath, term, revision]);
+  const key = JSON.stringify([repoPath, term]);
+  const retained = useRef<{ key: string; result: FileSearch } | null>(null);
   const invalidate = useCallback(() => {
     if (active) setRevision(value => value + 1);
   }, [active, setRevision]);
@@ -29,12 +30,14 @@ export function useGitFileSearch(repoPath: string, query: string) {
   }, [repoPath, active, revision, invalidate]);
 
   useEffect(() => {
+    if (retained.current?.key !== key) retained.current = null;
     if (!active) return;
     let live = true;
     let busy = false;
     const token = ++generation.current;
-    let hits: FileSearch["hits"] = [];
-    let restart = false;
+    let result = retained.current?.result;
+    let restart = Boolean(result);
+    let refreshOnly = result?.truncated ?? false;
     async function next() {
       if (!live || busy) return;
       busy = true;
@@ -43,19 +46,21 @@ export function useGitFileSearch(repoPath: string, query: string) {
       try {
         const handle = await resource;
         if (!live) return;
-        // A failed reader has no reliable cursor. Rebuild the prefix on retry
-        // and publish it atomically so previously loaded hits cannot duplicate.
-        let page = await handle.page(term, token);
+        const resume = restart && result
+          ? { count: result.hits.length, cursor: result.cursor, refreshOnly } : undefined;
+        const page = await handle.page(term, token, resume);
         if (!live) return;
-        const updated = restart ? [...page.hits] : hits.concat(page.hits);
-        while (restart && updated.length <= hits.length && page.truncated && page.hits.length) {
-          page = await handle.page(term, token);
-          if (!live) return;
-          updated.push(...page.hits);
+        if (result && (!restart || page.resumed)) {
+          if (page.hits.length || result.truncated !== page.truncated) {
+            result = { ...page, hits: result.hits.concat(page.hits) };
+          }
+        } else {
+          result = page;
         }
+        retained.current = { key, result };
         restart = false;
-        hits = updated;
-        setView({ key, result: { ...page, hits }, next: page.truncated ? next : undefined });
+        refreshOnly = false;
+        setView({ key, revision, result, next: result.truncated ? next : undefined });
       } catch (error) {
         if (!live) return;
         if (index.current === resource) {
@@ -64,12 +69,13 @@ export function useGitFileSearch(repoPath: string, query: string) {
         }
         const message = errorMessage(error);
         restart = true;
-        setView({ key, error: message, result: hits.length ? { hits, truncated: true } : undefined, next });
+        setView({ key, revision, error: message, result, next });
       } finally { busy = false; }
     }
     const timer = window.setTimeout(next, 200);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [active, repoPath, term, key]);
+  }, [active, repoPath, term, key, revision]);
   const current = active && view?.key === key ? view : null;
-  return { active, searching: active && !current?.result && !current?.error, error: current?.error, result: current?.result, next: current?.next, invalidate };
+  const ready = current?.revision === revision ? current : null;
+  return { active, searching: active && !current?.result && !ready?.error, error: ready?.error, result: current?.result, next: ready?.next, invalidate };
 }

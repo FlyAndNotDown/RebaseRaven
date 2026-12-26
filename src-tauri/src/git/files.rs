@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::*;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GitFileKind {
     #[default]
@@ -89,7 +89,7 @@ pub fn list_directory(repo: &Repository, path: &str) -> AppResult<Vec<DirEntry>>
         .iter()
         .map(|entry| (entry.path.as_str(), entry.dir))
         .collect::<Vec<_>>();
-    let kinds = file_kinds(repo, &paths).unwrap_or_default();
+    let kinds = file_kinds(repo, &paths, &|| Ok(())).unwrap_or_default();
     for entry in &mut entries {
         entry.kind = kinds.get(&entry.path).copied().unwrap_or_default();
     }
@@ -111,12 +111,15 @@ pub struct FileSearchHit {
 #[serde(rename_all = "camelCase")]
 pub struct FileSearch {
     pub hits: Vec<FileSearchHit>,
+    pub cursor: String,
+    pub resumed: bool,
     pub truncated: bool,
 }
 
 pub(super) fn file_kinds(
     repo: &Repository,
     paths: &[(&str, bool)],
+    active: &impl Fn() -> AppResult<()>,
 ) -> AppResult<HashMap<String, GitFileKind>> {
     let mut kinds = HashMap::new();
     if paths.is_empty() {
@@ -148,6 +151,7 @@ pub(super) fn file_kinds(
         .collect::<Vec<_>>();
     // Glob pathspecs restrict output to the visible directory levels, rather than exporting the full index.
     for chunk in patterns.chunks(40) {
+        active()?;
         let args = ["ls-files", "--stage", "-z", "--"]
             .into_iter()
             .chain(chunk.iter().map(String::as_str))
@@ -173,6 +177,7 @@ pub(super) fn file_kinds(
         }
     }
     if !input.is_empty() {
+        active()?;
         let output = run_git_input(
             repo.workdir(),
             &["check-attr", "-z", "--stdin", "filter"],

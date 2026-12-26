@@ -12,6 +12,7 @@ import type {
   CommitSummary,
   DirEntry,
   FileSearch,
+  FileSearchResume,
   FileText,
   BlameHunk,
   ConflictView,
@@ -162,7 +163,8 @@ export const gitApi = {
     const rid = await call<number>("open_git_file_search", { repoPath });
     const resource = new Resource(rid);
     return {
-      page: (query: string, generation: number) => call<FileSearch>("search_files", { rid, query, generation }),
+      page: (query: string, generation: number, resume?: FileSearchResume) =>
+        call<FileSearch>("search_files", { rid, query, generation, resume }),
       close: () => resource.close(),
     };
   },

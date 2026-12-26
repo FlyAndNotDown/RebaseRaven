@@ -223,7 +223,15 @@ export interface FileSearchHit {
   dir: boolean;
 }
 
+export interface FileSearchResume {
+  count: number;
+  cursor: string;
+  refreshOnly: boolean;
+}
+
 export interface FileSearch {
+  cursor: string;
+  resumed: boolean;
   hits: FileSearchHit[];
   truncated: boolean;
 }

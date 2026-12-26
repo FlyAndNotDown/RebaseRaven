@@ -2,12 +2,21 @@
 //! Large listings spill to a private temporary file and release it on close.
 use super::*;
 use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Seek;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 const PAGE: usize = 200;
 const MEMORY_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSearchResume {
+    count: usize,
+    cursor: String,
+    refresh_only: bool,
+}
 
 pub struct FileSearchIndex {
     repo: Repository,
@@ -24,6 +33,7 @@ struct Listing {
     generation: Option<u32>,
     directories: HashSet<String>,
     pending: VecDeque<FileSearchHit>,
+    prefix: DefaultHasher,
 }
 
 // Use spare listing space to skip non-matching records in bulk. Preserve the
@@ -100,14 +110,27 @@ impl FileSearchIndex {
             generation: None,
             directories: HashSet::new(),
             pending: VecDeque::new(),
+            prefix: DefaultHasher::new(),
         })
     }
 
+    #[cfg(test)]
     pub fn page(&self, query: &str, generation: u32) -> AppResult<FileSearch> {
+        self.read_page(query, generation, None)
+    }
+
+    pub fn read_page(
+        &self,
+        query: &str,
+        generation: u32,
+        resume: Option<FileSearchResume>,
+    ) -> AppResult<FileSearch> {
         let needle = query.trim().to_lowercase();
         if needle.is_empty() {
             return Ok(FileSearch {
                 hits: Vec::new(),
+                cursor: String::new(),
+                resumed: false,
                 truncated: false,
             });
         }
@@ -130,28 +153,77 @@ impl FileSearchIndex {
             *cached = Some(self.build()?);
         }
         let list = cached.as_mut().expect("listing just built");
-        if list.generation != Some(generation) {
-            list.paths.rewind()?;
-            list.previous_parent.clear();
-            list.generation = Some(generation);
-            list.pending.clear();
-            list.directories.clear();
+        if list.generation != Some(generation) || resume.is_some() {
+            list.restart(generation)?;
         }
+        // Revalidate a retained prefix in bounded batches on a fresh reader.
+        // Never append to results with different paths, order or file kinds.
+        let mut resumed = false;
+        let mut limit = PAGE;
+        if let Some(resume) = resume {
+            let mut remaining = resume.count;
+            while remaining > 0 {
+                let chunk = remaining.min(2048);
+                let batch = list.take(&self.repo, &needle, chunk, &active)?;
+                remaining -= batch.len();
+                if batch.len() < chunk {
+                    break;
+                }
+            }
+            resumed = remaining == 0 && list.cursor() == resume.cursor;
+            if !resumed {
+                list.restart(generation)?;
+            } else if resume.refresh_only {
+                limit = 0;
+            }
+        }
+        let hits = list.take(&self.repo, &needle, limit, &active)?;
+        Ok(FileSearch {
+            hits,
+            truncated: !list.pending.is_empty(),
+            cursor: list.cursor(),
+            resumed,
+        })
+    }
+}
+
+impl Listing {
+    fn restart(&mut self, generation: u32) -> AppResult<()> {
+        self.paths.rewind()?;
+        self.previous_parent.clear();
+        self.generation = Some(generation);
+        self.pending.clear();
+        self.directories.clear();
+        self.prefix = DefaultHasher::new();
+        Ok(())
+    }
+
+    fn cursor(&self) -> String {
+        format!("{:016x}", self.prefix.finish())
+    }
+
+    fn take(
+        &mut self,
+        repo: &Repository,
+        needle: &str,
+        limit: usize,
+        active: &impl Fn() -> AppResult<()>,
+    ) -> AppResult<Vec<FileSearchHit>> {
         let mut record = Vec::new();
-        while list.pending.len() <= PAGE {
+        while self.pending.len() <= limit {
             active()?;
-            if let Some(folded) = &list.folded {
-                let offset = list.paths.stream_position()? as usize;
+            if let Some(folded) = &self.folded {
+                let offset = self.paths.stream_position()? as usize;
                 let rest = &folded[offset..];
-                let Some(found) = rest.find(&needle) else {
+                let Some(found) = rest.find(needle) else {
                     break;
                 };
                 if let Some(boundary) = rest[..found].rfind('\0') {
-                    list.paths.seek_relative((boundary + 1) as i64)?;
+                    self.paths.seek_relative((boundary + 1) as i64)?;
                 }
             }
             record.clear();
-            if list.paths.read_until(0, &mut record)? == 0 {
+            if self.paths.read_until(0, &mut record)? == 0 {
                 break;
             }
             if record.last() == Some(&0) {
@@ -162,10 +234,10 @@ impl FileSearchIndex {
             loop {
                 let (parent, name) = entry.rsplit_once('/').unwrap_or(("", entry));
                 let dir = entry != path;
-                if name.to_lowercase().contains(&needle)
-                    && (!dir || list.directories.insert(entry.to_owned()))
+                if name.to_lowercase().contains(needle)
+                    && (!dir || self.directories.insert(entry.to_owned()))
                 {
-                    list.pending.push_back(FileSearchHit {
+                    self.pending.push_back(FileSearchHit {
                         path: entry.to_owned(),
                         dir,
                         kind: GitFileKind::Regular,
@@ -173,11 +245,11 @@ impl FileSearchIndex {
                 }
                 // Siblings have identical directory matches, even across pages.
                 if !dir {
-                    if list.previous_parent == parent {
+                    if self.previous_parent == parent {
                         break;
                     }
-                    list.previous_parent.clear();
-                    list.previous_parent.push_str(parent);
+                    self.previous_parent.clear();
+                    self.previous_parent.push_str(parent);
                 }
                 if parent.is_empty() {
                     break;
@@ -185,21 +257,23 @@ impl FileSearchIndex {
                 entry = parent;
             }
         }
-        let mut hits: Vec<_> = list.pending.drain(..PAGE.min(list.pending.len())).collect();
-        let truncated = !list.pending.is_empty();
-        drop(cached);
         active()?;
+        let mut hits: Vec<_> = self
+            .pending
+            .drain(..limit.min(self.pending.len()))
+            .collect();
         let paths = hits
             .iter()
             .map(|hit| (hit.path.as_str(), hit.dir))
             .collect::<Vec<_>>();
-        let kinds = files::file_kinds(&self.repo, &paths).unwrap_or_default();
+        let kinds = files::file_kinds(repo, &paths, active).unwrap_or_default();
         active()?;
         for hit in &mut hits {
             hit.kind = kinds.get(&hit.path).copied().unwrap_or_default();
             hit.dir |= hit.kind == GitFileKind::Submodule;
+            (&hit.path, hit.dir, hit.kind).hash(&mut self.prefix);
         }
-        Ok(FileSearch { hits, truncated })
+        Ok(hits)
     }
 }
 
@@ -252,6 +326,49 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "builds a 10,001-entry index"]
+    fn resume_ten_thousand_hits_in_one_request() {
+        use std::fmt::Write;
+        let (root, repo) = super::super::tests::temp_repo();
+        let blob = run_git_input(&root, &["hash-object", "-w", "--stdin"], b"sample").unwrap();
+        let oid = std::str::from_utf8(&blob).unwrap().trim();
+        let mut input = String::new();
+        for i in 0..=10_000 {
+            writeln!(input, "100644 {oid}\tsrc/{:03}/module-{i:05}.txt", i / 100).unwrap();
+        }
+        run_git_input(&root, &["update-index", "--index-info"], input.as_bytes()).unwrap();
+        let index = FileSearchIndex::new(repo.clone());
+        let start = Instant::now();
+        let mut cursor = String::new();
+        for _ in 0..50 {
+            let page = index.page("module-", 1).unwrap();
+            assert!(page.truncated);
+            cursor = page.cursor;
+        }
+        println!("50 pages: {:?}", start.elapsed());
+        let fresh = FileSearchIndex::new(repo);
+        let start = Instant::now();
+        let tail = fresh
+            .read_page(
+                "module-",
+                1,
+                Some(FileSearchResume {
+                    count: 10_000,
+                    cursor,
+                    refresh_only: false,
+                }),
+            )
+            .unwrap();
+        println!("Resume and read tail: {:?}", start.elapsed());
+        assert!(tail.resumed && !tail.truncated);
+        assert_eq!(tail.hits.len(), 1);
+        assert_eq!(tail.hits[0].path, "src/100/module-10000.txt");
+        drop(fresh);
+        drop(index);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn pages_share_a_listing_and_changed_queries_restart_at_the_root() {
         let (root, repo) = super::super::tests::temp_repo();
         fs::create_dir(root.join("Components")).unwrap();
@@ -271,6 +388,37 @@ mod tests {
             .hits
             .iter()
             .any(|hit| hit.path == tail.hits[0].path || hit.path.starts_with("ignored")));
+        let resume = |refresh_only| {
+            Some(FileSearchResume {
+                count: first.hits.len(),
+                cursor: first.cursor.clone(),
+                refresh_only,
+            })
+        };
+        let fresh = FileSearchIndex::new(index.repo.clone());
+        let check = fresh.read_page("button", 1, resume(true)).unwrap();
+        assert!(check.resumed && check.truncated && check.hits.is_empty());
+        assert_eq!(
+            fresh.page("button", 1).unwrap().hits[0].path,
+            tail.hits[0].path
+        );
+        let retry = fresh.read_page("button", 2, resume(false)).unwrap();
+        assert!(retry.resumed && !retry.truncated);
+        assert_eq!(retry.hits[0].path, tail.hits[0].path);
+
+        fs::write(root.join(".gitattributes"), "button-* filter=lfs\n").unwrap();
+        let changed = fresh.read_page("button", 3, resume(false)).unwrap();
+        assert!(!changed.resumed);
+        assert_eq!(changed.hits.len(), PAGE);
+        assert_eq!(changed.hits[0].kind, GitFileKind::Lfs);
+        fs::remove_file(root.join(".gitattributes")).unwrap();
+        fs::remove_file(root.join(&first.hits[0].path)).unwrap();
+        let replaced = FileSearchIndex::new(index.repo.clone())
+            .read_page("button", 1, resume(true))
+            .unwrap();
+        assert!(!replaced.resumed && !replaced.truncated);
+        assert_eq!(replaced.hits[0].path, first.hits[1].path);
+
         let folders = index.page("components", 2).unwrap();
         assert_eq!(folders.hits.len(), 1);
         assert!(folders.hits[0].dir);

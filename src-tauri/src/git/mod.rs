@@ -63,7 +63,7 @@ pub use conflicts::*;
 pub use diff::*;
 pub use external::editor_file;
 pub use file_history::FileHistory;
-pub use file_search::FileSearchIndex;
+pub use file_search::{FileSearchIndex, FileSearchResume};
 pub use files::*;
 pub use history::*;
 pub use identity::*;
