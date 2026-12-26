@@ -1,7 +1,7 @@
+use super::config_file::own_origin;
 use super::*;
 use serde::Deserialize;
 use std::hash::{Hash, Hasher};
-use std::io::Write;
 
 const STALE: &str = "Repository configuration changed. Reload it before saving.";
 const KEYS: [&str; 2] = ["user.name", "user.email"];
@@ -41,7 +41,7 @@ struct Record {
     value: String,
 }
 
-fn config_file(repo: &Repository) -> AppResult<(PathBuf, bool)> {
+fn worktree_enabled(repo: &Repository) -> AppResult<bool> {
     let output = run_git(
         repo.workdir(),
         &[
@@ -56,25 +56,14 @@ fn config_file(repo: &Repository) -> AppResult<(PathBuf, bool)> {
     if !output.status.success() && output.status.code() != Some(1) {
         return Err(git_output_error(output));
     }
-    let worktree = output.status.success() && output.stdout.starts_with(b"true");
-    Ok((
-        if worktree {
-            repo.path().join("config.worktree")
-        } else {
-            repo.commondir().join("config")
-        },
-        worktree,
-    ))
+    Ok(output.status.success() && output.stdout.starts_with(b"true"))
 }
 
-fn contents(path: &Path) -> AppResult<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(bytes) if bytes.len() <= 4_194_304 => Ok(Some(bytes)),
-        Ok(_) => Err(AppError::msg(
-            "Repository configuration is too large to edit here.",
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
+fn config_path(repo: &Repository, worktree: bool) -> PathBuf {
+    if worktree {
+        repo.path().join("config.worktree")
+    } else {
+        repo.commondir().join("config")
     }
 }
 
@@ -127,25 +116,10 @@ fn records(repo: &Repository) -> AppResult<Vec<Record>> {
         .collect())
 }
 
-fn own_origin(repo: &Repository, origin: &str, path: &Path) -> bool {
-    let Some(origin) = origin.strip_prefix("file:") else {
-        return false;
-    };
-    let origin = Path::new(origin);
-    let origin = if origin.is_absolute() {
-        origin.to_path_buf()
-    } else {
-        repo.workdir().join(origin)
-    };
-    match (origin.canonicalize(), path.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
-}
-
 pub fn repository_settings(repo: &Repository) -> AppResult<GitRepositorySettings> {
-    let (file, worktree) = config_file(repo)?;
-    let original = contents(&file)?;
+    let worktree = worktree_enabled(repo)?;
+    let file = config_path(repo, worktree);
+    let original = config_file::read_optional(&file)?;
     let read_only = fs::symlink_metadata(&file)
         .is_ok_and(|meta| !meta.file_type().is_file() || meta.permissions().readonly());
     let records = records(repo)?;
@@ -184,13 +158,6 @@ pub fn repository_settings(repo: &Repository) -> AppResult<GitRepositorySettings
         read_only,
         fingerprint: format!("{:016x}", hash.finish()),
     })
-}
-
-struct ConfigLock(PathBuf);
-impl Drop for ConfigLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }
 
 pub fn set_repository_settings(
@@ -234,35 +201,25 @@ pub fn set_repository_settings(
     if changes.is_empty() {
         return Ok(state);
     }
-    let (file, _) = config_file(repo)?;
-    let mut lock_name = file.as_os_str().to_os_string();
-    lock_name.push(".lock");
-    let lock_path = PathBuf::from(lock_name);
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock_path)
-        .map_err(|_| {
-            AppError::msg(
-                "Repository configuration is locked. Finish the other Git operation and retry.",
-            )
-        })?;
-    let _guard = ConfigLock(lock_path);
-    drop(lock);
-    if repository_settings(repo)?.fingerprint != fingerprint {
-        return Err(AppError::msg(STALE));
-    }
-    let original = contents(&file)?.unwrap_or_default();
-    let mut temporary = tempfile::NamedTempFile::new_in(
-        file.parent()
-            .ok_or_else(|| AppError::msg("Missing Git configuration directory."))?,
+    let file = config_path(repo, state.worktree);
+    config_file::edit(
+        &file,
+        || {
+            if repository_settings(repo)?.fingerprint != fingerprint {
+                return Err(AppError::msg(STALE));
+            }
+            Ok(())
+        },
+        |path| update_identity(repo, path, changes),
     )?;
-    temporary.write_all(&original)?;
-    temporary.as_file().sync_all()?;
-    let temporary = temporary.into_temp_path();
-    let path = temporary
-        .to_str()
-        .ok_or_else(|| AppError::msg("Repository configuration requires a UTF-8 path."))?;
+    repository_settings(repo)
+}
+
+fn update_identity(
+    repo: &Repository,
+    path: &str,
+    changes: &[GitRepositoryChange],
+) -> AppResult<()> {
     for change in changes {
         if let Some(value) = &change.value {
             run_git_stdout(
@@ -313,23 +270,7 @@ pub fn set_repository_settings(
             }
         }
     }
-    if repository_settings(repo)?.fingerprint != fingerprint {
-        return Err(AppError::msg(STALE));
-    }
-    {
-        let edited = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&temporary)?;
-        if let Ok(metadata) = fs::metadata(&file) {
-            edited.set_permissions(metadata.permissions())?;
-        }
-        edited.sync_all()?;
-    }
-    temporary
-        .persist(&file)
-        .map_err(|error| AppError::Io(error.error))?;
-    repository_settings(repo)
+    Ok(())
 }
 
 #[cfg(test)]

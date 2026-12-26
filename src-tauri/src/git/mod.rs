@@ -19,6 +19,7 @@ use crate::error::{AppError, AppResult};
 pub(crate) mod browse_commands;
 mod changes;
 mod cli;
+mod config_file;
 mod conflicts;
 mod diff;
 mod external;
