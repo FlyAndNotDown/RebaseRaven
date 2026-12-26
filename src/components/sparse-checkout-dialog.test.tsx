@@ -1,5 +1,6 @@
-import { activityApi } from "@/lib/activity";
 // @vitest-environment jsdom
+import { deferred } from "@/test/deferred";
+import { activityApi } from "@/lib/activity";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -18,7 +19,6 @@ let root: Root, container: HTMLDivElement;
 function full(): SparseCheckoutState {return {enabled:false,cone:true,sparseIndex:false,rules:[],patterns:[],fingerprint:"full-checkout"};}
 function partial(): SparseCheckoutState {return {...full(),enabled:true,rules:["src"],patterns:["/*","!/*/","/src/"],fingerprint:"partial-checkout"};}
 function preview(): SparseCheckoutPreview {return {fingerprint:"reviewed-scope",selected:4,outside:2,selectedPaths:["README.md","src/main.rs"],ignoredCount:0,ignoredPaths:[],dirtyCount:0,dirtyPaths:[]};}
-function deferred<T>() {let resolve!: (value:T) => void; const promise = new Promise<T>(done => {resolve = done;}); return {promise, resolve};}
 beforeEach(() => {
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT:true}); setLanguagePreference("en");vi.restoreAllMocks();model.change.mockReset();model.activities=[];
   vi.spyOn(gitApi,"sparseCheckoutState").mockResolvedValue(full());vi.spyOn(gitApi,"previewSparseCheckout").mockResolvedValue(preview());vi.spyOn(activityApi,"cancel").mockResolvedValue(true);

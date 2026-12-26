@@ -1,5 +1,6 @@
-import { activityApi } from "@/lib/activity";
 // @vitest-environment jsdom
+import { deferred } from "@/test/deferred";
+import { activityApi } from "@/lib/activity";
 import { chooseChoice } from "@/test/choose-choice";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -16,7 +17,6 @@ const model=vi.hoisted(()=>({change:vi.fn(),activities:[] as Activity[]}));
 vi.mock("@/state/git-context",()=>({useGitPick:()=>({changeLfs:model.change,activeTabId:"git:current",cancelActivity:(id:string)=>activityApi.cancel(id)}),useActivities:()=>model.activities}));
 let root:Root,container:HTMLDivElement;
 function state():LfsState{return {version:"git-lfs/3.6.0",filtersConfigured:true,remotes:["origin","upstream"],fingerprint:"current-lfs",files:[{name:"assets/model.bin",size:8192,oid:"a".repeat(64),checkout:false,downloaded:true,modified:false}],patterns:[{pattern:"*.bin",source:".gitattributes",tracked:true,lockable:false,editable:true},{pattern:"*.psd",source:"media/.gitattributes",tracked:true,lockable:true,editable:true},{pattern:"*.zip",source:"global attributes",tracked:true,lockable:false,editable:false}]};}
-function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done;});return {promise,resolve};}
 beforeEach(()=>{
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.restoreAllMocks();model.change.mockReset();model.activities=[];
   vi.spyOn(gitApi,"lfsState").mockResolvedValue(state());vi.spyOn(activityApi,"cancel").mockResolvedValue(true);model.change.mockResolvedValue({state:state(),report:"Completed"});

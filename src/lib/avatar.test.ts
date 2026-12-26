@@ -1,3 +1,4 @@
+import { deferred } from "@/test/deferred";
 import { describe, expect, it, vi } from "vitest";
 import { avatarColor, avatarHue, avatarInitial, avatarSeed, createAvatarLoader, resolveGitAvatarProvider } from "./avatar";
 
@@ -28,12 +29,6 @@ describe("avatar", () => {
 });
 
 const IMAGE = "data:image/png;base64,aGVsbG8=";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
 
 describe("optional author avatars", () => {
   it("never calls the provider for builtin avatars or invalid email values", async () => {

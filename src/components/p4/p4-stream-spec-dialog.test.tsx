@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { deferred } from "@/test/deferred";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -14,11 +15,6 @@ let root: Root, container: HTMLDivElement;
 const changed = vi.fn(), closed = vi.fn();
 function spec(): P4StreamSpec {
   return {path:"//project/feature", name:"Feature", owner:"alice", kind:"development", parent:"//project/main", parentView:"noinherit", description:"Feature work", paths:["share src/...", "import lib/... //library/main/..."], remapped:["old/... new/..."], ignored:[".cache"], options:{locked:false, ownerSubmit:true, toParent:true, fromParent:true, mergeAny:false}, fingerprint:"reviewed-definition"};
-}
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => {resolve = done;});
-  return {promise, resolve};
 }
 beforeEach(() => {
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT:true});

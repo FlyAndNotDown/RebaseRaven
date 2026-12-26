@@ -1,12 +1,6 @@
+import { deferred } from "@/test/deferred";
 import { describe, expect, it, vi } from "vitest";
 import { createExclusiveAction, createLatestRequest } from "./async-scope";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((done, failed) => { resolve = done; reject = failed; });
-  return { promise, resolve, reject };
-}
 
 describe("scoped resources", () => {
   it("ignores old path/auth results and late errors after a replacement or close", async () => {

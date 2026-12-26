@@ -1,16 +1,10 @@
+import { deferred } from "@/test/deferred";
 import { describe, expect, it, vi } from "vitest";
 import type { AppPrefs } from "@/types/git";
 import { createSettingsWriter } from "./settings-writes";
 
 type Preferences = Pick<AppPrefs, "gitAvatarProvider" | "autoFetchMinutes" | "editorId">;
 const initial: Preferences = { gitAvatarProvider: "builtin", autoFetchMinutes: 10, editorId: "system" };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((done, failed) => { resolve = done; reject = failed; });
-  return { promise, resolve, reject };
-}
 
 describe("settings writes", () => {
   it("keeps the newest avatar choice when saves A, B, and C finish B, A, C", async () => {

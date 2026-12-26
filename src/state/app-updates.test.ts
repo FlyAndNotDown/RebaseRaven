@@ -1,3 +1,4 @@
+import { deferred } from "@/test/deferred";
 import { describe, expect, it, vi } from "vitest";
 import { createUpdateStore, type UpdateClient } from "./app-updates";
 import type { UpdateState } from "@/types/updater";
@@ -9,12 +10,6 @@ function state(revision: number, status: UpdateState["status"]): UpdateState {
       ? { version: "0.0.2", currentVersion: "0.0.1", notes: "Changes", publishedAt: null }
       : null,
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
 }
 
 function fixture() {

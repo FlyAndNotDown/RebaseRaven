@@ -1,13 +1,7 @@
+import { deferred } from "@/test/deferred";
 import { describe, expect, it, vi } from "vitest";
 import type { ImagePair } from "@/types/diff";
 import { createImageLoader, imageLoadKey } from "./image-load";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((done, failed) => { resolve = done; reject = failed; });
-  return { promise, resolve, reject };
-}
 
 const source = { kind: "workdir" as const, path: "pixel.png", staged: false };
 const pointer: ImagePair = { before: { dataUrl: null, size: 128, lfs: true, tooLarge: false }, after: null };
