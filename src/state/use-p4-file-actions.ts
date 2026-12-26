@@ -64,8 +64,11 @@ export function useP4FileActions({
     const latest = cache.current.get(owner.tabId);
     if (latest?.pendingShelves?.[id] !== request) return;
     const next = updateSession(owner.tabId, current => finishPendingShelf(current, id, request, result));
-    if (result.status === "ready" && next?.selectedChange === id &&
-        (next.selectedShelved || next.selectedFile !== latest.selectedFile)) requestDiff(next, !retry);
+    if (result.status !== "ready" || next?.selectedChange !== id) return;
+    // A removed shelf can fall back to an opened file with the same depot path.
+    if (latest.selectedShelved || next.selectedShelved || next.selectedFile !== latest.selectedFile) {
+      requestDiff(next, !retry);
+    }
   }, [cache, guard, requestDiff, sessionRef, updateSession]);
 
   const restoreShelf = useCallback(async (request: P4UnshelveRequest, preview?: P4OperationPreview) => {

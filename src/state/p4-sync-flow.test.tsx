@@ -188,6 +188,60 @@ it("keeps a confirmed changelist when its refresh fails and retries only the rea
   expect(p4Api.refreshPending).toHaveBeenCalledTimes(2);
 });
 
+const shelfFile = {
+  depotPath: "//depot/main/scene", localPath: "/workspace/scene", action: "edit", rev: "2",
+  shelved: true, binary: false, status: "edit", detail: "",
+};
+const pendingShelf: P4Changelist = {
+  id: "42", user: "alice", client: "example", status: "pending", description: "Scene",
+  time: 0, shelved: true, files: [],
+};
+
+it("loads the opened preview if the selected shelved version of the same path is gone", async () => {
+  const path = shelfFile.depotPath;
+  const summary = { ...pendingShelf, files: [{ ...shelfFile, shelved: false }] };
+  vi.mocked(p4Api.refreshPending).mockResolvedValue([summary]);
+  const opened = { path, oldPath: null, binary: false, truncated: false, lines: [] };
+  const read = vi.spyOn(p4Api, "openedDiff").mockResolvedValue(opened);
+  vi.spyOn(p4Api, "shelfDiff").mockResolvedValue({ ...opened, binary: true });
+  vi.spyOn(p4Api, "shelfDetail")
+    .mockResolvedValueOnce({ ...pendingShelf, files: [shelfFile] })
+    .mockResolvedValueOnce(pendingShelf);
+  await act(async () => state.refresh());
+  await act(async () => state.loadPendingShelf("42"));
+  await act(async () => state.selectFile(path, true, "42"));
+  expect(state.diff).toMatchObject({ binary: true });
+  read.mockClear();
+  await act(async () => state.refresh());
+  await act(async () => state.loadPendingShelf("42"));
+  expect(state.selectedFile).toBe(path);
+  expect(state.selectedShelved).toBe(false);
+  expect(state.diffLoading).toBe(false);
+  expect(state.diff).toEqual(opened);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("coalesces a shelf read and retries its failure only on explicit request", async () => {
+  vi.mocked(p4Api.refreshPending).mockResolvedValueOnce([pendingShelf]);
+  const detail = vi.spyOn(p4Api, "shelfDetail")
+    .mockRejectedValueOnce(new Error("Unavailable"))
+    .mockResolvedValueOnce({ ...pendingShelf, files: [shelfFile] });
+  const diff = vi.spyOn(p4Api, "shelfDiff").mockResolvedValue({
+    path: shelfFile.depotPath, oldPath: null, binary: false, truncated: false, lines: [],
+  });
+  await act(async () => state.refresh());
+  await act(async () => { await Promise.all([state.loadPendingShelf("42"), state.loadPendingShelf("42")]); });
+  await act(async () => state.loadPendingShelf("42"));
+  expect(state.pendingShelves["42"]).toMatchObject({ status: "error", message: "Unavailable" });
+  expect(detail).toHaveBeenCalledExactlyOnceWith(state.connection, "42", true);
+  expect(diff).not.toHaveBeenCalled();
+  await act(async () => state.loadPendingShelf("42", true));
+  expect(detail).toHaveBeenCalledTimes(2);
+  expect(state.selectedShelved).toBe(true);
+  expect(state.diff).toMatchObject({ path: shelfFile.depotPath });
+  expect(diff).toHaveBeenCalledOnce();
+});
+
 it("shows Pending files before status enrichment and updates their conflict status", async () => {
   const file = {
     depotPath: "//depot/sample.txt", localPath: "/workspace/sample.txt", action: "edit",
