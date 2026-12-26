@@ -560,7 +560,7 @@ fn run_progress_command(
             let bytes = if lfs_transfer {
                 lfs_stdout(&mut reader, &tx)
             } else {
-                diagnostic_tail(&mut reader)
+                read_diagnostic(&mut reader, |_| {})
             }
             .unwrap_or_default();
             let _ = tx.send(ProgressEvent::StdoutDone(bytes));
@@ -731,13 +731,20 @@ fn lfs_stdout(
     Ok(capture.take())
 }
 
-fn diagnostic_tail(reader: &mut impl Read) -> std::io::Result<Vec<u8>> {
+/// Inspect the complete stream while retaining only a bounded diagnostic.
+pub(super) fn read_diagnostic(
+    reader: &mut impl Read,
+    mut inspect: impl FnMut(&[u8]),
+) -> std::io::Result<Vec<u8>> {
     let mut capture = Capture::default();
     let mut chunk = [0; 8192];
     loop {
         match reader.read(&mut chunk) {
             Ok(0) => return Ok(capture.take()),
-            Ok(count) => capture.append(&chunk[..count]),
+            Ok(count) => {
+                inspect(&chunk[..count]);
+                capture.append(&chunk[..count]);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         }
@@ -890,7 +897,7 @@ pub(super) fn spawn_git_stream(
         })
 }
 
-fn git_start_error(program: &std::ffi::OsStr, error: std::io::Error) -> AppError {
+pub(super) fn git_start_error(program: &std::ffi::OsStr, error: std::io::Error) -> AppError {
     if matches!(
         error.kind(),
         std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
@@ -934,15 +941,19 @@ pub(super) fn read_git_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> App
 }
 
 pub(super) fn git_output_error(output: std::process::Output) -> AppError {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    git_diagnostic_error(&output.stderr, &output.stdout, "Git command failed")
+}
+
+pub(super) fn git_diagnostic_error(stderr: &[u8], stdout: &[u8], fallback: &str) -> AppError {
+    let stderr = String::from_utf8_lossy(stderr);
+    let stdout = String::from_utf8_lossy(stdout);
     let message = [stderr.trim(), stdout.trim()]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
     AppError::msg(if message.is_empty() {
-        "Git command failed".to_string()
+        fallback.to_string()
     } else {
         message
     })
@@ -1199,7 +1210,7 @@ mod stream_tests {
         assert_eq!(logs.front().map(String::as_str), Some("92"));
         let mut output = vec![b'x'; 256 * 1024 * 3];
         output.extend_from_slice(b"last error");
-        let tail = diagnostic_tail(&mut Cursor::new(output)).unwrap();
+        let tail = read_diagnostic(&mut Cursor::new(output), |_| {}).unwrap();
         assert!(tail.len() <= 256 * 1024);
         assert!(String::from_utf8_lossy(&tail).contains("output bytes omitted"));
         assert!(tail.ends_with(b"last error"));

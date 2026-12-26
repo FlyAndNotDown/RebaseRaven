@@ -1,4 +1,6 @@
 use super::*;
+use crate::command_io::CommandProbe;
+use std::time::Instant;
 
 pub fn fetch_remote(
     repo: &mut Repository,
@@ -248,28 +250,43 @@ pub fn probe_remote_url(repo: &Repository, url: &str) -> AppResult<RemoteProbe> 
         "GIT_SSH_COMMAND",
         "ssh -o BatchMode=yes -o ConnectTimeout=15",
     );
-    let output = command
-        .output()
-        .map_err(|err| AppError::msg(err.to_string()))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let message = [stderr.trim(), stdout.trim()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Err(AppError::msg(if message.is_empty() {
-            "Could not reach this remote".to_string()
-        } else {
-            message
-        }));
+    run_remote_probe(&mut command)
+}
+
+fn run_remote_probe(command: &mut Command) -> AppResult<RemoteProbe> {
+    let probe = CommandProbe {
+        deadline: Instant::now() + Duration::from_secs(60),
+        timeout: "Remote connection test timed out.",
+        cancel: crate::activity::current_cancel().map(|(_, flag)| flag),
+    };
+    let (status, (heads, stdout), (_, stderr)) =
+        probe.run(command, git_start_error, read_probe_output)?;
+    if !status.success() {
+        return Err(git_diagnostic_error(
+            &stderr,
+            &stdout,
+            "Could not reach this remote",
+        ));
     }
-    let heads = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .count();
     Ok(RemoteProbe { heads })
+}
+
+/// A successful ls-remote prints one hash and ref per line. Count the first
+/// non-whitespace byte of each record, even across reads or without a final LF.
+fn read_probe_output(mut pipe: impl Read) -> AppResult<(usize, Vec<u8>)> {
+    let mut count = 0;
+    let mut in_record = false;
+    let diagnostic = read_diagnostic(&mut pipe, |chunk| {
+        for &byte in chunk {
+            if byte == b'\n' {
+                in_record = false;
+            } else if !in_record && !byte.is_ascii_whitespace() {
+                count += 1;
+                in_record = true;
+            }
+        }
+    })?;
+    Ok((count, diagnostic))
 }
 
 pub fn add_remote(repo: &Repository, name: &str, url: &str) -> AppResult<()> {
@@ -340,6 +357,76 @@ pub fn delete_remote(repo: &Repository, name: &str) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probing_a_local_repository_counts_branches_and_excludes_tags() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        run_git_stdout(path, &["init", "-q", "-b", "main"]).unwrap();
+        let repo = open_at(path).unwrap();
+        assert_eq!(probe_remote_url(&repo, " . ").unwrap().heads, 0);
+        run_git_stdout(
+            path,
+            &[
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=git@example.invalid",
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-qm",
+                "Initial commit",
+            ],
+        )
+        .unwrap();
+        run_git_stdout(path, &["branch", "topic/nested"]).unwrap();
+        run_git_stdout(path, &["tag", "--no-sign", "example"]).unwrap();
+        assert_eq!(probe_remote_url(&repo, ".").unwrap().heads, 2);
+        assert!(probe_remote_url(&repo, "  ").is_err());
+        assert!(probe_remote_url(&repo, "./missing").is_err());
+    }
+
+    #[test]
+    fn probing_counts_every_branch_without_retaining_the_entire_listing() {
+        let line = b"0123456789abcdef\trefs/heads/branch\r\n \t\n";
+        let mut data = line.repeat(100_000);
+        data.extend_from_slice(b"abcdef\trefs/heads/");
+        data.extend(std::iter::repeat_n(b'x', 30_000));
+        data.extend_from_slice(b"\xff");
+        let (count, diagnostic) = read_probe_output(data.as_slice()).unwrap();
+        assert_eq!(count, 100_001);
+        assert!(diagnostic.len() < 300_000);
+        assert!(diagnostic.starts_with(line));
+        assert!(diagnostic.ends_with(b"x\xff"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_remote_probes_preserve_the_command_diagnostic_or_fallback() {
+        for (script, expected) in [
+            ("echo details; echo failure >&2; exit 3", "failure\ndetails"),
+            ("exit 2", "Could not reach this remote"),
+        ] {
+            let mut command = git_command("/bin/sh");
+            command.args(["-c", script]);
+            assert_eq!(
+                run_remote_probe(&mut command).unwrap_err().to_string(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_cancelled_remote_probe_never_starts_a_command() {
+        let id = "cancelled-remote-probe";
+        let error = with_cancel(Some(id), || {
+            assert!(cancel_activity(id));
+            run_remote_probe(&mut git_command("missing-remote-probe-program"))
+        })
+        .unwrap_err();
+        assert!(error.is_cancelled());
+    }
 
     #[test]
     fn partial_clone_filters_do_not_hide_fetch_urls_or_replace_the_first_push_url() {

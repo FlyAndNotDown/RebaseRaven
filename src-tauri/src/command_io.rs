@@ -5,7 +5,8 @@ use crate::platform::{kill_process_tree, spawn_probe_command, ProbeProcessTreeGu
 use std::ffi::OsStr;
 use std::io::{self, BufRead, Read, Write};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -142,63 +143,105 @@ impl CaptureLimits {
         deadline: Instant,
         start_error: impl FnOnce(&OsStr, io::Error) -> AppError,
     ) -> AppResult<Output> {
-        if Instant::now() >= deadline {
+        let probe = CommandProbe {
+            deadline,
+            timeout: self.timeout,
+            cancel: None,
+        };
+        let (status, stdout, stderr) = probe.run(command, start_error, move |pipe| {
+            read_bounded_bytes(pipe, self.bytes as u64)?.ok_or_else(|| AppError::msg(self.overflow))
+        })?;
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+}
+
+/// Drain both pipes concurrently, keeping the launcher available for tree
+/// cancellation until the readers finish. The deadline also covers child exit.
+pub(crate) struct CommandProbe {
+    pub(crate) deadline: Instant,
+    pub(crate) timeout: &'static str,
+    pub(crate) cancel: Option<Arc<AtomicBool>>,
+}
+
+impl CommandProbe {
+    fn remaining(&self) -> AppResult<Duration> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Err(AppError::cancelled());
+        }
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(AppError::msg(self.timeout));
         }
+        Ok(remaining)
+    }
+
+    pub(crate) fn run<T: Send + 'static>(
+        self,
+        command: &mut Command,
+        start_error: impl FnOnce(&OsStr, io::Error) -> AppError,
+        read: impl Fn(Box<dyn Read + Send>) -> AppResult<T> + Copy + Send + 'static,
+    ) -> AppResult<(ExitStatus, T, T)> {
+        self.remaining()?;
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let (child, tree) =
             spawn_probe_command(command).map_err(|err| start_error(command.get_program(), err))?;
-        self.capture(child, tree, deadline)
+        self.capture(child, tree, read)
     }
 
-    fn capture(
+    fn capture<T: Send + 'static>(
         self,
         child: Child,
         tree: ProbeProcessTreeGuard,
-        deadline: Instant,
-    ) -> AppResult<Output> {
+        read: impl Fn(Box<dyn Read + Send>) -> AppResult<T> + Copy + Send + 'static,
+    ) -> AppResult<(ExitStatus, T, T)> {
         let mut process = OwnedChild::new(child, Some(tree));
         let (sender, receiver) = mpsc::channel();
         for (stdout, pipe) in process.pipes() {
             let sender = sender.clone();
-            thread::spawn(move || {
-                let result = read_bounded_bytes(pipe, self.bytes as u64);
-                let _ = sender.send((stdout, result));
-            });
+            thread::Builder::new().spawn(move || {
+                let _ = sender.send((stdout, read(pipe)));
+            })?;
         }
         drop(sender);
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        for _ in 0..2 {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let (is_stdout, bytes) = receiver
-                .recv_timeout(remaining)
-                .map_err(|_| AppError::msg(self.timeout))?;
-            let bytes = bytes?.ok_or_else(|| AppError::msg(self.overflow))?;
-            if is_stdout {
-                stdout = bytes;
-            } else {
-                stderr = bytes;
+        let receive = || loop {
+            let mut wait = self.remaining()?;
+            if self.cancel.is_some() {
+                wait = wait.min(Duration::from_millis(30));
             }
-        }
+            match receiver.recv_timeout(wait) {
+                Ok((stdout, result)) => return result.map(|value| (stdout, value)),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(AppError::msg("Command output reader failed."));
+                }
+            }
+        };
+        let (stdout_first, first) = receive()?;
+        let (_, second) = receive()?;
+        let (stdout, stderr) = if stdout_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
         let status = loop {
+            let remaining = self.remaining()?;
             if let Some(status) = process.try_wait()? {
                 break status;
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(AppError::msg(self.timeout));
-            }
             thread::sleep(remaining.min(Duration::from_millis(5)));
         };
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
+        Ok((status, stdout, stderr))
     }
 }
 
@@ -314,6 +357,71 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn cancelling_a_probe_stops_both_blocked_readers_and_a_child_wait_after_eof() {
+        for script in [
+            "printf ready > \"$1\"; exec sleep 5",
+            "exec 1>&- 2>&-; printf ready > \"$1\"; exec sleep 5",
+        ] {
+            let temporary = tempfile::tempdir().unwrap();
+            let marker = temporary.path().join("started");
+            let mut command = crate::platform::background_command("/bin/sh");
+            command.args(["-c", script, "probe-fixture"]).arg(&marker);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let started = Instant::now();
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !marker.exists() {
+                        assert!(started.elapsed() < Duration::from_secs(2));
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                    cancel.store(true, Ordering::Relaxed);
+                });
+                let error = CommandProbe {
+                    deadline: started + Duration::from_secs(4),
+                    timeout: "Timeout",
+                    cancel: Some(cancel.clone()),
+                }
+                .run(
+                    &mut command,
+                    |_, err| err.into(),
+                    |pipe| Ok(io::read_to_string(pipe)?),
+                )
+                .unwrap_err();
+                assert!(error.is_cancelled());
+                assert!(started.elapsed() < Duration::from_secs(2));
+            });
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_keeps_the_streams_separate_regardless_of_completion_order() {
+        for script in [
+            "printf problem >&2; exec 2>&-; printf result",
+            "printf result; exec 1>&-; printf problem >&2",
+        ] {
+            let mut command = crate::platform::background_command("/bin/sh");
+            command.args(["-c", script]);
+            let output = CaptureLimits {
+                bytes: 64,
+                timeout: "Timeout",
+                overflow: "Overflow",
+            }
+            .run(
+                &mut command,
+                Instant::now() + Duration::from_secs(2),
+                |_, err| err.into(),
+            )
+            .unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"result");
+            assert_eq!(output.stderr, b"problem");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn capture_deadline_also_limits_the_wait_after_both_pipes_close() {
         let mut command = crate::platform::background_command("/bin/sh");
         command.args(["-c", "exec 1>&- 2>&-; sleep 5"]);
@@ -352,12 +460,12 @@ mod tests {
         let (child, tree) = crate::platform::spawn_probe_command(&mut command).unwrap();
         let pid = child.id();
         let started = Instant::now();
-        let error = CaptureLimits {
-            bytes: 65_536,
+        let error = CommandProbe {
+            deadline: started + Duration::from_millis(75),
             timeout: "Timeout",
-            overflow: "Overflow",
+            cancel: None,
         }
-        .capture(child, tree, started + Duration::from_millis(75))
+        .capture(child, tree, |pipe| Ok(io::read_to_string(pipe)?))
         .unwrap_err();
         assert_eq!(error.to_string(), "Timeout");
         assert!(started.elapsed() < Duration::from_secs(2));
