@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { setLanguagePreference } from "@/i18n";
 import { P4_LOGIN, p4Api } from "@/lib/p4";
 import { defaultPrefs } from "@/lib/prefs";
+import { deferred } from "@/test/deferred";
 import { P4Provider, useP4, useP4Pick } from "./p4-context";
 import { LoginCancelled } from "./p4-requests";
 import type { P4Changelist } from "@/types/p4";
@@ -366,6 +367,49 @@ it("summarizes successful revision updates instead of showing the last file path
     changelistFilesOnly: false, removeNotInLabel: true, preview: false,
   }); });
   expect(toast.success).toHaveBeenCalledExactlyOnceWith("Updated 1 file.");
+});
+
+function delayNextActivity() {
+  const reserved = deferred<void>();
+  model.runActivity.mockImplementationOnce(async (_label, _detail, run) => {
+    await reserved.promise;
+    return run("activity");
+  });
+  return reserved.resolve;
+}
+
+it.each(["latest", "revision"])("drops a %s sync reserved by a closed workspace and releases the lock", async kind => {
+  const resume = delayNextActivity();
+  const onActivity = vi.fn();
+  let result!: Promise<unknown>;
+  await act(async () => {
+    result = kind === "latest" ? state.sync() : state.getRevision({
+      paths: ["//depot/a.txt"], mode: "latest", value: "", force: true, safe: false,
+      changelistFilesOnly: false, removeNotInLabel: true, preview: false,
+    }, onActivity);
+  });
+  expect(state.busy).toBe(true);
+  await reopenWorkspace();
+  vi.mocked(p4Api.refreshPending).mockClear();
+  await act(async () => { resume(); await result; });
+  expect(p4Api.sync).not.toHaveBeenCalled();
+  expect(p4Api.getRevision).not.toHaveBeenCalled();
+  expect(onActivity).not.toHaveBeenCalled();
+  expect(p4Api.refreshPending).not.toHaveBeenCalled();
+  expect(state.busy).toBe(false);
+  await act(async () => state.sync());
+  expect(p4Api.sync).toHaveBeenCalledOnce();
+});
+
+it("keeps a reserved sync with its open workspace when another tab becomes active", async () => {
+  const resume = delayNextActivity();
+  const connection = state.connection;
+  let sync!: Promise<void>;
+  await act(async () => { sync = state.sync(["//depot/main/..."]); });
+  const other = { ...tab, id: "repo:/other", path: "/other", vcs: "git" };
+  await activate(other, [tab, other]);
+  await act(async () => { resume(); await sync; });
+  expect(p4Api.sync).toHaveBeenCalledExactlyOnceWith(connection, ["//depot/main/..."], "activity", model.prefs.p4AutoResolveAfterSync);
 });
 
 it("refreshes after cancelling Get latest and unlocks the workspace for a retry", async () => {
