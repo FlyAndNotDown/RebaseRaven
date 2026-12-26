@@ -1,11 +1,12 @@
-import { pathSegments, sameRepoPath } from "@/lib/format";
+import { normalizeRepoPath, pathSegments, sameRepoPath } from "@/lib/format";
 import type { CommitDraft, CommitEditorState } from "./commit-editor";
 export type { CommitDraft } from "./commit-editor";
 import type { FileDiff } from "@/types/diff";
 import type {
+  AppSession,
   CommitDetails,
   CommitSummary,
-
+  RecentRepo,
   RevisionComparison,
   Selection,
   StashDetails,
@@ -176,6 +177,29 @@ export function tabFromPath(path: string, name?: string, vcs: VcsKind = "git"): 
     branch: null,
     isDetached: false,
   };
+}
+
+/** Match aliases like findRepoTab while retaining the first path for native commands. */
+export function restoreWorkspaceTabs(session: AppSession, recents: readonly RecentRepo[]) {
+  const entries = session.openRepos?.length ? session.openRepos : session.openPaths.map(path => ({ path, vcs: "git" }));
+  const names = new Map<string, string>();
+  for (const recent of recents) {
+    const key = repoTabId(normalizeRepoPath(recent.path), asVcs(recent.vcs));
+    if (!names.has(key)) names.set(key, recent.name);
+  }
+  const open = new Map<string, RepoTab>();
+  for (const entry of entries) {
+    const vcs = asVcs(entry.vcs);
+    const key = repoTabId(normalizeRepoPath(entry.path), vcs);
+    if (!open.has(key)) open.set(key, tabFromPath(entry.path, names.get(key), vcs));
+  }
+  const tabs = Array.from(open.values());
+  if (session.active === WELCOME_TAB_ID || !tabs.length) return { tabs, activeId: WELCOME_TAB_ID };
+
+  // Sessions predating Perforce stored the Git path without a tab prefix.
+  const path = session.active.replace(/^(?:repo|p4):/, "");
+  const activeKey = repoTabId(normalizeRepoPath(path), session.active.startsWith("p4:") ? "perforce" : "git");
+  return { tabs, activeId: (open.get(activeKey) ?? tabs[0]).id };
 }
 
 export function tabFromSnapshot(snapshot: WorkspaceSnapshot): RepoTab {

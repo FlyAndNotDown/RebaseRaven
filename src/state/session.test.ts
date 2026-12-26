@@ -8,6 +8,7 @@ import {
   placeOpenedRepoTab,
   primaryRemote,
   reorderAppTabs,
+  restoreWorkspaceTabs,
   relocatedSession,
   emptySession,
   tabFromPath,
@@ -92,6 +93,49 @@ describe("tabs", () => {
     expect(open.map((tab) => tab.id)).toEqual([git.id, perforce.id]);
     expect(findRepoTab(open, "E:\\client", "perforce")?.id).toBe(perforce.id);
     expect(findRepoTab(open, "E:\\client", "git")?.id).toBe(git.id);
+  });
+});
+
+describe("restoring workspace tabs", () => {
+  it("preserves the first spelling and order, separating Git and Perforce at the same root", () => {
+    const restored = restoreWorkspaceTabs({
+      openPaths: ["ignored"],
+      openRepos: [
+        { path: "E:\\Project" }, { path: "e:/project/", vcs: "git" },
+        { path: "E:\\Project", vcs: "perforce" }, { path: "E:\\Other", vcs: "unknown" },
+      ],
+      active: "p4:e:/project/",
+    }, [{ path: "e:/project", name: "scene", vcs: "perforce", lastOpened: 1 }]);
+    expect(restored.tabs).toEqual([
+      tabFromPath("E:\\Project"), tabFromPath("E:\\Project", "scene", "perforce"), tabFromPath("E:\\Other"),
+    ]);
+    expect(restored.activeId).toBe("p4:E:\\Project");
+  });
+
+  it.each(["e:/other/", "repo:e:/other", "repo:\\\\?\\E:\\Other"])(
+    "matches %s against a legacy path list and uses the first matching recent name",
+    active => {
+      const restored = restoreWorkspaceTabs({ openPaths: ["E:\\Project", "E:\\Other"], active }, [
+        { path: "e:/other", name: "latest", lastOpened: 2 },
+        { path: "E:\\Other", name: "older", lastOpened: 1 },
+      ]);
+      expect(restored.tabs[1].name).toBe("latest");
+      expect(restored.activeId).toBe("repo:E:\\Other");
+    },
+  );
+
+  it("leaves case-sensitive roots distinct and falls back to the first tab for a missing selection", () => {
+    vi.stubGlobal("navigator", { userAgent: "Linux" });
+    const restored = restoreWorkspaceTabs({ openPaths: ["/Work", "/work", "/work/"], active: "repo:/gone" }, []);
+    expect(restored.tabs.map(tab => tab.path)).toEqual(["/Work", "/work"]);
+    expect(restored.activeId).toBe("repo:/Work");
+  });
+
+  it("keeps welcome focused without adding it to the tab list", () => {
+    expect(restoreWorkspaceTabs({ openPaths: [], active: "repo:absent" }, []))
+      .toEqual({ tabs: [], activeId: WELCOME_TAB_ID });
+    expect(restoreWorkspaceTabs({ openPaths: ["/work"], active: WELCOME_TAB_ID }, []))
+      .toEqual({ tabs: [tabFromPath("/work")], activeId: WELCOME_TAB_ID });
   });
 });
 

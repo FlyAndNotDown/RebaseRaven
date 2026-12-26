@@ -249,13 +249,7 @@ function TabStrip({
 
   const hidden = tabs.filter((tab) => hiddenIds.includes(tab.id));
   const visible = tabs.filter((tab) => !hiddenIds.includes(tab.id));
-  const labels = useMemo(
-    () =>
-      disambiguateRepoLabels(
-        tabs.flatMap((tab) => (tab.kind === "repo" ? [{ path: tab.path, name: tab.name }] : [])),
-      ),
-    [tabs],
-  );
+  const labels = useMemo(() => disambiguateRepoLabels(tabs), [tabs]);
 
   function canClose(tab: AppTab) {
     return tab.kind === "repo" || tabs.length > 1;
@@ -263,8 +257,8 @@ function TabStrip({
 
   function tabLabel(tab: AppTab) {
     if (tab.kind === "welcome") return t("desktop.appHeader.welcome");
-    if (tab.kind === "repo" && tab.vcs === "perforce") return tab.name;
-    return labels.get(tab.path) ?? tab.name;
+    if (tab.vcs === "perforce") return tab.name;
+    return labels.get(tab.id) ?? tab.name;
   }
 
   function handleTabPointerDown(tabId: string, event: PointerEvent<HTMLDivElement>) {

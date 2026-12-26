@@ -112,6 +112,17 @@ describe("paths", () => {
 });
 
 describe("disambiguateRepoLabels", () => {
+  it("keeps labels for separate tabs at a shared path", () => {
+    const labels = disambiguateRepoLabels([
+      { id: "repo:/work/app", path: "/work/app", name: "app" },
+      { id: "p4:/work/app", path: "/work/app", name: "scene" },
+      { id: "repo:/other/app", path: "/other/app", name: "app" },
+    ]);
+    expect(labels.get("repo:/work/app")).toBe("app (work)");
+    expect(labels.get("repo:/other/app")).toBe("app (other)");
+    expect(labels.get("p4:/work/app")).toBe("scene");
+  });
+
   it("leaves unique names alone and adds parents until names differ", () => {
     const shallow = disambiguateRepoLabels([
       { path: "E:\\only\\app", name: "app" },

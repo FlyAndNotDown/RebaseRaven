@@ -4,7 +4,7 @@ import { gitApi, GIT_MISSING, subscribeGitMissing } from "@/lib/git";
 import { defaultPrefs, normalizePrefs, sameLayout } from "@/lib/prefs";
 import { sameRepoPath } from "@/lib/format";
 import type { AppPrefs, AppSession, PanelLayout, PanelLayoutId, RecentRepo } from "@/types/git";
-import { asVcs, lookupPathList, tabFromPath, WELCOME_TAB_ID, type AppTab, type RepoTab } from "./session";
+import { lookupPathList, restoreWorkspaceTabs, tabFromPath, WELCOME_TAB_ID, type AppTab, type RepoTab } from "./session";
 import { ActivityProvider, useActivityActions } from "./activity-context";
 import { usePublishedStore, useStorePick, useStoreSelector, type Store } from "./store";
 import { OPEN_SETTINGS_EVENT, reportError } from "./repository-error";
@@ -119,44 +119,12 @@ function useWorkspaceState() {
   }, [persistSession]);
 
   const restoreSession = useCallback((session: AppSession, recentsList: RecentRepo[]) => {
-    const nextTabs: AppTab[] = [];
-    let activeId: string | null = null;
-    const historyRevsMap = session.historyRevs ?? {};
-    const historyExpandedMap = session.historyExpanded ?? {};
-    historyRevsMapRef.current = historyRevsMap;
-    historyExpandedMapRef.current = historyExpandedMap;
+    historyRevsMapRef.current = session.historyRevs ?? {};
+    historyExpandedMapRef.current = session.historyExpanded ?? {};
     p4PendingExpandedRef.current = session.p4PendingExpanded ?? {};
     setP4PendingExpandedState(p4PendingExpandedRef.current);
 
-    const entries =
-      session.openRepos && session.openRepos.length > 0
-        ? session.openRepos.map((item) => ({ path: item.path, vcs: asVcs(item.vcs) }))
-        : session.openPaths.map((path) => ({ path, vcs: "git" as const }));
-    const legacyActive =
-      session.active !== "welcome" &&
-      !session.active.startsWith("repo:") &&
-      !session.active.startsWith("p4:");
-
-    for (const entry of entries) {
-      const recent = recentsList.find((item) => sameRepoPath(item.path, entry.path));
-      const tab = tabFromPath(entry.path, recent?.name, entry.vcs);
-      if (nextTabs.some((item) => item.id === tab.id)) continue;
-      nextTabs.push(tab);
-      if (
-        session.active === tab.id ||
-        (legacyActive && entry.vcs === "git" && sameRepoPath(session.active, entry.path))
-      ) {
-        activeId = tab.id;
-      }
-    }
-
-    // Welcome is the page behind the tabs, not a tab. Show it when it was focused, or when nothing is open.
-    if (session.active === "welcome" || nextTabs.length === 0) {
-      activeId = WELCOME_TAB_ID;
-    } else if (!activeId) {
-      activeId = nextTabs.find((tab) => tab.kind === "repo")?.id ?? WELCOME_TAB_ID;
-    }
-
+    const { tabs: nextTabs, activeId } = restoreWorkspaceTabs(session, recentsList);
     commitTabs(nextTabs);
     commitActiveTabId(activeId);
   }, [commitActiveTabId, commitTabs]);

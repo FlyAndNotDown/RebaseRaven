@@ -117,11 +117,11 @@ export function pathSegments(path: string): string[] {
     .filter(Boolean);
 }
 
-export function disambiguateRepoLabels(repos: { path: string; name: string }[]): Map<string, string> {
+export function disambiguateRepoLabels(repos: readonly { id?: string; path: string; name: string }[]): Map<string, string> {
   const items = repos.map((repo) => {
     const segments = pathSegments(repo.path);
     return {
-      path: repo.path,
+      id: repo.id ?? repo.path,
       name: repo.name || segments[segments.length - 1] || "repository",
       segments,
     };
@@ -137,15 +137,14 @@ export function disambiguateRepoLabels(repos: { path: string; name: string }[]):
 
   for (const group of groups.values()) {
     if (group.length === 1) {
-      labels.set(group[0].path, group[0].name);
+      labels.set(group[0].id, group[0].name);
       continue;
     }
 
     const maxDepth = Math.max(...group.map((item) => item.segments.length), 2);
-    let assigned = false;
     for (let depth = 2; depth <= maxDepth; depth += 1) {
       const next = group.map((item) => ({
-        path: item.path,
+        id: item.id,
         label: repoLabelAtDepth(item.name, item.segments, depth),
       }));
       const counts = new Map<string, number>();
@@ -154,13 +153,9 @@ export function disambiguateRepoLabels(repos: { path: string; name: string }[]):
         counts.set(key, (counts.get(key) ?? 0) + 1);
       }
       if (next.every((item) => counts.get(item.label.toLowerCase()) === 1) || depth === maxDepth) {
-        for (const item of next) labels.set(item.path, item.label);
-        assigned = true;
+        for (const item of next) labels.set(item.id, item.label);
         break;
       }
-    }
-    if (!assigned) {
-      for (const item of group) labels.set(item.path, item.name);
     }
   }
   return labels;
