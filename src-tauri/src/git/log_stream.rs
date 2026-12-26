@@ -10,6 +10,7 @@ use std::time::Instant;
 const STREAM_IDLE: Duration = Duration::from_secs(120);
 
 struct LogStream {
+    root: PathBuf,
     args: Vec<String>,
     selected: Vec<String>,
     query: Option<String>,
@@ -20,6 +21,22 @@ struct LogStream {
     reader: BufReader<LoggedReader<ChildStdout>>,
     position: usize,
     used: Instant,
+}
+
+impl LogStream {
+    fn continues(
+        &self,
+        root: &Path,
+        skip: usize,
+        selected: &[String],
+        query: Option<&str>,
+    ) -> bool {
+        skip > 0
+            && self.position == skip
+            && self.root == root
+            && self.selected == selected
+            && self.query.as_deref() == query
+    }
 }
 
 #[derive(Default)]
@@ -128,6 +145,7 @@ pub fn retain_log_streams(open: &[String]) {
 
 pub(super) fn history_stream_refs(
     slot: &HistoryReader,
+    root: &Path,
     skip: usize,
     selected: &[String],
     query: Option<&str>,
@@ -138,11 +156,7 @@ pub(super) fn history_stream_refs(
     let stream = slot.stream.lock().unwrap_or_else(|err| err.into_inner());
     stream
         .as_ref()
-        .filter(|stream| {
-            stream.position == skip
-                && stream.selected == selected
-                && stream.query.as_deref() == query
-        })
+        .filter(|stream| stream.continues(root, skip, selected, query))
         .map(|stream| stream.refs.clone())
 }
 
@@ -180,16 +194,17 @@ pub(super) fn log_page(
     } = request;
     let mut guard = slot.stream.lock().unwrap_or_else(|err| err.into_inner());
     slot.processes.active()?;
-    let reusable = skip > 0
-        && guard.as_ref().is_some_and(|stream| {
-            stream.args == args
-                && stream.query.as_deref() == query
-                && stream.position == skip
-                && stream.tips.as_ref() == tips
-                && Arc::ptr_eq(&stream.refs, &refs)
-        });
-    if !reusable {
-        *guard = None;
+    // Only put the cursor back after a complete page. A failed read may
+    // already have consumed part of the next record.
+    let reusable = guard.take().filter(|stream| {
+        stream.continues(root, skip, &selected, query)
+            && stream.args == args
+            && stream.tips.as_ref() == tips
+            && Arc::ptr_eq(&stream.refs, &refs)
+    });
+    let mut stream = if let Some(stream) = reusable {
+        stream
+    } else {
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut child = spawn_git_stdout(root, &argv)?;
         let stdout = child
@@ -197,7 +212,8 @@ pub(super) fn log_page(
             .take()
             .ok_or_else(|| AppError::msg("Could not read git log"))?;
         let child = slot.processes.track(child)?;
-        *guard = Some(LogStream {
+        LogStream {
+            root: root.to_owned(),
             args: args.to_vec(),
             selected,
             query: query.map(str::to_owned),
@@ -208,9 +224,8 @@ pub(super) fn log_page(
             reader: BufReader::new(stdout),
             position: 0,
             used: Instant::now(),
-        });
-    }
-    let stream = guard.as_mut().expect("stream was just opened");
+        }
+    };
     let mut line = Vec::new();
     let mut page = Vec::new();
     let mut ended = false;
@@ -240,13 +255,11 @@ pub(super) fn log_page(
     }
     slot.processes.active()?;
     if ended {
-        let result = stream
+        stream
             .child
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .wait_checked("Could not load Git history");
-        *guard = None;
-        result?;
+            .wait_checked("Could not load Git history")?;
     } else {
         stream
             .child
@@ -254,6 +267,7 @@ pub(super) fn log_page(
             .unwrap_or_else(|err| err.into_inner())
             .checkpoint();
         stream.used = Instant::now();
+        *guard = Some(stream);
     }
     Ok(page)
 }

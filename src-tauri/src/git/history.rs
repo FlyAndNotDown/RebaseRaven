@@ -103,7 +103,7 @@ pub fn read_commits(
     }
     let root = workdir(repo)?;
     let selected = normalize_revs(revs);
-    let cached = history_stream_refs(reader, skip, &selected, query);
+    let cached = history_stream_refs(reader, root, skip, &selected, query);
     let catalog = match cached {
         Some(catalog) => catalog,
         None => Arc::new(refs::RefCatalog::read(repo, true)?),

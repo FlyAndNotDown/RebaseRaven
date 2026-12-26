@@ -1418,6 +1418,33 @@ fn keeping_both_sides_drops_markers_and_the_diff3_base() {
 }
 
 #[test]
+fn history_search_never_reuses_a_page_from_another_worktree() {
+    let (one, first) = temp_repo();
+    let (two, second) = temp_repo();
+    for (root, repo, label) in [(&one, &first, "first"), (&two, &second, "second")] {
+        for number in 1..=3 {
+            let message = format!("{label} item {number}");
+            commit_file(repo, root, "note", &message, &message);
+        }
+    }
+    let reader = HistoryReader::search();
+    let page =
+        |repo: &Repository, skip| read_commits(&reader, repo, 1, skip, Some("item"), &[], |_| {});
+    let start = page(&first, 0);
+    let middle = page(&second, 1);
+    let last = page(&first, 2);
+    tauri::Resource::close(reader);
+    fs::remove_dir_all(one).unwrap();
+    fs::remove_dir_all(two).unwrap();
+
+    assert_eq!(start.unwrap()[0].summary, "first item 3");
+    let middle = middle.unwrap();
+    assert_eq!(middle[0].summary, "second item 2");
+    assert!(middle[0].on_current_branch);
+    assert_eq!(last.unwrap()[0].summary, "first item 1");
+}
+
+#[test]
 fn history_pages_are_contiguous_whether_or_not_the_stream_is_reused() {
     let (root, repo) = temp_repo();
     for n in 0..10 {
