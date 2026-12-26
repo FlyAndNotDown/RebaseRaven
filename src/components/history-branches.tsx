@@ -18,6 +18,7 @@ import { historyRefs } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import { DEFAULT_HISTORY_EXPANDED } from "@/lib/remote-refs";
 import { useGitPick } from "@/state/git-context";
+import { useHeadConfirmation, useHeadScope } from "@/state/use-head-scope";
 import type { BranchInfo } from "@/types/git";
 
 export function HistoryBranches() {
@@ -64,13 +65,14 @@ export function HistoryBranches() {
   const [pushRemote, setPushRemote] = useState<{repoPath:string;name:string}|null>(null);
   const [renamingRemote, setRenamingRemote] = useState<{repoPath:string;name:string}|null>(null);
   const [editingRemote, setEditingRemote] = useState<{ repoPath: string; name: string } | null>(null);
-  const [rebasing, setRebasing] = useState<BranchInfo | null>(null);
-  const [merging, setMerging] = useState<BranchInfo | null>(null);
   const [creatingTag, setCreatingTag] = useState(false);
   const [selectedRefs, setSelectedRefs] = useState<string[]>([]);
   const branchAnchor = useRef<string | null>(null);
   const canRebase =
     Boolean(snapshot?.repo.currentBranch) && !snapshot?.repo.isDetached && !snapshot?.repo.operation;
+  const scope = useHeadScope(activeTabId, snapshot);
+  const [rebasing, setRebasing] = useHeadConfirmation<BranchInfo>(canRebase ? scope : null);
+  const [merging, setMerging] = useHeadConfirmation<BranchInfo>(canRebase ? scope : null);
   const branches = snapshot?.branches;
   const repoPath = snapshot?.repo.path ?? "";
   const sidebarReady = Boolean(branches);

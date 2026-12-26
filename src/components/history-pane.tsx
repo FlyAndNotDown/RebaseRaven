@@ -28,7 +28,7 @@ import { updateCommitGraph } from "@/lib/commit-graph";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { useGitPick, type ResetMode } from "@/state/git-context";
-import { useHeadScope, type HeadScope } from "@/state/use-head-scope";
+import { useHeadConfirmation, useHeadScope } from "@/state/use-head-scope";
 import { comparisonPair, orderReplayCommits, replayCommitBatch } from "@/state/repository-actions";
 import type { CommitSummary } from "@/types/git";
 import { toast } from "sonner";
@@ -64,8 +64,9 @@ const RESET_MODES: { id: ResetMode; labelKey: string; detailKey: string }[] = [
 const NO_COMMITS: CommitSummary[] = [];
 
 type HeadConfirmation =
-  | { kind: "reset"; commit: CommitSummary; scope: HeadScope }
-  | { kind: "undo"; scope: HeadScope };
+  | { kind: "reset" | "merge" | "rebase"; commit: CommitSummary }
+  | { kind: "revert" | "cherry-pick"; commits: CommitSummary[] }
+  | { kind: "undo" };
 
 export function HistoryPane() {
   useTranslation();
@@ -115,17 +116,13 @@ export function HistoryPane() {
   const filter = useRef<HistoryFilterHandle>(null);
   const [branchCommit, setBranchCommit] = useState<CommitSummary | null>(null);
   const [tagCommit, setTagCommit] = useState<CommitSummary | null>(null);
-  const [confirm, setConfirm] = useState<{ kind: "revert" | "cherry-pick"; commits: CommitSummary[] } | null>(
-    null,
-  );
   const scope = useHeadScope(activeTabId, snapshot);
-  const [pendingHead, setPendingHead] = useState<HeadConfirmation | null>(null);
-  const reviewed = pendingHead?.scope === scope ? pendingHead : null;
-  if (pendingHead && !reviewed) setPendingHead(null);
+  const [reviewed, setPendingHead] = useHeadConfirmation<HeadConfirmation>(scope);
+  const confirm = reviewed?.kind === "revert" || reviewed?.kind === "cherry-pick" ? reviewed : null;
   const resetTarget = reviewed?.kind === "reset" ? reviewed.commit : null;
   const [resetMode, setResetMode] = useState<ResetMode>("mixed");
-  const [rebaseTarget, setRebaseTarget] = useState<CommitSummary | null>(null);
-  const [mergeTarget, setMergeTarget] = useState<CommitSummary | null>(null);
+  const rebaseTarget = reviewed?.kind === "rebase" ? reviewed.commit : null;
+  const mergeTarget = reviewed?.kind === "merge" ? reviewed.commit : null;
   const [interactiveTarget, setInteractiveTarget] = useState<CommitSummary | null>(null);
   const headPushed = Boolean(snapshot?.repo.upstream) && snapshot?.repo.ahead === 0;
   const canResetBranch = Boolean(snapshot?.repo.currentBranch) && !snapshot?.repo.isDetached;
@@ -175,23 +172,15 @@ export function HistoryPane() {
           break;
         }
         case "revert":
-          setConfirm({ kind: "revert", commits: [action.commit] });
+        case "cherry-pick":
+          setPendingHead({ kind: action.type, commits: [action.commit] });
           break;
         case "revert-many":
-          setConfirm({
-            kind: "revert",
-            commits: orderReplayCommits(action.commits, "revert"),
-          });
+        case "cherry-pick-many": {
+          const kind = action.type === "revert-many" ? "revert" : "cherry-pick";
+          setPendingHead({ kind, commits: orderReplayCommits(action.commits, kind) });
           break;
-        case "cherry-pick":
-          setConfirm({ kind: "cherry-pick", commits: [action.commit] });
-          break;
-        case "cherry-pick-many":
-          setConfirm({
-            kind: "cherry-pick",
-            commits: orderReplayCommits(action.commits, "cherry-pick"),
-          });
-          break;
+        }
         case "copy-hashes":
           void navigator.clipboard.writeText(action.commits.map((commit) => commit.id).join("\n")).then(
             () => toast.success(action.commits.length === 1 ? t("git.ui.copied_commit_hash") : t("git.ui.copied_commit_hashes")),
@@ -200,28 +189,26 @@ export function HistoryPane() {
           break;
         case "reset":
           setResetMode("mixed");
-          setPendingHead({ kind: "reset", commit: action.commit, scope });
+          setPendingHead({ kind: "reset", commit: action.commit });
           break;
         case "patch":
           void createPatch(action.commit);
           break;
         case "rebase":
-          setRebaseTarget(action.commit);
-          break;
         case "merge":
-          setMergeTarget(action.commit);
+          setPendingHead({ kind: action.type, commit: action.commit });
           break;
         case "interactive":
           setInteractiveTarget(action.commit);
           break;
         case "undo":
           if (action.id !== scope.headId) return;
-          if (headPushed) setPendingHead({ kind: "undo", scope });
+          if (headPushed) setPendingHead({ kind: "undo" });
           else void undoLastCommit(scope);
           break;
       }
     },
-    [repoPath, createPatch, headPushed, openComparison, selectCommit, undoLastCommit, scope],
+    [repoPath, createPatch, headPushed, openComparison, selectCommit, undoLastCommit, scope, setPendingHead],
   );
 
   useEffect(() => {
@@ -331,13 +318,13 @@ export function HistoryPane() {
               onClick={() => {
                 if (reviewed?.kind !== "undo") return;
                 setPendingHead(null);
-                void undoLastCommit(reviewed.scope);
+                void undoLastCommit(scope);
               }}
             >{t("git.ui.undo_commit")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <Dialog open={Boolean(confirm)} onOpenChange={(open) => !open && setConfirm(null)}>
+      <Dialog open={Boolean(confirm)} onOpenChange={(open) => !open && setPendingHead(null)}>
         <DialogContent>
           <DialogHeader className="min-w-0">
             <DialogTitle>
@@ -369,14 +356,14 @@ export function HistoryPane() {
             <CommitLine commit={confirm?.commits[0]} />
           )}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setConfirm(null)}>{t("git.ui.cancel")}</Button>
+            <Button type="button" variant="outline" onClick={() => setPendingHead(null)}>{t("git.ui.cancel")}</Button>
             <Button
               type="button"
               variant={confirm?.kind === "revert" ? "destructive" : "default"}
               onClick={() => {
                 const next = confirm;
                 if (!next) return;
-                setConfirm(null);
+                setPendingHead(null);
                 void replayCommitBatch(
                   activeTabId,
                   next.commits,
@@ -445,7 +432,7 @@ export function HistoryPane() {
       <MergeDialog
         target={mergeTarget ? { onto: mergeTarget.id, label: mergeTarget.shortId } : null}
         onOpenChange={(open) => {
-          if (!open) setMergeTarget(null);
+          if (!open) setPendingHead(null);
         }}
       />
       <RebaseOntoDialog
@@ -455,7 +442,7 @@ export function HistoryPane() {
             : null
         }
         onOpenChange={(open) => {
-          if (!open) setRebaseTarget(null);
+          if (!open) setPendingHead(null);
         }}
       />
       <InteractiveRebaseDialog

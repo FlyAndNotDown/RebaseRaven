@@ -25,6 +25,10 @@ const actions = {
   resetCommit: vi.fn(),
   createPatch: vi.fn(),
   undoLastCommit: vi.fn(),
+  revertCommit: vi.fn(),
+  cherryPickCommit: vi.fn(),
+  mergeRef: vi.fn(),
+  rebaseOnto: vi.fn(),
 };
 const historyRevs = ["refs/heads/main"];
 let commits: CommitSummary[];
@@ -90,6 +94,25 @@ async function openReset() {
   await chooseCommitAction("Reset");
   expect(dialog().textContent).toContain("Reset main?");
 }
+
+it.each(["Revert", "Cherry-pick", "Merge", "Rebase onto"])(
+  "withdraws %s when a different branch checks out the same commit",
+  async label => {
+    commits[1].onCurrentBranch = label === "Revert";
+    await render();
+    await chooseCommitAction(label);
+    expect(dialog().textContent).toContain("abc2");
+    data = { ...data, repo: { ...data.repo, currentBranch: "other" } };
+    await render();
+    expect(document.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
+    data.repo.currentBranch = "main";
+    await render();
+    expect(document.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
+    for (const action of [actions.revertCommit, actions.cherryPickCommit, actions.mergeRef, actions.rebaseOnto]) {
+      expect(action).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it("does not offer a stale HEAD row as the target of a later Undo", async () => {
   commits[1].refs = [{ name: "main", kind: "head" }];

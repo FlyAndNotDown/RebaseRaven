@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { ReviewedHead, WorkspaceSnapshot } from "@/types/git";
 import { checkedOutBranch } from "./session";
 
@@ -18,6 +18,17 @@ export type HeadScope = ReturnType<typeof captureHead>;
 export function useHeadScope(tabId: string, snapshot: WorkspaceSnapshot | null): HeadScope {
   const { repoPath, branch, headId } = captureHead(tabId, snapshot);
   return useMemo(() => ({ tabId, repoPath, branch, headId }), [tabId, repoPath, branch, headId]);
+}
+
+/** Once a checkout changes, returning to the same ref must not reopen a dialog. */
+export function useHeadConfirmation<T>(scope: HeadScope | null) {
+  const [pending, setPending] = useState<{ scope: HeadScope; target: T } | null>(null);
+  const current = pending?.scope === scope ? pending : null;
+  if (pending && !current) setPending(null);
+  const setTarget = useCallback((target: T | null) => {
+    setPending(scope && target !== null ? { scope, target } : null);
+  }, [scope]);
+  return [current?.target ?? null, setTarget] as const;
 }
 
 export function reviewedHead(

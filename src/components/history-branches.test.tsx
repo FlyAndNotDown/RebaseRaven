@@ -13,6 +13,8 @@ import { HistoryBranches } from "./history-branches";
 import { TooltipProvider } from "./ui/tooltip";
 
 const actions = {
+  mergeRef: vi.fn(),
+  rebaseOnto: vi.fn(),
   setHistoryRevs: vi.fn(),
   setHistoryExpanded: vi.fn(),
   checkoutBranch: vi.fn(),
@@ -87,6 +89,27 @@ async function choose(node: Element, label: string) {
   await context(node);
   await act(async () => item(label).click());
 }
+
+it.each(["Merge", "Rebase onto"])("closes %s if the checked-out tip advances", async action => {
+  await render();
+  await choose(refRow("Branch main"), action);
+  expect(dialog().textContent).toContain("main");
+  data = { ...data, repo: { ...data.repo, headId: "updated" } };
+  await render();
+  expect(document.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
+  expect(actions.mergeRef).not.toHaveBeenCalled();
+  expect(actions.rebaseOnto).not.toHaveBeenCalled();
+});
+
+it("keeps a typed rebase base on an unrelated refresh and submits the full ref", async () => {
+  await render();
+  await choose(refRow("Branch main"), "Rebase onto");
+  await fillText(dialog().querySelector("input")!, "  previous  ");
+  data = { ...data, status: { unstaged: [], staged: [] } };
+  await render();
+  await click("Rebase");
+  expect(actions.rebaseOnto).toHaveBeenCalledExactlyOnceWith("refs/heads/main", "main", "previous");
+});
 
 it("opens the current branch folders and the most specific configured remote only on first visit", async () => {
   historyExpanded = null;
