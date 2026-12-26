@@ -104,14 +104,7 @@ pub fn stash_details(repo: &Repository, oid: &str) -> AppResult<StashDetails> {
     let mut files = commit_files_from_git(root, &info.id)?;
     // Parent 0 is HEAD, parent 1 is the index, parent 2 is untracked files.
     if let Some(untracked) = info.parents.get(2) {
-        for mut file in commit_files_from_git(root, untracked)? {
-            file.kind = "untracked".to_string();
-            file.old_path = None;
-            if files.iter().any(|existing| existing.path == file.path) {
-                continue;
-            }
-            files.push(file);
-        }
+        merge_untracked(&mut files, commit_files_from_git(root, untracked)?);
     }
     files.sort_by_cached_key(|file| file.path.to_lowercase());
     Ok(StashDetails {
@@ -119,6 +112,28 @@ pub fn stash_details(repo: &Repository, oid: &str) -> AppResult<StashDetails> {
         message: info.summary.trim().to_string(),
         files,
     })
+}
+
+fn merge_untracked(files: &mut Vec<CommitFile>, untracked: Vec<CommitFile>) {
+    if untracked.is_empty() {
+        return;
+    }
+    // Mark new entries before moving them so the set can borrow both lists.
+    let mut seen = HashSet::with_capacity(files.len() + untracked.len());
+    seen.extend(files.iter().map(|file| file.path.as_str()));
+    let keep: Vec<_> = untracked
+        .iter()
+        .map(|file| seen.insert(file.path.as_str()))
+        .collect();
+    files.reserve(untracked.len());
+    for (mut file, keep) in untracked.into_iter().zip(keep) {
+        if keep {
+            file.kind.clear();
+            file.kind.push_str("untracked");
+            file.old_path = None;
+            files.push(file);
+        }
+    }
 }
 
 pub fn stash_file_diff(
@@ -141,4 +156,42 @@ pub fn stash_file_diff(
         }
     }
     Ok(tracked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str) -> CommitFile {
+        CommitFile {
+            path: path.into(),
+            old_path: Some("before".into()),
+            kind: "renamed".into(),
+            binary: true,
+        }
+    }
+
+    #[test]
+    fn merging_stash_files_keeps_tracked_metadata_and_exact_paths() {
+        let mut tracked = vec![file("a")];
+        merge_untracked(&mut tracked, vec![file("a"), file("A"), file("A")]);
+        assert_eq!(tracked.len(), 2);
+        assert_eq!(tracked[0].kind, "renamed");
+        assert_eq!(tracked[0].old_path.as_deref(), Some("before"));
+        assert_eq!(tracked[1].path, "A");
+        assert_eq!(tracked[1].kind, "untracked");
+        assert!(tracked[1].binary && tracked[1].old_path.is_none());
+    }
+
+    #[test]
+    #[ignore = "measures merging large stash file lists"]
+    fn bench_stash_paths() {
+        let make_file = |n: usize| file(&format!("src/components/file-{n:05}.ts"));
+        let mut tracked = (0..5_000).map(make_file).collect();
+        let untracked = (4_900..9_900).map(make_file).collect();
+        let start = std::time::Instant::now();
+        merge_untracked(&mut tracked, untracked);
+        eprintln!("Merged stash files in {:?}", start.elapsed());
+        assert_eq!(tracked.len(), 9_900);
+    }
 }
