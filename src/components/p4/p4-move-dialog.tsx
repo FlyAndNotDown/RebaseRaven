@@ -1,4 +1,4 @@
-import { useDialogAction } from "./use-operation-preview";
+import { useDialogAction } from "../use-dialog-action";
 import { useState } from "react";
 import { Loader2Icon } from "lucide-react";
 import { useTranslation } from "@/i18n";

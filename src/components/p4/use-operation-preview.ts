@@ -1,32 +1,6 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { createP4PreviewGate, p4DisplayError } from "@/lib/p4-operation-preview";
-
-/** Reject repeat clicks synchronously and ignore results from a previous dialog or workspace. */
-export function useDialogAction<K extends string>(key: string, disabled: boolean) {
-  const [busy, setBusy] = useState<K | null>(null);
-  const running = useRef(false);
-  const generation = useRef(0);
-  useLayoutEffect(() => () => { generation.current++; }, [key]);
-  const blocked = disabled || busy !== null;
-
-  async function run<T>(kind: K, task: () => Promise<T>, done: (value: T) => void, fail: (error: unknown) => void) {
-    if (blocked || running.current) return;
-    const owner = generation.current;
-    running.current = true;
-    setBusy(kind);
-    try {
-      const result = await task();
-      if (owner === generation.current) done(result);
-    } catch (error) {
-      if (owner === generation.current) fail(error);
-    } finally {
-      running.current = false;
-      setBusy(null);
-    }
-  }
-
-  return { busy, blocked, run };
-}
+import { useDialogAction } from "../use-dialog-action";
 
 interface PreviewOptions<T> {
   key: string;

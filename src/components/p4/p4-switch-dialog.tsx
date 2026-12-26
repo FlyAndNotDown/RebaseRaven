@@ -1,4 +1,4 @@
-import { useDialogAction } from "./use-operation-preview";
+import { useDialogAction } from "../use-dialog-action";
 import { useP4Streams } from "./use-p4-streams";
 import { useState } from "react";
 import { ArrowDownIcon, LoaderCircleIcon } from "lucide-react";
