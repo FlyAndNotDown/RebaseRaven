@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { fillText } from "@/test/input";
+import { fillText, pressKey } from "@/test/input";
+import { deferred } from "@/test/deferred";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -9,10 +10,11 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
 import type { P4DirEntry, P4EntryStatus, P4FileSearch } from "@/types/p4";
 import { analyticsP4FilesMode } from "@/state/analytics-screen";
+import * as notices from "@/lib/p4-output-notice";
 
-const actions=vi.hoisted(()=>({listDir:vi.fn(),listDepot:vi.fn(),status:vi.fn(),search:vi.fn(),depotSearch:vi.fn(),closeSearch:vi.fn(),reconcile:vi.fn(),openClean:vi.fn(),epoch:0,connection:{root:"/workspace",port:"server:1666",user:"alice",client:"client",stream:""}}));
+const actions=vi.hoisted(()=>({listDir:vi.fn(),listDepot:vi.fn(),locate:vi.fn(),status:vi.fn(),search:vi.fn(),depotSearch:vi.fn(),closeSearch:vi.fn(),reconcile:vi.fn(),openClean:vi.fn(),epoch:0,connection:{root:"/workspace",port:"server:1666",user:"alice",client:"client",stream:""}}));
 vi.mock("@/state/p4-context",()=>({useP4Pick:()=>({connection:actions.connection,listDir:actions.listDir,listDepot:actions.listDepot,reconcile:actions.reconcile,openClean:actions.openClean,filesEpoch:actions.epoch,busy:false})}));
-vi.mock("@/lib/p4",async importOriginal=>({...await importOriginal<typeof import("@/lib/p4")>(),p4Api:{searchDepot:actions.depotSearch,listingStatus:actions.status,openWorkspaceSearch:async()=>({page:actions.search,close:actions.closeSearch})}}));
+vi.mock("@/lib/p4",async importOriginal=>({...await importOriginal<typeof import("@/lib/p4")>(),p4Api:{locate:actions.locate,searchDepot:actions.depotSearch,listingStatus:actions.status,openWorkspaceSearch:async()=>({page:actions.search,close:actions.closeSearch})}}));
 vi.mock("./p4-move-dialog", () => ({
   P4MoveDialog: ({ onMoved, onClose }: { onMoved: (path: string) => void; onClose: () => void }) =>
     <button data-move onClick={() => { onMoved("cache/child.txt"); onClose(); }}>Confirm move</button>,
@@ -44,16 +46,94 @@ it("reports the selected file-tree mode and clears it when leaving the files vie
   await render();expect(analyticsP4FilesMode()).toBe("workspace");
 });
 
+async function openMenu(path = "/workspace/cache") {
+  await act(async () => rows(path)[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })));
+}
+
+function item(label: string) {
+  const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.trim() === label);
+  expect(found, 'Missing menu item ' + label).toBeDefined();
+  return found!;
+}
+
+async function showIn(path: string, target: "Depot" | "Workspace") {
+  await openMenu(path);
+  await pressKey(item("Show in"), "ArrowRight");
+  await act(async () => item(target).click());
+}
+
+function depotEntry(path: string, dir = false): P4DirEntry {
+  return { ...entry(path, dir), path };
+}
+
+it("stops reading deeper folders after selection supersedes a pending reveal", async () => {
+  const folder = deferred<P4DirEntry[]>();
+  actions.locate.mockResolvedValueOnce({ local: "/workspace/output.tmp", depot: "//depot/src/output.tmp" });
+  actions.listDepot.mockImplementation((path: string) => {
+    if (!path) return Promise.resolve([depotEntry("//depot", true), depotEntry("//other", true)]);
+    if (path === "//depot") return folder.promise;
+    return Promise.resolve([depotEntry("//depot/src/output.tmp")]);
+  });
+  await render();
+  await showIn("/workspace/output.tmp", "Depot");
+  expect(actions.listDepot).toHaveBeenCalledWith("//depot");
+  await act(async () => rows("//other")[0].click());
+  await act(async () => folder.resolve([depotEntry("//depot/src", true)]));
+  expect(actions.listDepot).not.toHaveBeenCalledWith("//depot/src");
+  expect(container.querySelector("[data-directory-history]")?.getAttribute("data-directory-history")).toBe("//other");
+});
+
+it("keeps a newer selection when an older location request finishes", async () => {
+  const located = deferred<{local: string; depot: string}>();
+  actions.locate.mockReturnValueOnce(located.promise);
+  await render();
+  await showIn("/workspace/cache", "Depot");
+  expect(actions.locate).toHaveBeenCalledExactlyOnceWith(actions.connection, "/workspace/cache");
+  await act(async () => rows("/workspace/output.tmp")[0].click());
+  await act(async () => located.resolve({local: "/workspace/cache", depot: "//depot/cache"}));
+  expect(container.querySelector("[data-file-view]")?.getAttribute("data-file-view")).toBe("/workspace/output.tmp");
+  expect(actions.listDepot).not.toHaveBeenCalled();
+});
+
+it("uses the last requested location when lookups return out of order", async () => {
+  const first = deferred<{local: string; depot: string}>();
+  actions.locate.mockReturnValueOnce(first.promise).mockResolvedValueOnce({
+    local: "/workspace/output.tmp", depot: "//depot/output.tmp",
+  });
+  await render();
+  await showIn("/workspace/cache", "Depot");
+  await showIn("/workspace/output.tmp", "Depot");
+  await act(async () => first.resolve({local: "/workspace/cache", depot: "//depot/cache"}));
+  expect(container.querySelector("[data-file-view]")?.getAttribute("data-file-view")).toBe("//depot/output.tmp");
+});
+
+it("does not clear a new filter when a pending location resolves", async () => {
+  const located = deferred<{local: string; depot: string}>();
+  actions.locate.mockReturnValueOnce(located.promise);
+  await render();
+  await showIn("/workspace/output.tmp", "Depot");
+  const filter = container.querySelector<HTMLInputElement>("input")!;
+  await fillText(filter, "other");
+  await act(async () => located.resolve({local: "/workspace/output.tmp", depot: "//depot/output.tmp"}));
+  expect(filter.value).toBe("other");
+  expect(actions.listDepot).not.toHaveBeenCalled();
+});
+
+it("reports only current location errors and ignores a failure after leaving the tree", async () => {
+  const notify = vi.spyOn(notices, "notifyP4Error").mockImplementation(() => {});
+  const pending = deferred<never>();
+  actions.locate.mockRejectedValueOnce(new Error("Lookup failed")).mockReturnValueOnce(pending.promise);
+  await render();
+  await showIn("/workspace/cache", "Depot");
+  expect(notify).toHaveBeenCalledExactlyOnceWith("Lookup failed");
+  await showIn("/workspace/output.tmp", "Depot");
+  await render(false);
+  await act(async () => pending.reject(new Error("Late error")));
+  expect(notify).toHaveBeenCalledTimes(1);
+});
+
 it("scopes directory reconciliation and cleanup to the right-clicked folder", async () => {
   await render();
-  async function openMenu() {
-    await act(async () => rows("/workspace/cache")[0].dispatchEvent(new MouseEvent("contextmenu", {bubbles:true,button:2})));
-  }
-  function item(label: string) {
-    const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.trim() === label);
-    expect(found, `Missing menu item: ${label}`).toBeDefined();
-    return found!;
-  }
   await openMenu();
   await act(async () => item("Reconcile").click());
   expect(actions.reconcile).toHaveBeenCalledExactlyOnceWith("/workspace/cache");

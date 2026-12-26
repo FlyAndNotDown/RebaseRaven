@@ -127,28 +127,44 @@ export function P4Files() {
   const revealId = useRef(0);
   const [reveal, setReveal] = useState<TreeReveal | null>(null);
 
-  function choose(path: string) { setSelected(path); setSelectedIsFile(true); }
-  function chooseDirectory(path: string) { setSelected(path); setSelectedIsFile(false); }
+  useLayoutEffect(() => () => { revealId.current++; }, [connectionKey]);
+
+  function cancelReveal() {
+    revealId.current++;
+    setReveal(null);
+  }
+
+  function selectPath(path: string, file: boolean) {
+    cancelReveal();
+    setSelected(path);
+    setSelectedIsFile(file);
+  }
+  function choose(path: string) { selectPath(path, true); }
+  function chooseDirectory(path: string) { selectPath(path, false); }
+
+  function revealPath(next: TreeReveal) {
+    setQuery("");
+    setMode(next.mode);
+    setReveal(next);
+    setSelected(next.path);
+    setSelectedIsFile(!next.dir);
+  }
 
   async function revealLocation(entry: FileTreeEntry, target: "workspace" | "depot") {
     if (!connection) return;
+    const id = ++revealId.current;
+    setReveal(null);
     try {
       const located = await p4Api.locate(connection, entry.path);
+      if (id !== revealId.current) return;
       const path = target === "depot" ? located.depot : located.local;
       if (!path) {
         toast.error(t("p4.thatPathIsNotInThisWorkspace"));
         return;
       }
-      setQuery("");
-      setMode(target);
-      setReveal({ id: ++revealId.current, mode: target, path, dir: entry.dir });
-      if (entry.dir) {
-        setSelected(path);
-        setSelectedIsFile(false);
-        return;
-      }
-      choose(path);
+      revealPath({ id, mode: target, path, dir: entry.dir });
     } catch (caught) {
+      if (id !== revealId.current || isCancelled(caught)) return;
       const message = errorMessage(caught);
       if (message && message !== "Login cancelled") notifyP4Error(message);
     }
@@ -231,10 +247,7 @@ export function P4Files() {
     <>
       {moving ? <P4MoveDialog key={`${connectionKey}:${moving}`} source={moving} onClose={() => setMoving(null)} onMoved={(destination) => {
         const path = workspaceFilePath(root, destination);
-        setQuery("");
-        setSelected(path);
-        setSelectedIsFile(true);
-        setReveal({ id: ++revealId.current, mode: "workspace", path, dir: false });
+        revealPath({ id: ++revealId.current, mode: "workspace", path, dir: false });
       }} /> : null}
       {operation ? <P4OperationDialog key={`${connectionKey}:${operation.kind}:${operation.path}`} operation={operation.kind} path={operation.path} depot={operation.depot} onClose={() => setOperation(null)} /> : null}
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
@@ -243,9 +256,9 @@ export function P4Files() {
           <FileTreeFilter
             title={mode === "depot" ? t("p4.depot") : t("p4.workspace")}
             query={query}
-            onQuery={setQuery}
+            onQuery={value => { cancelReveal(); setQuery(value); }}
             placeholder={mode === "depot" ? t("p4.nameOrDepotname") : t("p4.filterFiles")}
-            leading={<TreeMode mode={mode} onMode={setMode} />}
+            leading={<TreeMode mode={mode} onMode={value => { cancelReveal(); setMode(value); }} />}
           />
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden py-1">
             {root ? (
@@ -571,14 +584,14 @@ function useRevealTree(
   useEffect(() => { resolvedRef.current = onResolved; }, [onResolved]);
   useEffect(() => {
     if (!reveal || completed.current === reveal) return;
-    let live = true;
-    void expandTree(load, reveal.path, reveal.dir).then(result => {
-      if (!live) return;
+    const controller = new AbortController();
+    void expandTree(load, reveal, controller.signal).then(result => {
+      if (!result || controller.signal.aborted) return;
       completed.current = reveal;
       setOpen(current => new Set([...current, ...result.open]));
       if (result.path !== reveal.path) resolvedRef.current(result.path);
     });
-    return () => { live = false; };
+    return () => controller.abort();
   }, [reveal, load, setOpen, epoch]);
 }
 
@@ -588,8 +601,8 @@ function normalizeTreePath(path: string) {
 
 async function expandTree(
   load: (dir: string) => Promise<P4TreeEntry[]>,
-  target: string,
-  openTarget: boolean,
+  { path: target, dir: openTarget }: TreeReveal,
+  signal: AbortSignal,
 ) {
   const open: string[] = [];
   const wanted = normalizeTreePath(target);
@@ -601,6 +614,7 @@ async function expandTree(
     } catch {
       return { open, path: target };
     }
+    if (signal.aborted) return null;
     const exact = children.find((child) => normalizeTreePath(child.path) === wanted);
     if (exact) {
       if (openTarget && exact.dir) {
