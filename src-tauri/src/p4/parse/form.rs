@@ -1,16 +1,23 @@
 //! Reading and editing Perforce forms. Only unindented lines can introduce fields.
 
+const EMPTY_DESCRIPTION: &str = "<enter description here>";
+
 fn is_field(line: &str, field: &str) -> bool {
     field_value(line, field).is_some()
 }
 
 fn field_value<'a>(line: &'a str, field: &str) -> Option<&'a str> {
+    let (name, value) = split_field(line)?;
+    name.eq_ignore_ascii_case(field).then_some(value)
+}
+
+fn split_field(line: &str) -> Option<(&str, &str)> {
     // Continuation lines are data, even when they start with a field name.
     if is_indented(line) {
         return None;
     }
     let (name, value) = line.split_once(':')?;
-    name.trim_end().eq_ignore_ascii_case(field).then_some(value)
+    Some((name.trim_end(), value))
 }
 
 fn is_indented(line: &str) -> bool {
@@ -62,50 +69,10 @@ pub fn normalize_description<'a>(lines: impl Iterator<Item = &'a str>) -> String
         .collect::<Vec<_>>()
         .join("\n");
     let text = text.trim();
-    if text == "<enter description here>" {
+    if text == EMPTY_DESCRIPTION {
         String::new()
     } else {
         text.to_owned()
-    }
-}
-
-pub fn set_description(spec: &str, description: &str) -> String {
-    let mut out = String::with_capacity(spec.len());
-    let mut skipping = false;
-    let mut wrote = false;
-    for line in spec.lines() {
-        if skipping {
-            if is_indented(line) || line.is_empty() {
-                continue;
-            }
-            skipping = false;
-        }
-        if is_field(line, "Description") {
-            push_description(&mut out, description);
-            wrote = true;
-            skipping = true;
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    if !wrote {
-        push_description(&mut out, description);
-    }
-    out
-}
-
-fn push_description(out: &mut String, description: &str) {
-    out.push_str("Description:\n");
-    let text = description.trim();
-    if text.is_empty() {
-        out.push_str("\t<enter description here>\n");
-        return;
-    }
-    for line in text.split('\n') {
-        out.push('\t');
-        out.push_str(line.trim_end());
-        out.push('\n');
     }
 }
 
@@ -117,48 +84,95 @@ pub fn spec_field(spec: &str, field: &str) -> String {
         .to_owned()
 }
 
-pub fn set_spec_field(spec: &str, field: &str, value: &str) -> String {
+pub enum FormEdit<'a> {
+    Value(&'a str, &'a str),
+    Block(&'a str, &'a [String]),
+    Description(&'a str),
+}
+
+impl FormEdit<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Self::Value(field, _) | Self::Block(field, _) => field,
+            Self::Description(_) => "Description",
+        }
+    }
+
+    fn write(&self, out: &mut String) {
+        out.push_str(self.name());
+        out.push(':');
+        match self {
+            Self::Value(_, value) => push_line(out, value),
+            Self::Block(_, lines) => {
+                out.push('\n');
+                for line in *lines {
+                    push_line(out, line);
+                }
+            }
+            Self::Description(text) => {
+                out.push('\n');
+                for line in text.trim().lines() {
+                    push_line(out, line.trim_end());
+                }
+            }
+        }
+    }
+}
+
+fn push_line(out: &mut String, line: &str) {
+    out.push('\t');
+    out.push_str(line);
+    out.push('\n');
+}
+
+// Replace fields in place, including any old continuation lines. Append only
+// missing fields so custom server sections retain their relative positions.
+pub fn update_form(spec: &str, edits: &[FormEdit<'_>]) -> String {
     let mut out = String::with_capacity(spec.len());
-    let mut wrote = false;
-    let replacement = format!("{field}:\t{value}\n");
+    let mut written = vec![false; edits.len()];
+    let mut replacing = false;
     for line in spec.lines() {
-        if is_field(line, field) {
-            out.push_str(&replacement);
-            wrote = true;
+        if replacing && is_indented(line) {
             continue;
+        }
+        let index = split_field(line).and_then(|(name, _)| {
+            edits
+                .iter()
+                .position(|edit| edit.name().eq_ignore_ascii_case(name))
+        });
+        if let Some(index) = index {
+            if !written[index] {
+                edits[index].write(&mut out);
+                written[index] = true;
+            }
+            replacing = true;
+            continue;
+        }
+        if !line.is_empty() {
+            replacing = false;
         }
         out.push_str(line);
         out.push('\n');
     }
-    if !wrote {
-        out.push_str(&replacement);
+    for (edit, written) in edits.iter().zip(written) {
+        if !written {
+            edit.write(&mut out);
+        }
     }
     out
 }
 
-pub fn set_block(spec: &str, field: &str, lines: &[String]) -> String {
-    let mut result = String::with_capacity(spec.len());
-    let mut active = false;
-    for line in spec.lines() {
-        if is_field(line, field) {
-            active = true;
-            continue;
-        }
-        if active && !line.is_empty() && !is_indented(line) {
-            active = false;
-        }
-        if !active {
-            result.push_str(line);
-            result.push('\n');
-        }
-    }
-    result.push_str(&format!("{field}:\n"));
-    for line in lines {
-        result.push('\t');
-        result.push_str(line);
-        result.push('\n');
-    }
-    result
+pub fn set_description(spec: &str, description: &str) -> String {
+    let text = if description.trim().is_empty() {
+        EMPTY_DESCRIPTION
+    } else {
+        description
+    };
+    update_form(spec, &[FormEdit::Description(text)])
+}
+
+pub fn set_spec_field(spec: &str, field: &str, value: &str) -> String {
+    update_form(spec, &[FormEdit::Value(field, value)])
 }
 
 #[cfg(test)]
@@ -202,6 +216,32 @@ Files:
             read_description(&remove_spec_field(source, "Root")),
             read_description(source)
         );
+    }
+
+    #[test]
+    fn a_block_edit_replaces_repeated_headers_once_and_keeps_unknown_sections() {
+        let spec = "View:\n\told\nExtra:\n\tView: sample\n\nVIEW:\n\tobsolete\n";
+        let view = ["new".to_string()];
+        let edits = [
+            FormEdit::Block("View", &view),
+            FormEdit::Value("Owner", "editor"),
+        ];
+        let saved = update_form(spec, &edits);
+        assert_eq!(
+            saved,
+            "View:\n\tnew\nExtra:\n\tView: sample\n\nOwner:\teditor\n"
+        );
+        assert_eq!(update_form(&saved, &edits), saved);
+    }
+
+    #[test]
+    fn empty_changelist_descriptions_keep_the_native_prompt() {
+        let saved = set_description("Change: new", "  ");
+        assert_eq!(
+            saved,
+            "Change: new\nDescription:\n\t<enter description here>\n"
+        );
+        assert_eq!(read_description(&saved), "");
     }
 
     #[test]

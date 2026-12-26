@@ -1,6 +1,6 @@
 //! Workspace settings preserve server-managed and unexposed form fields.
 use super::config::ConfigUpdate;
-use super::parse::{block, parse_ztag, set_block, set_spec_field, spec_field, stable_spec};
+use super::parse::{block, parse_ztag, spec_field, stable_spec, update_form, FormEdit};
 use super::review::{allow_empty, run};
 use super::workspace::{connection_after_create, env_for, validate_workspace_root, P4Connection};
 use crate::error::{AppError, AppResult};
@@ -108,15 +108,17 @@ fn edited_spec(spec: &str, edit: &P4WorkspaceEdit) -> AppResult<String> {
     {
         return Err(AppError::msg("Enter one valid workspace mapping per line."));
     }
-    let mut updated = set_spec_field(spec, "Root", &edit.root);
-    updated = set_spec_field(&updated, "LineEnd", &edit.line_end);
+    let mut edits = vec![
+        FormEdit::Value("Root", &edit.root),
+        FormEdit::Value("LineEnd", &edit.line_end),
+    ];
     if edit.limit_view != block(spec, "LimitView") {
-        updated = set_block(&updated, "LimitView", &edit.limit_view);
+        edits.push(FormEdit::Block("LimitView", &edit.limit_view));
     }
     if stream.is_empty() {
-        updated = set_block(&updated, "View", &edit.view);
+        edits.push(FormEdit::Block("View", &edit.view));
     }
-    Ok(updated)
+    Ok(update_form(spec, &edits))
 }
 
 pub fn save_workspace(
@@ -184,6 +186,7 @@ mod tests {
         assert_eq!(spec_field(&updated, "Options"), spec_field(SPEC, "Options"));
         assert_eq!(spec_field(&updated, "LineEnd"), "unix");
         assert_eq!(block(&updated, "LimitView"), edit().limit_view);
+        assert_eq!(edited_spec(&updated, &edit()).unwrap(), updated);
     }
     #[test]
     fn block_updates_use_the_same_field_boundaries_as_scalar_edits() {

@@ -5,8 +5,8 @@ use std::hash::{Hash, Hasher};
 use serde::{Deserialize, Serialize};
 
 use super::parse::{
-    block, block_lines, parse_ztag, read_description, set_block, set_description, set_spec_field,
-    spec_field, stable_spec,
+    block, block_lines, parse_ztag, read_description, spec_field, stable_spec, update_form,
+    FormEdit,
 };
 use super::review::run;
 use super::workspace::{env_for, P4Connection};
@@ -289,20 +289,6 @@ fn edited_spec(spec: &str, edit: &P4StreamSpecEdit) -> AppResult<String> {
             "Virtual streams must disable integration to and from their parent.",
         ));
     }
-    let mut updated = spec.to_string();
-    for (field, value) in [
-        ("Name", &edit.name),
-        ("Owner", &edit.owner),
-        ("Type", &edit.kind),
-        ("Parent", &edit.parent),
-    ] {
-        updated = set_spec_field(&updated, field, value);
-    }
-    updated = if edit.description.trim().is_empty() {
-        set_block(&updated, "Description", &[])
-    } else {
-        set_description(&updated, &edit.description)
-    };
     let pairs = [
         ("locked", "unlocked", edit.options.locked),
         ("ownersubmit", "allsubmit", edit.options.owner_submit),
@@ -320,15 +306,20 @@ fn edited_spec(spec: &str, edit: &P4StreamSpecEdit) -> AppResult<String> {
             .iter()
             .map(|(yes, no, enabled)| if *enabled { *yes } else { *no }),
     );
-    updated = set_spec_field(&updated, "Options", &options.join(" "));
-    for (field, lines) in [
-        ("Paths", &edit.paths),
-        ("Remapped", &edit.remapped),
-        ("Ignored", &edit.ignored),
-    ] {
-        updated = set_block(&updated, field, lines);
-    }
-    Ok(updated)
+    Ok(update_form(
+        spec,
+        &[
+            FormEdit::Value("Name", &edit.name),
+            FormEdit::Value("Owner", &edit.owner),
+            FormEdit::Value("Type", &edit.kind),
+            FormEdit::Value("Parent", &edit.parent),
+            FormEdit::Description(&edit.description),
+            FormEdit::Value("Options", &options.join(" ")),
+            FormEdit::Block("Paths", &edit.paths),
+            FormEdit::Block("Remapped", &edit.remapped),
+            FormEdit::Block("Ignored", &edit.ignored),
+        ],
+    ))
 }
 
 pub fn save_stream_spec(
@@ -344,18 +335,18 @@ pub fn save_stream_spec(
             EXISTS
         }));
     }
-    let original = if let Some(expected) = expected {
+    let updated = if let Some(expected) = expected {
         let (original, current) = loaded(connection, &edit.path)?;
         if current.fingerprint != expected {
             return Err(AppError::msg(STALE));
         }
+        let updated = edited_spec(&original, edit)?;
         if current.opened {
-            let updated = edited_spec(&original, edit)?;
             validate_private_fields(&original, &updated, &current.editable_fields)?;
         }
-        original
+        updated
     } else {
-        template(
+        let original = template(
             connection,
             &P4StreamSetup {
                 path: edit.path.clone(),
@@ -363,9 +354,9 @@ pub fn save_stream_spec(
                 parent: edit.parent.clone(),
                 parent_view: (!edit.parent_view.is_empty()).then(|| edit.parent_view.clone()),
             },
-        )?
+        )?;
+        edited_spec(&original, edit)?
     };
-    let updated = edited_spec(&original, edit)?;
     super::cli::run_p4_ok(&env_for(connection), &["stream", "-i"], Some(&updated))?;
     read_stream_spec(connection, &edit.path)
 }
@@ -453,6 +444,17 @@ mod tests {
             .split_whitespace()
             .any(|word| word == "allsubmit" || word == "unlocked"));
     }
+    #[test]
+    fn clearing_a_stream_description_keeps_server_field_order_and_no_placeholder() {
+        let mut edit = parsed(&connection(), SPEC).edit;
+        edit.description.clear();
+        edit.remapped.clear();
+        let saved = edited_spec(SPEC, &edit).unwrap();
+        assert!(saved.contains("Description:\nPaths:\n"));
+        assert!(saved.contains("Remapped:\nIgnored:\n\t.cache\nComponents:\n"));
+        assert_eq!(edited_spec(&saved, &edit).unwrap(), saved);
+    }
+
     #[test]
     fn stream_blocks_keep_comments_and_stop_before_other_fields() {
         let spec = "Description:\n\tPaths: example\nPATHS:\n  # note\n\t## inherited\n\tshare ...\nIgnored:\n\t.cache\n";

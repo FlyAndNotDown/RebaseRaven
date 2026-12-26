@@ -7,8 +7,8 @@ mod form;
 #[cfg(test)]
 use form::remove_spec_field;
 pub(super) use form::{
-    block, block_lines, normalize_description, read_description, set_block, set_description,
-    set_spec_field, spec_field, stable_spec,
+    block, block_lines, normalize_description, read_description, set_description, set_spec_field,
+    spec_field, stable_spec, update_form, FormEdit,
 };
 
 use std::collections::BTreeMap;
