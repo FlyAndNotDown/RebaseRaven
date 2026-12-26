@@ -365,6 +365,32 @@ it("tracks completed files across changelists and clears the percentage before r
   expect(model.patchActivity).toHaveBeenLastCalledWith("activity", { progress: undefined });
 });
 
+it.each(["success", "failure"])("ignores a superseded post-undo refresh on late %s", async outcome => {
+  const request = { path: "//depot/main/scene", selector: { mode: "revision" as const, revision: "2" }, changeId: "42" };
+  const preview = { target: request.path, fingerprint: "approved", output: "" };
+  const pending = ["default", "42"].map(id => ({
+    id, user: "alice", client: "example", status: "pending", description: id,
+    time: 0, shelved: false, files: [],
+  }));
+  let finish!: () => void;
+  vi.spyOn(p4Api, "applyUndo").mockResolvedValue("done");
+  vi.mocked(p4Api.refreshPending).mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    if (outcome === "failure") throw new Error("Old request failed");
+    return pending;
+  }).mockResolvedValueOnce(pending);
+  let undo!: Promise<string>;
+  await act(async () => { undo = state.applyUndo(request, preview); });
+  await act(async () => state.refresh());
+  await act(async () => state.selectChange("default"));
+  await act(async () => state.setDescription("New draft"));
+  await act(async () => { finish(); expect(await undo).toBe("done"); });
+  expect(state.selectedChange).toBe("default");
+  expect(state.description).toBe("New draft");
+  expect(toast.warning).not.toHaveBeenCalled();
+  expect(state.busy).toBe(false);
+});
+
 it("blocks overlapping undo and releases the owner even if recovery fails", async () => {
   const request = { path: "//depot/main/scene", selector: { mode: "revision" as const, revision: "2" }, changeId: "42" };
   const preview = { target: request.path, fingerprint: "approved", output: "" };

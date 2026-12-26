@@ -111,14 +111,17 @@ export function useP4Pending({
   } = {}) => {
     const { selectId, quiet = false, touched, activityId } = options;
     const owner = cache.current.get(target.tabId);
-    if (owner?.connection !== target.connection) return;
+    if (owner?.connection !== target.connection) return false;
     const overlapsRead = pendingTokens.current.has(target.tabId);
     const token = Symbol();
     pendingTokens.current.set(target.tabId, token);
-    const publish = (pending: P4Changelist[], enriching: boolean, partial = false) => {
-      if (pendingTokens.current.get(target.tabId) !== token) return;
+    const currentOwner = () => {
       const latest = cache.current.get(target.tabId);
-      if (latest?.connection !== target.connection) return;
+      return pendingTokens.current.get(target.tabId) === token && latest?.connection === target.connection
+        ? latest : null;
+    };
+    const publish = (pending: P4Changelist[], enriching: boolean, partial = false) => {
+      if (!currentOwner()) return false;
       if (!enriching) previews.current.get(target.tabId)?.cancel();
       const next = updateSession(target.tabId, (current) => ({
         ...refreshPendingSession(current, pending, selectId, target.selectedChange, enriching),
@@ -126,6 +129,7 @@ export function useP4Pending({
         pendingRefreshedAt: enriching || partial ? current.pendingRefreshedAt : Date.now(),
       }));
       if (next && !enriching) requestDiff(next, quiet);
+      return next !== null;
     };
     try {
       const fresh = Date.now() - (owner.pendingRefreshedAt ?? 0) < PENDING_REUSE_MS;
@@ -134,17 +138,19 @@ export function useP4Pending({
           touched.every(path => path.startsWith("//") && !path.includes("...") && !/[*@#]/.test(path))) {
         const paths = new Set(touched);
         const rows = await p4Api.pendingFiles(target.connection, [...paths]).catch(() => null);
-        if (pendingTokens.current.get(target.tabId) !== token) return;
-        const latest = cache.current.get(target.tabId);
-        if (latest?.connection !== target.connection) return;
+        const latest = currentOwner();
+        if (!latest) return false;
         const patched = rows && mergeOpenedFiles(latest.pending, paths, rows);
-        if (patched) { publish(patched, false, true); return; }
+        if (patched) return publish(patched, false, true);
       }
       const pending = await pendingRefreshRequest(
         target.connection, quiet, (request) => guard(target.connection, request),
         (partial) => publish(partial, true), activityId, options.fresh,
       );
-      publish(pending, false);
+      return publish(pending, false);
+    } catch (error) {
+      if (!currentOwner()) return false;
+      throw error;
     } finally {
       if (pendingTokens.current.get(target.tabId) === token) {
         pendingTokens.current.delete(target.tabId);
@@ -177,8 +183,7 @@ export function useP4Pending({
 
   const refreshAfterMutation = useCallback(async (owner: Session, selected?: string, touched?: string[]) => {
     try {
-      await reloadPending(owner, { selectId: selected, touched });
-      return true;
+      return await reloadPending(owner, { selectId: selected, touched });
     } catch (error) {
       if (!(error instanceof LoginCancelled)) toast.warning(t("p4.pendingRefreshFailed", { message: errorMessage(error) }));
       return false;
