@@ -358,69 +358,64 @@ fn run_interactive_rebase(root: &Path, onto: &str, todo: &RebaseTodo) -> AppResu
     Err(git_output_error(output))
 }
 
-pub(super) fn sequence_editor(scratch: &Path, lines: &[String]) -> AppResult<String> {
-    let todo = scratch.join("todo");
+fn sequence_editor(scratch: &Path, lines: &[String]) -> AppResult<String> {
     let mut body = lines.join("\n");
     body.push('\n');
-    fs::write(&todo, body)?;
-    write_copy_editor(scratch, "sequence-editor", &todo)
+    fs::write(scratch.join("todo"), body)?;
+    write_editor(
+        scratch,
+        "sequence-editor",
+        r#"cp "$dir/todo" "$1""#,
+        r#"Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'todo') -Destination $dest -Force"#,
+    )
 }
 
-pub(super) fn message_editor(scratch: &Path, messages: &[String]) -> AppResult<String> {
+fn message_editor(scratch: &Path, messages: &[String]) -> AppResult<String> {
     for (index, message) in messages.iter().enumerate() {
         let mut body = message.trim().to_string();
         body.push('\n');
         fs::write(scratch.join(format!("msg-{index}")), body)?;
     }
     fs::write(scratch.join("counter"), "0")?;
-    if cfg!(windows) {
-        let script = scratch.join("message-editor.ps1");
-        let dir = scratch.to_string_lossy().replace('\'', "''");
-        fs::write(
-            &script,
-            format!(
-                "$dest = $args[$args.Length - 1]\n$dir = '{dir}'\n$n = [int](Get-Content -LiteralPath (Join-Path $dir 'counter'))\n$src = Join-Path $dir (\"msg-$n\")\nif (Test-Path -LiteralPath $src) {{ Copy-Item -LiteralPath $src -Destination $dest -Force }}\nSet-Content -LiteralPath (Join-Path $dir 'counter') -Value ($n + 1) -NoNewline\nexit 0\n"
-            ),
-        )?;
-        Ok(format!(
-            "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
-            script.display()
-        ))
-    } else {
-        let script = scratch.join("message-editor");
-        fs::write(
-            &script,
-            "#!/bin/sh\ndir=$(dirname \"$0\")\nn=$(cat \"$dir/counter\")\nif [ -f \"$dir/msg-$n\" ]; then cp \"$dir/msg-$n\" \"$1\"; fi\necho $((n + 1)) > \"$dir/counter\"\nexit 0\n",
-        )?;
-        make_executable(&script)?;
-        Ok(unix_editor_command(&script))
-    }
+    write_editor(
+        scratch,
+        "message-editor",
+        r#"n=$(cat "$dir/counter")
+case "$n" in ''|*[!0-9]*) exit 1;; esac
+cp "$dir/msg-$n" "$1"
+echo $((n + 1)) > "$dir/counter""#,
+        r#"$counter = Join-Path $PSScriptRoot 'counter'
+$n = Get-Content -LiteralPath $counter -Raw
+if ($n -notmatch '^[0-9]+$') { exit 1 }
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "msg-$n") -Destination $dest -Force
+Set-Content -LiteralPath $counter -Value ([int]$n + 1) -NoNewline -Encoding ASCII"#,
+    )
 }
 
-pub(super) fn write_copy_editor(scratch: &Path, name: &str, source: &Path) -> AppResult<String> {
+// Git treats exit code zero as approval to use the edited file. Stop on the
+// first failed read or copy, before advancing any commit message counter.
+fn write_editor(scratch: &Path, name: &str, shell: &str, powershell: &str) -> AppResult<String> {
     if cfg!(windows) {
         let script = scratch.join(format!("{name}.ps1"));
-        let from = source.to_string_lossy().replace('\'', "''");
         fs::write(
             &script,
-            format!(
-                "$dest = $args[$args.Length - 1]\nCopy-Item -LiteralPath '{from}' -Destination $dest -Force\nexit 0\n"
-            ),
+            format!("$ErrorActionPreference = 'Stop'\n$dest = $args[-1]\n{powershell}\n"),
         )?;
         Ok(format!(
-            "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
-            script.display()
+            "powershell.exe -NoProfile -ExecutionPolicy Bypass -File {}",
+            crate::locate::quote_shell(&script.to_string_lossy())
         ))
     } else {
         let script = scratch.join(name);
-        let from = source.to_string_lossy().replace('\'', "'\\''");
-        fs::write(&script, format!("#!/bin/sh\ncp '{from}' \"$1\"\nexit 0\n"))?;
-        make_executable(&script)?;
+        fs::write(
+            &script,
+            format!("#!/bin/sh\nset -eu\ndir=$(dirname \"$0\")\n{shell}\n"),
+        )?;
         Ok(unix_editor_command(&script))
     }
 }
 
-pub(super) fn unix_editor_command(script: &Path) -> String {
+fn unix_editor_command(script: &Path) -> String {
     // `/bin/sh script` reads the file, so this still works when the temp
     // directory is mounted `noexec`, and the quotes survive paths with spaces.
     format!(
@@ -429,6 +424,7 @@ pub(super) fn unix_editor_command(script: &Path) -> String {
     )
 }
 
+#[cfg(test)]
 pub(super) fn make_executable(path: &Path) -> AppResult<()> {
     #[cfg(unix)]
     {
@@ -632,6 +628,66 @@ pub(super) fn ensure_clean_for_replay(repo: &Repository) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    fn editor_repo(prefix: &str) -> tempfile::TempDir {
+        let scratch = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
+        super::run_git_stdout(scratch.path(), &["init", "-q"]).unwrap();
+        scratch
+    }
+
+    fn run_editor(dir: &Path, editor: &str) -> bool {
+        // Let Git invoke the editor with the platform's actual shell quoting.
+        super::run_git_env(
+            dir,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-m",
+                "original",
+                "--edit",
+            ],
+            &[("GIT_EDITOR", editor)],
+        )
+        .unwrap()
+        .status
+        .success()
+    }
+
+    #[test]
+    fn sequence_editor_reports_a_missing_plan_to_git() {
+        let scratch = editor_repo("plan 'one' ");
+        let dir = scratch.path();
+        let editor = super::sequence_editor(dir, &["pick abc123".into()]).unwrap();
+        assert!(run_editor(dir, &editor));
+        std::fs::remove_file(dir.join("todo")).unwrap();
+        assert!(!run_editor(dir, &editor));
+    }
+
+    #[test]
+    fn message_editor_keeps_failed_messages_pending() {
+        let scratch = editor_repo("messages [one] ");
+        let dir = scratch.path();
+        let editor = super::message_editor(dir, &["first".into(), "second".into()]).unwrap();
+        assert!(run_editor(dir, &editor));
+        std::fs::remove_file(dir.join("msg-1")).unwrap();
+        assert!(!run_editor(dir, &editor));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("counter")).unwrap().trim(),
+            "1"
+        );
+        std::fs::write(dir.join("msg-1"), "second\n").unwrap();
+        assert!(run_editor(dir, &editor));
+        let log = super::run_git_stdout(dir, &["log", "--format=%s"]).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&log).lines().collect::<Vec<_>>(),
+            ["second", "first"]
+        );
+    }
 
     #[test]
     fn mail_patch_detection_reads_only_the_header() {
