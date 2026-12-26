@@ -1,3 +1,4 @@
+import { ConflictHistory } from "@/lib/conflict-history";
 import { ConflictBlocks } from "./conflict-blocks";
 import { SyntaxText, SyntaxTextarea } from "@/components/syntax-text";
 import { DiffSearchBar, DiffSearchButton, DiffSearchScope, DiffSearchSelection } from "@/components/diff-search";
@@ -65,14 +66,15 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   displayError?: (error: unknown) => string;
 }) {
   useTranslation();
-  const [text, setText] = useState(() => initialText.replace(/\r\n/g, "\n"));
+  const [history] = useState(() => new ConflictHistory(initialText.replace(/\r\n/g, "\n")));
+  const [revision, setRevision] = useState(history.state);
+  const { text, canUndo, canRedo } = revision;
   const [whole, setWhole] = useState(false);
   const { prefs, setDiffOptions } = useWorkspacePick(["prefs", "setDiffOptions"]);
   const split = prefs.diffSplit;
   const editor = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const textRef = useRef(text);
   const busyRef = useRef(false);
   const blocked = busy || disabled;
   useLayoutEffect(() => { busyRef.current = blocked; }, [blocked]);
@@ -85,18 +87,14 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
     catch (caught) { setError(displayError(caught)); }
     finally { busyRef.current = false; setBusy(false); }
   }
-  const save = () => perform(async () => { await onSave?.(textRef.current); });
+  const save = () => perform(async () => { await onSave?.(history.state.text); });
   const runExternal = () => perform(async () => {
-    const next = await onExternal(textRef.current);
-    if (typeof next === "string") replaceText(next.replace(/\r\n/g, "\n"));
+    const next = await onExternal(history.state.text);
+    if (typeof next === "string") setRevision(history.edit(next.replace(/\r\n/g, "\n")));
   });
   const [active, setActive] = useState(0);
-  const [canUndo, setCanUndo] = useState(false);
-  const [canRedo, setCanRedo] = useState(false);
   const pendingScroll = useRef<number | null>(null);
   const hunkRefs = useRef<Array<HTMLDivElement | null>>([]);
-  const past = useRef<string[]>([]);
-  const future = useRef<string[]>([]);
   const hunks = useMemo(() => conflictHunks(text), [text]);
   const segments = useMemo(() => conflictSegments(text, hunks), [text, hunks]);
   const searchLines = useMemo(() => text.split("\n"), [text]);
@@ -109,53 +107,11 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
     hunkRefs.current[index]?.scrollIntoView({ block: "center" });
   }, [text, shown]);
 
-  function showText(next: string) {
-    textRef.current = next;
-    setText(next);
-  }
-
-  function replaceText(next: string) {
-    const currentText = textRef.current;
-    if (next === currentText) return;
-    past.current.push(currentText);
-    if (past.current.length > 200) past.current.shift();
-    future.current = [];
-    setCanUndo(true);
-    setCanRedo(false);
-    showText(next);
-  }
-
   function edit(next: string) {
-    // Block offsets belong to the rendered text. Reject stale callbacks
-    // without suppressing subsequent input events in the same timer tick.
-    if (busyRef.current || textRef.current !== text) return;
-    replaceText(next);
+    // Block offsets belong to the rendered revision.
+    if (busyRef.current || history.state !== revision) return;
+    setRevision(history.edit(next));
   }
-
-  function undo() {
-    const prev = past.current.pop();
-    if (prev == null) return;
-    future.current.push(textRef.current);
-    setCanUndo(past.current.length > 0);
-    setCanRedo(true);
-    showText(prev);
-  }
-
-  function redo() {
-    const next = future.current.pop();
-    if (next == null) return;
-    past.current.push(textRef.current);
-    setCanUndo(true);
-    setCanRedo(future.current.length > 0);
-    showText(next);
-  }
-
-  const undoRef = useRef(undo);
-  const redoRef = useRef(redo);
-  useLayoutEffect(() => {
-    undoRef.current = undo;
-    redoRef.current = redo;
-  });
 
   useEffect(() => {
     function onKey(event: globalThis.KeyboardEvent) {
@@ -172,22 +128,21 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
         if (field && (!field.closest("[data-conflict-editor]") || field.closest('[role="search"]'))) return;
       }
       event.preventDefault();
-      if (undoKey) undoRef.current();
-      else redoRef.current();
+      setRevision(undoKey ? history.undo() : history.redo());
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [history]);
 
   function choose(index: number, side: ConflictSide) {
-    if (busyRef.current || textRef.current !== text) return;
+    if (busyRef.current || history.state !== revision) return;
     const hunk = hunks[index];
     if (!hunk) return;
     const next = applyConflictChoice(text, hunk, side);
     const remaining = hunks.length - 1;
     const focus = remaining === 0 ? 0 : Math.min(index, remaining - 1);
     pendingScroll.current = focus;
-    replaceText(next);
+    setRevision(history.edit(next));
     setActive(focus);
   }
 
@@ -206,10 +161,10 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
         <IconButton label={t("git-files.nextConflict")} disabled={blocked || hunks.length === 0 || shown >= hunks.length - 1} onClick={() => go(shown + 1)}>
           <ChevronDownIcon />
         </IconButton>
-        <IconButton label={t("git-files.undo")} disabled={blocked || !canUndo} onClick={undo}>
+        <IconButton label={t("git-files.undo")} disabled={blocked || !canUndo} onClick={() => setRevision(history.undo())}>
           <Undo2Icon />
         </IconButton>
-        <IconButton label={t("git-files.redo")} disabled={blocked || !canRedo} onClick={redo}>
+        <IconButton label={t("git-files.redo")} disabled={blocked || !canRedo} onClick={() => setRevision(history.redo())}>
           <Redo2Icon />
         </IconButton>
         <span className="text-xs text-muted-foreground">
