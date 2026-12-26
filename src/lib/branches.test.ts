@@ -29,6 +29,32 @@ describe("indexRemoteBranches", () => {
     expect(shortRemoteName(input[0].name, index.remoteFor(input[0].name))).toBe("review/topic");
   });
 
+  it("keeps the best matches across the whole list, including late default branches", () => {
+    const names = ["backup", "origin", "team/core"];
+    const items = Array.from({ length: 300 }, (_, i) => branch(`${names[i % 3]}/review/${300 - i}`));
+    items.push(...["backup/review/main", "origin/review/develop", "origin/review/main",
+      "origin/review/master", "origin/unrelated"].map(branch));
+    const index = indexRemoteBranches(items, names);
+    expect(index.search("review", 3).map(item => item.name)).toEqual([
+      "origin/review/main", "origin/review/master", "origin/review/develop",
+    ]);
+    const first = index.search("review", 80);
+    expect(first).toHaveLength(80);
+    expect(first.every(item => item.name.startsWith("origin/review/"))).toBe(true);
+    expect(index.search("core/review/1", 80).every(item => item.name.startsWith("team/core/review/1"))).toBe(true);
+    expect(index.search("", 80)).toEqual([]);
+    expect(index.search("review", 0)).toEqual([]);
+    expect(index.search("unrelated", 80)).toEqual([items.at(-1)]);
+  });
+
+  it("preserves the order of matching names that compare equally at the limit", () => {
+    const items = ["backup/z", "backup/a", "backup/a", "backup/m", "backup/a"].map(branch);
+    const index = indexRemoteBranches(items, ["backup"]);
+    const results = index.search("backup", 2);
+    expect(results[0]).toBe(items[1]);
+    expect(results[1]).toBe(items[2]);
+  });
+
   it("puts origin first and default branches first within a remote", () => {
     const groups = indexRemoteBranches(
       [branch("upstream/zeta"), branch("origin/feature"), branch("origin/main"), branch("origin/develop")],

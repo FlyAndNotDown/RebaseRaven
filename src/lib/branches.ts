@@ -21,6 +21,12 @@ export function defaultBranchRank(shortName: string) {
   return 3;
 }
 
+type BranchMatch = { branch: BranchInfo; name: string; remoteRank: number; rank: number };
+
+function compareMatches(left: BranchMatch, right: BranchMatch) {
+  return left.remoteRank - right.remoteRank || left.rank - right.rank || left.name.localeCompare(right.name);
+}
+
 /** Git can load remote names containing slashes. Match the longest configured
  * prefix, just like checkout, and retain stale refs of unconfigured remotes. */
 export function indexRemoteBranches(branches: BranchInfo[], names: string[]) {
@@ -49,7 +55,30 @@ export function indexRemoteBranches(branches: BranchInfo[], names: string[]) {
     return groupRemoteBranches(filtered, remoteFor, includeEmpty && !query ? names : []);
   }
 
-  return { items, remoteFor, groups };
+  /** The menu only displays a small prefix. Insert after ties to preserve the
+   * order of a stable full sort even when names compare identically. */
+  function search(query: string, limit: number): BranchInfo[] {
+    if (!query || limit <= 0) return [];
+    const matches: BranchMatch[] = [];
+    for (const branch of items) {
+      const name = branch.name;
+      if (!name.toLowerCase().includes(query)) continue;
+      const match = { branch, name, remoteRank: remoteGroupRank(remoteFor(name)), rank: defaultBranchRank(name) };
+      if (matches.length === limit && compareMatches(match, matches[limit - 1]) >= 0) continue;
+      let low = 0;
+      let high = matches.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (compareMatches(matches[mid], match) <= 0) low = mid + 1;
+        else high = mid;
+      }
+      matches.splice(low, 0, match);
+      if (matches.length > limit) matches.pop();
+    }
+    return matches.map(match => match.branch);
+  }
+
+  return { items, remoteFor, groups, search };
 }
 
 /**

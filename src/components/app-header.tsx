@@ -9,12 +9,9 @@ import {
   type PointerEvent,
 } from "react";
 import {
-  CheckIcon,
   ChevronDownIcon,
   CodeXmlIcon,
   FolderOpenIcon,
-  GitBranchIcon,
-  GlobeIcon,
   PlusIcon,
   SquareTerminalIcon,
   XIcon,
@@ -24,37 +21,27 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { HoverTip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ActivityMeter } from "@/components/activity-meter";
 import { AppMenu } from "@/components/app-menu";
 import { AppToolbar } from "@/components/app-toolbar";
-import { RepositoryRefButton, RepositoryTools, ToolbarAction } from "@/components/repository-toolbar";
+import { RepositoryTools, ToolbarAction } from "@/components/repository-toolbar";
 import { P4Header } from "@/components/p4/p4-header";
 import { VcsIcon } from "@/components/vcs-icon";
 import { WindowControls } from "@/components/window-controls";
 import { CreateBranchDialog } from "@/components/create-ref-dialogs";
-import { defaultBranchRank, indexRemoteBranches, remoteGroupRank, shortRemoteName } from "@/lib/branches";
 import { disambiguateRepoLabels } from "@/lib/format";
-import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cn } from "@/lib/utils";
 import { desktopPlatform } from "@/lib/desktop-platform";
-import { useGitPick, type AppTab } from "@/state/git-context";
-import type { BranchInfo } from "@/types/git";
+import { BranchMenu } from "./branch-menu";
+import { useGitPick, useGitSelect, type AppTab } from "@/state/git-context";
 
 export function AppHeader() {
   useTranslation();
   const {
-    snapshot,
     tabs,
     activeTab,
     activeTabId,
@@ -65,12 +52,9 @@ export function AppHeader() {
     openWelcomeTab,
     openTerminal,
     openInEditor,
-    ensureBranches,
-    checkoutBranch,
     openPanel,
     setOpenPanel,
   } = useGitPick([
-    "snapshot",
     "tabs",
     "activeTab",
     "activeTabId",
@@ -81,42 +65,12 @@ export function AppHeader() {
     "openWelcomeTab",
     "openTerminal",
     "openInEditor",
-    "ensureBranches",
-    "checkoutBranch",
     "openPanel",
     "setOpenPanel",
   ]);
   const branchOpen = openPanel === "new-branch";
   const setBranchOpen = (open: boolean) => setOpenPanel(open ? "new-branch" : null);
-  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
-  const [branchQuery, setBranchQuery] = useState("");
-  const repo = snapshot?.repo;
-  const local = snapshot?.branches.local ?? [];
-  const remoteBranches = snapshot?.branches.remote;
-  const remotes = snapshot?.remotes;
-  const remote = useMemo(() => {
-    const remoteNames = remotes?.map((item) => item.name) ?? [];
-    return indexRemoteBranches(remoteBranches ?? [], remoteNames);
-  }, [remoteBranches, remotes]);
-  const query = branchQuery.trim().toLowerCase();
-  const remoteGroups = useMemo(() => remote.groups(), [remote]);
-  const filteredRemote = useMemo(() => {
-    if (!query) return [];
-    return remote.items
-      .filter((branch) => branch.name.toLowerCase().includes(query))
-      .sort((left, right) => {
-        const leftRemote = remote.remoteFor(left.name);
-        const rightRemote = remote.remoteFor(right.name);
-        const remoteRank = remoteGroupRank(leftRemote) - remoteGroupRank(rightRemote);
-        if (remoteRank !== 0) return remoteRank;
-        const nameRank = defaultBranchRank(left.name) - defaultBranchRank(right.name);
-        return nameRank !== 0 ? nameRank : left.name.localeCompare(right.name);
-      })
-      .slice(0, 80);
-  }, [query, remote]);
-  const current = repo?.isDetached
-    ? (repo.headId?.slice(0, 7) ?? t("desktop.appHeader.detached"))
-    : (repo?.currentBranch ?? t("desktop.appHeader.unknown"));
+  const repo = useGitSelect(state => state.snapshot?.repo);
   const perforce = activeTab.kind === "repo" && activeTab.vcs === "perforce";
   const repoOpen = activeTab.kind === "repo";
   return (
@@ -138,111 +92,26 @@ export function AppHeader() {
         {perforce ? (
           <P4Header />
         ) : repo ? (
-        <>
-          <DropdownMenu
-            open={branchMenuOpen}
-            onOpenChange={(open) => {
-              setBranchMenuOpen(open);
-              if (open) void ensureBranches();
-              else setBranchQuery("");
-            }}
-          >
-            <HoverTip label={current}>
-              <DropdownMenuTrigger asChild>
-                <RepositoryRefButton kind={repo.isDetached ? "commit" : "branch"}>{current}</RepositoryRefButton>
-              </DropdownMenuTrigger>
-            </HoverTip>
-            <DropdownMenuContent className="w-80">
-              <div className="px-1.5 pb-1.5" onPointerDown={(event) => event.stopPropagation()}>
-                <Input
-                  value={branchQuery}
-                  onChange={(event) => setBranchQuery(event.target.value)}
-                  onKeyDown={(event) => event.stopPropagation()}
-                  placeholder={t("desktop.appHeader.filter_branches")}
-                  className="h-7"
-                />
-              </div>
-              <DropdownMenuLabel>{t("desktop.appHeader.local_branches")}</DropdownMenuLabel>
-              {local
-                .filter((branch) => !query || branch.name.toLowerCase().includes(query))
-                .map((branch) => (
-                  <DropdownMenuItem
-                    key={`local:${branch.name}`}
-                    disabled={branch.isHead}
-                    onClick={() => void checkoutBranch(branch.fullRef)}
-                  >
-                    <span className="min-w-4">
-                      {branch.isHead ? <CheckIcon className="size-3.5" /> : <GitBranchIcon className="size-3.5" />}
-                    </span>
-                    <span className="truncate font-mono">{branch.name}</span>
-                  </DropdownMenuItem>
-                ))}
-              {remote.items.length > 0 ? (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuLabel>{t("desktop.appHeader.remote_branches")}</DropdownMenuLabel>
-                  {query
-                    ? filteredRemote.map((branch) => (
-                        <DropdownMenuItem
-                          key={`remote:${branch.name}`}
-                          onClick={() => void checkoutBranch(branch.fullRef)}
-                        >
-                          <GitBranchIcon />
-                          <span className="truncate font-mono text-muted-foreground">
-                            {branch.name}
-                          </span>
-                        </DropdownMenuItem>
-                      ))
-                    : remoteGroups.map(([remoteName, branches]) => (
-                        <DropdownMenuSub key={remoteName}>
-                          <DropdownMenuSubTrigger>
-                            <GlobeIcon />
-                            <span className="truncate font-mono">{remoteName}</span>
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent className="w-80 p-0">
-                            <VirtualBranchList
-                              items={branches}
-                              remoteName={remoteName}
-                              onPick={(name) => {
-                                setBranchMenuOpen(false);
-                                void checkoutBranch(name);
-                              }}
-                            />
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      ))}
-                </>
-              ) : null}
-              <DropdownMenuSeparator />
-              <HoverTip label={repo?.headId ? undefined : t("desktop.appHeader.create_a_commit_first")}>
-                <span className="block">
-                  <DropdownMenuItem disabled={!repo?.headId} aria-description={repo?.headId ? undefined : t("desktop.appHeader.create_a_commit_first")} onClick={() => setBranchOpen(true)}>
-                    <PlusIcon />
-                    {t("desktop.appHeader.new_branch")}</DropdownMenuItem>
-                </span>
-              </HoverTip>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </>
-      ) : null}
+          <BranchMenu key={repo.path} repo={repo} />
+        ) : null}
 
-      {repo && !perforce ? <AppToolbar /> : null}
+        {repo && !perforce ? <AppToolbar /> : null}
 
-      <ActivityMeter />
+        <ActivityMeter />
 
-      {repoOpen ? (
-        <RepositoryTools>
-          <ToolbarAction label={t("desktop.appHeader.open_in_editor")} onClick={() => void openInEditor()}>
-            <CodeXmlIcon />
-          </ToolbarAction>
-          <ToolbarAction label={t("desktop.appHeader.open_terminal")} onClick={() => void openTerminal()}>
-            <SquareTerminalIcon />
-          </ToolbarAction>
-          <ToolbarAction label={t("desktop.appHeader.open_repository_folder")} onClick={() => void revealRepo()}>
-            <FolderOpenIcon />
-          </ToolbarAction>
-        </RepositoryTools>
-      ) : null}
+        {repoOpen ? (
+          <RepositoryTools>
+            <ToolbarAction label={t("desktop.appHeader.open_in_editor")} onClick={() => void openInEditor()}>
+              <CodeXmlIcon />
+            </ToolbarAction>
+            <ToolbarAction label={t("desktop.appHeader.open_terminal")} onClick={() => void openTerminal()}>
+              <SquareTerminalIcon />
+            </ToolbarAction>
+            <ToolbarAction label={t("desktop.appHeader.open_repository_folder")} onClick={() => void revealRepo()}>
+              <FolderOpenIcon />
+            </ToolbarAction>
+          </RepositoryTools>
+        ) : null}
       </div>
 
       <CreateBranchDialog open={branchOpen} onOpenChange={setBranchOpen} />
@@ -578,70 +447,5 @@ function TabButton({
       </TooltipTrigger>
       <TooltipContent>{hint}</TooltipContent>
     </Tooltip>
-  );
-}
-
-function VirtualBranchList({
-  items,
-  remoteName,
-  onPick,
-}: {
-  items: BranchInfo[];
-  remoteName: string;
-  onPick: (name: string) => void;
-}) {
-  useTranslation();
-  const [query, setQuery] = useState("");
-  const row = 36;
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return items;
-    return items.filter((branch) => {
-      const short = shortRemoteName(branch.name, remoteName).toLowerCase();
-      return short.includes(needle) || branch.name.toLowerCase().includes(needle);
-    });
-  }, [items, query, remoteName]);
-  const rows = useWindowedRows(filtered.length, row, 6);
-  const height = Math.min(320, Math.max(filtered.length === 0 ? 48 : row, filtered.length * row));
-
-  return (
-    <div className="flex flex-col">
-      <div className="border-b px-2 py-2" onPointerDown={(event) => event.stopPropagation()}>
-        <Input
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            rows.viewport?.scrollTo({ top: 0 });
-          }}
-          onKeyDown={(event) => event.stopPropagation()}
-          placeholder={t("desktop.appHeader.filter_branches")}
-          className="h-7"
-        />
-      </div>
-      <ScrollArea viewportRef={rows.viewportRef} style={{ height }}>
-        {filtered.length === 0 ? (
-          <div className="flex h-full items-center justify-center px-3 text-xs text-muted-foreground">
-            {t("desktop.appHeader.no_matching_branches")}</div>
-        ) : (
-          <div>
-            <div style={{ height: rows.before }} />
-            {filtered.slice(rows.start, rows.end).map((branch) => (
-              <button
-                key={branch.name}
-                type="button"
-                className="flex w-full min-w-0 items-center gap-2 px-3 text-left font-mono text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-                style={{ height: row }}
-                title={branch.name}
-                onClick={() => onPick(branch.fullRef)}
-              >
-                <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="truncate">{shortRemoteName(branch.name, remoteName)}</span>
-              </button>
-            ))}
-            <div style={{ height: rows.after }} />
-          </div>
-        )}
-      </ScrollArea>
-    </div>
   );
 }
