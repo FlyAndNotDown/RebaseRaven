@@ -4222,7 +4222,7 @@ fn worktrees_can_be_added_listed_and_removed() {
     drop(linked);
 
     assert!(add_worktree(&repo, &tree.to_string_lossy(), None, None, None).is_err());
-    remove_worktree(&repo, &created, false).unwrap();
+    remove_worktree(&repo, &listed[1].path, false, &listed[1].fingerprint).unwrap();
     assert_eq!(list_worktrees(&repo).unwrap().len(), 1);
     let _ = fs::remove_dir_all(&root);
 }

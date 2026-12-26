@@ -234,6 +234,35 @@ fn administrative_path(repo: &Repository, tree: &WorktreeInfo) -> AppResult<Path
     found.ok_or_else(|| AppError::msg("The worktree record is missing. Reload before continuing."))
 }
 
+pub(super) fn validate_removal(repo: &Repository, path: &str, fingerprint: &str) -> AppResult<()> {
+    let trees = list_worktrees(repo)?;
+    let tree = trees
+        .iter()
+        .find(|tree| tree.path == path)
+        .filter(|tree| {
+            tree.fingerprint == fingerprint && !tree.main && !tree.current && !tree.locked
+        })
+        .ok_or_else(|| AppError::msg(STALE))?;
+
+    // A retained record can point at a folder reused before the list was opened.
+    // Only remove a live directory if both sides of its Git connection agree.
+    let source = Path::new(path);
+    match fs::symlink_metadata(source) {
+        Ok(meta) if meta.is_dir() => {
+            let pointer = read_link(&source.join(".git"), "gitdir: ")?;
+            if !same_folder(
+                &pointer.to_string_lossy(),
+                &administrative_path(repo, tree)?,
+            ) {
+                return Err(AppError::msg(STALE));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && tree.missing => {}
+        _ => return Err(AppError::msg(STALE)),
+    }
+    Ok(())
+}
+
 fn repair_target(repo: &Repository, tree: &WorktreeInfo, destination: &Path) -> AppResult<()> {
     let administrative = administrative_path(repo, tree)?;
     let pointer = read_link(&destination.join(".git"), "gitdir: ")?;

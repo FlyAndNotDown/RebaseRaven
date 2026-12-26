@@ -162,11 +162,11 @@ export function RepoStructure() {
       setBusy(true);
       const activity = beginActivity(t("git.ui.removing_worktree"), tree.path);
       try {
-        await gitApi.removeWorktree(repoPath, tree.path, force);
-        setReload((value) => value + 1);
+        await gitApi.removeWorktree(repoPath, tree.path, force, tree.fingerprint);
         toast.success(t("git.ui.removed_worktree"));
         removed = true;
       } finally {
+        setReload((value) => value + 1);
         endActivity(activity);
         setBusy(false);
       }

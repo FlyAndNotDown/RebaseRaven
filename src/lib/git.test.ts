@@ -18,6 +18,14 @@ describe("Git preview readers", () => {
     return gitApi.getWorkdirDiff("/project", "note.txt", true, false, signal);
   }
 
+  it("passes the listed worktree path and fingerprint even for forced removal", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    await gitApi.removeWorktree("/project", "/review tree ", true, "listed");
+    expect(invoke).toHaveBeenCalledWith("remove_worktree", {
+      repoPath: "/project", path: "/review tree ", force: true, fingerprint: "listed",
+    });
+  });
+
   it("passes the reviewed conflict fingerprint with the exact resolution text", async () => {
     vi.mocked(invoke)
       .mockResolvedValueOnce({ path: "note.txt", text: "", binary: false, fingerprint: "review" })

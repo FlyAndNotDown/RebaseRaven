@@ -137,8 +137,14 @@ pub fn add_worktree(
     ))
 }
 
-pub fn remove_worktree(repo: &Repository, path: &str, force: bool) -> AppResult<()> {
+pub fn remove_worktree(
+    repo: &Repository,
+    path: &str,
+    force: bool,
+    fingerprint: &str,
+) -> AppResult<()> {
     let _lock = super::worktrees::WorktreeLock::acquire(repo)?;
+    super::worktrees::validate_removal(repo, path, fingerprint)?;
     let mut args = vec!["worktree", "remove"];
     if force {
         args.push("--force");
@@ -221,9 +227,10 @@ mod structure_tests {
             .any(|tree| tree.main && !tree.current && same_folder(&tree.path, repo.workdir())));
         drop(linked);
         fs::write(Path::new(&created).join("file.txt"), "dirty\n").unwrap();
-        assert!(remove_worktree(&repo, &created, false).is_err());
+        let tree = &trees[1];
+        assert!(remove_worktree(&repo, &tree.path, false, &tree.fingerprint).is_err());
         assert!(Path::new(&created).join("file.txt").is_file());
-        remove_worktree(&repo, &created, true).unwrap();
+        remove_worktree(&repo, &tree.path, true, &tree.fingerprint).unwrap();
         assert!(!Path::new(&created).exists());
         assert!(ref_exists(&repo, "refs/heads/side"));
         assert_eq!(list_worktrees(&repo).unwrap().len(), 1);
@@ -253,7 +260,7 @@ mod structure_tests {
             let linked = open_at(Path::new(&created)).unwrap();
             assert!(list_worktrees(&linked).unwrap()[1].current);
             drop(linked);
-            remove_worktree(&repo, &created, false).unwrap();
+            remove_worktree(&repo, &trees[1].path, false, &trees[1].fingerprint).unwrap();
             assert!(!path.exists());
         }
     }

@@ -242,8 +242,8 @@ export const gitApi = {
       newBranch: options.newBranch || null,
       start: options.start || null,
     }),
-  removeWorktree: (repoPath: string, path: string, force = false) =>
-    call<void>("remove_worktree", { repoPath, path, force }),
+  removeWorktree: (repoPath: string, path: string, force: boolean, fingerprint: string) =>
+    call<void>("remove_worktree", { repoPath, path, force, fingerprint }),
   pruneWorktrees: (repoPath: string) => call<void>("prune_worktrees", { repoPath }),
   undoLastCommit: (repoPath: string) => call<UndoneCommit>("undo_last_commit", { repoPath }),
   fetchRemote: (

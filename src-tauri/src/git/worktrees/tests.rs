@@ -267,6 +267,80 @@ fn repair_does_not_adopt_another_worktree_or_repository() {
 }
 
 #[test]
+fn stale_force_removal_cannot_delete_a_replacement_worktree_at_the_same_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repository(&temp.path().join("main"));
+    let path = temp.path().join("side");
+    linked(&repo, &path, "original");
+    let selected = list_worktrees(&repo).unwrap().remove(1);
+    run_git_stdout(
+        repo.workdir(),
+        &["worktree", "remove", "--", &selected.path],
+    )
+    .unwrap();
+    linked(&repo, &path, "replacement");
+    let local = path.join("local.txt");
+    fs::write(&local, "unsaved changes").unwrap();
+
+    let result = remove_worktree(&repo, &selected.path, true, &selected.fingerprint);
+    assert!(
+        local.is_file(),
+        "replacement files must survive a stale confirmation"
+    );
+    assert_eq!(fs::read_to_string(&local).unwrap(), "unsaved changes");
+    assert_eq!(result.unwrap_err().to_string(), STALE);
+    assert_eq!(
+        list_worktrees(&repo).unwrap()[1].branch.as_deref(),
+        Some("replacement")
+    );
+}
+
+#[test]
+fn force_removal_requires_an_exact_inactive_linked_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repository(&temp.path().join("main"));
+    let path = linked(&repo, &temp.path().join("side"), "side");
+    let current = open_at(Path::new(&path)).unwrap();
+    let trees = list_worktrees(&current).unwrap();
+    for tree in &trees {
+        assert_eq!(
+            remove_worktree(&current, &tree.path, true, &tree.fingerprint)
+                .unwrap_err()
+                .to_string(),
+            STALE
+        );
+        assert!(Path::new(&tree.path).join("file.txt").is_file());
+    }
+    let selected = list_worktrees(&repo).unwrap().remove(1);
+    assert_eq!(
+        remove_worktree(&repo, "side", true, &selected.fingerprint)
+            .unwrap_err()
+            .to_string(),
+        STALE
+    );
+    assert!(Path::new(&path).is_dir());
+}
+
+#[test]
+fn force_removal_keeps_unrelated_files_at_a_reused_worktree_location() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repository(&temp.path().join("main"));
+    let side = temp.path().join("side");
+    linked(&repo, &side, "side");
+    fs::rename(&side, temp.path().join("moved")).unwrap();
+    fs::create_dir(&side).unwrap();
+    fs::write(side.join("local.txt"), "keep").unwrap();
+    let tree = list_worktrees(&repo).unwrap().remove(1);
+    assert!(remove_worktree(&repo, &tree.path, true, &tree.fingerprint).is_err());
+    assert_eq!(fs::read_to_string(side.join("local.txt")).unwrap(), "keep");
+    fs::remove_file(side.join("local.txt")).unwrap();
+    fs::remove_dir(side).unwrap();
+    let missing = list_worktrees(&repo).unwrap().remove(1);
+    remove_worktree(&repo, &missing.path, false, &missing.fingerprint).unwrap();
+    assert_eq!(list_worktrees(&repo).unwrap().len(), 1);
+}
+
+#[test]
 fn administrative_changes_serialize_across_linked_worktrees_and_existing_operations() {
     let temp = tempfile::tempdir().unwrap();
     let repo = repository(&temp.path().join("main"));
@@ -274,9 +348,10 @@ fn administrative_changes_serialize_across_linked_worktrees_and_existing_operati
     let linked_repo = open_at(Path::new(&path)).unwrap();
     let change = request(WorktreeAction::Lock, &path, Path::new(""));
     let preview = preview_worktree_change(&repo, &change).unwrap();
+    let tree = list_worktrees(&repo).unwrap().remove(1);
     let lock = WorktreeLock::acquire(&linked_repo).unwrap();
     assert!(change_worktree(&mut repo.clone(), &change, &preview.fingerprint).is_err());
-    assert!(remove_worktree(&repo, &path, true).is_err());
+    assert!(remove_worktree(&repo, &tree.path, true, &tree.fingerprint).is_err());
     assert!(prune_worktrees(&repo).is_err());
     assert!(add_worktree(
         &repo,

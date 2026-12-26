@@ -355,9 +355,10 @@ pub(crate) async fn remove_worktree(
     repo_path: String,
     path: String,
     force: Option<bool>,
+    fingerprint: String,
 ) -> AppResult<()> {
     with_repo_async(repo_path, move |repo| {
-        git::remove_worktree(repo, &path, force.unwrap_or(false))
+        git::remove_worktree(repo, &path, force.unwrap_or(false), &fingerprint)
     })
     .await
 }
