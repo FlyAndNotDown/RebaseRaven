@@ -74,7 +74,8 @@ import { fileKindClass, fileKindLabel } from "@/lib/file-kind";
 import { fileName, parentPath } from "@/lib/format";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
-import { stagingPaths } from "@/state/change-selection";
+import { filesStillMatch, reviewFiles, stagingPaths, type ReviewedFile } from "@/state/change-selection";
+import { useHeadScope, type HeadScope } from "@/state/use-head-scope";
 import { useGitPick } from "@/state/git-context";
 import { resolveCommitEditor } from "@/state/commit-editor";
 import type { FileStatus, WorkspaceSnapshot } from "@/types/git";
@@ -90,6 +91,14 @@ type ListRow =
   | ChangeRow;
 
 type ChangeListSelection = { section: ChangeSection; paths: ReadonlySet<string>; anchor: string | null };
+
+type FileReview = {
+  action: "discard" | "stash";
+  owner: HeadScope;
+  paths: string[];
+  files: ReviewedFile[];
+  includesUntracked: boolean;
+};
 
 const CONTINUE_LABEL: Record<string, string> = {
   merge: "git.ui.continue_merge",
@@ -173,8 +182,8 @@ export function ChangesPane() {
   }
   const [submission] = useState(createExclusiveAction);
   const [committing, setCommitting] = useState(false);
-  const [discardTarget, setDiscardTarget] = useState<string[] | null>(null);
-  const [stashTarget, setStashTarget] = useState<string[] | null>(null);
+  const owner = useHeadScope(activeTabId, snapshot);
+  const [review, setReview] = useState<FileReview | null>(null);
   const [sectionOpen, setSectionOpen] = useState<Record<ChangeSection, boolean>>({
     unstaged: true,
     staged: true,
@@ -205,6 +214,18 @@ export function ChangesPane() {
       changedCount,
     };
   }, [files]);
+
+  function confirmFiles(action: FileReview["action"], paths: string[]) {
+    const files = reviewFiles(paths, byPath);
+    if (files) setReview({ action, owner, paths, files, includesUntracked: files.some(file => file.unstaged.kind === "untracked") });
+  }
+
+  const current = useMemo(() => review && review.owner === owner && filesStillMatch(review.files, byPath)
+    ? review : null, [review, owner, byPath]);
+  if (review && !current) setReview(null);
+  const discardTarget = current?.action === "discard" ? current.paths : null;
+  const stashTarget = current?.action === "stash" ? current.paths : null;
+  const stashUntracked = current?.includesUntracked ?? false;
 
   const sources = useMemo(() => tree ? {
     unstaged: buildChangeTree(files.unstaged),
@@ -360,7 +381,7 @@ export function ChangesPane() {
       primaryAction(section, targets);
     } else if ((event.key === "Delete" || event.key === "Backspace") && section === "unstaged") {
       event.preventDefault();
-      setDiscardTarget(targets);
+      confirmFiles("discard", targets);
     } else if (event.key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       setSelection({ section, paths: new Set(order[section]), anchor: order[section][0] ?? null });
@@ -415,10 +436,10 @@ export function ChangesPane() {
         </ContextMenuItem>
         {section === "unstaged" ? (
           <>
-            <ContextMenuItem onClick={() => setStashTarget(targets)}>
+            <ContextMenuItem onClick={() => confirmFiles("stash", targets)}>
               <ArchiveIcon />{t(many ? "git.dynamic.stashFiles" : "git.dynamic.stashChanges", { count: targets.length })}
             </ContextMenuItem>
-            <ContextMenuItem variant="destructive" onClick={() => setDiscardTarget(targets)}>
+            <ContextMenuItem variant="destructive" onClick={() => confirmFiles("discard", targets)}>
               <Trash2Icon />{t(many ? "git.dynamic.discardMenuFiles" : "git.dynamic.discardChanges", { count: targets.length })}
             </ContextMenuItem>
           </>
@@ -512,9 +533,9 @@ export function ChangesPane() {
         </ContextMenuItem>
         {row.section === "unstaged" ? (
           <>
-            <ContextMenuItem onClick={() => setStashTarget(paths)}>
+            <ContextMenuItem onClick={() => confirmFiles("stash", paths)}>
               <ArchiveIcon />{t("git.ui.stash_folder")}</ContextMenuItem>
-            <ContextMenuItem variant="destructive" onClick={() => setDiscardTarget(paths)}>
+            <ContextMenuItem variant="destructive" onClick={() => confirmFiles("discard", paths)}>
               <Trash2Icon />{t("git.ui.discard_folder")}</ContextMenuItem>
             {allUntracked ? (
               <ContextMenuItem onClick={() => void ignorePaths([ignorePathPattern(row.dir.path, true)])}>
@@ -657,9 +678,6 @@ export function ChangesPane() {
   }
 
   const totalSelected = selectedPaths.length;
-  const stashUntracked = (stashTarget ?? []).some(
-    (path) => byPath.unstaged.get(path)?.kind === "untracked",
-  );
 
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
@@ -726,7 +744,7 @@ export function ChangesPane() {
             variant="ghost"
             size="sm"
             disabled={!files.unstaged.length}
-            onClick={() => setDiscardTarget(files.unstaged.map((file) => file.path))}
+            onClick={() => confirmFiles("discard", files.unstaged.map((file) => file.path))}
           >
             <Undo2Icon data-icon="inline-start" />{t("git.ui.discard_all")}</Button>
           <div className="inline-flex overflow-hidden rounded-lg">
@@ -768,7 +786,7 @@ export function ChangesPane() {
         </div>
       </form>
 
-      <Dialog open={!!discardTarget} onOpenChange={(open) => !open && setDiscardTarget(null)}>
+      <Dialog open={!!discardTarget} onOpenChange={(open) => !open && setReview(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -779,25 +797,25 @@ export function ChangesPane() {
             <DialogDescription>{t("git.ui.this_restores_the_selected_files_to_head_and_deletes_untracked_files_this_cannot_be_undone")}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDiscardTarget(null)}>{t("git.ui.cancel")}</Button>
+            <Button variant="outline" onClick={() => setReview(null)}>{t("git.ui.cancel")}</Button>
             <Button
               variant="destructive"
               onClick={() => {
                 if (discardTarget) void discard(discardTarget);
-                setDiscardTarget(null);
+                setReview(null);
               }}
             >{t("git.ui.discard")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!stashTarget} onOpenChange={(open) => !open && setStashTarget(null)}>
+      <Dialog open={!!stashTarget} onOpenChange={(open) => !open && setReview(null)}>
         <DialogContent className="sm:max-w-md">
           {stashTarget ? (
             <StashPathsForm
               paths={stashTarget}
               includesUntracked={stashUntracked}
-              onCancel={() => setStashTarget(null)}
+              onCancel={() => setReview(null)}
               onStash={message => stashSave(message, stashUntracked, stashTarget)}
             />
           ) : null}

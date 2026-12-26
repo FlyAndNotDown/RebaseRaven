@@ -154,3 +154,53 @@ it("keeps a reopened stash draft when the previous request succeeds", async () =
   expect(dialog().querySelector("input")!.value).toBe("Another file");
   expect(dialog().querySelector("h2")?.textContent).toBe("Stash 1 file");
 });
+
+it.each(["tab", "repository", "branch", "tip", "removed", "staged", "kind", "rename"])(
+  "withdraws a discard when the reviewed %s changes",
+  async change => {
+    await render();
+    await act(async () => control("Discard all").click());
+    expect(dialog().textContent).toContain("2 files");
+    const next = structuredClone(model.snapshot);
+    switch (change) {
+      case "tab": model.activeTabId = "other"; break;
+      case "repository": next.repo.path = "another"; break;
+      case "branch": next.repo.currentBranch = "other"; break;
+      case "tip": next.repo.headId = "new"; break;
+      case "removed": next.status.unstaged.pop(); break;
+      case "staged": next.status.staged.push({ ...edited, staged: true }); break;
+      case "kind": next.status.unstaged[1].kind = "modified"; break;
+      case "rename": next.status.unstaged[0].oldPath = "old"; break;
+    }
+    model.snapshot = next;
+    await render();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(model.discard).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps unaffected files selected across refresh and ignores new files during discard", async () => {
+  await render();
+  expect(await pressKey(list(), "Delete")).toBe(true);
+  expect(dialog().textContent).toContain("note.ts");
+  model.snapshot = structuredClone(model.snapshot);
+  model.snapshot.status.unstaged.unshift({ ...edited, path: "later" });
+  model.snapshot.status.staged.push({ ...added, staged: true });
+  await render();
+  await click("Discard");
+  expect(model.discard).toHaveBeenCalledExactlyOnceWith([edited.path]);
+});
+
+it("keeps a stash draft across equivalent refreshes and closes it if a selected file is staged", async () => {
+  await render();
+  await fileAction("Stash changes…");
+  await fillText(dialog().querySelector("input")!, "Draft");
+  model.snapshot = structuredClone(model.snapshot);
+  await render();
+  expect(dialog().querySelector("input")!.value).toBe("Draft");
+  model.snapshot = structuredClone(model.snapshot);
+  model.snapshot.status.staged.push({ ...added, staged: true });
+  await render();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(model.stashSave).not.toHaveBeenCalled();
+});
