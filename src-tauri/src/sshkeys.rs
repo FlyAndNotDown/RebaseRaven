@@ -82,18 +82,18 @@ pub fn list() -> AppResult<SshKeyList> {
 }
 
 pub fn preview(source: &str) -> AppResult<SshKeyPreview> {
-    let source = PathBuf::from(source.trim());
-    inspect_source(&source)?;
-    let file_name = file_name_of(&source)?;
+    let source = Path::new(source);
+    inspect_source(source)?;
+    let file_name = file_name_of(source)?;
     let dest = ssh_dir()?.join(&file_name);
     let encrypted = match find_ssh_keygen() {
-        Some(keygen) => matches!(reveal_public(&keygen, &source, ""), Revealed::Encrypted),
+        Some(keygen) => matches!(reveal_public(&keygen, source, ""), Revealed::Encrypted),
         None => false,
     };
     Ok(SshKeyPreview {
         encrypted,
-        in_ssh_folder: same_file(&source, &dest),
-        has_public: read_public_text(&public_path(&source)).is_some(),
+        in_ssh_folder: same_file(source, &dest),
+        has_public: read_public_text(&public_path(source)).is_some(),
         file_name,
     })
 }
@@ -110,11 +110,11 @@ pub fn generate(
 }
 
 pub fn import(source: &str, passphrase: &str) -> AppResult<SshKeyInfo> {
-    let source = PathBuf::from(source.trim());
-    inspect_source(&source)?;
+    let source = Path::new(source);
+    inspect_source(source)?;
     let dir = ssh_dir()?;
     ensure_ssh_dir(&dir)?;
-    import_at(&dir, &source, passphrase)
+    import_at(&dir, source, passphrase)
 }
 
 pub fn delete(name: &str) -> AppResult<()> {
@@ -270,7 +270,7 @@ fn finish_import(
 }
 
 fn delete_at(dir: &Path, name: &str) -> AppResult<()> {
-    let name = name.trim();
+    // This is a directory entry, not a draft name. Trimming can select a different key.
     validate_component(name)?;
     let path = child_path(dir, name)?;
     if !path.is_file() {
@@ -589,6 +589,7 @@ fn validate_component(name: &str) -> AppResult<()> {
         || name.len() > 128
         || name == "."
         || name == ".."
+        || (cfg!(windows) && name.ends_with([' ', '.']))
         || name
             .chars()
             .any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | ':'))
@@ -1058,6 +1059,45 @@ mod tests {
         assert!(is_putty_text("PuTTY-User-Key-File-3: ssh-ed25519\n"));
         assert!(validate_passphrase(&"x".repeat(1023)).is_ok());
         assert!(validate_passphrase(&"x".repeat(1024)).is_err());
+    }
+
+    #[test]
+    fn deletion_preserves_whitespace_in_the_selected_filename() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        for name in ["identity", " identity"] {
+            let path = dir.join(name);
+            fs::write(&path, "-----BEGIN TEST PRIVATE KEY-----\nfixture\n").unwrap();
+            fs::write(public_path(&path), "fixture").unwrap();
+        }
+
+        delete_at(dir, " identity").unwrap();
+        assert!(dir.join("identity").exists());
+        assert!(dir.join("identity.pub").exists());
+        assert!(!dir.join(" identity").exists());
+        assert!(!dir.join(" identity.pub").exists());
+        assert!(delete_at(dir, " identity").is_err());
+        assert!(dir.join("identity").exists());
+    }
+
+    #[test]
+    fn rejects_filename_suffixes_that_windows_would_strip() {
+        for name in ["identity.", "identity "] {
+            assert_eq!(validate_component(name).is_err(), cfg!(windows));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn selected_source_paths_do_not_fall_back_to_a_trimmed_neighbor() {
+        let folder = tempfile::tempdir().unwrap();
+        let neighbor = folder.path().join("neighbor.pub");
+        fs::write(&neighbor, "fixture").unwrap();
+        let missing = folder.path().join("neighbor.pub ");
+        let path = missing.to_str().unwrap();
+        let expected = inspect_source(&missing).unwrap_err().to_string();
+        assert_eq!(preview(path).unwrap_err().to_string(), expected);
+        assert_eq!(import(path, "").unwrap_err().to_string(), expected);
     }
 
     #[test]
