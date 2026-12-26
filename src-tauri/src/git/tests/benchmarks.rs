@@ -185,6 +185,46 @@ fn bench_large_index() {
 }
 
 #[test]
+#[ignore = "classifies search results across 2,000 separate folders"]
+fn bench_file_kinds() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "README", "project", "base");
+    let tip = head_id(&repo);
+    let blob = run_git_input(&root, &["hash-object", "-w", "--stdin"], b"sample").unwrap();
+    let id = std::str::from_utf8(&blob).unwrap().trim();
+    let mut input = String::new();
+    let mut paths = Vec::new();
+    for index in 0..2000 {
+        let path = format!("src/packages/module-{index:04}/example.bin");
+        let (mode, oid) = if index % 100 == 0 {
+            ("160000", tip.as_str())
+        } else {
+            ("100644", id)
+        };
+        writeln!(input, "{mode} {oid}\t{path}").unwrap();
+        paths.push(path);
+    }
+    run_git_input(&root, &["update-index", "--index-info"], input.as_bytes()).unwrap();
+    fs::write(root.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+    let paths: Vec<_> = paths.iter().map(|path| (path.as_str(), false)).collect();
+    for _ in 0..5 {
+        let start = Instant::now();
+        let kinds = files::file_kinds(&repo, &paths, &|| Ok(())).unwrap();
+        println!("2,000 folders: {:?}", start.elapsed());
+        assert_eq!(kinds.len(), paths.len());
+        for (index, &(path, _)) in paths.iter().enumerate() {
+            let expected = if index % 100 == 0 {
+                GitFileKind::Submodule
+            } else {
+                GitFileKind::Lfs
+            };
+            assert_eq!(kinds[path], expected);
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 #[ignore = "opens a synthetic working tree and reads real Git diffs"]
 fn bench_workspace_reads() {
     let (root, repo) = temp_repo();

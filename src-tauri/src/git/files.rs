@@ -42,14 +42,15 @@ pub struct BlameHunk {
 pub fn list_directory(repo: &Repository, path: &str) -> AppResult<Vec<DirEntry>> {
     let rel = safe_repo_path(path)?;
     let dir = ensure_inside_workdir(repo, &rel)?;
-    let mut pending = Vec::new();
+    let mut entries = Vec::new();
+    let mut queries = Vec::new();
     let listing = std::fs::read_dir(&dir).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => AppError::FolderMissing,
         _ => AppError::Io(error),
     })?;
     for item in listing {
         let item = item?;
-        let name = item.file_name().to_string_lossy().to_string();
+        let name = item.file_name().to_string_lossy().into_owned();
         if name == ".git" {
             continue;
         }
@@ -66,24 +67,22 @@ pub fn list_directory(repo: &Repository, path: &str) -> AppResult<Vec<DirEntry>>
         // A trailing slash lets directory-only patterns such as `out/` match.
         // `git check-ignore` also keeps a tracked path visible and refuses to
         // re-include anything inside an excluded directory.
-        let query = if dir {
+        queries.push(if dir {
             format!("{path}/")
         } else {
             path.clone()
-        };
-        pending.push((name, path, dir, query));
-    }
-    let queries: Vec<String> = pending.iter().map(|item| item.3.clone()).collect();
-    let ignored = ignored_queries(repo, &queries).unwrap_or_default();
-    let mut entries = Vec::new();
-    for (name, path, dir, query) in pending {
+        });
         entries.push(DirEntry {
             kind: GitFileKind::Regular,
-            ignored: ignored.contains(&query),
+            ignored: false,
             name,
             path,
             dir,
         });
+    }
+    let ignored = ignored_queries(repo, &queries).unwrap_or_default();
+    for (entry, query) in entries.iter_mut().zip(queries) {
+        entry.ignored = ignored.contains(&query);
     }
     let paths = entries
         .iter()
@@ -116,59 +115,74 @@ pub struct FileSearch {
     pub truncated: bool,
 }
 
-pub(super) fn file_kinds(
+fn directory_pattern(parent: &str) -> String {
+    let mut pattern = String::with_capacity(parent.len() + 14);
+    pattern.push_str(":(top,glob)");
+    if !parent.is_empty() {
+        for ch in parent.chars() {
+            if matches!(ch, '\\' | '[' | ']' | '*' | '?') {
+                pattern.push('\\');
+            }
+            pattern.push(ch);
+        }
+        pattern.push('/');
+    }
+    pattern.push('*');
+    pattern
+}
+
+fn indexed_submodules(
     repo: &Repository,
     paths: &[(&str, bool)],
     active: &impl Fn() -> AppResult<()>,
 ) -> AppResult<HashMap<String, GitFileKind>> {
     let mut kinds = HashMap::new();
-    if paths.is_empty() {
-        return Ok(kinds);
-    }
     let parents = paths
         .iter()
         .map(|(path, _)| path.rsplit_once('/').map_or("", |(parent, _)| parent))
         .collect::<BTreeSet<_>>();
-    let patterns = parents
-        .into_iter()
-        .map(|parent| {
-            let escaped = parent
-                .chars()
-                .flat_map(|ch| {
-                    if matches!(ch, '\\' | '[' | ']' | '*' | '?') {
-                        vec!['\\', ch]
-                    } else {
-                        vec![ch]
-                    }
-                })
-                .collect::<String>();
-            if parent.is_empty() {
-                ":(top,glob)*".to_string()
-            } else {
-                format!(":(top,glob){escaped}/*")
-            }
-        })
-        .collect::<Vec<_>>();
-    // Glob pathspecs restrict output to the visible directory levels, rather than exporting the full index.
-    for chunk in patterns.chunks(40) {
+    let patterns: Vec<_> = parents.into_iter().map(directory_pattern).collect();
+    // Match just the visible directory levels. Size batches by argument length
+    // and stream the records so a wide directory cannot fill an output buffer.
+    let mut record = Vec::new();
+    for chunk in pathspec_chunks(&patterns) {
         active()?;
         let args = ["ls-files", "--stage", "-z", "--"]
             .into_iter()
             .chain(chunk.iter().map(String::as_str))
             .collect::<Vec<_>>();
-        let output = run_git_stdout(repo.workdir(), &args)?;
-        for record in output.split(|byte| *byte == 0) {
+        let mut child = spawn_git_stdout(repo.workdir(), &args)?;
+        let mut reader = BufReader::new(child.stdout.take().expect("piped Git output"));
+        loop {
+            record.clear();
+            if reader.read_until(0, &mut record)? == 0 {
+                break;
+            }
+            active()?;
             if !record.starts_with(b"160000 ") {
                 continue;
             }
             if let Some(tab) = record.iter().position(|byte| *byte == b'\t') {
+                let path = record[tab + 1..]
+                    .strip_suffix(&[0])
+                    .unwrap_or(&record[tab + 1..]);
                 kinds.insert(
-                    String::from_utf8_lossy(&record[tab + 1..]).into_owned(),
+                    String::from_utf8_lossy(path).into_owned(),
                     GitFileKind::Submodule,
                 );
             }
         }
+        child.wait_checked("Could not list indexed submodules")?;
     }
+    Ok(kinds)
+}
+
+pub(super) fn file_kinds(
+    repo: &Repository,
+    paths: &[(&str, bool)],
+    active: &impl Fn() -> AppResult<()>,
+) -> AppResult<HashMap<String, GitFileKind>> {
+    let mut kinds = indexed_submodules(repo, paths, active)?;
     let mut input = Vec::new();
     for (path, dir) in paths {
         if !dir && !kinds.contains_key(*path) {
@@ -183,13 +197,12 @@ pub(super) fn file_kinds(
             &["check-attr", "-z", "--stdin", "filter"],
             &input,
         )?;
-        let fields = output.split(|byte| *byte == 0).collect::<Vec<_>>();
-        for record in fields.as_chunks::<3>().0 {
-            if record[1] == b"filter" && record[2] == b"lfs" {
-                kinds.insert(
-                    String::from_utf8_lossy(record[0]).into_owned(),
-                    GitFileKind::Lfs,
-                );
+        let mut fields = output.split(|byte| *byte == 0);
+        while let (Some(path), Some(attribute), Some(value)) =
+            (fields.next(), fields.next(), fields.next())
+        {
+            if attribute == b"filter" && value == b"lfs" {
+                kinds.insert(String::from_utf8_lossy(path).into_owned(), GitFileKind::Lfs);
             }
         }
     }

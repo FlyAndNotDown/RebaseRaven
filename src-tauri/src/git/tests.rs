@@ -19,6 +19,39 @@ pub(super) fn temp_repo() -> (PathBuf, Repository) {
 }
 
 #[test]
+fn indexed_submodule_reads_can_be_cancelled_and_retried_with_literal_directory_names() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "README", "project", "base");
+    let tip = head_id(&repo);
+    let mut paths = vec!["src[1]/tool", "folder with spaces/tool"];
+    if cfg!(unix) {
+        paths.extend(["src?/tool", "lib*/tool", "lib\\name/tool", "a\ttab/tool"]);
+    }
+    for path in &paths {
+        run_git_stdout(
+            &root,
+            &["update-index", "--add", "--cacheinfo", "160000", &tip, path],
+        )
+        .unwrap();
+    }
+    let entries: Vec<_> = paths.iter().map(|&path| (path, true)).collect();
+    let started = std::cell::Cell::new(false);
+    let cancelled = files::file_kinds(&repo, &entries, &|| {
+        if started.replace(true) {
+            Err(AppError::cancelled())
+        } else {
+            Ok(())
+        }
+    });
+    let kinds = files::file_kinds(&repo, &entries, &|| Ok(())).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert!(cancelled.unwrap_err().is_cancelled());
+    for path in paths {
+        assert_eq!(kinds.get(path), Some(&GitFileKind::Submodule), "{path}");
+    }
+}
+
+#[test]
 fn file_browser_marks_gitlinks_and_effective_lfs_attributes_without_reading_file_contents() {
     let (root, repo) = temp_repo();
     commit_file(&repo, &root, "README.md", "Project\n", "Initial commit");
