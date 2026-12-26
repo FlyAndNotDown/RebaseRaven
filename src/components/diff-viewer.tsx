@@ -1,6 +1,6 @@
 import { t, useTranslation } from "@/i18n";
 import { memo, useMemo } from "react";
-import { InfoIcon, XIcon } from "lucide-react";
+import { InfoIcon, PilcrowIcon, XIcon } from "lucide-react";
 import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
 import { DiffCode, type DiffLineActions } from "@/components/diff-code";
 import { ConflictEditor } from "@/components/conflict-editor";
@@ -233,6 +233,7 @@ export const DiffLines = memo(function DiffLines({ diff, lineActions, split }: {
   split?: boolean;
 }) {
   const preferredSplit = useWorkspaceSelect((state) => state.prefs.diffSplit);
+  const ignoreWhitespace = useWorkspaceSelect(state => state.prefs.diffIgnoreWhitespace);
   useTranslation();
   return <>
     {diff.truncated && (
@@ -245,6 +246,7 @@ export const DiffLines = memo(function DiffLines({ diff, lineActions, split }: {
     ) : !diff.truncated && (
       <div role="status" className="flex flex-1 flex-col items-center justify-center gap-1.5 p-4 text-center text-sm text-muted-foreground">
         {t("git-files.noTextDiff")}
+        {ignoreWhitespace && <span className="flex items-center gap-1 text-xs"><PilcrowIcon className="size-3" />{t("git-files.whitespaceHidden")}</span>}
       </div>
     )}
   </>;

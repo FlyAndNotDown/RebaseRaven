@@ -37,6 +37,7 @@
   "historyFailed": "Couldn’t load commit history",
   "searchFailed": "Couldn’t search files",
   "truncated": "Diff truncated. Only part of the file is shown.",
+  "whitespaceHidden": "Whitespace changes are hidden",
   "discardDescription": "The selected changes are removed from the working tree. This cannot be undone.",
   "cancel": "Cancel",
   "discard": "Discard",
