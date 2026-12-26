@@ -27,19 +27,15 @@ pub(crate) fn normalize_vcs(vcs: &str) -> &'static str {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppSession {
     pub open_paths: Vec<String>,
     /// Which system each open folder belongs to. Empty for sessions saved
     /// before Perforce support; those paths are Git repositories.
-    #[serde(default)]
     pub open_repos: Vec<OpenRepo>,
     pub active: String,
-    #[serde(default)]
     pub history_revs: HashMap<String, Vec<String>>,
-    #[serde(default)]
     pub history_expanded: HashMap<String, Vec<String>>,
-    #[serde(default)]
     pub p4_pending_expanded: HashMap<String, Vec<String>>,
 }
 
@@ -199,6 +195,29 @@ mod tests {
             .map(|repo| repo.vcs.as_str())
             .collect();
         assert_eq!(systems, ["git", "git", "perforce", "perforce"]);
+    }
+
+    #[test]
+    fn restores_partial_sessions_without_losing_tabs_and_history() {
+        let stored = r#"{
+            "openRepos":[{"path":"shared"},{"path":"shared","vcs":"perforce"}],
+            "active":"p4:shared",
+            "historyRevs":{"shared":["main"]},
+            "p4PendingExpanded":{"shared":["default"]}
+        }"#;
+        let restored = normalize_session(serde_json::from_str(stored).unwrap());
+        assert_eq!(restored.active, "p4:shared");
+        assert_eq!(restored.open_paths, ["shared", "shared"]);
+        assert_eq!(restored.open_repos[0].vcs, "git");
+        assert_eq!(restored.open_repos[1].vcs, "perforce");
+        assert_eq!(restored.history_revs["shared"], ["main"]);
+        assert_eq!(restored.p4_pending_expanded["shared"], ["default"]);
+
+        let legacy = r#"{"openPaths":["project"],"historyExpanded":{"project":["heads"]}}"#;
+        let restored = normalize_session(serde_json::from_str(legacy).unwrap());
+        assert_eq!(restored.active, "welcome");
+        assert_eq!(restored.open_repos[0].path, "project");
+        assert_eq!(restored.history_expanded["project"], ["heads"]);
     }
 
     #[test]
