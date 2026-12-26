@@ -1,7 +1,7 @@
 //! Explicit file versions shared by text, image and workspace comparisons.
 
 use super::cli;
-use super::parse::{file_type_is_binary, parse_ztag, valid_depot_path};
+use super::parse::{file_type_is_binary, parse_ztag, valid_depot_path, ztag_field};
 use super::review::run;
 use super::workspace::{
     content_file_diff, env_for, workspace_directory_path, workspace_file_spec, P4Connection,
@@ -103,21 +103,13 @@ pub fn annotate(
 
 fn parse_annotations(output: &str) -> AppResult<Vec<P4BlameLine>> {
     let mut lines = Vec::new();
-    let (mut change, mut user, mut time) = (String::new(), String::new(), String::new());
-    for raw in output.lines() {
-        let Some(tag) = raw.strip_prefix("... ") else {
-            continue;
-        };
-        let (key, value) = tag.split_once(' ').unwrap_or((tag, ""));
+    let (mut change, mut user, mut time) = ("", "", "");
+    for (key, value) in output.lines().filter_map(ztag_field) {
         match key {
-            "upper" => {
-                change.clear();
-                user.clear();
-                time.clear();
-            }
-            "lower" => change = value.to_string(),
-            "user" => user = value.to_string(),
-            "time" => time = value.to_string(),
+            "upper" => (change, user, time) = ("", "", ""),
+            "lower" => change = value,
+            "user" => user = value,
+            "time" => time = value,
             "data" => {
                 if change.is_empty()
                     || !change.bytes().all(|byte| byte.is_ascii_digit())
@@ -127,9 +119,9 @@ fn parse_annotations(output: &str) -> AppResult<Vec<P4BlameLine>> {
                 }
                 lines.push(P4BlameLine {
                     line: lines.len() + 1,
-                    change: change.clone(),
-                    user: user.clone(),
-                    time: time.clone(),
+                    change: change.to_owned(),
+                    user: user.to_owned(),
+                    time: time.to_owned(),
                     content: value.to_string(),
                 });
             }
@@ -389,6 +381,26 @@ mod tests {
 
 #[cfg(test)]
 mod annotation_tests {
+    #[test]
+    fn annotations_cannot_inherit_an_author_from_the_previous_revision() {
+        let output = "... upper 9\n... lower 4\n... user alice\n... data before\n\
+                      ... ... upper 10\n... lower 7\n... data missing metadata";
+        assert!(super::parse_annotations(output).is_err());
+    }
+
+    #[test]
+    fn annotations_accept_repeated_tag_prefixes_without_trimming_the_source() {
+        let output = "... ... upper 9\r\n... ... lower 4\r\n... ... user alice\r\n\
+                      ... ... time 100\r\n... ... data ... source  \r\n... ... data";
+        let lines = super::parse_annotations(output).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].user, "alice");
+        assert_eq!(lines[0].change, "4");
+        assert_eq!(lines[0].time, "100");
+        assert_eq!(lines[0].content, "... source  ");
+        assert_eq!(lines[1].content, "");
+    }
+
     #[test]
     fn annotations_keep_source_whitespace_and_skip_file_metadata() {
         let output = "... depotFile //depot/file\n... time 100\n\n... upper 9\n... lower 3\n... user alice\n... time 2026/01/01 10:00:00\n... data   indented \n\n... upper 9\n... lower 8\n... user bob\n... time 2026/01/02 10:00:00\n... data \n";

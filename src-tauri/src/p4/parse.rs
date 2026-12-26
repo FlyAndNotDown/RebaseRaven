@@ -28,6 +28,15 @@ pub fn parse_ztag(text: &str) -> Vec<ZtagRecord> {
     ztag_records(text).collect()
 }
 
+/// Split a tagged line without trimming field content or copying either part.
+pub(super) fn ztag_field(line: &str) -> Option<(&str, &str)> {
+    let mut field = line.strip_prefix("... ")?;
+    while let Some(next) = field.strip_prefix("... ") {
+        field = next;
+    }
+    Some(field.split_once(' ').unwrap_or((field, "")))
+}
+
 /// Keep only the current record and the first field of the next one while
 /// consuming CLI output. Repeated keys start a record, even without blank lines.
 pub(super) fn ztag_records(text: &str) -> impl Iterator<Item = ZtagRecord> + '_ {
@@ -37,11 +46,7 @@ pub(super) fn ztag_records(text: &str) -> impl Iterator<Item = ZtagRecord> + '_ 
     std::iter::from_fn(move || {
         for raw in lines.by_ref() {
             let line = raw.trim_end_matches('\r');
-            if let Some(mut rest) = line.strip_prefix("... ") {
-                while let Some(next) = rest.strip_prefix("... ") {
-                    rest = next;
-                }
-                let (key, value) = rest.split_once(' ').unwrap_or((rest, ""));
+            if let Some((key, value)) = ztag_field(line) {
                 if key.is_empty() {
                     continue;
                 }
