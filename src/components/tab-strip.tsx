@@ -1,5 +1,6 @@
 import { t, useTranslation } from "@/i18n";
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -21,9 +22,35 @@ import { VcsIcon } from "@/components/vcs-icon";
 import { disambiguateRepoLabels } from "@/lib/format";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cn } from "@/lib/utils";
-import type { AppTab } from "@/state/session";
+import type { AppTab, RepoTab } from "@/state/session";
 
-export function TabStrip({
+type StripTab = Pick<RepoTab, "id" | "path" | "vcs"> & { label: string };
+
+function repositoryTabs(allTabs: AppTab[]): StripTab[] {
+  const repos = allTabs.filter(tab => tab.kind === "repo");
+  const labels = disambiguateRepoLabels(repos);
+  return repos.map(({ id, path, vcs, name }) => ({
+    id, path, vcs, label: vcs === "perforce" ? name : labels.get(id) ?? name,
+  }));
+}
+
+function visibleTabCount(nodes: HTMLCollection, width: number) {
+  const gap = 4;
+  const moreWidth = 56;
+  const plusWidth = 32;
+  const dragReserve = 32;
+  const available = width - plusWidth - dragReserve;
+  let used = 0;
+  for (let index = 0; index < nodes.length; index += 1) {
+    const tabWidth = (nodes[index] as HTMLElement).offsetWidth;
+    const overflowSpace = index < nodes.length - 1 ? gap + moreWidth : 0;
+    if (index > 0 && used + gap + tabWidth + overflowSpace > available) return index;
+    used += (index > 0 ? gap : 0) + tabWidth;
+  }
+  return nodes.length;
+}
+
+export const TabStrip = memo(function TabStrip({
   tabs: allTabs,
   activeTabId,
   setActiveTab,
@@ -39,16 +66,17 @@ export function TabStrip({
   onOpenWelcome: () => void;
 }) {
   useTranslation();
-  const tabs = useMemo(
-    () => allTabs.filter((tab) => tab.kind === "repo"),
-    [allTabs],
-  );
+  const tabs = useMemo(() => repositoryTabs(allTabs), [allTabs]);
+  const measurements = useMemo(() => tabs.map(({ id, label }) => (
+    // Match the button padding, icon, gap and close control without mounting hidden buttons.
+    <span key={id} className="max-w-52 shrink-0 truncate px-7 text-sm">{label}</span>
+  )), [tabs]);
   const containerRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ id: string; startX: number; active: boolean } | null>(null);
   const reorderTabsRef = useRef(reorderTabs);
-  const [hiddenIds, setHiddenIds] = useState<string[]>([]);
+  const [visibleCount, setVisibleCount] = useState(1);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   useLayoutEffect(() => {
     reorderTabsRef.current = reorderTabs;
@@ -58,47 +86,13 @@ export function TabStrip({
     const container = containerRef.current;
     const measure = measureRef.current;
     if (!container || !measure) return;
-    const containerNode = container;
-    const measureNode = measure;
-
-    function update() {
-      const nodes = Array.from(measureNode.children) as HTMLElement[];
-      if (nodes.length === 0) return;
-      const gap = 4;
-      const moreWidth = 56;
-      const plusWidth = 32;
-      const dragReserve = 32;
-      const available = Math.max(0, containerNode.clientWidth - plusWidth - dragReserve);
-      const widths = nodes.map((node) => node.offsetWidth);
-
-      let used = 0;
-      let count = 0;
-      for (let index = 0; index < widths.length; index += 1) {
-        const remaining = widths.length - index - 1;
-        const overflowSpace = remaining > 0 ? gap + moreWidth : 0;
-        if (count > 0 && used + gap + widths[index] + overflowSpace > available) break;
-        used += (count > 0 ? gap : 0) + widths[index];
-        count += 1;
-      }
-      count = Math.max(1, Math.min(count, tabs.length));
-
-      let visible = tabs.slice(0, count);
-      if (!visible.some((tab) => tab.id === activeTabId)) {
-        const active = tabs.find((tab) => tab.id === activeTabId);
-        if (active) {
-          visible = [...visible.slice(0, Math.max(visible.length - 1, 0)), active];
-        }
-      }
-      const visibleSet = new Set(visible.map((tab) => tab.id));
-      setHiddenIds(tabs.filter((tab) => !visibleSet.has(tab.id)).map((tab) => tab.id));
-    }
-
+    const update = () => setVisibleCount(visibleTabCount(measure.children, container.clientWidth));
     update();
     const observer = new ResizeObserver(update);
     observer.observe(container);
     observer.observe(measure);
     return () => observer.disconnect();
-  }, [activeTabId, tabs]);
+  }, [tabs]);
 
   useEffect(() => {
     function dropTargetAt(clientX: number): { id: string; place: "before" | "after" } | null {
@@ -151,19 +145,12 @@ export function TabStrip({
     };
   }, []);
 
-  const hidden = tabs.filter((tab) => hiddenIds.includes(tab.id));
-  const visible = tabs.filter((tab) => !hiddenIds.includes(tab.id));
-  const labels = useMemo(() => disambiguateRepoLabels(tabs), [tabs]);
-
-  function canClose(tab: AppTab) {
-    return tab.kind === "repo" || tabs.length > 1;
+  const visible = tabs.slice(0, visibleCount);
+  const active = tabs.find(tab => tab.id === activeTabId);
+  if (active && visible.length > 0 && !visible.includes(active)) {
+    visible[visible.length - 1] = active;
   }
-
-  function tabLabel(tab: AppTab) {
-    if (tab.kind === "welcome") return t("desktop.appHeader.welcome");
-    if (tab.vcs === "perforce") return tab.name;
-    return labels.get(tab.id) ?? tab.name;
-  }
+  const hiddenCount = tabs.length - visible.length;
 
   function handleTabPointerDown(tabId: string, event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
@@ -178,17 +165,7 @@ export function TabStrip({
         className="pointer-events-none invisible absolute flex items-center gap-1"
         aria-hidden
       >
-        {tabs.map((tab) => (
-          <TabButton
-            key={`measure:${tab.id}`}
-            tab={tab}
-            label={tabLabel(tab)}
-            active={tab.id === activeTabId}
-            closable={canClose(tab)}
-            onSelect={() => undefined}
-            onClose={() => undefined}
-          />
-        ))}
+        {measurements}
       </div>
       <div
         ref={stripRef}
@@ -198,51 +175,23 @@ export function TabStrip({
           <TabButton
             key={tab.id}
             tab={tab}
-            label={tabLabel(tab)}
             active={tab.id === activeTabId}
-            closable={canClose(tab)}
             dragging={tab.id === draggingId}
             onSelect={() => setActiveTab(tab.id)}
             onClose={() => closeTab(tab.id)}
             onPointerDown={(event) => handleTabPointerDown(tab.id, event)}
           />
         ))}
-        {hidden.length > 0 ? (
+        {hiddenCount > 0 ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="sm" className="shrink-0 px-1.5">
-                {hidden.length}
+                {hiddenCount}
                 <ChevronDownIcon />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="min-w-52">
-              {hidden.map((tab) => {
-                const label = tabLabel(tab);
-                return (
-                  <DropdownMenuItem
-                    key={tab.id}
-                    className="gap-2"
-                    onClick={() => setActiveTab(tab.id)}
-                  >
-                    <VcsIcon vcs={tab.kind === "repo" ? tab.vcs : "git"} className="size-3.5 shrink-0" />
-                    <span className="min-w-0 flex-1 truncate">{label}</span>
-                    {canClose(tab) ? (
-                      <button
-                        type="button"
-                        className="flex size-4 items-center justify-center rounded-sm hover:bg-muted"
-                        aria-label={t("common.closeNamed", { name: label })}
-                        onClick={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          closeTab(tab.id);
-                        }}
-                      >
-                        <XIcon className="size-3" />
-                      </button>
-                    ) : null}
-                  </DropdownMenuItem>
-                );
-              })}
+              <HiddenTabs tabs={tabs} visible={visible} setActiveTab={setActiveTab} closeTab={closeTab} />
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
@@ -269,33 +218,57 @@ export function TabStrip({
       </div>
     </div>
   );
+});
+
+function HiddenTabs({
+  tabs,
+  visible,
+  setActiveTab,
+  closeTab,
+}: {
+  tabs: StripTab[];
+  visible: StripTab[];
+  setActiveTab: (id: string) => void;
+  closeTab: (id: string) => void;
+}) {
+  const shown = new Set(visible);
+  return tabs.filter(tab => !shown.has(tab)).map(({ id, label, vcs }) => (
+    <DropdownMenuItem key={id} className="gap-2" onClick={() => setActiveTab(id)}>
+      <VcsIcon vcs={vcs} className="size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <button
+        type="button"
+        className="flex size-4 items-center justify-center rounded-sm hover:bg-muted"
+        aria-label={t("common.closeNamed", { name: label })}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          closeTab(id);
+        }}
+      >
+        <XIcon className="size-3" />
+      </button>
+    </DropdownMenuItem>
+  ));
 }
 
 function TabButton({
   tab,
-  label,
   active,
-  closable,
-  dragging = false,
+  dragging,
   onSelect,
   onClose,
   onPointerDown,
 }: {
-  tab: AppTab;
-  label: string;
+  tab: StripTab;
   active: boolean;
-  closable: boolean;
-  dragging?: boolean;
+  dragging: boolean;
   onSelect: () => void;
   onClose: () => void;
-  onPointerDown?: (event: PointerEvent<HTMLDivElement>) => void;
+  onPointerDown: (event: PointerEvent<HTMLDivElement>) => void;
 }) {
-  useTranslation();
-  const hint = tab.kind === "welcome" ? t("desktop.appHeader.open_or_clone_a_repository") : tab.path;
-  const interactive = Boolean(onPointerDown);
-
   function handleAuxClick(event: MouseEvent<HTMLButtonElement>) {
-    if (event.button === 1 && closable) {
+    if (event.button === 1) {
       event.preventDefault();
       onClose();
     }
@@ -305,11 +278,10 @@ function TabButton({
     <Tooltip>
       <TooltipTrigger asChild>
         <div
-          data-tab-id={interactive ? tab.id : undefined}
+          data-tab-id={tab.id}
           onPointerDown={onPointerDown}
           className={cn(
-            "group flex h-8 max-w-52 shrink-0 items-center rounded-md pr-1 text-sm",
-            interactive && "cursor-grab touch-none",
+            "group flex h-8 max-w-52 shrink-0 items-center rounded-md pr-1 text-sm cursor-grab touch-none",
             dragging && "cursor-grabbing opacity-60",
             active
               ? "bg-muted text-foreground"
@@ -322,28 +294,26 @@ function TabButton({
             onAuxClick={handleAuxClick}
             className="flex min-w-0 flex-1 items-center gap-1.5 px-2"
           >
-            {tab.kind === "repo" ? <VcsIcon vcs={tab.vcs} className="size-3.5 shrink-0" /> : null}
-            <span className="truncate">{label}</span>
+            <VcsIcon vcs={tab.vcs} className="size-3.5 shrink-0" />
+            <span className="truncate">{tab.label}</span>
           </button>
-          {closable ? (
-            <button
-              type="button"
-              className={cn(
-                "flex size-4 items-center justify-center rounded-sm hover:bg-background/80",
-                active
-                  ? "opacity-100"
-                  : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100",
-              )}
-              onPointerDown={(event) => event.stopPropagation()}
-              onClick={onClose}
-              aria-label={t("common.closeNamed", { name: label })}
-            >
-              <XIcon className="size-3" />
-            </button>
-          ) : null}
+          <button
+            type="button"
+            className={cn(
+              "flex size-4 items-center justify-center rounded-sm hover:bg-background/80",
+              active
+                ? "opacity-100"
+                : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100",
+            )}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={onClose}
+            aria-label={t("common.closeNamed", { name: tab.label })}
+          >
+            <XIcon className="size-3" />
+          </button>
         </div>
       </TooltipTrigger>
-      <TooltipContent>{hint}</TooltipContent>
+      <TooltipContent>{tab.path}</TooltipContent>
     </Tooltip>
   );
 }

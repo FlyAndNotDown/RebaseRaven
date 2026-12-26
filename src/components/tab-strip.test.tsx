@@ -108,6 +108,17 @@ it("closes a hidden tab without selecting it", async () => {
   expect(actions.setActiveTab).not.toHaveBeenCalled();
 });
 
+it("limits mounted controls and width reads to the visible part of a large session", async () => {
+  width = 360;
+  const items = Array.from({ length: 500 }, (_, index) => tabFromPath(`/repo-${index}`));
+  const reads = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get");
+  await render(items[499].id, items);
+  expect(labels()).toEqual(["repo-0", "repo-499"]);
+  expect(host.querySelector('[aria-haspopup="menu"]')?.textContent).toBe("498");
+  expect(host.querySelectorAll("button")).toHaveLength(6);
+  expect(reads.mock.calls.length).toBeLessThan(10);
+});
+
 it("supports selection, middle click and the separate close button", async () => {
   await render();
   const select = visible()[1].querySelector("button")!;
