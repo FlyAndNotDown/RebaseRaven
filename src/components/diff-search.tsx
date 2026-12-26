@@ -9,8 +9,10 @@ import type { FileDiff } from "@/types/diff";
 import { matchAt, type TextIndex, type TextMatch } from "@/lib/text-search";
 import { formatCombo, isComposingKey } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
+import { useDiffPreview } from "./use-diff-preview";
 
 interface SearchState {
+  preview: ReturnType<typeof useDiffPreview>;
   open: boolean;
   query: string;
   matchCase: boolean;
@@ -45,7 +47,8 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
   const [matchCase, setMatchCase] = useState(false);
   const [position, setPosition] = useState(0);
   const [navigationId, requestNavigation] = useReducer((id: number) => id + 1, 0);
-  const { matches, pending } = useTextSearch(enabled && open ? lines : null, query, matchCase);
+  const preview = useDiffPreview(enabled && !Array.isArray(lines) ? lines : null);
+  const { matches, pending } = useTextSearch(enabled && open ? preview?.diff ?? lines : null, query, matchCase);
   const active = matchAt(matches, Math.min(position, matches.length - 1));
   const show = () => {
     onOpen?.();
@@ -90,7 +93,7 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
     return () => window.removeEventListener("keydown", keydown, true);
   });
 
-  return <SearchContext.Provider value={!enabled ? null : { open, query, matchCase, matches, pending, active, navigationId, show, close,
+  return <SearchContext.Provider value={!enabled ? null : { preview, open, query, matchCase, matches, pending, active, navigationId, show, close,
     change: value => {setQuery(value); setPosition(0); requestNavigation();}, toggleCase: () => {setMatchCase(value => !value); setPosition(0); requestNavigation();}, step }}>
     <div ref={root} tabIndex={-1} data-diff-search={enabled ? "" : undefined} className={cn("flex min-h-0 min-w-0 flex-col outline-none", className)}>{children}</div>
   </SearchContext.Provider>;

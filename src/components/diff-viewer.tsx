@@ -1,7 +1,7 @@
 import { t, useTranslation } from "@/i18n";
 import { memo, useMemo } from "react";
-import { InfoIcon, PilcrowIcon, XIcon } from "lucide-react";
-import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
+import { CornerDownLeftIcon, InfoIcon, PilcrowIcon, XIcon } from "lucide-react";
+import { DiffSearchBar, DiffSearchScope, useDiffSearch } from "@/components/diff-search";
 import { DiffCode, type DiffLineActions } from "@/components/diff-code";
 import { ConflictEditor } from "@/components/conflict-editor";
 import { ImageDiff, isImagePath } from "@/components/image-diff";
@@ -234,6 +234,8 @@ export const DiffLines = memo(function DiffLines({ diff, lineActions, split }: {
 }) {
   const preferredSplit = useWorkspaceSelect((state) => state.prefs.diffSplit);
   const ignoreWhitespace = useWorkspaceSelect(state => state.prefs.diffIgnoreWhitespace);
+  const preview = useDiffSearch()?.preview;
+  const visible = preview?.diff ?? diff;
   useTranslation();
   return <>
     {diff.truncated && (
@@ -241,11 +243,20 @@ export const DiffLines = memo(function DiffLines({ diff, lineActions, split }: {
         <InfoIcon className="size-3.5 shrink-0" />{t("git-files.truncated")}
       </div>
     )}
-    {diff.lines.length > 0 ? (
-      <DiffCode diff={diff} lineActions={lineActions} split={split ?? preferredSplit} />
+    {preview?.direction && (
+      <div role="status" className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b bg-muted/25 px-3 py-1 text-xs text-muted-foreground">
+        <CornerDownLeftIcon className="size-3.5" />
+        <span>{t("git-files.endings")} <span className="font-mono">{preview.direction}</span></span>
+        <Button type="button" size="xs" variant="ghost" className="ml-auto" onClick={preview.toggle}>
+          {t(preview.hidden ? "git-files.restoreEndings" : "git-files.hideEndings")}
+        </Button>
+      </div>
+    )}
+    {visible.lines.length > 0 ? (
+      <DiffCode diff={visible} lineActions={preview?.hidden ? undefined : lineActions} split={split ?? preferredSplit} />
     ) : !diff.truncated && (
       <div role="status" className="flex flex-1 flex-col items-center justify-center gap-1.5 p-4 text-center text-sm text-muted-foreground">
-        {t("git-files.noTextDiff")}
+        {t(preview?.hidden ? "git-files.onlyEndings" : "git-files.noTextDiff")}
         {ignoreWhitespace && <span className="flex items-center gap-1 text-xs"><PilcrowIcon className="size-3" />{t("git-files.whitespaceHidden")}</span>}
       </div>
     )}

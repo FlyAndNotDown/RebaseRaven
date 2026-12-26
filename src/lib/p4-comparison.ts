@@ -28,9 +28,15 @@ export function p4ComparisonDiff(result: P4Comparison, ignoreWhitespace = false)
     let oldLine = hunk.oldStart, newLine = hunk.newStart;
     for (const line of hunk.lines) {
       if (lines.length >= 4000) { truncated = true; break outer; }
-      if (line.startsWith("\\")) { lines.push({ kind: "meta", content: line, oldLineno: null, newLineno: null }); continue; }
+      if (line.startsWith("\\")) {
+        delete lines[lines.length - 1].crlf;
+        lines.push({ kind: "meta", content: line, oldLineno: null, newLineno: null });
+        continue;
+      }
       const mark = line[0], kind = mark === "+" ? "add" : mark === "-" ? "delete" : "context";
-      lines.push({ kind, content: line.slice(1), oldLineno: kind === "add" ? null : oldLine++, newLineno: kind === "delete" ? null : newLine++ });
+      const crlf = line.endsWith("\r");
+      const ending = kind === "context" || ignoreWhitespace ? {} : { crlf };
+      lines.push({ kind, ...ending, content: line.slice(1, crlf && !ignoreWhitespace ? -1 : undefined), oldLineno: kind === "add" ? null : oldLine++, newLineno: kind === "delete" ? null : newLine++ });
     }
   }
   return { path: result.path, oldPath: null, binary: false, truncated, lines };

@@ -8,6 +8,9 @@ use std::path::Path;
 pub struct DiffLine {
     pub kind: String,
     pub content: String,
+    /// Absent for headers, unmarked lines and lines without a final newline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crlf: Option<bool>,
     pub old_lineno: Option<u32>,
     pub new_lineno: Option<u32>,
 }

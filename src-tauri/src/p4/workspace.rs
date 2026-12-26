@@ -1344,6 +1344,7 @@ pub(super) fn content_file_diff(
     let text = String::from_utf8_lossy(bytes);
     let count = text.lines().count();
     let mut lines = vec![crate::diff::DiffLine {
+        crlf: None,
         kind: "hunk".to_string(),
         content: if deleted {
             format!("@@ -1,{count} +0,0 @@")
@@ -1364,6 +1365,7 @@ pub(super) fn content_file_diff(
             };
         }
         lines.push(crate::diff::DiffLine {
+            crlf: None,
             kind: if deleted { "delete" } else { "add" }.to_string(),
             content: line.to_string(),
             old_lineno: deleted.then_some((index as u32) + 1),

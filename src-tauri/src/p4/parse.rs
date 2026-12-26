@@ -417,7 +417,7 @@ fn split_sections(text: &str) -> Vec<DiffSection> {
             };
             continue;
         }
-        current.body.push_str(line);
+        current.body.push_str(raw);
         current.body.push('\n');
     }
     if current.path.is_some() || !current.body.trim().is_empty() {
@@ -459,15 +459,19 @@ fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
     let mut old_no = 0_u32;
     let mut new_no = 0_u32;
     let mut in_hunk = false;
+    let mut transport_crlf = false;
     for raw in body.split('\n') {
         let line = raw.trim_end_matches('\r');
         if let Some((old_start, new_start)) = parse_hunk_header(line) {
+            // The hunk header carries the CLI transport ending, not file data.
+            transport_crlf = raw.ends_with('\r');
             if lines.len() >= MAX_DIFF_LINES {
                 truncated = true;
                 break;
             }
             lines.push(DiffLine {
                 kind: "hunk".to_string(),
+                crlf: None,
                 content: line.to_string(),
                 old_lineno: None,
                 new_lineno: None,
@@ -477,7 +481,13 @@ fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
             in_hunk = true;
             continue;
         }
-        if !in_hunk || line.starts_with('\\') {
+        if in_hunk && line.starts_with('\\') {
+            if let Some(last) = lines.last_mut() {
+                last.crlf = None;
+            }
+            continue;
+        }
+        if !in_hunk {
             continue;
         }
         let Some(origin) = line.chars().next() else {
@@ -490,7 +500,16 @@ fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
             truncated = true;
             break;
         }
-        let content = line[origin.len_utf8()..].to_string();
+        let data = if transport_crlf {
+            raw.strip_suffix('\r').unwrap_or(raw)
+        } else {
+            raw
+        };
+        let crlf = (origin != ' ').then(|| data.ends_with('\r'));
+        let content = data[origin.len_utf8()..]
+            .strip_suffix('\r')
+            .unwrap_or(&data[origin.len_utf8()..])
+            .to_string();
         let (kind, old_lineno, new_lineno) = match origin {
             '+' => {
                 let lineno = lineno(new_no);
@@ -512,6 +531,7 @@ fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
         };
         lines.push(DiffLine {
             kind: kind.to_string(),
+            crlf,
             content,
             old_lineno,
             new_lineno,
@@ -836,6 +856,27 @@ error: something failed for //depot/main/Other.ini#1
             sync_estimate_files("files added/updated/deleted=1/2/3, bytes added/updated=4/5"),
             Some(6)
         );
+    }
+
+    #[test]
+    fn detects_file_endings_independently_of_transport_and_missing_newlines() {
+        for newline in ["\n", "\r\n"] {
+            let patch = [
+                "==== //depot/a#1 - a ====",
+                "@@ -1,2 +1,2 @@",
+                "-same\r",
+                "-old",
+                "+same",
+                "+new",
+                "\\ No newline at end of file",
+            ]
+            .join(newline);
+            let diff = parse_single_diff(&patch, "a");
+            assert_eq!(diff.lines[1].crlf, Some(true));
+            assert_eq!(diff.lines[1].content, "same");
+            assert_eq!(diff.lines[3].crlf, Some(false));
+            assert_eq!(diff.lines[4].crlf, None);
+        }
     }
 
     #[test]

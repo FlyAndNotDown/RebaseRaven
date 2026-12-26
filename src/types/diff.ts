@@ -1,6 +1,8 @@
 export interface DiffLine {
   kind: "add" | "delete" | "context" | "hunk" | "meta" | string;
   content: string;
+  /** Undefined if the CLI did not provide a terminated change line. */
+  crlf?: boolean;
   oldLineno: number | null;
   newLineno: number | null;
 }

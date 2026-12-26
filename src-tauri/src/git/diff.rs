@@ -440,6 +440,7 @@ pub(super) fn file_diff_from_parsed(parsed: &ParsedDiff, fallback: &str) -> File
         lines.push(DiffLine {
             kind: "hunk".to_string(),
             content: hunk.header.clone(),
+            crlf: None,
             old_lineno: None,
             new_lineno: None,
         });
@@ -449,8 +450,9 @@ pub(super) fn file_diff_from_parsed(parsed: &ParsedDiff, fallback: &str) -> File
                 break;
             }
             let mut content = String::from_utf8_lossy(&line.content).into_owned();
-            if content.ends_with('\n') {
-                content.pop();
+            let crlf = content.ends_with('\n').then(|| content.ends_with("\r\n"));
+            if let Some(windows) = crlf {
+                content.truncate(content.len() - if windows { 2 } else { 1 });
             }
             let kind = match line.origin {
                 b'+' => "add",
@@ -459,6 +461,7 @@ pub(super) fn file_diff_from_parsed(parsed: &ParsedDiff, fallback: &str) -> File
             };
             lines.push(DiffLine {
                 kind: kind.to_string(),
+                crlf: if kind == "context" { None } else { crlf },
                 content,
                 old_lineno: line.old_lineno,
                 new_lineno: line.new_lineno,

@@ -119,7 +119,7 @@ export function sameDiff(left: FileDiff | null, right: FileDiff | null) {
   for (let index = 0; index < left.lines.length; index += 1) {
     const a = left.lines[index];
     const b = right.lines[index];
-    if (a.kind !== b.kind || a.content !== b.content || a.oldLineno !== b.oldLineno || a.newLineno !== b.newLineno) {
+    if (a.kind !== b.kind || a.crlf !== b.crlf || a.content !== b.content || a.oldLineno !== b.oldLineno || a.newLineno !== b.newLineno) {
       return false;
     }
   }

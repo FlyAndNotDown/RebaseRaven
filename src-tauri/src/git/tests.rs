@@ -3296,3 +3296,17 @@ fn removed_directories_can_be_distinguished_from_transient_read_errors() {
     assert_eq!(serde_json::to_value(denied).unwrap()["code"], "io");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn diff_preview_keeps_line_endings_separate_from_patch_bytes() {
+    let parsed = parse_unified_diff(
+        b"@@ -1,2 +1,2 @@\n-old\r\n-no end\n\\ No newline at end of file\n+old\n+new\n",
+        "a",
+    );
+    let preview = file_diff_from_parsed(&parsed, "a");
+    assert_eq!(preview.lines[1].content, "old");
+    assert_eq!(preview.lines[1].crlf, Some(true));
+    assert_eq!(preview.lines[2].crlf, None);
+    assert_eq!(preview.lines[3].crlf, Some(false));
+    assert_eq!(parsed.hunks[0].lines[0].content, b"old\r\n");
+}
