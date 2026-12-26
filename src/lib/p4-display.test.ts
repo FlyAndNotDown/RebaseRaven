@@ -8,6 +8,7 @@ afterEach(async () => { await i18n.changeLanguage(initialLanguage); });
 
 it("preserves depot paths, unknown CLI output, and English status details", () => {
   for (const text of [
+    "constructor", "toString", "__proto__",
     "//depot/main/file.txt#3", "Unexpected server message: keep this intact.",
     "Opened by alice on dev-pc in changelist 42", "2 more users have this file open",
     "Merging //depot/main/file.txt#2 using base //depot/main/file.txt#1",

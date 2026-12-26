@@ -141,6 +141,11 @@ describe("hunkLabel", () => {
 });
 
 describe("languageFor", () => {
+  it.each(["constructor", "nested/__proto__", "file.constructor", "//depot/file.__proto__#2"])(
+    "uses plain text for unknown names and extensions such as %s",
+    path => expect(languageFor(path)).toBeNull(),
+  );
+
   it("maps extensions and well-known file names", () => {
     expect(languageFor("Source/Game/Actor.h")).toBe("cpp");
     expect(languageFor("src/App.tsx")).toBe("tsx");

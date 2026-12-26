@@ -12,6 +12,8 @@ describe("Perforce operation preview approval", () => {
   it("localizes known application errors while preserving native command diagnostics", () => {
     expect(p4OperationErrorKey("The operation or workspace changed. Preview it again before applying.")).toBe("p4-operations.errors.stale");
     expect(p4OperationErrorKey("Perforce client error: fixture diagnostic")).toBeNull();
+    expect(p4OperationErrorKey("constructor")).toBeNull();
+    expect(p4DisplayError(new Error("__proto__"), "zh-CN")).toBe("__proto__");
   });
   it("translates move, delete, and lock validation without rewriting server data or sentinels", () => {
     const messages = [

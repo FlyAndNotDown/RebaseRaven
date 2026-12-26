@@ -1,4 +1,5 @@
 import { errorCode, errorMessage } from "./native-error";
+import { ownValue } from "./record";
 import type { P4Connection, P4IntegrateRequest, P4UndoRequest } from "@/types/p4";
 import { t } from "@/i18n";
 
@@ -159,7 +160,7 @@ const operationErrors: Record<string, string> = {
 
 export function p4OperationErrorKey(error: unknown): string | null {
   if (errorCode(error) === "staleReview") return "p4-operations.errors.stale";
-  const key = operationErrors[errorMessage(error)];
+  const key = ownValue(operationErrors, errorMessage(error));
   return key ? `p4-operations.errors.${key}` : null;
 }
 

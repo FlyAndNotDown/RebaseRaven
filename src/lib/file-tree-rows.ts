@@ -1,3 +1,5 @@
+import { ownValue } from "./record";
+
 export interface TreeEntry {
   path: string;
   dir: boolean;
@@ -10,7 +12,7 @@ export interface FileTreeRow<T> {
 
 /** A directory named "constructor" or "toString" still needs its own listing. */
 export function directoryListing<T>(entries: Readonly<Record<string, readonly T[]>>, path: string) {
-  return Object.prototype.hasOwnProperty.call(entries, path) ? entries[path] : undefined;
+  return ownValue(entries, path);
 }
 
 /** Only expanded branches contribute rows; collapsed listings are never visited. */

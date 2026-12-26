@@ -1,3 +1,5 @@
+import { ownValue } from "./record";
+
 export interface TextSpan {
   text: string;
   changed: boolean;
@@ -168,11 +170,12 @@ export function hunkLabel(content: string): string {
 /** The Prism language for a path, or null when it has none worth highlighting. */
 export function languageFor(path: string): string | null {
   const name = (path.replace(/\\/g, "/").split("/").pop() ?? path).replace(/(?:#(?:\d+|head|have|none)|@=?\d+)$/, "").toLowerCase();
-  if (LANGUAGE_BY_NAME[name]) return LANGUAGE_BY_NAME[name];
+  const language = ownValue(LANGUAGE_BY_NAME, name);
+  if (language) return language;
   if (name === ".env" || name.startsWith(".env.")) return "bash";
   const dot = name.lastIndexOf(".");
   if (dot < 0) return null;
-  return LANGUAGE_BY_EXTENSION[name.slice(dot + 1)] ?? null;
+  return ownValue(LANGUAGE_BY_EXTENSION, name.slice(dot + 1)) ?? null;
 }
 
 export function diffLineSpans(lines: { kind: string; content: string }[]): TextSpan[][] {

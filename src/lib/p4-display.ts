@@ -1,4 +1,5 @@
 import { t } from "@/i18n";
+import { ownValue } from "./record";
 
 // Keep command output intact; translate only the application's known status grammar.
 const statusKeys: Record<string, string> = {
@@ -15,7 +16,8 @@ const numberedStatus: [string, string][] = [
 ];
 
 export function p4DisplayText(line: string): string {
-  if (statusKeys[line]) return t(`p4.status.${statusKeys[line]}`);
+  const status = ownValue(statusKeys, line);
+  if (status) return t(`p4.status.${status}`);
   for (const [prefix, key] of numberedStatus) {
     if (line.startsWith(prefix)) return t(`p4.status.${key}`, { value: line.slice(prefix.length) });
   }
