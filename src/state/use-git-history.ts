@@ -1,5 +1,5 @@
 import type { GitSessionAccess } from "./repository-operations";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { t } from "@/i18n";
 import { errorMessage, expandHistoryRevs, gitApi, isCancelled } from "@/lib/git";
 import { useActivityActions } from "./activity-context";
@@ -8,24 +8,44 @@ import { COMMIT_PAGE } from "./session";
 import { sameRevs } from "./snapshot-compare";
 import { useWorkspacePick } from "./workspace-context";
 
+type BranchRead = { isCurrent: () => boolean; done: Promise<void> };
+
 export function useGitHistory({ operations, sessionsRef, patchSession }: GitSessionAccess) {
   const { activeTabIdRef, tabsRef, saveHistory } = useWorkspacePick(["activeTabIdRef", "tabsRef", "saveHistory"]);
   const { runActivity } = useActivityActions();
+  const branchReads = useRef(new Map<string, BranchRead>());
   const ensureBranches = useCallback(async (force = false, tabId = activeTabIdRef.current) => {
     const tab = tabsRef.current.find((item) => item.id === tabId);
-    const repoPath = tab?.kind === "repo" ? tab.path : null;
-    const current = sessionsRef.current[tabId];
-    if (!repoPath || !current?.snapshot) return;
-    if (!force && current.snapshot.branches.remoteLoaded) return;
-    try {
-      const branches = await gitApi.getBranches(repoPath);
-      const snapshot = sessionsRef.current[tabId]?.snapshot;
-      if (snapshot !== current.snapshot) return;
-      patchSession(tabId, { snapshot: { ...snapshot, branches } });
-    } catch (error) {
-      reportError(error);
+    const base = sessionsRef.current[tabId]?.snapshot?.branches;
+    if (tab?.kind !== "repo" || tab.vcs !== "git" || !base) return;
+    if (!force) {
+      if (base.remoteLoaded) return;
+      const pending = branchReads.current.get(tabId);
+      if (pending?.isCurrent()) return pending.done;
     }
-  }, [activeTabIdRef, patchSession, sessionsRef, tabsRef]);
+
+    // A status-only update shares the same refs. A forced refresh, new refs
+    // or a replacement tab at the same path supersedes the old read.
+    const ownsSession = operations.owner(tabId);
+    const read: BranchRead = {
+      isCurrent: () => branchReads.current.get(tabId) === read && ownsSession() &&
+        sessionsRef.current[tabId]?.snapshot?.branches === base,
+      done: Promise.resolve(),
+    };
+    branchReads.current.set(tabId, read);
+    read.done = (async () => {
+      try {
+        const branches = await gitApi.getBranches(tab.path);
+        const snapshot = sessionsRef.current[tabId]?.snapshot;
+        if (snapshot && read.isCurrent()) patchSession(tabId, { snapshot: { ...snapshot, branches } });
+      } catch (error) {
+        if (read.isCurrent() && !isCancelled(error)) reportError(error);
+      } finally {
+        if (branchReads.current.get(tabId) === read) branchReads.current.delete(tabId);
+      }
+    })();
+    return read.done;
+  }, [activeTabIdRef, operations, patchSession, sessionsRef, tabsRef]);
 
   const loadHistoryPage = useCallback(
     async (tabId: string, reset: boolean) => {
@@ -48,7 +68,7 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
           () => gitApi.getCommits(repoPath, COMMIT_PAGE, skip, undefined, revs, reset ? (commits) => {
             if (isCurrent()) patchSession(tabId, { commits });
           } : undefined, reset ? (branches) => {
-            if (!isCurrent()) return;
+            if (!isCurrent() || branchReads.current.get(tabId)?.isCurrent()) return;
             const snapshot = sessionsRef.current[tabId]?.snapshot;
             if (snapshot && snapshot.branches === current.snapshot?.branches) {
               patchSession(tabId, { snapshot: { ...snapshot, branches } });
