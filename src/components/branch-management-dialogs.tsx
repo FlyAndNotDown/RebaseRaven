@@ -37,11 +37,11 @@ function RenameGitItemDialog({originalName,kind,existingNames,onOpenChange,onRen
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState(originalName);
-  const { mutation, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false));
+  const { dismiss, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false), originalName);
   const next = name.trim();
   const taken = next !== originalName && existingNames.includes(next);
   return (
-    <Dialog open onOpenChange={(open) => { if (!mutation.busy) onOpenChange(open); }}>
+    <Dialog open onOpenChange={open => { if (!open) dismiss(); }}>
       <DialogContent>
         <form onSubmit={(event) => {
           event.preventDefault();
@@ -59,7 +59,7 @@ function RenameGitItemDialog({originalName,kind,existingNames,onOpenChange,onRen
             {failed ? <p role="alert" className="text-xs text-destructive">{t(`git.${kind}.renameFailed`)}</p> : null}
           </div>
           <DialogFooter>
-            <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button>
+            <Button variant="outline" disabled={busy} onClick={dismiss}>{t("common.cancel")}</Button>
             <Button type="submit" disabled={!next || next === originalName || taken || busy}>
               {busy ? <Loader2Icon aria-hidden className="animate-spin motion-reduce:animate-none" /> : null}
               <span role={busy ? "status" : undefined}>{t(busy ? `git.${kind}.renamingLabel` : `git.${kind}.rename`)}</span>
@@ -79,11 +79,11 @@ export function BranchUpstreamDialog({ branch, remoteBranches, onOpenChange, onS
 }) {
   const { t } = useTranslation();
   const [upstream, setUpstream] = useState(branch.upstream ?? "");
-  const { mutation, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false));
+  const { dismiss, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false), branch.fullRef);
   const names = remoteBranches.map((item) => item.name);
   const missing = Boolean(upstream && !names.includes(upstream));
   return (
-    <Dialog open onOpenChange={(open) => { if (!mutation.busy) onOpenChange(open); }}>
+    <Dialog open onOpenChange={open => { if (!open) dismiss(); }}>
       <DialogContent>
         <form onSubmit={(event) => {
           event.preventDefault();
@@ -101,7 +101,7 @@ export function BranchUpstreamDialog({ branch, remoteBranches, onOpenChange, onS
             {failed ? <p role="alert" className="text-xs text-destructive">{t("git.branch.upstreamFailed")}</p> : null}
           </div>
           <DialogFooter>
-            <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button>
+            <Button variant="outline" disabled={busy} onClick={dismiss}>{t("common.cancel")}</Button>
             <Button type="submit" disabled={busy || missing || upstream === (branch.upstream ?? "")}>
               {busy ? <Loader2Icon aria-hidden className="animate-spin motion-reduce:animate-none" /> : null}
               <span role={busy ? "status" : undefined}>{t(busy ? "git.branch.saving" : "common.save")}</span>
@@ -120,10 +120,10 @@ export function EditRemoteDialog({ remote, repoPath, onOpenChange, onSave }: {
   onSave: (name: string, url: string) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
-  const { url, setUrl, next, busy, failed, save, testing, test, probe, canDismiss } =
+  const { url, setUrl, next, busy, failed, save, testing, test, probe, dismiss } =
     useRemoteUrl(repoPath, remote.url ?? "", onOpenChange);
   return (
-    <Dialog open onOpenChange={(open) => { if (canDismiss()) onOpenChange(open); }}>
+    <Dialog open onOpenChange={open => { if (!open) dismiss(); }}>
       <DialogContent>
         <form onSubmit={(event) => {
           event.preventDefault();
@@ -146,7 +146,7 @@ export function EditRemoteDialog({ remote, repoPath, onOpenChange, onSave }: {
               {testing ? <Loader2Icon aria-hidden className="animate-spin motion-reduce:animate-none" /> : null}
               <span role={testing ? "status" : undefined}>{t(testing ? "git.remote.testing" : "git.remote.test")}</span>
             </Button>
-            <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button>
+            <Button variant="outline" disabled={busy} onClick={dismiss}>{t("common.cancel")}</Button>
             <Button type="submit" disabled={!next || next === remote.url || busy || testing}>
               {busy ? <Loader2Icon aria-hidden className="animate-spin motion-reduce:animate-none" /> : null}
               <span role={busy ? "status" : undefined}>{t(busy ? "git.branch.saving" : "common.save")}</span>
@@ -167,7 +167,7 @@ export function RemotePushUrlsDialog({ repoPath, name, onOpenChange, onSave }: {
   const { t } = useTranslation();
   const load = useCallback(() => gitApi.remotePushSettings(repoPath, name), [repoPath, name]);
   const { result, retry } = useReadRequest(load);
-  const { mutation, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false));
+  const { mutation, dismiss, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false), load);
   const [draft, setDraft] = useState<string | null>(null);
   const settings = result?.status === "ready" ? result.value : null;
   const error = result?.status === "error"
@@ -183,7 +183,7 @@ export function RemotePushUrlsDialog({ repoPath, name, onOpenChange, onSave }: {
   const canSave = dirty && !settings.inherited && !busy;
 
   return (
-    <Dialog open onOpenChange={open => { if (!mutation.busy) onOpenChange(open); }}>
+    <Dialog open onOpenChange={open => { if (!open) dismiss(); }}>
       <DialogContent className="sm:max-w-xl">
         <form onSubmit={event => {
           event.preventDefault();
@@ -215,7 +215,7 @@ export function RemotePushUrlsDialog({ repoPath, name, onOpenChange, onSave }: {
                 {t("git.remote.reload")}
               </Button>
             ) : null}
-            <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button>
+            <Button variant="outline" disabled={busy} onClick={dismiss}>{t("common.cancel")}</Button>
             <Button type="submit" disabled={!canSave}>
               {busy ? <Loader2Icon className="animate-spin" /> : null}{t("common.save")}
             </Button>

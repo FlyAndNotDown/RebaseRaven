@@ -98,12 +98,34 @@ describe.each(["add", "edit"] as const)("%s remote", mode => {
       form.requestSubmit();
       form.requestSubmit();
       button("Test connection").click();
+      if (mode === "edit") button("Cancel").click();
     });
     expect(save).toHaveBeenCalledExactlyOnceWith("origin", url);
     expect(gitApi.probeRemoteUrl).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
     expect(button(mode === "edit" ? "Saving…" : submit).disabled).toBe(true);
     await act(async () => pending.resolve(true));
     expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("does not let a completed write dismiss a reopened dialog", async () => {
+    const pending = deferred<boolean>();
+    save.mockReturnValueOnce(pending.promise);
+    await show(mode);
+    await input(id, url);
+    await click(submit);
+    if (mode === "add") {
+      await click("Cancel");
+      expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+      onOpenChange.mockClear();
+    }
+    await show(mode, false);
+    await show(mode);
+    await input(id, url + "/next");
+    await act(async () => pending.resolve(true));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(field(id).value).toBe(url + "/next");
+    expect(button(submit).disabled).toBe(false);
   });
 });
 

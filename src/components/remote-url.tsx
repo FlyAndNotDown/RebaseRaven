@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "@/i18n";
 import { errorMessage, gitApi } from "@/lib/git";
 import { useDialogSave } from "./use-dialog-save";
@@ -20,16 +20,10 @@ export function useRemoteUrl(
   const [url, setDraft] = useState(initialUrl);
   const [testing, setTesting] = useState(false);
   const [probe, setProbe] = useState<Probe>(null);
-  const lifetime = useRef<AbortController | null>(null);
   const next = url.trim();
-  const { mutation, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false));
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    const owner = new AbortController();
-    lifetime.current = owner;
-    return () => owner.abort();
-  }, [open, repoPath]);
+  const { busy, failed, setFailed, save, run, dismiss } = useDialogSave(
+    () => onOpenChange(false), open ? repoPath : null,
+  );
 
   function setUrl(value: string) {
     setDraft(value);
@@ -38,9 +32,8 @@ export function useRemoteUrl(
   }
 
   function test() {
-    const signal = lifetime.current?.signal;
-    if (!repoPath || !next || !signal || signal.aborted) return;
-    return mutation.run(async () => {
+    if (!repoPath || !next) return;
+    return run(async signal => {
       setTesting(true);
       setProbe(null);
       try {
@@ -54,5 +47,10 @@ export function useRemoteUrl(
     });
   }
 
-  return { url, setUrl, next, busy, failed, save, testing, test, probe, canDismiss: () => !mutation.busy || testing };
+  function close() {
+    if (testing) onOpenChange(false);
+    else dismiss();
+  }
+
+  return { url, setUrl, next, busy, failed, save, testing, test, probe, dismiss: close };
 }

@@ -90,6 +90,7 @@ it("saves the ordered list only once and discards the old fingerprint on reload"
   await act(async () => {
     list().form!.requestSubmit();
     list().form!.requestSubmit();
+    button("Cancel").click();
   });
   expect(saveUrls).toHaveBeenCalledExactlyOnceWith("origin", [mirror, settings.urls[0], mirror], "first");
   expect(list().disabled).toBe(true);
