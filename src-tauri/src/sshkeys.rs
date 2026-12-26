@@ -6,17 +6,21 @@
 //! copied private key private. Private key bytes are never parsed or returned.
 
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 use crate::error::{AppError, AppResult};
+use crate::fsutil::{read_regular_file, read_regular_prefix};
 
 const MAX_KEY_BYTES: u64 = 1024 * 1024;
+const KEY_HEADER_BYTES: usize = 8192;
+const KEY_TOO_LARGE: &str = "That file is too large to be a private key.";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -207,14 +211,22 @@ fn import_at(dir: &Path, source: &Path, passphrase: &str) -> AppResult<SshKeyInf
         return Err(AppError::msg(format!("A key named {name} already exists.")));
     }
     if !already {
+        // A picker preview cannot guarantee that the source stayed unchanged.
+        // Validate and publish the same bounded read, even with a public sibling.
+        let contents = Zeroizing::new(
+            read_regular_file(&source.canonicalize()?, MAX_KEY_BYTES as usize)?
+                .ok_or_else(|| AppError::msg(KEY_TOO_LARGE))?,
+        );
+        validate_key_header(&contents)?;
         let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
         lock_private_key(temporary.path())?;
-        std::io::copy(&mut File::open(source)?, temporary.as_file_mut())?;
+        temporary.write_all(&contents)?;
         temporary.as_file().sync_all()?;
         temporary
             .persist_noclobber(&dest)
             .map_err(|error| error.error)?;
     } else {
+        inspect_source(&dest)?;
         lock_private_key(&dest)?;
     }
     let mut created_public = false;
@@ -279,10 +291,7 @@ fn delete_at(dir: &Path, name: &str) -> AppResult<()> {
     if !path_stays_in(dir, &path) {
         return Err(AppError::msg("That key is no longer in your SSH folder."));
     }
-    let prefix = read_text_prefix(&path, 8192).unwrap_or_default();
-    if !is_private_key_text(&prefix) {
-        return Err(AppError::msg("That file is not an OpenSSH private key."));
-    }
+    check_key_header(&path)?;
     fs::remove_file(&path)?;
     remove_public(dir, &path);
     Ok(())
@@ -307,10 +316,7 @@ fn list_in(dir: &Path) -> AppResult<Vec<SshKeyInfo>> {
         if !meta.is_file() || meta.len() > MAX_KEY_BYTES {
             continue;
         }
-        let Ok(prefix) = read_text_prefix(&path, 8192) else {
-            continue;
-        };
-        if !is_private_key_text(&prefix) {
+        if check_key_header(&path).is_err() {
             continue;
         }
         if let Ok(info) = describe_path(&path) {
@@ -486,7 +492,7 @@ fn inspect_source(path: &Path) -> AppResult<()> {
         return Err(AppError::msg("Choose a private key file."));
     }
     if meta.len() > MAX_KEY_BYTES {
-        return Err(AppError::msg("That file is too large to be a private key."));
+        return Err(AppError::msg(KEY_TOO_LARGE));
     }
     let name = file_name_of(path)?;
     if is_public_name(&name) {
@@ -500,7 +506,16 @@ fn inspect_source(path: &Path) -> AppResult<()> {
         ));
     }
     validate_new_name(&name)?;
-    let prefix = read_text_prefix(path, 8192)?;
+    check_key_header(path)
+}
+
+fn check_key_header(path: &Path) -> AppResult<()> {
+    let (bytes, _) = read_regular_prefix(&path.canonicalize()?, KEY_HEADER_BYTES)?;
+    validate_key_header(&Zeroizing::new(bytes))
+}
+
+fn validate_key_header(bytes: &[u8]) -> AppResult<()> {
+    let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(KEY_HEADER_BYTES)]);
     if is_putty_text(&prefix) {
         return Err(AppError::msg(
             "PuTTY keys (.ppk) have to be exported as OpenSSH keys first.",
@@ -716,19 +731,8 @@ fn write_public(path: &Path, line: &str) -> AppResult<()> {
 }
 
 fn read_public_text(path: &Path) -> Option<String> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > 64 * 1024 {
-        return None;
-    }
-    public_line(&fs::read_to_string(path).ok()?)
-}
-
-fn read_text_prefix(path: &Path, limit: usize) -> AppResult<String> {
-    let mut file = File::open(path)?;
-    let mut buf = vec![0_u8; limit];
-    let read = file.read(&mut buf)?;
-    buf.truncate(read);
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    let bytes = read_regular_file(&path.canonicalize().ok()?, 64 * 1024).ok()??;
+    public_line(std::str::from_utf8(&bytes).ok()?)
 }
 
 fn ssh_dir() -> AppResult<PathBuf> {
@@ -1003,6 +1007,74 @@ mod tests {
             "keep public contents"
         );
         assert!(!existing.exists());
+    }
+
+    #[test]
+    fn a_changed_import_source_cannot_publish_invalid_or_oversized_contents() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("sample");
+        let destination = folder.path().join("destination");
+        fs::create_dir(&destination).unwrap();
+        fs::write(public_path(&source), "ssh-ed25519 AAAA sample").unwrap();
+        for oversized in [false, true] {
+            fs::write(&source, "-----BEGIN TEST PRIVATE KEY-----\nfixture\n").unwrap();
+            inspect_source(&source).unwrap();
+            if oversized {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&source)
+                    .unwrap()
+                    .set_len(MAX_KEY_BYTES + 1)
+                    .unwrap();
+            } else {
+                fs::write(&source, "changed contents").unwrap();
+            }
+            assert!(import_at(&destination, &source, "").is_err());
+            assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn rechecks_an_existing_key_before_modifying_it_in_place() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = folder.path().join("sample");
+        fs::write(&key, "changed contents").unwrap();
+        fs::write(public_path(&key), "ssh-ed25519 AAAA sample").unwrap();
+        assert!(import_at(folder.path(), &key, "").is_err());
+        assert_eq!(fs::read_to_string(&key).unwrap(), "changed contents");
+        assert_eq!(
+            fs::read_to_string(public_path(&key)).unwrap(),
+            "ssh-ed25519 AAAA sample"
+        );
+    }
+
+    #[test]
+    fn public_text_is_bounded_and_requires_valid_utf8() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("sample.pub");
+        let mut bytes = b"ssh-ed25519 AAAA sample\n".to_vec();
+        bytes.resize(64 * 1024, b' ');
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            read_public_text(&path).as_deref(),
+            Some("ssh-ed25519 AAAA sample")
+        );
+        bytes.push(b' ');
+        fs::write(&path, bytes).unwrap();
+        assert!(read_public_text(&path).is_none());
+        fs::write(&path, b"ssh-ed25519 AAAA \xff").unwrap();
+        assert!(read_public_text(&path).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_selected_link_can_still_refer_to_an_ordinary_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source");
+        let link = folder.path().join("link");
+        fs::write(&source, "-----BEGIN TEST PRIVATE KEY-----\nfixture\n").unwrap();
+        std::os::unix::fs::symlink(&source, &link).unwrap();
+        inspect_source(&link).unwrap();
     }
 
     #[test]
