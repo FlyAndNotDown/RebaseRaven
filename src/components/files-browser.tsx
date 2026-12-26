@@ -33,6 +33,7 @@ import { type SearchNode } from "@/lib/file-search";
 import { useGitFileHistory } from "@/state/use-git-file-history";
 import { useGitFilePreview } from "@/state/use-git-file-preview";
 import { dirsToReload } from "@/lib/repo-paths";
+import { ListReadError } from "./list-read-error";
 import { useGitFileSearch } from "@/state/use-git-file-search";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
@@ -243,7 +244,7 @@ export function FilesBrowser() {
                       }
                     }}
                   />
-                  {fileQuery.result?.truncated && (
+                  {fileQuery.result.truncated && !fileQuery.error && (
                     <Button size="xs" variant="ghost" disabled={!fileQuery.next} onClick={fileQuery.next}>
                       {t("common.loadMore")}
                     </Button>
@@ -251,6 +252,8 @@ export function FilesBrowser() {
                 </>
               ) : null
             ) : null}
+            {fileQuery.error && <ListReadError compact={!!fileQuery.result} title={t("git-files.searchFailed")}
+              message={fileQuery.error} retry={fileQuery.next ?? fileQuery.invalidate} />}
           </div>
         </div>
       </ResizablePanel>

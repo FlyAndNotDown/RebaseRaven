@@ -12,7 +12,7 @@ function page(path: string, truncated = false): FileSearch {
 
 function Search({ term }: { term: string }) {
   const search = useGitFileSearch("/repository", term);
-  return <button onClick={search.next}>{search.result?.hits.map(hit => hit.path).join(",")}</button>;
+  return <button title={search.error} onClick={search.next}>{search.result?.hits.map(hit => hit.path).join(",")}</button>;
 }
 
 it("reuses the listing across terms, drops late rows and reopens it after external changes", async () => {
@@ -67,8 +67,10 @@ it("keeps previous hits on failure and resumes with a new index without duplicat
     await act(async () => host.querySelector("button")!.click());
     expect(host.textContent).toBe("a");
     expect(close).toHaveBeenCalledOnce();
+    expect(host.querySelector("button")!.title).toBe("Unavailable");
     await act(async () => host.querySelector("button")!.click());
     expect(host.textContent).toBe("a,b");
+    expect(host.querySelector("button")!.title).toBe("");
     expect(open).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => root.unmount());

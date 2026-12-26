@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
-import { errorMessage, gitApi, isCancelled } from "@/lib/git";
+import { errorMessage, gitApi } from "@/lib/git";
 import type { FileSearch } from "@/types/git";
 
 type Index = Awaited<ReturnType<typeof gitApi.openFileSearch>>;
-type View = { key: string; result?: FileSearch; next?: () => void };
+type View = { key: string; error?: string; result?: FileSearch; next?: () => void };
 
 export function useGitFileSearch(repoPath: string, query: string) {
   const term = query.trim();
@@ -39,7 +38,7 @@ export function useGitFileSearch(repoPath: string, query: string) {
     async function next() {
       if (!live || busy) return;
       busy = true;
-      setView(previous => previous?.key === key ? { ...previous, next: undefined } : previous);
+      setView(previous => previous?.key === key ? { ...previous, error: undefined, next: undefined } : previous);
       const resource = index.current ??= gitApi.openFileSearch(repoPath);
       try {
         const handle = await resource;
@@ -63,14 +62,14 @@ export function useGitFileSearch(repoPath: string, query: string) {
           index.current = null;
           void resource.then(handle => handle.close()).catch(() => {});
         }
-        if (!isCancelled(error)) toast.error(errorMessage(error));
+        const message = errorMessage(error);
         restart = true;
-        setView(hits.length ? { key, result: { hits, truncated: true }, next } : { key });
+        setView({ key, error: message, result: hits.length ? { hits, truncated: true } : undefined, next });
       } finally { busy = false; }
     }
     const timer = window.setTimeout(next, 200);
     return () => { live = false; window.clearTimeout(timer); };
   }, [active, repoPath, term, key]);
   const current = active && view?.key === key ? view : null;
-  return { active, searching: active && !current, result: current?.result, next: current?.next, invalidate };
+  return { active, searching: active && !current?.result && !current?.error, error: current?.error, result: current?.result, next: current?.next, invalidate };
 }
