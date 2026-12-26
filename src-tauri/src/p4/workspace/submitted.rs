@@ -8,37 +8,65 @@ pub fn submitted(
     limit: usize,
     before: Option<i64>,
 ) -> AppResult<P4ChangePage> {
-    let env = env_for(connection);
-    let limit = limit.clamp(1, 200);
-    let user = optional_name(user)?;
-    let client = optional_name(client)?;
-    if before.is_some_and(|number| number <= 1) {
-        return Ok(change_page("", limit));
+    SubmittedQuery::new(connection, user, client)?.page(limit, before)
+}
+
+struct SubmittedQuery {
+    env: P4Env,
+    user: Option<String>,
+    client: Option<String>,
+}
+
+impl SubmittedQuery {
+    fn new(connection: &P4Connection, user: &str, client: &str) -> AppResult<Self> {
+        Ok(Self {
+            env: env_for(connection),
+            user: optional_name(user)?,
+            client: optional_name(client)?,
+        })
     }
-    let mut args = vec![
-        "-ztag".to_string(),
-        "changes".into(),
-        "-s".into(),
-        "submitted".into(),
-        "-m".into(),
-        limit.to_string(),
-        "-L".into(),
-    ];
-    if let Some(user) = &user {
-        args.push("-u".into());
-        args.push(user.clone());
+
+    fn args(&self, limit: usize) -> Vec<String> {
+        let mut args = vec![
+            "-ztag".into(),
+            "changes".into(),
+            "-s".into(),
+            "submitted".into(),
+            "-m".into(),
+            limit.to_string(),
+            "-L".into(),
+        ];
+        for (flag, value) in [("-u", &self.user), ("-c", &self.client)] {
+            if let Some(value) = value {
+                args.extend([flag.into(), value.clone()]);
+            }
+        }
+        args
     }
-    if let Some(client) = &client {
-        args.push("-c".into());
-        args.push(client.clone());
+
+    fn page(&self, limit: usize, before: Option<i64>) -> AppResult<P4ChangePage> {
+        let limit = limit.clamp(1, 200);
+        if before.is_some_and(|number| number <= 1) {
+            return Ok(change_page("", limit));
+        }
+        // Query the index directly. Adding a depot path can hide this client's
+        // own submissions when a stream view does not include their files.
+        let mut args = self.args(limit);
+        push_history_range(&mut args, before);
+        let stdout = run_owned(&self.env, &args, None)?;
+        Ok(change_page(&stdout, limit))
     }
-    // A user or workspace already scopes the query. A depot path on top of that
-    // hides this client's own submits when the stream view does not match them.
-    // Query the changelist index directly: stream filters are not available on
-    // every server, and depot-path filters depend on mapped file revisions.
-    push_history_range(&mut args, before);
-    let stdout = run_owned(&env, &args, None)?;
-    Ok(change_page(&stdout, limit))
+
+    fn exact(&self, id: i64) -> AppResult<Option<P4Changelist>> {
+        let mut args = self.args(1);
+        args.push(format!("@{id},{id}"));
+        let stdout = run_owned(&self.env, &args, None)?;
+        let id = id.to_string();
+        let result = ztag_records(&stdout)
+            .find(|record| record.get("change") == Some(&id))
+            .map(|record| change_from_record(&record, Vec::new(), false));
+        Ok(result)
+    }
 }
 
 fn change_page(stdout: &str, limit: usize) -> P4ChangePage {
@@ -98,32 +126,17 @@ fn path_history_with(
     mut run: impl FnMut(&P4Env, &[String]) -> AppResult<String>,
 ) -> AppResult<P4ChangePage> {
     let scope = directory_history_spec(connection, path)?;
-    let user = optional_name(&request.user)?;
-    let client = optional_name(&request.client)?;
-    let env = env_for(connection);
+    let submitted = SubmittedQuery::new(connection, &request.user, &request.client)?;
     let mut load = |limit: usize, before: Option<i64>| {
         if before.is_some_and(|number| number <= 1) {
             return Ok(change_page("", limit));
         }
-        let mut args = vec![
-            "-ztag".into(),
-            "changes".into(),
-            "-s".into(),
-            "submitted".into(),
-            "-m".into(),
-            limit.to_string(),
-            "-L".into(),
-        ];
-        for (flag, value) in [("-u", &user), ("-c", &client)] {
-            if let Some(value) = value {
-                args.extend([flag.into(), value.clone()]);
-            }
-        }
+        let mut args = submitted.args(limit);
         args.push(match before {
             Some(number) => format!("{scope}@1,@{}", number - 1),
             None => scope.clone(),
         });
-        let output = match run(&env, &args) {
+        let output = match run(&submitted.env, &args) {
             Err(error) if error.to_string().to_lowercase().contains("no such file") => {
                 String::new()
             }
@@ -153,30 +166,28 @@ pub fn search_submitted(
     match_limit: usize,
     scan_limit: usize,
 ) -> AppResult<P4ChangePage> {
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
-        return submitted(connection, user, client, match_limit, before);
+    let submitted = SubmittedQuery::new(connection, user, client)?;
+    let query = query.trim();
+    if query.is_empty() {
+        return submitted.page(match_limit, before);
     }
     let mut matches = Vec::new();
-    if before.is_none()
-        && needle.chars().all(|ch| ch.is_ascii_digit())
-        && needle
+    if before.is_none() {
+        if let Some(id) = query
             .parse::<i64>()
-            .is_ok_and(|id| id.to_string() == needle)
-    {
-        if let Ok(id) = needle.parse::<i64>() {
-            if let Some(change) = exact_submitted(connection, user, client, id)? {
-                matches.push(change);
-            }
+            .ok()
+            .filter(|id| *id > 0 && id.to_string() == query)
+        {
+            matches.extend(submitted.exact(id)?);
         }
     }
     scan_submitted(
-        &needle,
+        query,
         before,
         match_limit,
         scan_limit,
         matches,
-        |limit, cursor| submitted(connection, user, client, limit, cursor),
+        |limit, cursor| submitted.page(limit, cursor),
     )
 }
 
@@ -228,47 +239,9 @@ fn scan_submitted(
 }
 
 fn change_matches(change: &P4Changelist, needle: &str) -> bool {
-    change.id.to_lowercase().contains(needle)
+    change.id.contains(needle)
         || change.user.to_lowercase().contains(needle)
         || change.description.to_lowercase().contains(needle)
-}
-
-fn exact_submitted(
-    connection: &P4Connection,
-    user: &str,
-    client: &str,
-    id: i64,
-) -> AppResult<Option<P4Changelist>> {
-    if id <= 0 {
-        return Ok(None);
-    }
-    let env = env_for(connection);
-    let user = optional_name(user)?;
-    let client = optional_name(client)?;
-    let mut args = vec![
-        "-ztag".to_string(),
-        "changes".into(),
-        "-s".into(),
-        "submitted".into(),
-        "-m".into(),
-        "1".into(),
-        "-L".into(),
-    ];
-    if let Some(user) = &user {
-        args.push("-u".into());
-        args.push(user.clone());
-    }
-    if let Some(client) = &client {
-        args.push("-c".into());
-        args.push(client.clone());
-    }
-    args.push(format!("@{id},{id}"));
-    let stdout = run_owned(&env, &args, None)?;
-    let id = id.to_string();
-    let result = ztag_records(&stdout)
-        .find(|record| record.get("change") == Some(&id))
-        .map(|record| change_from_record(&record, Vec::new(), false));
-    Ok(result)
 }
 
 pub fn describe(connection: &P4Connection, change_id: &str) -> AppResult<P4Describe> {
@@ -434,6 +407,38 @@ fn push_history_range(args: &mut Vec<String>, before: Option<i64>) {
 mod tests {
     use super::*;
     use crate::p4::workspace::tests::mutation_connection;
+
+    #[test]
+    fn submitted_queries_share_validated_filters_across_page_sizes() {
+        let root = tempfile::tempdir().unwrap();
+        let connection = mutation_connection(root.path());
+        let filtered = SubmittedQuery::new(&connection, " alice ", " workspace ").unwrap();
+        for size in [1, 80] {
+            assert_eq!(
+                filtered.args(size),
+                [
+                    "-ztag",
+                    "changes",
+                    "-s",
+                    "submitted",
+                    "-m",
+                    &size.to_string(),
+                    "-L",
+                    "-u",
+                    "alice",
+                    "-c",
+                    "workspace",
+                ]
+            );
+        }
+        let unfiltered = SubmittedQuery::new(&connection, "", " ").unwrap();
+        assert_eq!(
+            unfiltered.args(50),
+            ["-ztag", "changes", "-s", "submitted", "-m", "50", "-L"]
+        );
+        assert!(SubmittedQuery::new(&connection, "invalid user", "").is_err());
+        assert!(SubmittedQuery::new(&connection, "", "invalid/client").is_err());
+    }
 
     #[test]
     fn submitted_history_stops_at_the_first_changelist() {
