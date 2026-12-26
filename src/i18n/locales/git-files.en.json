@@ -21,6 +21,7 @@
   "selectCommit": "Select a commit",
   "noTextDiff": "No textual diff",
   "selectStash": "Select a stash to see its diff",
+  "previewFailed": "Could not load the preview.",
   "loadingFiles": "Loading files",
   "emptyStash": "No changes in this stash",
   "selectDiff": "Select a file to see its diff",

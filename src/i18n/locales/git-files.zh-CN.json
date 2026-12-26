@@ -21,6 +21,7 @@
   "selectCommit": "选择一个提交",
   "noTextDiff": "没有文本差异",
   "selectStash": "选择一条储藏记录以查看差异",
+  "previewFailed": "无法加载预览。",
   "loadingFiles": "正在加载文件",
   "emptyStash": "此储藏记录中没有更改",
   "selectDiff": "选择一个文件以查看差异",

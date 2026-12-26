@@ -83,7 +83,7 @@ export function CommitFiles() {
           </HoverTip>
         </div>
         {comparison.files === null ? (
-          historyDiffError ? null : <FileRowsSkeleton className="border-t" />
+          historyDiffError != null ? null : <FileRowsSkeleton className="border-t" />
         ) : comparison.files.length === 0 ? (
           <div className="flex min-h-0 flex-1 items-center justify-center border-t p-4 text-sm text-muted-foreground">
             {t("git-files.noDifferences")}
@@ -97,7 +97,7 @@ export function CommitFiles() {
   if (!commitDetails) {
     return (
       historySelection ? (
-        historyDiffError ? null : <CommitFilesSkeleton />
+        historyDiffError != null ? null : <CommitFilesSkeleton />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center p-4 text-sm text-muted-foreground">
           {t("git-files.selectCommitFiles")}

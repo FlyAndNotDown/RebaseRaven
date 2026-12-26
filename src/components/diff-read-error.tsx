@@ -5,7 +5,7 @@ export function DiffReadError({ message, retry }: { message: string; retry: () =
   const { t } = useTranslation();
   return (
     <div className="absolute inset-0 overflow-auto p-3 text-xs">
-      <p role="alert" className="break-words whitespace-pre-wrap text-destructive">{message}</p>
+      <p role="alert" className="break-words whitespace-pre-wrap text-destructive">{message.trim() ? message : t("git-files.previewFailed")}</p>
       <Button size="xs" variant="outline" className="mt-2" onClick={retry}>{t("common.retry")}</Button>
     </div>
   );

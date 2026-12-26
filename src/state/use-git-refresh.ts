@@ -69,7 +69,7 @@ export function useGitRefresh({
 
   const requestChangeDiff = useCallback(async (tabId: string, repoPath: string, selection: ChangeSelection, quiet = false, refreshBinary = true) => {
     const owner = operations.latestRead(tabId, "change");
-    if (sessionsRef.current[tabId]?.changeDiffError) patchSession(tabId, { changeDiffError: null });
+    if (sessionsRef.current[tabId]?.changeDiffError != null) patchSession(tabId, { changeDiffError: null });
     try {
       const changeDiff = await operations.changePreview(tabId).run(signal => {
         const session = sessionsRef.current[tabId];

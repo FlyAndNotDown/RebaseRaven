@@ -83,7 +83,7 @@ export function StashFiles() {
         </HoverTip>
       </div>
       {!ready ? (
-        stashDiffError ? null : <FileRowsSkeleton label={t("git-files.loadingStash")} />
+        stashDiffError != null ? null : <FileRowsSkeleton label={t("git-files.loadingStash")} />
       ) : ready.files.length === 0 ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-4 text-center text-sm text-muted-foreground">
           {t("git-files.emptyStash")}
