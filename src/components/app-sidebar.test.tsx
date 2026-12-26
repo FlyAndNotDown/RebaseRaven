@@ -56,6 +56,17 @@ it("restores the original order without saving when a drag is cancelled", async 
   expect(order()).toEqual(defaultPrefs.p4SidebarOrder);expect(calls.updatePrefs).not.toHaveBeenCalled();
 });
 
+it("restores the saved order when the window loses focus during a drag", async () => {
+  await render();
+  await press("pending");
+  await move(1000);
+  expect(order().at(-1)).toBe("pending");
+  await act(async () => { window.dispatchEvent(new Event("blur")); });
+  await release();
+  expect(order()).toEqual(defaultPrefs.p4SidebarOrder);
+  expect(calls.updatePrefs).not.toHaveBeenCalled();
+});
+
 it("does not save an unfinished drag into another repository type", async () => {
   await render();await press("pending");await move(1000);vcs="git";await render();await release();
   expect(order()).toEqual(defaultPrefs.sidebarOrder);expect(calls.updatePrefs).not.toHaveBeenCalled();

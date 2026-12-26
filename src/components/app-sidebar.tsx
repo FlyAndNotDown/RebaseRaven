@@ -1,11 +1,12 @@
 import { t, useTranslation } from "@/i18n";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArchiveRestoreIcon, ArchiveIcon, CircleDotIcon, FolderTreeIcon, HistoryIcon, SettingsIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SettingsDialog } from "@/components/lazy-dialogs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { normalizeP4SidebarOrder, normalizeSidebarOrder } from "@/lib/prefs";
 import { moveRelative } from "@/lib/reorder";
+import { useReorderDrag } from "@/lib/use-reorder-drag";
 import { cn } from "@/lib/utils";
 import { useGitPick, type View } from "@/state/git-context";
 import { useP4Pick, type P4View } from "@/state/p4-context";
@@ -95,10 +96,8 @@ function SidebarViews<V extends string>({meta, savedOrder, selected, enabled, on
 }) {
   const [order, setOrder] = useState(savedOrder);
   const [previousOrder, setPreviousOrder] = useState(savedOrder);
-  const [dragging, setDragging] = useState<V | null>(null);
-  const dragRef = useRef<{ view: V; startY: number; active: boolean; original: V[] } | null>(null);
+  const original = useRef(order);
   const orderRef = useRef(order);
-  const listRef = useRef<HTMLDivElement>(null);
   if (previousOrder !== savedOrder) {
     setPreviousOrder(savedOrder);
     setOrder(savedOrder);
@@ -107,70 +106,26 @@ function SidebarViews<V extends string>({meta, savedOrder, selected, enabled, on
     orderRef.current = order;
   });
 
-  useEffect(() => {
-    function dropTargetAt(clientY: number): { view: V; place: "before" | "after" } | null {
-      const nodes = listRef.current
-        ? Array.from(listRef.current.querySelectorAll<HTMLElement>("[data-sidebar-view]"))
-        : [];
-      if (nodes.length === 0) return null;
-      for (const node of nodes) {
-        const id = node.dataset.sidebarView as V | undefined;
-        if (!id) continue;
-        const rect = node.getBoundingClientRect();
-        if (clientY < rect.top + rect.height / 2) {
-          return { view: id, place: "before" };
-        }
-      }
-      const last = nodes[nodes.length - 1]?.dataset.sidebarView as V | undefined;
-      return last ? { view: last, place: "after" } : null;
-    }
-
-    function moveItem(from: V, to: V, place: "before" | "after") {
+  const { listRef, dragging, beginDrag } = useReorderDrag<V>({
+    axis: "vertical",
+    attribute: "data-sidebar-view",
+    onMove(from, to, place) {
       const current = orderRef.current;
       const next = moveRelative(current, current.indexOf(from), current.indexOf(to), place);
       if (next === current) return;
       orderRef.current = next;
       setOrder(next);
-    }
-
-    function onPointerMove(event: PointerEvent) {
-      const drag = dragRef.current;
-      if (!drag) return;
-      if (!drag.active && Math.abs(event.clientY - drag.startY) < 6) return;
-      if (!drag.active) {
-        drag.active = true;
-        setDragging(drag.view);
-      }
-      const target = dropTargetAt(event.clientY);
-      if (target && target.view !== drag.view) {
-        moveItem(drag.view, target.view, target.place);
-      }
-    }
-
-    function endDrag(event: PointerEvent) {
-      const drag = dragRef.current;
-      dragRef.current = null;
-      setDragging(null);
-      if (!drag?.active) return;
-      if (event.type === "pointercancel") {
-        orderRef.current = drag.original;
-        setOrder(drag.original);
+    },
+    onEnd(cancelled) {
+      if (cancelled) {
+        orderRef.current = original.current;
+        setOrder(original.current);
         return;
       }
       const next = orderRef.current;
-      if (next.join() === savedOrder.join()) return;
-      onReorder(next);
-    }
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", endDrag);
-    window.addEventListener("pointercancel", endDrag);
-    return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", endDrag);
-      window.removeEventListener("pointercancel", endDrag);
-    };
-  }, [savedOrder, onReorder]);
+      if (!next.every((item, index) => item === savedOrder[index])) onReorder(next);
+    },
+  });
 
   return <div ref={listRef} className={cn("flex flex-col items-center gap-1", dragging && "select-none")}>
     {order.map(id => {
@@ -187,8 +142,8 @@ function SidebarViews<V extends string>({meta, savedOrder, selected, enabled, on
           aria-current={active ? "page" : undefined}
           className={cn("cursor-grab touch-none", active && "bg-muted text-foreground", !enabled && "opacity-50", dragging === id && "cursor-grabbing opacity-60")}
           onPointerDown={event => {
-            if (event.button !== 0) return;
-            dragRef.current = { view: id, startY: event.clientY, active: false, original: orderRef.current };
+            if (!beginDrag(id, event)) return;
+            original.current = orderRef.current;
             if (enabled) onSelect(id);
           }}
           onClick={event => {

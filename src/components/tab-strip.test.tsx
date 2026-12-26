@@ -163,3 +163,37 @@ it("supports selection, middle click and the separate close button", async () =>
   expect(actions.closeTab.mock.calls).toEqual([[tabs[1].id], [tabs[2].id]]);
   expect(actions.setActiveTab).toHaveBeenCalledOnce();
 });
+
+async function pointer(target: EventTarget, type: string, pointerId: number, clientX: number) {
+  await act(async () => {
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId, clientX, button: 0, buttons: 1 }));
+  });
+}
+
+it("reorders only for the pointer that started the drag and stops on release", async () => {
+  await render();
+  await pointer(visible()[1], "pointerdown", 7, 20);
+  await pointer(window, "pointermove", 7, 25);
+  await pointer(window, "pointermove", 9, 600);
+  expect(actions.reorderTabs).not.toHaveBeenCalled();
+  await pointer(visible()[2], "pointerdown", 9, 20);
+  await pointer(window, "pointerup", 9, 20);
+  expect(actions.setActiveTab).toHaveBeenCalledExactlyOnceWith(tabs[1].id);
+  await pointer(window, "pointermove", 7, 600);
+  expect(actions.reorderTabs).toHaveBeenCalledExactlyOnceWith(tabs[1].id, tabs[3].id, "after");
+  await pointer(window, "pointerup", 7, 600);
+  await pointer(window, "pointermove", 7, 0);
+  expect(actions.reorderTabs).toHaveBeenCalledOnce();
+});
+
+it.each(["pointercancel", "blur"])("stops reordering after %s", async (type) => {
+  await render();
+  await pointer(visible()[2], "pointerdown", 1, 80);
+  await pointer(window, "pointermove", 1, 0);
+  expect(actions.reorderTabs).toHaveBeenCalledExactlyOnceWith(tabs[2].id, tabs[0].id, "before");
+  await act(async () => {
+    window.dispatchEvent(type === "blur" ? new Event(type) : new PointerEvent(type, { pointerId: 1 }));
+  });
+  await pointer(window, "pointermove", 1, 600);
+  expect(actions.reorderTabs).toHaveBeenCalledOnce();
+});

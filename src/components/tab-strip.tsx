@@ -1,7 +1,6 @@
 import { t, useTranslation } from "@/i18n";
 import {
   memo,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -21,6 +20,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { VcsIcon } from "@/components/vcs-icon";
 import { disambiguateRepoLabels } from "@/lib/format";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useReorderDrag } from "@/lib/use-reorder-drag";
 import { cn } from "@/lib/utils";
 import type { AppTab, RepoTab } from "@/state/session";
 
@@ -82,13 +82,11 @@ export const TabStrip = memo(function TabStrip({
   )), [tabs]);
   const containerRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
-  const stripRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<{ id: string; startX: number; active: boolean } | null>(null);
-  const reorderTabsRef = useRef(reorderTabs);
   const [visibleCount, setVisibleCount] = useState(1);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  useLayoutEffect(() => {
-    reorderTabsRef.current = reorderTabs;
+  const { listRef, dragging, beginDrag } = useReorderDrag({
+    axis: "horizontal",
+    attribute: "data-tab-id",
+    onMove: reorderTabs,
   });
 
   useLayoutEffect(() => {
@@ -105,68 +103,11 @@ export const TabStrip = memo(function TabStrip({
     return () => observer.disconnect();
   }, [tabs, activeIndex]);
 
-  useEffect(() => {
-    function dropTargetAt(clientX: number): { id: string; place: "before" | "after" } | null {
-      const nodes = stripRef.current
-        ? Array.from(stripRef.current.querySelectorAll<HTMLElement>("[data-tab-id]"))
-        : [];
-      if (nodes.length === 0) return null;
-      for (const node of nodes) {
-        const id = node.dataset.tabId;
-        if (!id) continue;
-        const rect = node.getBoundingClientRect();
-        if (clientX < rect.left + rect.width / 2) {
-          return { id, place: "before" };
-        }
-      }
-      const lastId = nodes[nodes.length - 1]?.dataset.tabId;
-      return lastId ? { id: lastId, place: "after" } : null;
-    }
-
-    function onPointerMove(event: globalThis.PointerEvent) {
-      const drag = dragRef.current;
-      if (!drag) return;
-      if (!drag.active && Math.abs(event.clientX - drag.startX) < 6) return;
-      if (!drag.active) {
-        drag.active = true;
-        setDraggingId(drag.id);
-      }
-      const target = dropTargetAt(event.clientX);
-      if (target && target.id !== drag.id) {
-        reorderTabsRef.current(drag.id, target.id, target.place);
-      }
-    }
-
-    function endDrag() {
-      if (!dragRef.current) {
-        setDraggingId((current) => (current == null ? current : null));
-        return;
-      }
-      dragRef.current = null;
-      setDraggingId(null);
-    }
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", endDrag);
-    window.addEventListener("pointercancel", endDrag);
-    return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", endDrag);
-      window.removeEventListener("pointercancel", endDrag);
-    };
-  }, []);
-
   const visible = tabs.slice(0, visibleCount);
   if (activeIndex >= visibleCount && visibleCount > 0) {
     visible[visibleCount - 1] = tabs[activeIndex];
   }
   const hiddenCount = tabs.length - visible.length;
-
-  function handleTabPointerDown(tabId: string, event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0) return;
-    dragRef.current = { id: tabId, startX: event.clientX, active: false };
-    setActiveTab(tabId);
-  }
 
   return (
     <div ref={containerRef} className="relative flex h-full min-w-0 flex-1">
@@ -178,18 +119,20 @@ export const TabStrip = memo(function TabStrip({
         {measurements}
       </div>
       <div
-        ref={stripRef}
-        className={cn("flex h-full w-full min-w-0 items-center gap-1 pl-1", draggingId && "select-none")}
+        ref={listRef}
+        className={cn("flex h-full w-full min-w-0 items-center gap-1 pl-1", dragging && "select-none")}
       >
         {visible.map((tab) => (
           <TabButton
             key={tab.id}
             tab={tab}
             active={tab.id === activeTabId}
-            dragging={tab.id === draggingId}
+            dragging={tab.id === dragging}
             onSelect={() => setActiveTab(tab.id)}
             onClose={() => closeTab(tab.id)}
-            onPointerDown={(event) => handleTabPointerDown(tab.id, event)}
+            onPointerDown={(event) => {
+              if (beginDrag(tab.id, event)) setActiveTab(tab.id);
+            }}
           />
         ))}
         {hiddenCount > 0 ? (
