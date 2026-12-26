@@ -157,13 +157,16 @@ pub fn operation_continue(
     let message = message.map(str::trim).filter(|value| !value.is_empty());
     if let Some(message) = message {
         if kind == "rebase" {
-            // `rebase --continue` commits with rebase-merge/message.
             let body = format!("{message}\n");
-            let rebase_dir = repo.path().join("rebase-merge");
-            if rebase_dir.is_dir() {
-                fs::write(rebase_dir.join("message"), &body)?;
+            let git_dir = repo.path();
+            if git_dir.join("rebase-merge").is_dir() {
+                fs::write(git_dir.join("rebase-merge/message"), &body)?;
+                fs::write(git_dir.join("MERGE_MSG"), &body)?;
+            } else if git_dir.join("rebase-apply/rebasing").is_file() {
+                fs::write(git_dir.join("rebase-apply/final-commit"), &body)?;
+            } else {
+                return Err(AppError::msg("No rebase is in progress"));
             }
-            fs::write(repo.path().join("MERGE_MSG"), &body)?;
         } else {
             // A plain `git commit` finishes a single merge, cherry-pick, or
             // revert, keeping the extra parent or original author.
@@ -492,10 +495,17 @@ pub(super) fn make_executable(path: &Path) -> AppResult<()> {
 
 pub(super) fn rebase_progress(repo: &Repository) -> Option<RebaseProgress> {
     let git_dir = repo.path();
-    let dir = ["rebase-merge", "rebase-apply"]
-        .into_iter()
-        .map(|name| git_dir.join(name))
-        .find(|path| path.is_dir())?;
+    let merge = git_dir.join("rebase-merge");
+    let (dir, step, total) = if merge.is_dir() {
+        (merge, "msgnum", "end")
+    } else {
+        // Plain `git am` also uses rebase-apply, without the rebasing marker.
+        let apply = git_dir.join("rebase-apply");
+        if !apply.join("rebasing").is_file() {
+            return None;
+        }
+        (apply, "next", "last")
+    };
     let read = |name: &str| {
         fs::read_to_string(dir.join(name))
             .ok()
@@ -505,24 +515,40 @@ pub(super) fn rebase_progress(repo: &Repository) -> Option<RebaseProgress> {
     Some(RebaseProgress {
         onto: read("onto"),
         head_name: read("head-name").map(|name| {
-            name.trim_start_matches("refs/heads/")
-                .trim_start_matches("refs/remotes/")
+            name.strip_prefix("refs/heads/")
+                .or_else(|| name.strip_prefix("refs/remotes/"))
+                .unwrap_or(&name)
                 .to_string()
         }),
-        step: read("msgnum").and_then(|value| value.parse().ok()),
-        total: read("end").and_then(|value| value.parse().ok()),
+        step: read(step).and_then(|value| value.parse().ok()),
+        total: read(total).and_then(|value| value.parse().ok()),
     })
 }
 
 pub(super) fn git_operation(repo: &Repository) -> Option<GitOperation> {
+    operation_with_progress(repo, rebase_progress(repo).as_ref())
+}
+
+pub(super) fn operation_with_progress(
+    repo: &Repository,
+    rebase: Option<&RebaseProgress>,
+) -> Option<GitOperation> {
     let git_dir = repo.path();
-    if let Some(rebase) = rebase_progress(repo) {
-        let message = read_commit_message(&git_dir.join("rebase-merge").join("message"))
+    if let Some(rebase) = rebase {
+        let message = read_commit_message(&git_dir.join("rebase-merge/message"))
+            .or_else(|| {
+                // The apply backend has already removed the patch and comments.
+                // A leading '#' in this file is part of the actual message.
+                fs::read_to_string(git_dir.join("rebase-apply/final-commit"))
+                    .ok()
+                    .map(|text| text.trim().to_owned())
+                    .filter(|text| !text.is_empty())
+            })
             .or_else(|| read_commit_message(&git_dir.join("MERGE_MSG")));
         return Some(GitOperation {
             kind: "rebase".to_string(),
-            head_name: rebase.head_name,
-            onto: rebase.onto,
+            head_name: rebase.head_name.clone(),
+            onto: rebase.onto.clone(),
             step: rebase.step,
             total: rebase.total,
             message,

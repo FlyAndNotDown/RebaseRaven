@@ -1806,6 +1806,60 @@ fn continuing_a_cherry_pick_with_an_edited_message_keeps_the_author() {
 }
 
 #[test]
+fn a_stopped_mail_patch_is_not_a_rebase() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "shared", "base\n", "base");
+    branch_here(&repo, "apply-here");
+    commit_file(&repo, &root, "shared", "patch\n", "patch");
+    let patch = run_git_stdout(&root, &["format-patch", "-1", "--stdout"]).unwrap();
+    switch_to(&repo, "apply-here");
+    commit_file(&repo, &root, "shared", "local\n", "local edit");
+    assert!(run_git_input(&root, &["am", "--no-3way"], &patch).is_err());
+    assert!(repo.path().join("rebase-apply/applying").is_file());
+    assert!(rebase_progress(&repo).is_none());
+    assert!(git_operation(&repo).is_none());
+    assert!(rebase_abort(&mut repo).is_err());
+    run_git_stdout(&root, &["am", "--abort"]).unwrap();
+    assert_eq!(head_summary(&repo), "local edit");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn apply_backend_reports_rebase_progress_and_uses_the_edited_message() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "shared", "base\n", "base");
+    let branch = "refs/heads/topic";
+    branch_here(&repo, branch);
+    commit_file(&repo, &root, "shared", "upstream\n", "upstream edit");
+    let target = head_id(&repo);
+    run_git_stdout(&root, &["switch", branch]).unwrap();
+    commit_file(&repo, &root, "shared", "topic\n", "#123 feature\n\nDetails");
+    assert!(run_git_stdout(&root, &["rebase", "--apply", &target]).is_err());
+
+    let info = snapshot(&mut repo).unwrap().repo;
+    let progress = info.rebase.unwrap();
+    let operation = info.operation.unwrap();
+    fs::write(root.join("shared"), "resolved\n").unwrap();
+    run_git_stdout(&root, &["add", "shared"]).unwrap();
+    let result = operation_continue(&mut repo, Some("Edited feature")).unwrap();
+    let summary = head_summary(&repo);
+    fs::remove_dir_all(root).unwrap();
+
+    assert_eq!(progress.head_name.as_deref(), Some(branch));
+    assert_eq!(progress.onto.as_deref(), Some(target.as_str()));
+    assert_eq!((progress.step, progress.total), (Some(1), Some(1)));
+    assert_eq!(operation.kind, "rebase");
+    assert_eq!(
+        operation.message.as_deref(),
+        Some("#123 feature\n\nDetails")
+    );
+    assert_eq!(operation.step, progress.step);
+    assert_eq!(operation.head_name, progress.head_name);
+    assert!(result.repo.operation.is_none());
+    assert_eq!(summary, "Edited feature");
+}
+
+#[test]
 fn continuing_a_rebase_with_an_edited_message_uses_it() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "file.txt", "base\n", "base");

@@ -21,6 +21,8 @@ fn read_repo_info(repo: &Repository, catalog: &refs::RefCatalog) -> AppResult<Re
         }
     }
 
+    let rebase = rebase_progress(repo);
+    let operation = operation_with_progress(repo, rebase.as_ref());
     Ok(RepoInfo {
         path: path.to_string_lossy().into_owned(),
         name,
@@ -30,8 +32,8 @@ fn read_repo_info(repo: &Repository, catalog: &refs::RefCatalog) -> AppResult<Re
         ahead,
         behind,
         upstream,
-        rebase: rebase_progress(repo),
-        operation: git_operation(repo),
+        rebase,
+        operation,
     })
 }
 
