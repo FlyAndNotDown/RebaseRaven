@@ -96,6 +96,11 @@ describe("applyConflictChoice", () => {
 });
 
 describe("setConflictSide", () => {
+  it.each(["a\n", "a\n\n", "\n", "a\nb\n"])("round trips visible trailing line breaks in %j", value => {
+    const next = setConflictSide(diff3, 0, "ours", value);
+    expect(visibleBody(conflictHunks(next)[0].ours)).toBe(value);
+  });
+
   it("rewrites one side and keeps a trailing newline", () => {
     const next = setConflictSide(diff3, 0, "ours", "edited");
     const [hunk] = conflictHunks(next);

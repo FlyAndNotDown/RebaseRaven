@@ -88,7 +88,7 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   const save = () => perform(async () => { await onSave?.(textRef.current); });
   const runExternal = () => perform(async () => {
     const next = await onExternal(textRef.current);
-    if (typeof next === "string") replaceText(next.replace(/\r\n/g, "\n"), true);
+    if (typeof next === "string") replaceText(next.replace(/\r\n/g, "\n"));
   });
   const [active, setActive] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
@@ -97,10 +97,6 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   const hunkRefs = useRef<Array<HTMLDivElement | null>>([]);
   const past = useRef<string[]>([]);
   const future = useRef<string[]>([]);
-  const echo = useRef(false);
-  useLayoutEffect(() => {
-    textRef.current = text;
-  });
   const hunks = useMemo(() => conflictHunks(text), [text]);
   const segments = useMemo(() => conflictSegments(text, hunks), [text, hunks]);
   const searchLines = useMemo(() => text.split("\n"), [text]);
@@ -113,31 +109,27 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
     hunkRefs.current[index]?.scrollIntoView({ block: "center" });
   }, [text, shown]);
 
-  useEffect(() => {
-    const id = window.setTimeout(() => {
-      echo.current = false;
-    }, 0);
-    return () => window.clearTimeout(id);
-  }, [text]);
-
-  function replaceText(next: string, record: boolean) {
-    const currentText = textRef.current;
-    if (next === currentText) return;
-    if (record) {
-      past.current.push(currentText);
-      if (past.current.length > 200) past.current.shift();
-      future.current = [];
-      setCanUndo(true);
-      setCanRedo(false);
-    }
-    echo.current = true;
+  function showText(next: string) {
     textRef.current = next;
     setText(next);
   }
 
+  function replaceText(next: string) {
+    const currentText = textRef.current;
+    if (next === currentText) return;
+    past.current.push(currentText);
+    if (past.current.length > 200) past.current.shift();
+    future.current = [];
+    setCanUndo(true);
+    setCanRedo(false);
+    showText(next);
+  }
+
   function edit(next: string) {
-    if (blocked || echo.current) return;
-    replaceText(next, true);
+    // Block offsets belong to the rendered text. Reject stale callbacks
+    // without suppressing subsequent input events in the same timer tick.
+    if (busyRef.current || textRef.current !== text) return;
+    replaceText(next);
   }
 
   function undo() {
@@ -146,9 +138,7 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
     future.current.push(textRef.current);
     setCanUndo(past.current.length > 0);
     setCanRedo(true);
-    echo.current = true;
-    textRef.current = prev;
-    setText(prev);
+    showText(prev);
   }
 
   function redo() {
@@ -157,9 +147,7 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
     past.current.push(textRef.current);
     setCanUndo(true);
     setCanRedo(future.current.length > 0);
-    echo.current = true;
-    textRef.current = next;
-    setText(next);
+    showText(next);
   }
 
   const undoRef = useRef(undo);
@@ -192,14 +180,14 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   }, []);
 
   function choose(index: number, side: ConflictSide) {
-    if (blocked || echo.current || textRef.current !== text) return;
+    if (busyRef.current || textRef.current !== text) return;
     const hunk = hunks[index];
     if (!hunk) return;
     const next = applyConflictChoice(text, hunk, side);
     const remaining = hunks.length - 1;
     const focus = remaining === 0 ? 0 : Math.min(index, remaining - 1);
     pendingScroll.current = focus;
-    edit(next);
+    replaceText(next);
     setActive(focus);
   }
 
@@ -253,9 +241,9 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
                 path={path}
                 disabled={blocked}
                 key={textGapKey(segments[position - 1])}
-                value={shownText(segment.text, segment.end < text.length)}
+                value={segment.end < text.length ? visibleBody(segment.text) : segment.text}
                 onChange={(value) =>
-                  edit(replaceRange(textRef.current, segment.start, segment.end, storedText(value, segment.end < text.length)))
+                  edit(replaceRange(text, segment.start, segment.end, segment.end < text.length ? value + "\n" : value))
                 }
               />
             ) : (
@@ -328,15 +316,6 @@ function IconButton({
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
   );
-}
-
-function shownText(text: string, hideTrailingBreak: boolean): string {
-  return hideTrailingBreak && text.endsWith("\n") ? text.slice(0, -1) : text;
-}
-
-function storedText(value: string, hideTrailingBreak: boolean): string {
-  if (!hideTrailingBreak || value.endsWith("\n")) return value;
-  return `${value}\n`;
 }
 
 function MarkerLine({ children }: { children: string }) {

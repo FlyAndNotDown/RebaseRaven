@@ -107,7 +107,9 @@ export function applyConflictChoice(text: string, index: number | ConflictHunk, 
 export function setConflictSide(text: string, index: number | ConflictHunk, side: "ours" | "theirs", value: string): string {
   const hunk = typeof index === "number" ? conflictHunks(text)[index] : index;
   if (!hunk) return text;
-  const body = value.length === 0 || value.endsWith("\n") ? value : `${value}\n`;
+  // visibleBody hides the separator before the next marker. Newlines in
+  // the editor belong to the user's text, including the last one.
+  const body = value.length === 0 ? "" : value + "\n";
   if (side === "ours") return text.slice(0, hunk.oursStart) + body + text.slice(hunk.oursEnd);
   return text.slice(0, hunk.theirsStart) + body + text.slice(hunk.theirsEnd);
 }
