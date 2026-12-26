@@ -1,3 +1,4 @@
+import { reportError } from "./repository-error";
 import { useWorkspacePick } from "./workspace-context";
 import type { useGitWorkspace } from "./use-git-workspace";
 import { type GitMutation } from "./git-mutations";
@@ -53,27 +54,45 @@ export function useGitWorktreeActions({ runWithRecovery, retargetRepoTab }: Work
     }, undefined, { tabId, cancellable: change.kind === "add" });
   }, [activeTabIdRef, runWithRecovery]);
 
-  const changeSparseCheckout = useCallback(async (expectedPath: string, request: SparseCheckoutRequest, fingerprint: string, allowIgnoredRemoval: boolean, onActivity?: (id: string) => void): Promise<SparseCheckoutUpdate | null> => {
+  const runReviewed = useCallback(async <T extends SparseCheckoutOutcome | LfsOutcome>(
+    scope: "sparse" | "lfs",
+    expectedPath: string,
+    action: (repoPath: string, activityId: string) => Promise<T>,
+    cancellable: boolean,
+    onActivity?: (id: string) => void,
+  ): Promise<T | null> => {
     const tabId = activeTabIdRef.current;
-    const received: {value: SparseCheckoutOutcome | null} = {value:null};
-    const ok = await runWithRecovery(t("git.sparse.activity"), async (repoPath, activityId) => {
-      if (!sameRepoPath(expectedPath, repoPath)) throw new Error(t("git.sparse.ownerChanged"));
-      received.value = await gitApi.applySparseCheckout(repoPath, request, fingerprint, allowIgnoredRemoval, activityId);
-      return received.value.snapshot;
-    }, undefined, { tabId, cancellable: true, onActivity });
-    return ok && received.value ? {state:received.value.state, report:received.value.report} : null;
-  }, [activeTabIdRef, runWithRecovery]);
+    if (findRepoTab(tabsRef.current, expectedPath, "git")?.id !== tabId) {
+      // No command started, so the newly focused repository needs no recovery.
+      reportError(new Error(t(`git.${scope}.ownerChanged`)));
+      return null;
+    }
+    let result: T | null = null;
+    const ok = await runWithRecovery(t(`git.${scope}.activity`), async (repoPath, activityId) => {
+      result = await action(repoPath, activityId);
+      return result.snapshot;
+    }, undefined, { tabId, cancellable, onActivity });
+    return ok ? result : null;
+  }, [activeTabIdRef, runWithRecovery, tabsRef]);
 
-  const changeLfs = useCallback(async (expectedPath: string, action: LfsAction, fingerprint: string, onActivity?: (id: string) => void): Promise<LfsUpdate | null> => {
-    const tabId = activeTabIdRef.current;
-    const received: {value:LfsOutcome | null} = {value:null};
-    const ok = await runWithRecovery(t("git.lfs.activity"), async (repoPath, activityId) => {
-      if (!sameRepoPath(expectedPath, repoPath)) throw new Error(t("git.lfs.ownerChanged"));
-      received.value = await gitApi.lfsAction(repoPath, action, fingerprint, activityId);
-      return received.value.snapshot;
-    }, undefined, { tabId, cancellable: action.kind !== "untrack", onActivity });
-    return ok && received.value ? {state:received.value.state, report:received.value.report, locks:received.value.locks} : null;
-  }, [activeTabIdRef, runWithRecovery]);
+  const changeSparseCheckout = useCallback(async (
+    expectedPath: string, request: SparseCheckoutRequest, fingerprint: string,
+    allowIgnoredRemoval: boolean, onActivity?: (id: string) => void,
+  ): Promise<SparseCheckoutUpdate | null> => {
+    const result = await runReviewed("sparse", expectedPath,
+      (path, id) => gitApi.applySparseCheckout(path, request, fingerprint, allowIgnoredRemoval, id),
+      true, onActivity);
+    return result && { state: result.state, report: result.report };
+  }, [runReviewed]);
+
+  const changeLfs = useCallback(async (
+    expectedPath: string, action: LfsAction, fingerprint: string, onActivity?: (id: string) => void,
+  ): Promise<LfsUpdate | null> => {
+    const result = await runReviewed("lfs", expectedPath,
+      (path, id) => gitApi.lfsAction(path, action, fingerprint, id),
+      action.kind !== "untrack", onActivity);
+    return result && { state: result.state, report: result.report, locks: result.locks };
+  }, [runReviewed]);
 
   return { changeWorktree, changeSubmodule, changeSparseCheckout, changeLfs };
 }
