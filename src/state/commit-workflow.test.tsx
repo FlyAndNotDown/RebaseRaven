@@ -3,6 +3,7 @@ import { WorkspaceNavigationProvider, useWorkspaceNavigation } from "@/state/wor
 import { workspaceApi } from "@/lib/workspace";
 import { WorkspaceProvider } from "@/state/workspace-context";
 import { listen } from "@tauri-apps/api/event";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
@@ -29,6 +30,7 @@ import type { WorkspaceSnapshot } from "@/types/git";
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
@@ -122,6 +124,8 @@ function useModel() {
     "refreshRepository",
     "operationContinue",
     "rebaseOnto",
+    "applyPatch",
+    "createPatch",
     "retargetRepoTab",
     "closeTab",
   ]);
@@ -321,6 +325,37 @@ afterEach(async () => {
   });
   container.remove();
   vi.restoreAllMocks();
+});
+
+it("applies a selected patch to the repository that opened the picker", async () => {
+  let choose!: (file: string) => void;
+  vi.mocked(openDialog).mockReturnValueOnce(new Promise(resolve => { choose = resolve; }));
+  const apply = vi.spyOn(gitApi, "applyPatch").mockImplementation(async path => snapshots[path]);
+  const result = model.applyPatch();
+  await open(B);
+  await act(async () => {
+    choose("/patches/fix.diff");
+    await result;
+  });
+  expect(apply).toHaveBeenCalledExactlyOnceWith(A, "/patches/fix.diff");
+  expect(model.snapshot?.repo.path).toBe(B);
+});
+
+it.each(["apply", "export"])("ignores the pending patch %s picker after close and reopen", async kind => {
+  let choose!: (file: string) => void;
+  const selection = new Promise<string>(resolve => { choose = resolve; });
+  const apply = vi.spyOn(gitApi, "applyPatch").mockResolvedValue(snapshots[A]);
+  const write = vi.spyOn(gitApi, "writeCommitPatch").mockResolvedValue();
+  vi.mocked(kind === "apply" ? openDialog : saveDialog).mockReturnValueOnce(selection);
+  const result = kind === "apply" ? model.applyPatch() : model.createPatch(snapshots[A].headCommit!);
+  await act(async () => { model.closeTab(model.activeTabId); });
+  await open(A);
+  await act(async () => {
+    choose("/patches/example.patch");
+    await result;
+  });
+  expect(apply).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
 });
 
 it("waits a full interval after manual fetch before fetching in the background", async () => {

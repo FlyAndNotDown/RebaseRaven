@@ -507,12 +507,13 @@ export function GitProvider({children}: {children: ReactNode}) {
       const repoPath = activeRepoPath();
       const tabId = activeTabIdRef.current;
       if (!repoPath) return;
+      const ownsSession = operations.owner(tabId);
       const dest = await save({
         title: t("operations.save_patch"),
         defaultPath: patchFileName(commit),
         filters: [{ name: t("operations.patch"), extensions: ["patch"] }],
       });
-      if (typeof dest !== "string" || !dest) return;
+      if (typeof dest !== "string" || !dest || !ownsSession()) return;
       try {
         await runActivity(
           t("operations.creating_patch"),
@@ -526,25 +527,26 @@ export function GitProvider({children}: {children: ReactNode}) {
         reportError(error);
       }
     },
-    [activeRepoPath, activeTabIdRef, runActivity, sessionsRef],
+    [activeRepoPath, activeTabIdRef, operations, runActivity, sessionsRef],
   );
 
   const applyPatch = useCallback(async () => {
+    const tabId = activeTabIdRef.current;
+    const ownsSession = operations.owner(tabId);
     const selected = await open({
       multiple: false,
       title: t("operations.apply_patch"),
       filters: [{ name: t("operations.patch"), extensions: ["patch", "diff"] }],
     });
-    if (typeof selected !== "string" || !selected) return;
-    const tabId = activeTabIdRef.current;
+    if (typeof selected !== "string" || !selected || !ownsSession()) return;
     const ok = await runMutation(
       t("operations.applying_patch"),
       (repoPath) => gitApi.applyPatch(repoPath, selected),
       t("operations.applied_patch"),
       { tabId },
     );
-    if (!ok) await refreshAfterReplay(tabId);
-  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
+    if (!ok && ownsSession()) await refreshAfterReplay(tabId);
+  }, [activeTabIdRef, operations, refreshAfterReplay, runMutation]);
 
   const fileFocusNonce = useRef(0);
   const showFile = useCallback(
