@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns } from "./diff-text";
+import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, visibleDiffText } from "./diff-text";
 
 function assert(condition: boolean, message: string) {
   expect(condition, message).toBe(true);
@@ -87,6 +87,19 @@ function sharedIndentStaysPlain() {
 }
 
 describe("diffLineSpans", () => {
+  it("keeps search and syntax offsets aligned with displayed spans across mixed line endings", () => {
+    const lines = [
+      { kind: "context", content: "leading\rtext\r" },
+      { kind: "delete", content: "before\rend" },
+      { kind: "add", content: "after end" },
+      { kind: "add", content: "extra  \t\r" },
+      { kind: "context", content: "" },
+    ];
+    const rendered = diffLineSpans(lines).map(row => row.map(span => span.text).join(""));
+    expect(lines.map(visibleDiffText)).toEqual(rendered);
+    expect(visibleDiffText({ kind: "hunk", content: "@@ -2 +2 @@ heading" })).toBe("");
+  });
+
   it.each([
     ["😀", "😁"],
     ["\u{1f600}", "\u{1f200}"],

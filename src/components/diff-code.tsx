@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { changeRange, hunkChanges, isChange, lineRefs, splitRows, type SplitRow } from "@/lib/diff-select";
-import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, type StyledSpan, type TextSpan } from "@/lib/diff-text";
+import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, visibleDiffText, type StyledSpan } from "@/lib/diff-text";
 import { useVisibleText } from "@/lib/use-visible-text";
 import { lineMatches, searchSpans, type TextIndex, type TextMatch } from "@/lib/text-search";
 import { useSyntax } from "@/lib/use-file-syntax";
@@ -49,16 +49,16 @@ function useDiffRows(count: number, estimates: number[] | null) {
   return rows;
 }
 
-function useSyntaxRanges(diff: FileDiff, spans: TextSpan[][]) {
+function useSyntaxRanges(diff: FileDiff) {
   const source = useMemo(() => {
     const language = languageFor(diff.path);
     if (!language) return null;
-    const lines = diff.lines.map((line, index) => ({
+    const lines = diff.lines.map(line => ({
       kind: line.kind,
-      text: spans[index].map(span => span.text).join(""),
+      text: visibleDiffText(line),
     }));
     return { kind: "diff" as const, language, lines };
-  }, [diff, spans]);
+  }, [diff]);
   return useSyntax(source);
 }
 
@@ -81,7 +81,7 @@ export const DiffCode = memo(function DiffCode({
   const formatNumber = (value: number) => new Intl.NumberFormat(i18n.resolvedLanguage ?? "en").format(value);
   const search = useDiffSearch();
   const lineSpans = useMemo(() => diffLineSpans(diff.lines), [diff]);
-  const syntax = useSyntaxRanges(diff, lineSpans);
+  const syntax = useSyntaxRanges(diff);
   const widest = useMemo(
     () =>
       diff.lines.reduce(

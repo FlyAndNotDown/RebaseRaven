@@ -179,8 +179,18 @@ export function languageFor(path: string): string | null {
   return ownValue(LANGUAGE_BY_EXTENSION, name.slice(dot + 1)) ?? null;
 }
 
-export function diffLineSpans(lines: { kind: string; content: string }[]): TextSpan[][] {
-  const spans = lines.map((line) => emphasizeWhitespace(line));
+type DiffTextLine = { kind: string; content: string };
+
+/** Search and syntax offsets both refer to the displayed code, excluding CRs and hunk headers. */
+export function visibleDiffText({ kind, content }: DiffTextLine): string {
+  if (kind === "hunk") return "";
+  return content.includes("\r") ? content.replace(/\r/g, "") : content;
+}
+
+export function diffLineSpans(lines: DiffTextLine[]): TextSpan[][] {
+  // Paired lines already have character-level changes. Only compute trailing
+  // whitespace markers for the remaining lines.
+  const spans = new Array<TextSpan[]>(lines.length);
   let index = 0;
   while (index < lines.length) {
     if (lines[index].kind !== "delete") {
@@ -203,19 +213,21 @@ export function diffLineSpans(lines: { kind: string; content: string }[]): TextS
     }
     index = addEnd;
   }
-  return spans.map((row) => revealReturns(row));
+  for (let i = 0; i < lines.length; i++) {
+    const row = spans[i] ?? emphasizeWhitespace(lines[i]);
+    spans[i] = lines[i].content.includes("\r") ? revealReturns(row) : row;
+  }
+  return spans;
 }
 
-function emphasizeWhitespace(line: { kind: string; content: string }): TextSpan[] {
+function emphasizeWhitespace(line: DiffTextLine): TextSpan[] {
   if (line.kind !== "add" && line.kind !== "delete") return unchanged(line.content);
   const cr = line.content.endsWith("\r");
   const content = cr ? line.content.slice(0, -1) : line.content;
-  const ending: TextSpan[] = cr ? [{ text: "\r", changed: false }] : [];
   // A suffix regex retries the entire run at each position in a long indent.
   let start = content.length;
   while (start > 0 && (content[start - 1] === " " || content[start - 1] === "\t")) start--;
-  if (start === content.length) return [...unchanged(content), ...ending];
-  return [...unchanged(content.slice(0, start)), { text: content.slice(start), changed: true }, ...ending];
+  return changedSpans(content, start, 0);
 }
 
 function unchanged(content: string): TextSpan[] {

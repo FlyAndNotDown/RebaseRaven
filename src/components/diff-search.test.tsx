@@ -43,6 +43,31 @@ it("opens with Ctrl+F and Cmd+F, navigates with Enter, and closes before a dialo
   await query("absent");expect(document.querySelector('[role="status"]')?.textContent).toBe("No matches");
 });
 
+it("reads visible code on the first query and reuses it for subsequent searches", async () => {
+  const read = vi.fn(() => "alpha\rBeta");
+  const diff = {
+    path: "notes.txt", oldPath: null, binary: false, truncated: false,
+    lines: [
+      { kind: "hunk", content: "@@ -1 +1 @@ alphaBeta", oldLineno: null, newLineno: null },
+      { kind: "context", get content() { return read(); }, oldLineno: 1, newLineno: 1 },
+    ],
+  };
+  await act(async () => root.render(<TooltipProvider>
+    <DiffSearchScope lines={diff}><DiffSearchBar /></DiffSearchScope>
+  </TooltipProvider>));
+  read.mockClear();
+  await key(document.body, "f", { ctrlKey: true });
+  expect(read).not.toHaveBeenCalled();
+  await query("alpha");
+  expect(read).toHaveBeenCalledOnce();
+  await query("alphaBeta");
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("1 / 1");
+  expect(read).toHaveBeenCalledOnce();
+  await query("absent");
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("No matches");
+  expect(read).toHaveBeenCalledOnce();
+});
+
 it("routes find to the foremost dialog and leaves unrelated dialogs alone", async () => {
   await act(async () => root.render(<TooltipProvider>{scope()}<div role="dialog">{scope()}</div></TooltipProvider>));
   await key(document.body,"f",{ctrlKey:true});

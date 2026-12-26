@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { visibleDiffText } from "./diff-text";
 import { indexText, type SearchJob, type TextIndex } from "./text-search";
 import { runWorkerTask } from "./worker-task";
 import type { FileDiff } from "@/types/diff";
@@ -6,9 +7,11 @@ import type { FileDiff } from "@/types/diff";
 const EMPTY = indexText({ lines: [], query: "", matchCase: false });
 
 export function useTextSearch(source: string[] | FileDiff | null, query: string, matchCase: boolean) {
-  const lines = useMemo(() => Array.isArray(source) ? source : source?.lines.map(
-    line => line.kind === "hunk" ? "" : line.content.replace(/\r/g, ""),
-  ) ?? [], [source]);
+  const enabled = Boolean(query);
+  const lines = useMemo(() => {
+    if (!enabled || !source) return [];
+    return Array.isArray(source) ? source : source.lines.map(visibleDiffText);
+  }, [enabled, source]);
   const job = useMemo(() => {
     if (!query || !lines.length) return null;
     return { lines, query, matchCase };
