@@ -14,6 +14,7 @@ pub(super) struct RefRecord {
 pub(super) struct RefCatalog {
     pub(super) entries: Vec<RefRecord>,
     pub(super) remotes: Vec<String>,
+    pub(super) has_replacements: bool,
     include_remote: bool,
 }
 
@@ -37,14 +38,22 @@ impl RefCatalog {
             "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00%(upstream)%00%(HEAD)",
             "refs/heads",
             "refs/tags",
+            "refs/replace",
         ];
         if include_remote {
             args.push("refs/remotes");
         }
         let stdout = run_git_stdout(workdir(repo)?, &args)?;
+        let mut has_replacements = false;
         let entries = String::from_utf8_lossy(&stdout)
             .lines()
             .filter_map(|line| {
+                // Replacement refs can be packed. Check them in the same Git
+                // read without exposing them as selectable branches or tags.
+                if line.starts_with("refs/replace/") {
+                    has_replacements = true;
+                    return None;
+                }
                 let mut fields = line.split('\0');
                 Some(RefRecord {
                     name: fields.next()?.into(),
@@ -66,6 +75,7 @@ impl RefCatalog {
         Ok(Self {
             entries,
             remotes,
+            has_replacements,
             include_remote,
         })
     }

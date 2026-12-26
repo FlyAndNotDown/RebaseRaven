@@ -47,7 +47,7 @@ fn read_repo_info(repo: &Repository, catalog: Option<&refs::RefCatalog>) -> AppR
             upstream = catalog
                 .and_then(refs::RefCatalog::upstream_name)
                 .or_else(|| upstream_name(repo));
-            if let Some((a, b)) = cached_ahead_behind(repo, local, &tracking) {
+            if let Some((a, b)) = ahead_behind(repo, catalog, local, &tracking) {
                 ahead = Some(a);
                 behind = Some(b);
             }
@@ -221,53 +221,71 @@ pub(super) fn kind_from_xy(code: char) -> &'static str {
     }
 }
 
-pub(super) fn cached_ahead_behind(
+fn ahead_behind(
     repo: &Repository,
+    catalog: Option<&refs::RefCatalog>,
     local: &str,
     upstream: &str,
 ) -> Option<(usize, usize)> {
+    if local == upstream {
+        return Some((0, 0));
+    }
+    // Identical tips can have different ancestry in shallow repositories
+    // and in repositories with grafts or replacement objects.
+    let cacheable = catalog.is_some_and(|refs| !refs.has_replacements)
+        && ["GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE"]
+            .iter()
+            .all(|key| std::env::var_os(key).is_none())
+        && ["shallow", "info/grafts"]
+            .iter()
+            .all(|path| matches!(repo.commondir().join(path).try_exists(), Ok(false)));
+    if !cacheable {
+        return count_commits(repo, local, upstream);
+    }
+
     struct Entry {
+        common: PathBuf,
         local: String,
         upstream: String,
-        ahead: usize,
-        behind: usize,
+        counts: (usize, usize),
     }
     static CACHE: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    let matches = |entry: &Entry| {
+        entry.common == repo.commondir() && entry.local == local && entry.upstream == upstream
+    };
     if let Ok(guard) = cache.lock() {
-        if let Some(hit) = guard
-            .iter()
-            .find(|entry| entry.local == local && entry.upstream == upstream)
-        {
-            return Some((hit.ahead, hit.behind));
+        if let Some(hit) = guard.iter().find(|entry| matches(entry)) {
+            return Some(hit.counts);
         }
     }
-    let output = run_git(
-        repo.workdir(),
-        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut parts = text.split_whitespace();
-    let ahead = parts.next()?.parse().ok()?;
-    let behind = parts.next()?.parse().ok()?;
+    let counts = count_commits(repo, local, upstream)?;
     if let Ok(mut guard) = cache.lock() {
-        guard.retain(|entry| entry.local != local || entry.upstream != upstream);
+        guard.retain(|entry| !matches(entry));
         guard.push(Entry {
+            common: repo.commondir().to_owned(),
             local: local.to_string(),
             upstream: upstream.to_string(),
-            ahead,
-            behind,
+            counts,
         });
         if guard.len() > 8 {
             let extra = guard.len() - 8;
             guard.drain(0..extra);
         }
     }
-    Some((ahead, behind))
+    Some(counts)
+}
+
+fn count_commits(repo: &Repository, local: &str, upstream: &str) -> Option<(usize, usize)> {
+    // Use the same tips as the snapshot even if another process moves a ref.
+    let range = format!("{local}...{upstream}");
+    let output = run_git_stdout(
+        repo.workdir(),
+        &["rev-list", "--left-right", "--count", &range, "--"],
+    )
+    .ok()?;
+    let mut parts = std::str::from_utf8(&output).ok()?.split_whitespace();
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 pub(super) fn snapshot_mutex(root: &Path) -> Arc<Mutex<()>> {

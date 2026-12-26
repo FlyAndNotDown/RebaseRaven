@@ -3184,6 +3184,36 @@ fn directory_listing_applies_case_insensitive_rules_and_reloads_index_changes() 
 }
 
 #[test]
+fn snapshot_counts_follow_shallow_boundaries_and_replace_refs_without_moving_tips() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "history.txt", "base\n", "base");
+    branch_here(&repo, "tracking");
+    run_git_stdout(&root, &["branch", "--set-upstream-to=tracking"]).unwrap();
+    commit_file(&repo, &root, "history.txt", "second\n", "second");
+    let second = head_id(&repo);
+    commit_file(&repo, &root, "history.txt", "tip\n", "tip");
+    let tip = head_id(&repo);
+    let shallow = repo.commondir().join("shallow");
+    let mut check = |ahead, behind| {
+        let info = snapshot(&mut repo).unwrap().repo;
+        assert_eq!((info.ahead, info.behind), (Some(ahead), Some(behind)));
+    };
+    check(2, 0);
+    fs::write(&shallow, format!("{tip}\n")).unwrap();
+    check(1, 1);
+    fs::write(&shallow, format!("{second}\n")).unwrap();
+    check(2, 1);
+    fs::remove_file(shallow).unwrap();
+    check(2, 0);
+    run_git_stdout(&root, &["replace", "--graft", &tip]).unwrap();
+    run_git_stdout(&root, &["pack-refs", "--all"]).unwrap();
+    check(1, 1);
+    run_git_stdout(&root, &["replace", "-d", &tip]).unwrap();
+    check(2, 0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn snapshots_match_git_for_unborn_tracking_missing_and_detached_heads() {
     let (root, mut repo) = temp_repo();
     let compare = |repo: &mut Repository| {
