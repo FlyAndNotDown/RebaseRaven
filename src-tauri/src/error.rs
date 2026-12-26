@@ -74,6 +74,9 @@ impl Serialize for AppError {
 pub type AppResult<T> = Result<T, AppError>;
 
 pub(crate) fn redact_credentials(message: &str) -> String {
+    if !message.contains("://") {
+        return message.to_owned();
+    }
     static USERINFO: OnceLock<regex::Regex> = OnceLock::new();
     static URLS: OnceLock<regex::Regex> = OnceLock::new();
     let userinfo = USERINFO.get_or_init(|| {
