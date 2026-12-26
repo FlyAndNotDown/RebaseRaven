@@ -32,7 +32,7 @@ function workspace() {
     selectedChange: "default", busy: false, pending,
     pendingShelves: { [shelf.id]: { status: "ready", detail: shelf } },
     selectChange: (id: string) => { model.selectedChange = id; },
-    deleteSelectedShelf: vi.fn(), deleteChange: vi.fn(),
+    deleteSelectedShelf: vi.fn(), deleteChange: vi.fn(), shelveSelected: vi.fn(), revertUnchanged: vi.fn(),
   };
 }
 let model: ReturnType<typeof workspace>;
@@ -115,6 +115,21 @@ it("rechecks empty changelists and allows retrying a failed deletion", async () 
   await click("Delete changelist");
   expect(model.deleteChange).toHaveBeenCalledTimes(2);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("updates the pending summary and uses the latest changelist when its menu opens", async () => {
+  await renderPending();
+  expect(container.querySelector('[aria-label*="Needs resolve"]')).toBeNull();
+  const files = [{ ...shelf.files[0], shelved: false, status: "conflict" }];
+  model.pending = [{ ...shelf, description: "Resolve a rename", files }];
+  await renderPending();
+  expect(container.querySelector('[aria-label*="Needs resolve"]')).not.toBeNull();
+  expect(container.textContent).toContain("Resolve a rename");
+  await pendingAction("Revert if unchanged");
+  expect(model.revertUnchanged).toHaveBeenCalledExactlyOnceWith({ changeId: shelf.id });
+  await pendingAction("Shelve");
+  expect(model.selectedChange).toBe(shelf.id);
+  expect(model.shelveSelected).toHaveBeenCalledExactlyOnceWith(shelf.id, model.connection);
 });
 
 it("places a shelf selection at its drop target once and ignores cancelled drags", async () => {
