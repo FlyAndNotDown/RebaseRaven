@@ -240,13 +240,22 @@ fn count_commits(repo: &Repository, local: &str, upstream: &str) -> Option<(usiz
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
-pub(super) fn snapshot_mutex(root: &Path) -> Arc<Mutex<()>> {
-    static GATES: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+fn snapshot_mutex(root: &Path) -> Arc<Mutex<()>> {
+    use std::sync::Weak;
+
+    type Gates = HashMap<PathBuf, Weak<Mutex<()>>>;
+    static GATES: OnceLock<Mutex<Gates>> = OnceLock::new();
     let gates = GATES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = gates.lock().unwrap_or_else(|err| err.into_inner());
-    map.entry(root.to_path_buf())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
+    if let Some(gate) = map.get(root).and_then(Weak::upgrade) {
+        return gate;
+    }
+    // Only concurrent readers need to share a gate. Forget inactive worktrees
+    // when a new read starts, including paths that will never be opened again.
+    map.retain(|_, gate| gate.strong_count() > 0);
+    let gate = Arc::new(Mutex::new(()));
+    map.insert(root.to_owned(), Arc::downgrade(&gate));
+    gate
 }
 
 pub fn snapshot(repo: &mut Repository) -> AppResult<WorkspaceSnapshot> {
@@ -296,4 +305,28 @@ pub fn snapshot_with_refs(
             head_commit,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_gates_are_shared_only_while_the_worktree_has_readers() {
+        let path = Path::new("example/worktree");
+        let first = snapshot_mutex(path);
+        let held = first.lock().unwrap();
+        let waiting = snapshot_mutex(path);
+        assert!(waiting.try_lock().is_err());
+        assert!(snapshot_mutex(Path::new("example/other"))
+            .try_lock()
+            .is_ok());
+        let previous = Arc::downgrade(&first);
+        drop(held);
+        drop(first);
+        assert!(Arc::ptr_eq(&waiting, &snapshot_mutex(path)));
+        drop(waiting);
+        assert!(previous.upgrade().is_none());
+        assert!(snapshot_mutex(path).try_lock().is_ok());
+    }
 }
