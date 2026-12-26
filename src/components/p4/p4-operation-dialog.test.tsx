@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLanguagePreference } from "@/i18n";
 import { button, click, dialog, input } from "@/test/dialog";
-import { fillText } from "@/test/input";
+import { deferred } from "@/test/deferred";
+import { fillText, pressKey } from "@/test/input";
 import { stubResizeObserver } from "@/test/resize-observer";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { P4Connection } from "@/types/p4";
@@ -61,6 +62,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -160,13 +162,62 @@ it("offers only owned targets and requires review after changing the destination
   await show(integration());
   await click("Preview");
   expect(button("Integrate").disabled).toBe(false);
-  await act(async () => {
-    button("Open changes in pending changelist").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  });
+  await pressKey(button("Open changes in pending changelist"), "Enter");
   const options = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
   expect(options.map(item => item.textContent)).toEqual(["Default changelist", "42", "43"]);
   await act(async () => options[2].click());
   expect(button("Integrate").disabled).toBe(true);
   await click("Preview");
   expect(p4.previewIntegration).toHaveBeenLastCalledWith(expect.objectContaining({ changeId: "43" }));
+});
+
+async function searchMappings() {
+  await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+}
+const filter = () => document.querySelector<HTMLInputElement>('input[aria-label="Filter by name"]')!;
+const mappingItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+
+it("clears failed branch searches when the same filter succeeds after a retry", async () => {
+  vi.useFakeTimers();
+  p4.specs.list.mockRejectedValueOnce(new Error("Search failed"))
+    .mockResolvedValueOnce({ items: [{ name: "release" }], truncated: true });
+  await show(integration());
+  await click("Branch mappings");
+  await searchMappings();
+  await pressKey(button("Branch mapping"), "Enter");
+  expect(document.body.textContent).toContain("Search failed");
+  await fillText(filter(), "s");
+  await fillText(filter(), "");
+  await searchMappings();
+  expect(p4.specs.list).toHaveBeenCalledTimes(2);
+  expect(p4.specs.list).toHaveBeenLastCalledWith("branch", "", "");
+  expect(mappingItems().map(item => item.textContent)).toEqual(["release"]);
+  expect(document.body.textContent).not.toContain("Search failed");
+  expect(document.body.textContent).toContain("Showing the first 200 results");
+  await act(async () => mappingItems()[0].click());
+  await act(async () => dialog().querySelector<HTMLButtonElement>('[role="checkbox"]')!.click());
+  await click("Preview");
+  expect(p4.previewIntegration).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    method: "branch", branch: "release", reverse: true,
+  }));
+});
+
+it("hides prior mapping results during repeated searches and discards late responses", async () => {
+  vi.useFakeTimers();
+  const late = deferred<unknown>();
+  p4.specs.list.mockResolvedValueOnce({ items: [{ name: "old" }], truncated: false })
+    .mockReturnValueOnce(late.promise);
+  await show(integration());
+  await click("Branch mappings");
+  await searchMappings();
+  await pressKey(button("Branch mapping"), "Enter");
+  expect(mappingItems().map(item => item.textContent)).toEqual(["old"]);
+  await fillText(filter(), "new");
+  await searchMappings();
+  await fillText(filter(), "");
+  expect(mappingItems()).toHaveLength(0);
+  await searchMappings();
+  await act(async () => late.reject(new Error("Late failure")));
+  expect(document.body.textContent).toContain("No matching objects");
+  expect(document.body.textContent).not.toContain("Late failure");
 });
