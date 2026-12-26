@@ -172,6 +172,12 @@ fn bench_large_index() {
     let start = Instant::now();
     assert!(search.page("no-such-file", 2).unwrap().hits.is_empty());
     println!("100k index, warm miss: {:?}", start.elapsed());
+    let start = Instant::now();
+    let directories = search.page("SRC", 3).unwrap();
+    println!("100k index, shared directory: {:?}", start.elapsed());
+    assert_eq!(directories.hits.len(), 1);
+    assert!(directories.hits[0].dir && !directories.truncated);
+    assert_eq!(directories.hits[0].path, "src");
     drop(search);
 
     let changes = (0..10_000)

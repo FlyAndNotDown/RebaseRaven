@@ -36,6 +36,29 @@ struct Listing {
     prefix: DefaultHasher,
 }
 
+// A matched directory can appear in every remaining record. Skip buffered
+// siblings that repeat this exact parent and have no other matching component.
+fn skip_siblings(
+    paths: &mut impl BufRead,
+    folded: &str,
+    parent: &str,
+    needle: &str,
+) -> AppResult<usize> {
+    let data = paths.fill_buf()?;
+    let mut skipped = 0;
+    let mut rest = data;
+    while rest.starts_with(parent.as_bytes()) && rest.get(parent.len()) == Some(&b'/') {
+        let width = rest.skip_until(0)?;
+        let end = skipped + width;
+        if data[end - 1] != 0 || folded[skipped + parent.len() + 1..end].contains(needle) {
+            break;
+        }
+        skipped = end;
+    }
+    paths.consume(skipped);
+    Ok(skipped)
+}
+
 // Use spare listing space to skip non-matching records in bulk. Preserve the
 // byte offsets of every path component. If folding changes a length, use the
 // streaming decoder, just as for large listings and non-UTF-8 paths.
@@ -214,7 +237,11 @@ impl Listing {
             active()?;
             if let Some(folded) = &self.folded {
                 let offset = self.paths.stream_position()? as usize;
-                let rest = &folded[offset..];
+                let mut rest = &folded[offset..];
+                if !self.directories.is_empty() && !self.previous_parent.is_empty() {
+                    let skip = skip_siblings(&mut self.paths, rest, &self.previous_parent, needle)?;
+                    rest = &rest[skip..];
+                }
                 let Some(found) = rest.find(needle) else {
                     break;
                 };
@@ -282,6 +309,71 @@ impl tauri::Resource for FileSearchIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sibling_skip_keeps_partial_records_and_distinct_paths() {
+        let first = "Café/note.txt\0";
+        for next in [
+            "Café/CAFÉ.txt\0",
+            "Café/sub/CAFÉ/index.txt\0",
+            "Caféine/note.txt\0",
+            "CAFÉ/note.txt\0",
+        ] {
+            let listing = format!("{first}{next}");
+            let folded = listing.to_lowercase();
+            let mut paths = BufReader::new(listing.as_bytes());
+            let skipped = skip_siblings(&mut paths, &folded, "Café", "café").unwrap();
+            assert_eq!(skipped, first.len());
+            assert_eq!(paths.fill_buf().unwrap(), next.as_bytes());
+        }
+
+        let listing = format!("{first}Café/éclair.txt\0");
+        let mut paths =
+            BufReader::with_capacity(first.len() + "Café/".len() + 1, listing.as_bytes());
+        let skipped = skip_siblings(&mut paths, &listing.to_lowercase(), "Café", "café").unwrap();
+        assert_eq!(skipped, first.len());
+        let mut record = Vec::new();
+        assert!(read_git_field(&mut paths, &mut record).unwrap());
+        assert_eq!(record, "Café/éclair.txt".as_bytes());
+    }
+
+    #[test]
+    fn a_shared_directory_does_not_hide_later_matches_in_the_same_subtree() {
+        let (root, repo) = super::super::tests::temp_repo();
+        for path in [
+            "Notes/a",
+            "Notes/b",
+            "Notes/c-notes.txt",
+            "Notes/d",
+            "Notes/team/Notes/e",
+            "NotesPlus/f",
+        ] {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, []).unwrap();
+        }
+        let index = FileSearchIndex::new(repo);
+        let page = index.page("notes", 1).unwrap();
+        drop(index);
+        fs::remove_dir_all(root).unwrap();
+        let mut hits = page
+            .hits
+            .iter()
+            .map(|hit| (hit.path.as_str(), hit.dir))
+            .collect::<Vec<_>>();
+        hits.sort_unstable();
+        assert_eq!(
+            hits,
+            [
+                ("Notes", true),
+                ("Notes/c-notes.txt", false),
+                ("Notes/team/Notes", true),
+                ("NotesPlus", true),
+            ]
+        );
+        assert!(!page.truncated);
+    }
+
     #[test]
     fn folded_offsets_are_safe_for_unicode_and_skip_oversized_or_lossy_listings() {
         use std::io::Write;
