@@ -37,10 +37,19 @@ export function buildChangeTree(files: FileStatus[]): ChangeDir {
   };
   for (const file of files) dirFor(parentPath(file.path)).files.push(file);
   const finish = (dir: ChangeDir): ChangeDir => {
+    if (dir.files.length > 1) {
+      // Siblings share a prefix, so there is no need to search for the
+      // last slash or store a second array of names during the sort.
+      const start = dir.path ? dir.path.length + 1 : 0;
+      dir.files.sort((left, right) => byName(left.path.slice(start), right.path.slice(start)));
+    }
+    dir.count = dir.files.length;
     dir.dirs.sort((left, right) => byName(left.label, right.label));
-    dir.files.sort((left, right) => byName(fileName(left.path), fileName(right.path)));
-    dir.dirs = dir.dirs.map((child) => compact(finish(child)));
-    dir.count = dir.dirs.reduce((count, child) => count + child.count, dir.files.length);
+    for (let i = 0; i < dir.dirs.length; i++) {
+      const child = compact(finish(dir.dirs[i]));
+      dir.dirs[i] = child;
+      dir.count += child.count;
+    }
     return dir;
   };
   return finish(root);

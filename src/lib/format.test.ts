@@ -62,6 +62,8 @@ describe("paths", () => {
   it("takes the file name and parent from slash-separated paths", () => {
     expect(fileName("src/lib/a.ts")).toBe("a.ts");
     expect(fileName("a.ts")).toBe("a.ts");
+    expect(fileName("dir/a\\b.ts")).toBe("a\\b.ts");
+    expect(fileName("dir/")).toBe("dir/");
     expect(parentPath("src/lib/a.ts")).toBe("src/lib");
     expect(parentPath("a.ts")).toBe("");
   });

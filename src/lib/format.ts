@@ -56,8 +56,7 @@ export function formatExactTime(timestamp: number): string {
 }
 
 export function fileName(path: string): string {
-  const parts = path.split("/");
-  return parts[parts.length - 1] || path;
+  return path.slice(path.lastIndexOf("/") + 1) || path;
 }
 
 export function parentPath(path: string): string {
