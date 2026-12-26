@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { reportGitError, reportP4Error } from "./executable-availability";
-import type { AppPrefs, AppSession, PanelLayouts, RecentRepo } from "@/types/git";
+import type { AppPrefs, AppSession, PanelLayouts, RecentRepo, VcsKind } from "@/types/git";
 import type { P4Connection } from "@/types/p4";
 
 export type RepoDetection =
@@ -16,7 +16,7 @@ function call<T>(command: string, args?: Record<string, unknown>) {
 export const workspaceApi = {
   detectRepository: (path: string) => invoke<RepoDetection>("detect_repository", { path }).catch(reportP4Error),
   listRecents: () => call<RecentRepo[]>("list_recents"),
-  forgetRecent: (path: string) => call<RecentRepo[]>("forget_recent", { path }),
+  forgetRecent: (path: string, vcs: VcsKind) => call<RecentRepo[]>("forget_recent", { path, vcs }),
   loadSession: () => call<AppSession>("load_session"),
   saveSession: (session: AppSession) => call<void>("save_session", { session }),
   getPrefs: () => call<AppPrefs>("get_prefs"),

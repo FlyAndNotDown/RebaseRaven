@@ -128,14 +128,25 @@ it("keeps a delayed recent list from restoring a forgotten repository", async ()
   let refresh!: Promise<void>, removal!: Promise<void>;
   await act(async () => {
     refresh = model.refreshRecents();
-    removal = model.forgetRecent(project);
+    removal = model.forgetRecent(project, "git");
   });
   await act(async () => {
     read.resolve([recent]);
     await Promise.all([refresh, removal]);
   });
-  expect(forget).toHaveBeenCalledExactlyOnceWith(project);
+  expect(forget).toHaveBeenCalledExactlyOnceWith(project, "git");
   expect(model.recents).toEqual([]);
+});
+
+it("removes only the selected version control system at a shared path", async () => {
+  const client = { ...recent, vcs: "perforce", name: "client" };
+  vi.mocked(workspaceApi.listRecents).mockResolvedValueOnce([recent, client]);
+  const forget = vi.spyOn(workspaceApi, "forgetRecent").mockResolvedValue([recent]);
+  await mount();
+  expect(model.recents).toEqual([recent, client]);
+  await act(async () => model.forgetRecent(project, "perforce"));
+  expect(forget).toHaveBeenCalledExactlyOnceWith(project, "perforce");
+  expect(model.recents).toEqual([recent]);
 });
 
 it("accepts a subsequent recent list after a failed removal", async () => {
@@ -143,7 +154,7 @@ it("accepts a subsequent recent list after a failed removal", async () => {
   vi.spyOn(workspaceApi, "forgetRecent").mockRejectedValue(new Error("Cannot remove project"));
   vi.mocked(workspaceApi.listRecents).mockResolvedValueOnce([recent]);
   await act(async () => {
-    await Promise.all([model.forgetRecent(project), model.refreshRecents()]);
+    await Promise.all([model.forgetRecent(project, "git"), model.refreshRecents()]);
   });
   expect(toast.error).toHaveBeenCalledExactlyOnceWith("Cannot remove project");
   expect(model.recents).toEqual([recent]);

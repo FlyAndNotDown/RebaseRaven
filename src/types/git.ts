@@ -423,6 +423,8 @@ export interface Activity {
   cancelling?: boolean;
 }
 
+export type VcsKind = "git" | "perforce";
+
 export interface RecentRepo {
   path: string;
   name: string;

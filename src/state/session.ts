@@ -10,6 +10,7 @@ import type {
   RevisionComparison,
   Selection,
   StashDetails,
+  VcsKind,
   WorkspaceSnapshot,
 } from "@/types/git";
 
@@ -50,7 +51,7 @@ export type PublishPrompt = {
 };
 
 export type WelcomeTab = { id: typeof WELCOME_TAB_ID; kind: "welcome" };
-export type VcsKind = "git" | "perforce";
+export type { VcsKind } from "@/types/git";
 export type RepoTab = {
   id: string;
   kind: "repo";

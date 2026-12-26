@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
@@ -67,9 +68,8 @@ pub fn remember_repo(
     let path = strip_verbatim_prefix(path);
     let _guard = recents_lock();
     let mut recents = read_recents(app)?;
-    recents.retain(|item| item.path != path);
-    recents.insert(
-        0,
+    remember_entry(
+        &mut recents,
         RecentRepo {
             path,
             name: name.to_string(),
@@ -77,18 +77,39 @@ pub fn remember_repo(
             vcs: normalize_vcs(vcs).to_owned(),
         },
     );
-    recents.truncate(MAX_RECENTS);
     save_recents(app, &recents)?;
     Ok(recents)
 }
 
-pub fn forget_repo(app: &AppHandle, path: &str) -> AppResult<Vec<RecentRepo>> {
+pub fn forget_repo(app: &AppHandle, path: &str, vcs: Option<&str>) -> AppResult<Vec<RecentRepo>> {
     let path = strip_verbatim_prefix(path);
     let _guard = recents_lock();
     let mut recents = read_recents(app)?;
-    recents.retain(|item| item.path != path);
+    forget_entries(&mut recents, &path, vcs);
     save_recents(app, &recents)?;
     Ok(recents)
+}
+
+fn remember_entry(recents: &mut Vec<RecentRepo>, entry: RecentRepo) {
+    forget_entries(recents, &entry.path, Some(&entry.vcs));
+    recents.insert(0, entry);
+    recents.truncate(MAX_RECENTS);
+}
+
+fn same_path(left: &str, right: &str) -> bool {
+    if cfg!(windows) {
+        Path::new(&left.to_lowercase()) == Path::new(&right.to_lowercase())
+    } else {
+        Path::new(left) == Path::new(right)
+    }
+}
+
+fn forget_entries(recents: &mut Vec<RecentRepo>, path: &str, vcs: Option<&str>) {
+    // Older callers only supplied a path. Newer callers identify one row.
+    let system = vcs.map(normalize_vcs);
+    recents.retain(|item| {
+        system.is_some_and(|kind| normalize_vcs(&item.vcs) != kind) || !same_path(&item.path, path)
+    });
 }
 
 /// Relocation preserves ordering and timestamps, and does not add unopened folders.
@@ -103,41 +124,35 @@ pub fn relocate_repo(app: &AppHandle, previous: &str, path: &str) -> AppResult<V
 fn relocate_entries(recents: &mut Vec<RecentRepo>, previous: &str, path: &str) {
     let previous = strip_verbatim_prefix(previous);
     let path = strip_verbatim_prefix(path);
-    let same = |left: &str, right: &str| {
-        if cfg!(windows) {
-            left.replace('\\', "/").to_lowercase() == right.replace('\\', "/").to_lowercase()
-        } else {
-            left == right
-        }
-    };
-    if same(&previous, &path)
+    if same_path(&previous, &path)
         || !recents
             .iter()
-            .any(|entry| entry.vcs == "git" && same(&entry.path, &previous))
+            .any(|entry| entry.vcs == "git" && same_path(&entry.path, &previous))
     {
         return;
     }
     let newest = recents
         .iter()
         .filter(|entry| {
-            entry.vcs == "git" && (same(&entry.path, &previous) || same(&entry.path, &path))
+            entry.vcs == "git"
+                && (same_path(&entry.path, &previous) || same_path(&entry.path, &path))
         })
         .map(|entry| entry.last_opened)
         .max()
         .unwrap_or(0);
-    let name = std::path::Path::new(&path)
+    let name = Path::new(&path)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.clone());
     for entry in recents
         .iter_mut()
-        .filter(|entry| entry.vcs == "git" && same(&entry.path, &previous))
+        .filter(|entry| entry.vcs == "git" && same_path(&entry.path, &previous))
     {
         entry.path = path.clone();
     }
     let mut retained = false;
     recents.retain_mut(|entry| {
-        if entry.vcs != "git" || !same(&entry.path, &path) {
+        if entry.vcs != "git" || !same_path(&entry.path, &path) {
             return true;
         }
         if retained {
@@ -161,6 +176,56 @@ mod tests {
             vcs: vcs.into(),
         }
     }
+
+    #[test]
+    fn reopens_only_the_matching_system_and_keeps_the_latest_path_spelling() {
+        let mut recents = vec![
+            entry("shared", "git", 4),
+            entry("other", "git", 3),
+            entry("shared/", "perforce", 2),
+        ];
+        remember_entry(&mut recents, entry("shared", "perforce", 5));
+        assert_eq!(recents.len(), 3);
+        assert_eq!(recents[0].path, "shared");
+        assert_eq!(recents[0].last_opened, 5);
+        assert_eq!(recents[1].vcs, "git");
+        assert_eq!(recents[1].path, "shared");
+        assert_eq!(recents[2].path, "other");
+        forget_entries(&mut recents, "shared", Some("perforce"));
+        assert_eq!(recents.len(), 2);
+        assert_eq!(recents[0].vcs, "git");
+        assert_eq!(recents[0].last_opened, 4);
+    }
+
+    #[test]
+    fn old_entries_and_unknown_systems_follow_the_git_fallback() {
+        let old = r#"[{"path":"work","name":"project","lastOpened":1}]"#;
+        let mut recents: Vec<RecentRepo> = serde_json::from_str(old).unwrap();
+        recents.push(entry("work", "perforce", 2));
+        recents.push(entry("work", "unknown", 3));
+        forget_entries(&mut recents, "work", Some("git"));
+        assert_eq!(recents.len(), 1);
+        assert_eq!(recents[0].vcs, "perforce");
+        forget_entries(&mut recents, "work", None);
+        assert!(recents.is_empty());
+    }
+
+    #[test]
+    fn reopening_moves_one_entry_to_the_top_without_evicting_another() {
+        let mut recents: Vec<_> = (0..MAX_RECENTS)
+            .map(|i| entry(&format!("work/{i}"), "git", 1))
+            .collect();
+        remember_entry(&mut recents, entry("work/2", "git", 2));
+        assert_eq!(recents.len(), MAX_RECENTS);
+        assert_eq!(recents[0].path, "work/2");
+        assert_eq!(recents[1].path, "work/0");
+        remember_entry(&mut recents, entry("work/2", "perforce", 3));
+        assert_eq!(recents.len(), MAX_RECENTS);
+        assert_eq!(recents[0].vcs, "perforce");
+        assert_eq!(recents[1].path, "work/2");
+        assert_eq!(recents[1].vcs, "git");
+    }
+
     #[test]
     fn worktree_relocation_preserves_recent_order_times_and_dual_vcs_entries() {
         let mut recents = vec![

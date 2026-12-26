@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { gitApi, GIT_MISSING, subscribeGitMissing } from "@/lib/git";
 import { defaultPrefs, normalizePrefs, sameLayout } from "@/lib/prefs";
 import { sameRepoPath } from "@/lib/format";
-import type { AppPrefs, AppSession, PanelLayout, PanelLayoutId, RecentRepo } from "@/types/git";
+import type { AppPrefs, AppSession, PanelLayout, PanelLayoutId, RecentRepo, VcsKind } from "@/types/git";
 import { lookupPathList, restoreWorkspaceTabs, tabFromPath, WELCOME_TAB_ID, withPathList, type AppTab, type RepoTab } from "./session";
 import { ActivityProvider, useActivityActions } from "./activity-context";
 import { usePublishedStore, useStorePick, useStoreSelector, type Store } from "./store";
@@ -206,8 +206,8 @@ function useWorkspaceState() {
     return next;
   }, []);
 
-  const forgetRecent = useCallback((path: string) =>
-    updateRecents(() => workspaceApi.forgetRecent(path)), [updateRecents]);
+  const forgetRecent = useCallback((path: string, vcs: VcsKind) =>
+    updateRecents(() => workspaceApi.forgetRecent(path, vcs)), [updateRecents]);
   const refreshRecents = useCallback(() => updateRecents(workspaceApi.listRecents), [updateRecents]);
 
   const setP4PendingExpanded = useCallback((path: string, update: (current: string[] | undefined) => string[]) => {

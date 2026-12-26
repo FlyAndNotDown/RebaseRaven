@@ -84,7 +84,7 @@ export function WelcomeScreen() {
                         </button>
                       </HoverTip>
                       <HoverTip label={t("desktop.welcomeScreen.remove_from_recents")}>
-                        <Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:bg-foreground/10 hover:text-foreground dark:hover:bg-foreground/10" onClick={() => void forgetRecent(repo.path)} aria-label={t("desktop.welcomeScreen.removeRecent", { name: repo.name })}>
+                        <Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:bg-foreground/10 hover:text-foreground dark:hover:bg-foreground/10" onClick={() => void forgetRecent(repo.path, repo.vcs)} aria-label={t("desktop.welcomeScreen.removeRecent", { name: repo.name })}>
                           <XIcon className="size-3.5" />
                         </Button>
                       </HoverTip>

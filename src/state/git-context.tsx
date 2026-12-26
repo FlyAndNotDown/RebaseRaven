@@ -36,6 +36,7 @@ import {
   type RepoTab,
   type ResetMode,
   type StashSelection,
+  type VcsKind,
   type View,
 } from "@/state/session";
 import type { FileDiff } from "@/types/diff";
@@ -134,7 +135,7 @@ interface GitContextValue {
   loadMoreCommits: () => Promise<void>;
   setHistoryRevs: (revs: string[]) => void;
   setHistoryExpanded: (ids: string[]) => void;
-  forgetRecent: (path: string) => Promise<void>;
+  forgetRecent: (path: string, vcs: VcsKind) => Promise<void>;
   refreshRecents: () => Promise<void>;
   closeRepo: () => void;
   selectChange: (path: string, staged: boolean) => Promise<void>;
