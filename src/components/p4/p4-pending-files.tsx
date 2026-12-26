@@ -19,25 +19,29 @@ export type PendingFile = {
   detail: string;
 };
 
-export function openedSelection(
-  pending: { id: string; files: PendingFile[] }[],
-  picked: ReadonlySet<string>,
-  file: PendingDragFile,
-  action: string,
-) {
-  const key = rowKey(file);
-  const single = [{ change: file.change, path: file.path, action }];
-  if (picked.size < 2 || !picked.has(key)) return single;
-  const found: { change: string; path: string; action: string }[] = [];
-  for (const change of pending) {
-    for (const item of change.files) {
-      if (item.shelved) continue;
-      const row = { change: change.id, path: item.depotPath, shelved: false };
-      if (!picked.has(rowKey(row))) continue;
-      found.push({ change: change.id, path: item.depotPath, action: item.action });
+export function indexPendingRows(groups: { id: string; files: PendingFile[] }[]) {
+  const ordered: string[] = [];
+  const rows = new Map<string, { index: number; file: PendingDragFile; action: string }>();
+  for (const { id, files } of groups) {
+    for (const entry of files) {
+      const file = { change: id, path: entry.depotPath, shelved: entry.shelved };
+      const key = rowKey(file);
+      rows.set(key, { file, action: entry.action, index: ordered.length });
+      ordered.push(key);
     }
   }
-  return found.length > 0 ? found : single;
+
+  function selected(picked: ReadonlySet<string>) {
+    return [...picked].flatMap(key => rows.get(key) ?? []).sort((a, b) => a.index - b.index);
+  }
+
+  function openedSelection(picked: ReadonlySet<string>, file: PendingDragFile, action: string) {
+    if (picked.size < 2 || !picked.has(rowKey(file))) return [{ change: file.change, path: file.path, action }];
+    return selected(picked).filter(row => !row.file.shelved)
+      .map(row => ({ change: row.file.change, path: row.file.path, action: row.action }));
+  }
+
+  return { ordered, rows, selected, openedSelection };
 }
 
 export function PendingFiles({

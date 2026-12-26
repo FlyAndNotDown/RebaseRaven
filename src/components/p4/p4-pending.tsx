@@ -12,7 +12,7 @@ import { GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIc
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
 import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
-import { PendingFiles, openedSelection, type PendingFile } from "@/components/p4/p4-pending-files";
+import { PendingFiles, type PendingFile } from "@/components/p4/p4-pending-files";
 import { P4Diff } from "@/components/p4/p4-diff";
 import { P4Resolve } from "@/components/p4/p4-resolve";
 import { Button } from "@/components/ui/button";
@@ -65,7 +65,7 @@ export function P4Pending() {
   const [deletingShelf, setDeletingShelf] = useState(false);
   const [resolving, setResolving] = useState<{ change: string; path: string } | null>(null);
   const [fileViewport, setFileViewport] = useState<HTMLDivElement | null>(null);
-  const { picked, setPicked, didDrag, dragKind, dropTarget, pickFile, beginPointer, selectForMenu, selectedShelfPaths } =
+  const { picked, setPicked, didDrag, dragKind, dropTarget, pickFile, beginPointer, selectForMenu, selectedShelfPaths, openedSelection } =
     usePendingSelection(p4, expansion, chooseFile);
   const currentResolve = resolving ?? p4.resolveRequest;
   const resolvingPath = currentResolve?.change === p4.selectedChange ? currentResolve.path : null;
@@ -148,7 +148,7 @@ export function P4Pending() {
   }
 
   function openedMenu(entry: PendingFile, file: PendingDragFile) {
-    const targets = openedSelection(p4.pending, picked, file, entry.action);
+    const targets = openedSelection(picked, file, entry.action);
     const canShelve = targets.some((item) => item.change !== "default");
     return (
       <ContextMenuContent className="min-w-44">

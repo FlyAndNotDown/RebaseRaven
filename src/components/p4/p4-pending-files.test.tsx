@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { ContextMenuContent, ContextMenuItem } from "@/components/ui/context-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { PendingDragFile } from "@/state/p4-mutations";
-import { PendingFiles, openedSelection, rowKey, type PendingFile } from "./p4-pending-files";
+import { PendingFiles, indexPendingRows, rowKey, type PendingFile } from "./p4-pending-files";
 
 const files: PendingFile[] = ["edit", "add", "delete"].map((action, index) => ({
   action, depotPath: `//depot/file-${index}`, status: "", detail: "", shelved: false,
@@ -56,9 +56,10 @@ it("creates a file's context menu only when opened and preserves its multi-file 
   document.body.append(host);
   const root = createRoot(host);
   const picked = new Set([rowKey(drag(files[0])), rowKey(drag(files[1]))]);
+  const { openedSelection } = indexPendingRows([{ id: changeId, files }]);
   const apply = vi.fn();
   const menu = vi.fn((entry: PendingFile, target: PendingDragFile) => {
-    const targets = openedSelection([{ id: changeId, files }], picked, target, entry.action);
+    const targets = openedSelection(picked, target, entry.action);
     return <ContextMenuContent><ContextMenuItem onSelect={() => apply(targets)}>Apply</ContextMenuItem></ContextMenuContent>;
   });
   try {
@@ -75,7 +76,7 @@ it("creates a file's context menu only when opened and preserves its multi-file 
       { change: changeId, path: files[0].depotPath, action: "edit" },
       { change: changeId, path: files[1].depotPath, action: "add" },
     ]);
-    expect(openedSelection([{ id: changeId, files }], picked, drag(files[2]), "delete"))
+    expect(openedSelection(picked, drag(files[2]), "delete"))
       .toEqual([{ change: changeId, path: files[2].depotPath, action: "delete" }]);
   } finally {
     await act(async () => root.unmount());

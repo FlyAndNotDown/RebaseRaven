@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useWorkspacePick } from "@/state/workspace-context";
 
 export function pendingGroups(saved: readonly string[] | undefined, selected: string, section: "change" | "shelf") {
@@ -14,9 +15,10 @@ export function updatePendingGroups(saved: readonly string[] | undefined, select
 export function useP4PendingExpansion(path: string, selected: string) {
   const {p4PendingExpanded, setP4PendingExpanded} = useWorkspacePick(["p4PendingExpanded", "setP4PendingExpanded"]);
   const saved = p4PendingExpanded[path];
+  const initial = saved ? "" : selected;
   return {
-    openChanges: pendingGroups(saved, selected, "change"),
-    shelvedOpen: pendingGroups(saved, selected, "shelf"),
+    openChanges: useMemo(() => pendingGroups(saved, initial, "change"), [saved, initial]),
+    shelvedOpen: useMemo(() => pendingGroups(saved, initial, "shelf"), [saved, initial]),
     setExpanded: (update: (current:Set<string>) => Set<string>) => setP4PendingExpanded(path, current => updatePendingGroups(current, selected, "change", update)),
     setShelvedOpen: (update: (current:Set<string>) => Set<string>) => setP4PendingExpanded(path, current => updatePendingGroups(current, selected, "shelf", update)),
   };

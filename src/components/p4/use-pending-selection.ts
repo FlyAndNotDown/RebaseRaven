@@ -1,6 +1,6 @@
 import { filePlacement, type PendingDragFile } from "@/state/p4-mutations";
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { rowKey } from "@/components/p4/p4-pending-files";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { indexPendingRows, rowKey, type PendingFile } from "@/components/p4/p4-pending-files";
 import type { useP4 } from "@/state/p4-context";
 import type { useP4PendingExpansion } from "@/state/use-p4-pending-expansion";
 
@@ -10,36 +10,44 @@ export function usePendingSelection(
   chooseFile: (id: string, path: string, shelved: boolean) => void,
 ) {
   const { openChanges, shelvedOpen, setExpanded, setShelvedOpen } = expansion;
-  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [selection, setPicked] = useState<Set<string>>(() => new Set());
   const [dragKind, setDragKind] = useState<"open" | "shelf" | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const anchor = useRef<string | null>(null);
   const didDrag = useRef(false);
   const pointerDrag = useRef<(() => void) | null>(null);
-  function rowsInOrder() {
-    const rows: PendingDragFile[] = [];
-    for (const change of p4.pending) {
+  const { pending, pendingShelves } = p4;
+  const index = useMemo(() => {
+    const groups: { id: string; files: PendingFile[] }[] = [];
+    for (const change of pending) {
       if (!openChanges.has(change.id)) continue;
-      for (const file of change.files) {
-        if (!file.shelved) rows.push({ change: change.id, path: file.depotPath, shelved: false });
-      }
-      if (shelvedOpen.has(change.id)) {
-        const shelf = p4.pendingShelves[change.id];
-        if (shelf?.status === "ready") {
-          for (const file of shelf.detail.files) rows.push({ change: change.id, path: file.depotPath, shelved: true });
-        }
+      groups.push(change);
+      const shelf = pendingShelves[change.id];
+      if (shelvedOpen.has(change.id) && shelf?.status === "ready") {
+        groups.push({ id: change.id, files: shelf.detail.files });
       }
     }
-    return rows;
-  }
+    return indexPendingRows(groups);
+  }, [pending, pendingShelves, openChanges, shelvedOpen]);
+
+  const picked = useMemo(() => {
+    const visible = [...selection].filter(key => index.rows.has(key));
+    return visible.length === selection.size ? selection : new Set(visible);
+  }, [selection, index]);
+  if (picked !== selection) setPicked(picked);
+  const currentIndex = useRef(index);
+  useLayoutEffect(() => {
+    currentIndex.current = index;
+    if (anchor.current && !index.rows.has(anchor.current)) anchor.current = null;
+  }, [index]);
 
   function pickFile(event: MouseEvent, file: PendingDragFile) {
     if (didDrag.current) return;
     const key = rowKey(file);
     if (event.shiftKey && anchor.current) {
-      const ordered = rowsInOrder().map(rowKey);
-      const start = ordered.indexOf(anchor.current);
-      const end = ordered.indexOf(key);
+      const { ordered, rows } = index;
+      const start = rows.get(anchor.current)?.index ?? -1;
+      const end = rows.get(key)?.index ?? -1;
       if (start >= 0 && end >= 0) {
         const [from, to] = start < end ? [start, end] : [end, start];
         setPicked(new Set(ordered.slice(from, to + 1)));
@@ -87,7 +95,7 @@ export function usePendingSelection(
         didDrag.current = true;
         const key = rowKey(file);
         const chosen = picked.has(key)
-          ? rowsInOrder().filter((row) => row.shelved === file.shelved && picked.has(rowKey(row)))
+          ? index.selected(picked).map(row => row.file).filter(row => row.shelved === file.shelved)
           : [file];
         files = chosen.length > 0 ? chosen : [file];
         setDragKind(file.shelved ? "shelf" : "open");
@@ -114,6 +122,7 @@ export function usePendingSelection(
         didDrag.current = false;
       }, 0);
       if (!files || !target || !filePlacement(files, target.change, target.shelf)) return;
+      if (files.some(row => !currentIndex.current.rows.has(rowKey(row)))) return;
       if (target.shelf) {
         setShelvedOpen((current) => new Set(current).add(target.change));
         setExpanded((current) => new Set(current ?? openChanges).add(target.change));
@@ -145,10 +154,10 @@ export function usePendingSelection(
 
   function selectedShelfPaths(file: PendingDragFile) {
     if (!picked.has(rowKey(file))) return [file.path];
-    return rowsInOrder().filter(row => row.shelved && row.change === file.change && picked.has(rowKey(row))).map(row => row.path);
+    return index.selected(picked).map(row => row.file).filter(row => row.shelved && row.change === file.change).map(row => row.path);
   }
 
-  return { picked, setPicked, didDrag, dragKind, dropTarget, pickFile, beginPointer, selectForMenu, selectedShelfPaths };
+  return { picked, setPicked, didDrag, dragKind, dropTarget, pickFile, beginPointer, selectForMenu, selectedShelfPaths, openedSelection: index.openedSelection };
 }
 
 function zoneAt(x: number, y: number) {
