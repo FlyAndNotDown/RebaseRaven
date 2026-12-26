@@ -5,6 +5,48 @@ use crate::repository_detection::{pick_closer, RepoDetection};
 use std::collections::BTreeSet;
 
 #[test]
+fn user_and_client_lists_keep_distinct_case_and_reject_invalid_names() {
+    for key in ["User", "client"] {
+        let output = [
+            "beta",
+            "Alpha",
+            "beta",
+            "*unknown*",
+            "alpha",
+            "two words",
+            "Beta",
+            "Alpha",
+        ]
+        .map(|name| format!("... {key} {name}\r\n... Description Welcome\r\n\r\n"))
+        .concat();
+        assert_eq!(
+            sorted_names(&output, key),
+            ["Alpha", "alpha", "beta", "Beta"]
+        );
+    }
+}
+
+#[test]
+#[ignore = "parses and sorts synthetic user and workspace lists"]
+fn bench_sorted_names() {
+    for (key, count) in [("User", 2000), ("client", 10_000)] {
+        let output: String = (0..count)
+            .map(|index| {
+                format!(
+                    "... {key} name-{:05}\n... Description Example\n\n",
+                    (index * 7919) % count
+                )
+            })
+            .collect();
+        let start = Instant::now();
+        let names = sorted_names(&output, key);
+        println!("{count} {key} names: {:?}", start.elapsed());
+        assert_eq!(names.len(), count);
+        assert_eq!(names[0], "name-00000");
+    }
+}
+
+#[test]
 fn large_shelf_preserves_the_final_file_and_its_review_metadata() {
     use std::fmt::Write;
     let root = tempfile::tempdir().unwrap();

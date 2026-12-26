@@ -19,7 +19,7 @@ pub type ZtagRecord = BTreeMap<String, String>;
 pub fn parse_ztag(text: &str) -> Vec<ZtagRecord> {
     let mut records = Vec::new();
     let mut current = ZtagRecord::new();
-    let mut last_key: Option<String> = None;
+    let mut last_key = None;
     for raw in text.split('\n') {
         let line = raw.trim_end_matches('\r');
         let mut rest = line;
@@ -29,24 +29,21 @@ pub fn parse_ztag(text: &str) -> Vec<ZtagRecord> {
             rest = next;
         }
         if tagged {
-            let (key, value) = rest
-                .split_once(' ')
-                .map(|(key, value)| (key, value.to_string()))
-                .unwrap_or((rest, String::new()));
+            let (key, value) = rest.split_once(' ').unwrap_or((rest, ""));
             if key.is_empty() {
                 continue;
             }
             if current.contains_key(key) {
                 records.push(std::mem::take(&mut current));
             }
-            current.insert(key.to_string(), value);
-            last_key = Some(key.to_string());
+            current.insert(key.to_owned(), value.to_owned());
+            last_key = Some(key);
             continue;
         }
         if line.is_empty() {
             continue;
         }
-        if let Some(key) = &last_key {
+        if let Some(key) = last_key {
             if let Some(existing) = current.get_mut(key) {
                 if !existing.is_empty() {
                     existing.push('\n');

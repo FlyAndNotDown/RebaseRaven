@@ -39,7 +39,7 @@ pub use sync::{get_revision, revision_targets, sync, P4GetRevision, P4SyncResult
 mod search;
 pub use search::WorkspaceSearch;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -719,7 +719,7 @@ pub fn list_streams(auth: &P4Auth) -> AppResult<Vec<P4StreamOption>> {
             parent: field(&record, "Parent"),
         });
     }
-    streams.sort_by_key(|item| item.path.to_lowercase());
+    streams.sort_by_cached_key(|item| item.path.to_lowercase());
     Ok(streams)
 }
 
@@ -739,7 +739,7 @@ pub fn list_depot_dirs(auth: &P4Auth, path: &str) -> AppResult<Vec<P4DepotEntry>
                 dir: true,
             });
         }
-        entries.sort_by_key(|item| item.path.to_lowercase());
+        entries.sort_by_cached_key(|item| item.path.to_lowercase());
         return Ok(entries);
     }
     if !valid_depot_path(path) {
@@ -760,7 +760,7 @@ pub fn list_depot_dirs(auth: &P4Auth, path: &str) -> AppResult<Vec<P4DepotEntry>
             dir: true,
         });
     }
-    entries.sort_by_key(|item| item.path.to_lowercase());
+    entries.sort_by_cached_key(|item| item.path.to_lowercase());
     Ok(entries)
 }
 
@@ -822,30 +822,28 @@ fn prepare_auth(auth: &P4Auth) -> AppResult<P4Env> {
 pub fn list_users(connection: &P4Connection) -> AppResult<Vec<String>> {
     let env = env_for(connection);
     let stdout = run_ok(&env, &["-ztag", "users", "-m", "2000"], None)?;
-    let mut users = Vec::new();
-    for record in parse_ztag(&stdout) {
-        let name = field(&record, "User");
-        if valid_client_name(&name) && !users.contains(&name) {
-            users.push(name);
-        }
-    }
-    users.sort_by_key(|item| item.to_lowercase());
-    Ok(users)
+    Ok(sorted_names(&stdout, "User"))
 }
 
 pub fn list_user_clients(connection: &P4Connection, user: &str) -> AppResult<Vec<String>> {
     let user = require_name(user)?;
     let env = env_for(connection);
     let stdout = run_ok(&env, &["-ztag", "clients", "-u", &user], None)?;
-    let mut clients = Vec::new();
-    for record in parse_ztag(&stdout) {
-        let name = field(&record, "client");
-        if valid_client_name(&name) && !clients.contains(&name) {
-            clients.push(name);
-        }
-    }
-    clients.sort_by_key(|item| item.to_lowercase());
-    Ok(clients)
+    Ok(sorted_names(&stdout, "client"))
+}
+
+fn sorted_names(stdout: &str, key: &str) -> Vec<String> {
+    let records = parse_ztag(stdout);
+    // Only exact duplicates collapse. Keep server order for case variants.
+    let mut seen = HashSet::new();
+    let mut names: Vec<_> = records
+        .iter()
+        .filter_map(|record| record.get(key))
+        .filter(|name| valid_client_name(name) && seen.insert(name.as_str()))
+        .cloned()
+        .collect();
+    names.sort_by_cached_key(|name| name.to_ascii_lowercase());
+    names
 }
 
 fn list_clients(env: &P4Env) -> AppResult<Vec<P4ClientOption>> {
@@ -879,7 +877,7 @@ fn list_clients(env: &P4Env) -> AppResult<Vec<P4ClientOption>> {
             description,
         });
     }
-    clients.sort_by_key(|item| item.name.to_lowercase());
+    clients.sort_by_cached_key(|item| item.name.to_ascii_lowercase());
     Ok(clients)
 }
 
