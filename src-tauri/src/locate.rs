@@ -10,11 +10,6 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
-use std::process::Stdio;
-#[cfg(target_os = "macos")]
-use std::sync::mpsc;
-
 use crate::command_io::CaptureLimits;
 use crate::diagnostics::{Code, CommandTrace};
 use crate::error::{AppError, AppResult};
@@ -344,34 +339,39 @@ fn login_shell_path() -> Option<OsString> {
         "/bin/zsh".to_string()
     };
     let mut command = Command::new(shell);
+    command.args(["-lc", PRINT_SHELL_PATH]);
+    probe_shell_path(command, Duration::from_secs(2))
+}
+
+#[cfg(target_os = "macos")]
+const PRINT_SHELL_PATH: &str = r#"printf '\000PATH\000%s\000' "$PATH""#;
+
+#[cfg(target_os = "macos")]
+fn probe_shell_path(mut command: Command, timeout: Duration) -> Option<OsString> {
+    use std::os::unix::ffi::OsStrExt;
+
+    // Using locate::command here would recursively initialize the search path.
     crate::platform::configure_background(&mut command);
-    command.args(["-lc", "printf '%s\\n' \"$PATH\""]);
-    command.stdin(Stdio::null());
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::null());
     command.env("TERM", "dumb");
-    let child = command.spawn().ok()?;
-    let pid = child.id();
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(child.wait_with_output());
-    });
-    let output = match receiver.recv_timeout(Duration::from_secs(2)) {
-        Ok(Ok(output)) => output,
-        _ => {
-            crate::platform::kill_process_tree(pid);
-            return None;
-        }
-    };
+    let output = CaptureLimits {
+        bytes: 1024 * 1024,
+        timeout: "Login shell timed out.",
+        overflow: "Login shell output is too large.",
+    }
+    .run(&mut command, Instant::now() + timeout, |_, error| {
+        error.into()
+    })
+    .ok()?;
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let line = text
-        .lines()
-        .rev()
-        .find(|line| line.contains('/') && !line.trim().is_empty())?;
-    Some(OsString::from(line.trim()))
+    // Startup and exit scripts may also print paths. Only accept our complete
+    // NUL-delimited field and retain whitespace and non-UTF-8 directory names.
+    let mut fields = output.stdout.split(|byte| *byte == 0).skip(1);
+    fields.find(|field| *field == b"PATH")?;
+    let path = fields.next()?;
+    fields.next()?;
+    (!path.is_empty()).then(|| OsStr::from_bytes(path).to_owned())
 }
 
 #[cfg(test)]
@@ -379,6 +379,72 @@ mod tests {
     use super::{find_in, is_executable, path_key, quote_shell, Tool};
     use std::fs;
     use std::path::PathBuf;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shell_path_ignores_unrelated_output_and_keeps_directory_bytes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::process::Command;
+        use std::time::Duration;
+
+        let path = OsStr::from_bytes(b"/tools/bin:/work/\xff:/with\nnewline:/space ");
+        for (shell, flags) in [
+            ("/bin/zsh", &["-fc"][..]),
+            ("/bin/bash", &["--noprofile", "--norc", "-c"][..]),
+        ] {
+            let mut command = Command::new(shell);
+            command
+                .env_clear()
+                .env("PATH", path)
+                .args(flags)
+                .arg(format!(
+                    "printf 'loading /profile'; {}; printf 'done /log'",
+                    super::PRINT_SHELL_PATH
+                ));
+            assert_eq!(
+                super::probe_shell_path(command, Duration::from_secs(2)).as_deref(),
+                Some(path)
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shell_path_rejects_failed_partial_oversized_or_stalled_replies() {
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        let probe = |script: &str, timeout| {
+            let mut command = Command::new("/bin/sh");
+            command
+                .env_clear()
+                .env("PATH", "/test/bin")
+                .args(["-c", script]);
+            super::probe_shell_path(command, timeout)
+        };
+        let limit = Duration::from_secs(2);
+        let print = super::PRINT_SHELL_PATH;
+        for script in [
+            "echo 'See /log for details'",
+            r"printf '\000PATH\000/partial'",
+            r"printf '\000PATH\000\000'",
+            &format!("{print}; exit 1"),
+            &format!("{print}; printf '%1048577s' x"),
+            &format!("{print}; printf '%1048577s' x >&2"),
+        ] {
+            assert_eq!(probe(script, limit), None);
+        }
+        let started = Instant::now();
+        assert_eq!(
+            probe(
+                &format!("{print}; /bin/sleep 10"),
+                Duration::from_millis(100)
+            ),
+            None
+        );
+        assert!(started.elapsed() < limit);
+    }
 
     #[cfg(unix)]
     #[test]
