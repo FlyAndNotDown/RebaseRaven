@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeInfo {
     pub path: String,
@@ -21,59 +21,62 @@ pub struct WorktreeInfo {
     pub main: bool,
 }
 
-pub(super) fn parse_worktree_list(text: &str) -> Vec<WorktreeInfo> {
+pub(super) fn parse_worktree_list(bytes: &[u8]) -> AppResult<Vec<WorktreeInfo>> {
+    let invalid = || AppError::msg("Incomplete Git worktree list");
+    if !bytes.is_empty() && !bytes.ends_with(b"\0\0") {
+        return Err(invalid());
+    }
     let mut items = Vec::new();
-    for (index, record) in text
-        .split("\0\0")
-        .filter(|record| !record.is_empty())
-        .enumerate()
-    {
-        let mut item = WorktreeInfo {
-            path: String::new(),
-            head: None,
-            branch: None,
-            detached: false,
-            bare: false,
-            locked: false,
-            lock_reason: None,
-            prune_reason: None,
-            missing: false,
-            fingerprint: String::new(),
-            prunable: false,
-            current: false,
-            main: index == 0,
-        };
-        for line in record.split('\0') {
-            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
-            match key {
-                "worktree" => item.path = value.to_string(),
-                "HEAD" => item.head = Some(value.to_string()),
-                "branch" => {
-                    item.branch = Some(
-                        value
-                            .strip_prefix("refs/heads/")
-                            .unwrap_or(value)
-                            .to_owned(),
-                    )
-                }
-                "detached" => item.detached = true,
-                "bare" => item.bare = true,
-                "locked" => {
-                    item.locked = true;
-                    item.lock_reason = (!value.is_empty()).then(|| value.to_string());
-                }
-                "prunable" => {
-                    item.prunable = true;
-                    item.prune_reason = (!value.is_empty()).then(|| value.to_string());
-                }
-                _ => {}
+    let mut current = None;
+    for field in bytes.split(|&byte| byte == 0) {
+        if field.is_empty() {
+            if let Some(item) = current.take() {
+                items.push(item);
             }
+            continue;
         }
-        if !item.path.is_empty() {
-            items.push(item);
+        if let Some(path) = field.strip_prefix(b"worktree ") {
+            if current.is_some() || path.is_empty() {
+                return Err(invalid());
+            }
+            // This value is sent back to Git for moves and removals. Lossy decoding
+            // could make two distinct folders share the same action target.
+            let path = std::str::from_utf8(path)
+                .map_err(|_| AppError::msg("A Git worktree path is not valid UTF-8."))?;
+            current = Some(WorktreeInfo {
+                path: path.to_owned(),
+                main: items.is_empty(),
+                ..Default::default()
+            });
+            continue;
+        }
+        let item = current.as_mut().ok_or_else(invalid)?;
+        let line = String::from_utf8_lossy(field);
+        let (key, value) = line.split_once(' ').unwrap_or((&line, ""));
+        match key {
+            "HEAD" => item.head = Some(value.to_owned()),
+            "branch" => {
+                item.branch = Some(
+                    value
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(value)
+                        .to_owned(),
+                )
+            }
+            "detached" => item.detached = true,
+            "bare" => item.bare = true,
+            "locked" => {
+                item.locked = true;
+                item.lock_reason = (!value.is_empty()).then(|| value.to_owned());
+            }
+            "prunable" => {
+                item.prunable = true;
+                item.prune_reason = (!value.is_empty()).then(|| value.to_owned());
+            }
+            _ => {}
         }
     }
-    items
+    Ok(items)
 }
 
 pub(super) fn folder_key(path: &Path) -> impl Eq {
@@ -95,7 +98,7 @@ pub(super) fn same_folder(left: &str, right: &Path) -> bool {
 pub fn list_worktrees(repo: &Repository) -> AppResult<Vec<WorktreeInfo>> {
     let root = repo.workdir();
     let stdout = run_git_stdout(root, &["worktree", "list", "--porcelain", "-z"])?;
-    let mut items = parse_worktree_list(&String::from_utf8_lossy(&stdout));
+    let mut items = parse_worktree_list(&stdout)?;
     let fingerprint = super::worktrees::catalog_fingerprint(repo, &stdout, &items)?;
     let current = folder_key(root);
     for item in &mut items {

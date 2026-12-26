@@ -376,8 +376,33 @@ fn administrative_changes_serialize_across_linked_worktrees_and_existing_operati
 }
 
 #[test]
+fn worktree_paths_must_be_lossless_but_descriptions_can_use_replacement_characters() {
+    let invalid = b"worktree /repo\0\0worktree /side-\xff\0\0worktree /side-\xef\xbf\xbd\0\0";
+    assert!(parse_worktree_list(invalid).is_err());
+    let rows = parse_worktree_list(
+        b"worktree /repo\0\0worktree /side-\xef\xbf\xbd\0locked reason \xff\0\0",
+    )
+    .unwrap();
+    assert_eq!(rows[1].path, "/side-\u{fffd}");
+    assert_eq!(rows[1].lock_reason.as_deref(), Some("reason \u{fffd}"));
+}
+
+#[test]
+fn incomplete_worktree_records_cannot_promote_a_linked_folder_or_lose_its_lock() {
+    for output in [
+        &b"worktree /repo\0\0worktree /side\0locked"[..],
+        b"worktree /repo\0\0worktree /side\0",
+        b"HEAD abc\0\0worktree /side\0\0",
+        b"worktree \0\0worktree /side\0\0",
+        b"worktree /repo\0worktree /side\0\0",
+    ] {
+        assert!(parse_worktree_list(output).is_err());
+    }
+}
+
+#[test]
 fn nul_delimited_reasons_and_empty_flags_remain_distinct() {
-    let trees = parse_worktree_list("worktree /repo\0HEAD abc\0\0worktree /side\0locked reason\nsecond line\0\0worktree /missing\0prunable stale connection\0\0");
+    let trees = parse_worktree_list(b"worktree /repo\0HEAD abc\0\0worktree /side\0locked reason\nsecond line\0\0worktree /missing\0prunable stale connection\0\0").unwrap();
     assert!(!trees[0].locked && trees[0].lock_reason.is_none());
     assert_eq!(trees[1].lock_reason.as_deref(), Some("reason\nsecond line"));
     assert_eq!(trees[2].prune_reason.as_deref(), Some("stale connection"));
