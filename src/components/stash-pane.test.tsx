@@ -4,14 +4,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLanguagePreference } from "@/i18n";
 import { click, dialog } from "@/test/dialog";
+import { deferred } from "@/test/deferred";
+import { fillText } from "@/test/input";
 import { stubResizeObserver } from "@/test/resize-observer";
 import { TooltipProvider } from "./ui/tooltip";
 import { StashFiles } from "./stash-files";
-import { StashPane } from "./stash-pane";
+import { StashComposer, StashPane } from "./stash-pane";
 
 const original = { index: 1, id: "shared", entryId: "first", message: "Original" };
 const copy = { ...original, entryId: "second", message: "Copy", index: 0 };
 const model = {
+  activeTabId: "project", stashSave: vi.fn(),
   stashes: [copy, original], stashSelection: original,
   stashDetails: { id: original.id, message: "Commit message", files: [] },
   selectStash: vi.fn(), stashApply: vi.fn(), stashPop: vi.fn(), stashDrop: vi.fn(),
@@ -38,6 +41,27 @@ afterEach(async () => {
 async function render() {
   await act(async () => root.render(<TooltipProvider><StashPane /><StashFiles /></TooltipProvider>));
 }
+
+it("saves one stash at a time and keeps a newer draft or a rejected message", async () => {
+  const pending = deferred<boolean>();
+  model.stashSave.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await act(async () => root.render(<StashComposer />));
+  const draft = host.querySelector("textarea")!;
+  const submit = () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await fillText(draft, "  in progress  ");
+  await act(async () => { submit(); submit(); });
+  expect(model.stashSave).toHaveBeenCalledExactlyOnceWith("in progress", true);
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+  await fillText(draft, "new draft");
+  await act(async () => pending.resolve(true));
+  expect(draft.value).toBe("new draft");
+  await act(async () => host.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click());
+  await act(async () => { submit(); });
+  expect(model.stashSave).toHaveBeenLastCalledWith("new draft", false);
+  expect(draft.value).toBe("new draft");
+  await act(async () => { submit(); });
+  expect(draft.value).toBe("");
+});
 function row(message: string) {
   return [...host.querySelectorAll("button")].find(item => item.textContent.startsWith(message))!;
 }

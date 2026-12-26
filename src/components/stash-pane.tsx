@@ -24,6 +24,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useGitPick } from "@/state/git-context";
+import { useDialogSave } from "./use-dialog-save";
 import type { StashInfo } from "@/types/git";
 
 export function StashPane() {
@@ -98,30 +99,19 @@ export function StashPane() {
 
 export function StashComposer() {
   useTranslation();
-  const { stashSave } = useGitPick(["stashSave"]);
+  const { stashSave, activeTabId } = useGitPick(["stashSave", "activeTabId"]);
   const [message, setMessage] = useState("");
   const [includeUntracked, setIncludeUntracked] = useState(true);
-  const [saving, setSaving] = useState(false);
-
-  async function submitStash() {
-    if (saving) return;
-    const next = message;
-    setSaving(true);
-    try {
-      if (await stashSave(next.trim(), includeUntracked)) {
-        setMessage((current) => (current === next ? "" : current));
-      }
-    } finally {
-      setSaving(false);
-    }
-  }
+  const { busy: saving, save } = useDialogSave(() => {
+    setMessage(current => current === message ? "" : current);
+  }, activeTabId);
 
   return (
     <form
       className="shrink-0 border-t p-3"
       onSubmit={(event) => {
         event.preventDefault();
-        void submitStash();
+        save(() => stashSave(message.trim(), includeUntracked));
       }}
     >
       <Textarea
