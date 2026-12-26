@@ -71,7 +71,7 @@ export function PendingFiles({
 }) {
   useTranslation();
   const windowed = useWindowedRows(files.length, FILE_ROW_HEIGHT, 12, 800, viewport);
-  const virtual = viewport !== undefined && files.length >= 80;
+  const virtual = viewport !== undefined;
   const visible = virtual ? files.slice(windowed.start, windowed.end) : files;
   return <div ref={virtual ? windowed.viewportRef : undefined}>
     {virtual && windowed.before > 0 ? <div aria-hidden style={{ height: windowed.before }} /> : null}

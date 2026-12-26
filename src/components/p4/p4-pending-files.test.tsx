@@ -83,3 +83,39 @@ it("creates a file's context menu only when opened and preserves its multi-file 
     host.remove();
   }
 });
+
+it("shares a single viewport budget across 100 expanded groups of 79 files", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const disconnect = vi.fn();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect = disconnect; });
+  const viewport = document.createElement("div");
+  const host = document.createElement("div");
+  viewport.append(host);
+  Object.defineProperty(viewport, "clientHeight", { value: 240 });
+  const root = createRoot(host);
+  const stride = 79 * 24 + 32;
+  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const group = Number(this.parentElement?.dataset.group ?? 0);
+    return new DOMRect(0, this === viewport ? 0 : group * stride + 32 - viewport.scrollTop, 400, 240);
+  });
+  try {
+    await act(async () => root.render(<TooltipProvider>{Array.from({ length: 100 }, (_, group) =>
+      <div key={group} data-group={group}><PendingFiles viewport={viewport} changeId={String(group)}
+        files={Array.from({ length: 79 }, (_, i) => ({ ...files[0], depotPath: "//depot/" + group + "-" + i }))}
+        picked={new Set()} selectedPath={null} selectedShelved={false} className="" onSelect={vi.fn()} onPointerDown={vi.fn()} /></div>
+    )}</TooltipProvider>));
+    expect(host.textContent).toContain("0-0");
+    expect(host.querySelectorAll("button").length).toBeLessThanOrEqual(34);
+    await act(async () => {
+      viewport.scrollTop = stride * 100 - 240;
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+    expect(host.textContent).toContain("99-78");
+    expect(host.querySelectorAll("button").length).toBeLessThanOrEqual(34);
+  } finally {
+    await act(async () => root.unmount());
+    bounds.mockRestore();
+    vi.unstubAllGlobals();
+  }
+  expect(disconnect).toHaveBeenCalledOnce();
+});

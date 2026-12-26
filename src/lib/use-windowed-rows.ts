@@ -31,29 +31,33 @@ export function useWindowedRows(
   const rowHeight = variable ? 1 : rowHeightOrOverscan;
   const extra = variable ? rowHeightOrOverscan : overscan;
   const [node, setNode] = useState<HTMLDivElement | null>(null);
-  const [view, setView] = useState({ top: 0, height: 0 });
+  const [view, setView] = useState({ top: 0, height: 0, ready: false });
   const prefix = useMemo(() => prefixSums(heights), [heights]);
   const embedded = scrollContainer !== undefined;
   const viewport = embedded ? scrollContainer : node;
   const measure = useCallback(() => {
     if (!node || !viewport) return;
-    const top = embedded
-      ? viewport.getBoundingClientRect().top + viewport.clientTop - node.getBoundingClientRect().top
-      : viewport.scrollTop;
     const height = viewport.clientHeight;
+    let top = viewport.scrollTop;
+    if (embedded) {
+      top = viewport.getBoundingClientRect().top + viewport.clientTop - node.getBoundingClientRect().top;
+      // Keep offscreen groups at a stable boundary while other groups scroll.
+      if (!variable) top = Math.min((count + extra) * rowHeight,
+        Math.max(-(height || fallbackHeight) - extra * rowHeight, top));
+    }
     // Fixed rows already rendered in the overscan can absorb small scrolls.
     // Keep at least half of the buffer for the next frame.
-    const slack = variable ? 0 : Math.floor(extra / 2) * rowHeight;
-    setView(current => current.height === height && Math.abs(current.top - top) <= slack
-      ? current : { top, height });
-  }, [node, viewport, embedded, variable, extra, rowHeight]);
+    const slack = variable || embedded ? 0 : Math.floor(extra / 2) * rowHeight;
+    setView(current => current.ready && current.height === height && Math.abs(current.top - top) <= slack
+      ? current : { top, height, ready: true });
+  }, [node, viewport, embedded, variable, extra, rowHeight, count, fallbackHeight]);
 
   useLayoutEffect(() => {
     if (!node || !viewport) return;
+    if (embedded) return observeGroup(viewport, measure);
     viewport.addEventListener("scroll", measure, { passive: true });
     const observer = new ResizeObserver(measure);
     observer.observe(viewport);
-    if (embedded && viewport.firstElementChild) observer.observe(viewport.firstElementChild);
     return () => {
       viewport.removeEventListener("scroll", measure);
       observer.disconnect();
@@ -62,8 +66,8 @@ export function useWindowedRows(
 
   useLayoutEffect(() => {
     if (!embedded || !node || !viewport) return;
-    const frame = requestAnimationFrame(measure);
-    return () => cancelAnimationFrame(frame);
+    const group = containers.get(viewport);
+    group?.schedule();
   });
 
   // Before the first measurement, render roughly one screen instead of nothing.
@@ -85,7 +89,7 @@ export function useWindowedRows(
   }
 
   const start = Math.min(count, Math.max(0, Math.floor(view.top / rowHeight) - extra));
-  const end = Math.min(count, Math.max(0, Math.ceil((view.top + height) / rowHeight) + extra));
+  const end = embedded && !view.ready ? 0 : Math.min(count, Math.max(0, Math.ceil((view.top + height) / rowHeight) + extra));
   return {
     viewportRef: setNode,
     viewport,
@@ -94,6 +98,42 @@ export function useWindowedRows(
     before: start * rowHeight,
     after: (count - end) * rowHeight,
     offsetAt: index => index * rowHeight,
+  };
+}
+
+// All groups in the same scroll area share the listener and resize observer.
+const containers = new WeakMap<HTMLElement, { listeners: Set<() => void>; schedule: () => void; disconnect: () => void }>();
+
+function observeGroup(viewport: HTMLElement, measure: () => void) {
+  let group = containers.get(viewport);
+  if (!group) {
+    const listeners = new Set<() => void>();
+    const notify = () => listeners.forEach(listener => listener());
+    const observer = new ResizeObserver(notify);
+    observer.observe(viewport);
+    if (viewport.firstElementChild) observer.observe(viewport.firstElementChild);
+    viewport.addEventListener("scroll", notify, { passive: true });
+    let frame: number | undefined;
+    group = { listeners, schedule() {
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        notify();
+      });
+    }, disconnect() {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      viewport.removeEventListener("scroll", notify);
+      observer.disconnect();
+    } };
+    containers.set(viewport, group);
+  }
+  group.listeners.add(measure);
+  measure();
+  return () => {
+    group.listeners.delete(measure);
+    if (!group.listeners.size) {
+      group.disconnect();
+      containers.delete(viewport);
+    }
   };
 }
 
