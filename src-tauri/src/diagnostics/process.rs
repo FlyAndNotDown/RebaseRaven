@@ -235,6 +235,10 @@ impl LoggedChild {
         self.child.stdin.as_mut()
     }
 
+    pub(crate) fn take_stdin(&mut self) -> Option<ChildStdin> {
+        self.child.stdin.take()
+    }
+
     pub(crate) fn checkpoint(&mut self) {
         self.trace.checkpoint();
     }

@@ -84,10 +84,34 @@ impl tauri::Resource for super::ReadProcesses {
 }
 
 #[tauri::command]
-pub(crate) fn open_git_diff(webview: tauri::Webview) -> tauri::ResourceId {
+pub(crate) fn open_git_reader(webview: tauri::Webview) -> tauri::ResourceId {
     webview
         .resources_table()
         .add(super::ReadProcesses::default())
+}
+
+fn git_reader(
+    webview: &tauri::Webview,
+    rid: tauri::ResourceId,
+) -> AppResult<std::sync::Arc<super::ReadProcesses>> {
+    webview
+        .resources_table()
+        .get::<super::ReadProcesses>(rid)
+        .map_err(|_| AppError::cancelled())
+}
+
+#[tauri::command]
+pub(crate) async fn rebase_plan(
+    webview: tauri::Webview,
+    rid: tauri::ResourceId,
+    repo_path: String,
+    onto: String,
+) -> AppResult<Vec<git::RebaseCommit>> {
+    let processes = git_reader(&webview, rid)?;
+    with_repo_async(repo_path, move |repo| {
+        git::rebase_plan(repo, &onto, &processes)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -100,10 +124,7 @@ pub(crate) async fn get_git_diff(
     untracked_hint: Option<bool>,
 ) -> AppResult<git::GitDiff> {
     use git::FileSource;
-    let processes = webview
-        .resources_table()
-        .get::<super::ReadProcesses>(rid)
-        .map_err(|_| AppError::cancelled())?;
+    let processes = git_reader(&webview, rid)?;
     let diff = match source {
         FileSource::Workdir { path, staged } => {
             let source = git::WorkdirSource::from_status(staged, untracked_hint.unwrap_or(false));

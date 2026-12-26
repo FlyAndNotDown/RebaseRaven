@@ -1,6 +1,6 @@
 use super::{progress_sink, with_repo_async};
 use crate::error::AppResult;
-use crate::git::{RebaseCommit, RebaseStep, RemoteProbe, StashDetails, WorkspaceSnapshot};
+use crate::git::{RebaseStep, RemoteProbe, StashDetails, WorkspaceSnapshot};
 use crate::{activity, git};
 use tauri::AppHandle;
 
@@ -143,11 +143,6 @@ pub(crate) async fn replay_commit(
         git::replay_commit(repo, &oid, action, &expected)
     })
     .await
-}
-
-#[tauri::command]
-pub(crate) async fn rebase_plan(repo_path: String, onto: String) -> AppResult<Vec<RebaseCommit>> {
-    with_repo_async(repo_path, move |repo| git::rebase_plan(repo, &onto)).await
 }
 
 #[tauri::command]

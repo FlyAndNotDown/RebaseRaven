@@ -146,6 +146,28 @@ describe("Git preview readers", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it("interrupts a rebase plan without closing a simultaneous diff", async () => {
+    const plan = new AbortController();
+    const pending = deferred<unknown>();
+    const diff = deferred<unknown>();
+    vi.mocked(invoke).mockResolvedValueOnce(12).mockResolvedValueOnce(34)
+      .mockReturnValueOnce(pending.promise).mockReturnValueOnce(diff.promise);
+    const close = vi.spyOn(Resource.prototype, "close").mockResolvedValue(undefined);
+    const result = gitApi.rebasePlan("/project", "main", plan.signal);
+    const other = read(new AbortController().signal);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("rebase_plan", {
+      repoPath: "/project", onto: "main", rid: 12,
+    }));
+    expect(invoke).toHaveBeenNthCalledWith(1, "open_git_reader", undefined);
+    plan.abort();
+    expect(close.mock.contexts).toMatchObject([{ rid: 12 }]);
+    pending.resolve([]);
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    diff.resolve({ lines: [] });
+    await expect(other).resolves.toEqual({ lines: [] });
+    expect(close.mock.contexts).toMatchObject([{ rid: 12 }, { rid: 34 }]);
+  });
+
   it("does not open a reader for an already cancelled request", async () => {
     const controller = new AbortController();
     controller.abort();

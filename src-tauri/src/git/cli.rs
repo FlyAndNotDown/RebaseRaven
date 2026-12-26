@@ -95,7 +95,45 @@ impl ReadProcesses {
         failure: &str,
     ) -> AppResult<Option<Vec<u8>>> {
         self.active()?;
-        let mut child = spawn_git_stdout(root, args)?;
+        self.read_result(spawn_git_stdout(root, args)?, limit, failure)
+    }
+
+    /// Feed stdin outside the process lock. Both pipes can fill, and closing a
+    /// reader must still interrupt a command blocked on either end.
+    pub(super) fn read_with_input(
+        &self,
+        root: &Path,
+        args: &[&str],
+        input: &[u8],
+        limit: u64,
+        failure: &str,
+    ) -> AppResult<Option<Vec<u8>>> {
+        use std::io::Write;
+
+        self.active()?;
+        let mut child = spawn_git_stream(root, args, &[], Stdio::piped())?;
+        let mut stdin = child.take_stdin().expect("piped Git input");
+        thread::scope(move |scope| {
+            let writer =
+                thread::Builder::new().spawn_scoped(scope, move || stdin.write_all(input))?;
+            // Drop or stop the child before joining the writer on early return.
+            let bytes = self.read_result(child, limit, failure)?;
+            let sent = writer
+                .join()
+                .map_err(|_| AppError::msg("Git input writer failed"))?;
+            if bytes.is_some() {
+                sent?;
+            }
+            Ok(bytes)
+        })
+    }
+
+    fn read_result(
+        &self,
+        mut child: LoggedChild,
+        limit: u64,
+        failure: &str,
+    ) -> AppResult<Option<Vec<u8>>> {
         let reader = child.stdout.take().expect("piped Git output");
         let child = self.track(child)?;
         let bytes = read_bounded_bytes(reader, limit)?;
@@ -1110,6 +1148,60 @@ mod stream_tests {
             .unwrap();
         let reader = child.stdout.take().unwrap();
         (processes.track(child).unwrap(), reader)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_reader_interrupts_git_while_its_input_pipe_is_full() {
+        let dir = tempfile::tempdir().unwrap();
+        run_git_stdout(dir.path(), &["init", "-q"]).unwrap();
+        let processes = ReadProcesses::default();
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                processes.read_with_input(
+                    dir.path(),
+                    &["-c", "alias.slow=!touch ready && exec sleep 4", "slow"],
+                    &vec![b'x'; 2 * 1024 * 1024],
+                    256,
+                    "failed",
+                )
+            });
+            let start = Instant::now();
+            while !dir.path().join("ready").exists() {
+                assert!(!waiting.is_finished() && start.elapsed() < Duration::from_secs(3));
+                thread::sleep(Duration::from_millis(5));
+            }
+            let start = Instant::now();
+            processes.close();
+            assert!(waiting.join().unwrap().unwrap_err().is_cancelled());
+            assert!(start.elapsed() < Duration::from_secs(2));
+        });
+    }
+
+    #[test]
+    fn bounded_git_input_drains_both_pipes_and_stops_on_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        run_git_stdout(dir.path(), &["init", "-q"]).unwrap();
+        let processes = ReadProcesses::default();
+        let input = b"notes.txt\n".repeat(16384);
+        let read = |limit| {
+            processes
+                .read_with_input(
+                    dir.path(),
+                    &["check-attr", "--stdin", "reviewed"],
+                    &input,
+                    limit,
+                    "failed",
+                )
+                .unwrap()
+        };
+        assert!(read(128).is_none());
+        let bytes = read(1024 * 1024).unwrap();
+        let output = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(output.lines().count(), 16384);
+        assert!(output
+            .lines()
+            .all(|line| line.starts_with("notes.txt: reviewed: ")));
     }
 
     #[cfg(unix)]

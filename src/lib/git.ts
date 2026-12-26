@@ -101,18 +101,23 @@ function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   return tauriInvoke<T>(command, args).catch(reportGitError);
 }
 
-/** One native reader owns every Git process spawned for this preview. */
-async function readGitDiff(
+function readGitDiff(
   repoPath: string, source: FileSource, ignoreWhitespace: boolean, signal: AbortSignal, untrackedHint = false,
 ) {
+  return withGitReader(signal, rid =>
+    call<FileDiff>("get_git_diff", { repoPath, source, ignoreWhitespace, untrackedHint, rid }));
+}
+
+/** Release every Git process for this read, including when the view closes during startup. */
+async function withGitReader<T>(signal: AbortSignal, read: (rid: number) => Promise<T>) {
   signal.throwIfAborted();
-  const reader = new Resource(await call<number>("open_git_diff"));
+  const reader = new Resource(await call<number>("open_git_reader"));
   let closing: Promise<void> | undefined;
   const close = () => closing ??= reader.close().catch(() => {});
   signal.addEventListener("abort", close, { once: true });
   try {
     signal.throwIfAborted();
-    return await call<FileDiff>("get_git_diff", { repoPath, source, ignoreWhitespace, untrackedHint, rid: reader.rid });
+    return await read(reader.rid);
   } finally {
     signal.removeEventListener("abort", close);
     await close();
@@ -341,8 +346,8 @@ export const gitApi = {
     call<WorkspaceSnapshot>("set_branch_upstream", { repoPath, name, upstream }),
   replayCommit: (repoPath: string, oid: string, action: ReplayAction, expected: ReviewedCheckout) =>
     call<WorkspaceSnapshot>("replay_commit", { repoPath, oid, action, expected }),
-  rebasePlan: (repoPath: string, onto: string) =>
-    call<RebaseCommit[]>("rebase_plan", { repoPath, onto }),
+  rebasePlan: (repoPath: string, onto: string, signal: AbortSignal) =>
+    withGitReader(signal, rid => call<RebaseCommit[]>("rebase_plan", { repoPath, onto, rid })),
   rebaseOnto: (repoPath: string, onto: string, upstream: string | undefined, expected: ReviewedHead) =>
     call<WorkspaceSnapshot>("rebase_onto", { repoPath, onto, upstream, expected }),
   rebaseInteractive: (repoPath: string, onto: string, steps: RebaseStep[], expected: ReviewedHead) =>

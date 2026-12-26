@@ -156,7 +156,7 @@ function InteractiveRebaseForm({ onto, onOpenChange }: DialogProps & { onto: Ont
   const load = useMemo(() => repoPath ? async (signal: AbortSignal) => {
     await Promise.resolve();
     signal.throwIfAborted();
-    return gitApi.rebasePlan(repoPath, onto.id);
+    return gitApi.rebasePlan(repoPath, onto.id, signal);
   } : null, [repoPath, onto.id]);
   const { result, loading, retry } = useReadRequest(load);
   const error = result?.status === "error"

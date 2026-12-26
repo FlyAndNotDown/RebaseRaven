@@ -449,7 +449,7 @@ fn selected_rebase_refs_match_native_git_with_ambiguous_names_and_equivalent_pat
         let expected_tree = rev_parse(&repo, "HEAD^{tree}").unwrap();
         let branch = format!("actual-{index}");
         run_git_stdout(&dir, &["switch", "-c", &branch, &topic]).unwrap();
-        let plan = rebase_plan(&repo, target).unwrap();
+        let plan = rebase_plan(&repo, target, &ReadProcesses::default()).unwrap();
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].id, topic);
         assert_eq!(plan[0].summary, "topic change");
@@ -589,7 +589,7 @@ fn interactive_rebase_plan_keeps_intentionally_empty_commits() {
     let target = head_id(&repo);
     switch_to(&repo, "topic");
     run_git_stdout(&dir, &["commit", "--allow-empty", "-m", "topic marker"]).unwrap();
-    let plan = rebase_plan(&repo, &target).unwrap();
+    let plan = rebase_plan(&repo, &target, &ReadProcesses::default()).unwrap();
     assert_eq!(plan.len(), 1);
     assert_eq!(plan[0].id, head_id(&repo));
     review_head(&repo)

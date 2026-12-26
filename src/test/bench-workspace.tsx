@@ -43,7 +43,7 @@ mockIPC((command, args) => {
       data.repo.path = path!;
       return data;
     }
-    case "open_git_diff": return 1;
+    case "open_git_reader": return 1;
     case "get_git_diff": {
       const { source } = args as { source: FileSource };
       return {

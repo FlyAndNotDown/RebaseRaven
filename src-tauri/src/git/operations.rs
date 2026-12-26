@@ -1,6 +1,7 @@
 use super::*;
 
 mod rebase_messages;
+mod rebase_plan;
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,10 +97,16 @@ pub fn replay_commit(
     snapshot(repo)
 }
 
-pub fn rebase_plan(repo: &Repository, onto: &str) -> AppResult<Vec<RebaseCommit>> {
+pub(super) fn rebase_plan(
+    repo: &Repository,
+    onto: &str,
+    processes: &ReadProcesses,
+) -> AppResult<Vec<RebaseCommit>> {
+    processes.active()?;
     ensure_rebase_ready(repo)?;
+    processes.active()?;
     let onto_id = peel_commit(repo, onto)?.id;
-    commits_to_replay(repo, &onto_id)
+    rebase_plan::read(repo, &onto_id, processes)
 }
 
 impl ReviewedHead {
@@ -139,7 +146,7 @@ impl ReviewedHead {
         steps: &[RebaseStep],
     ) -> AppResult<WorkspaceSnapshot> {
         let onto_id = peel_commit(repo, onto)?.id;
-        let commits = commits_to_replay(repo, &onto_id)?;
+        let commits = rebase_plan::read(repo, &onto_id, &ReadProcesses::default())?;
         if commits.is_empty() {
             return Err(AppError::msg("Nothing to rebase"));
         }
@@ -251,74 +258,6 @@ pub(super) fn rebase_control(repo: &mut Repository, flag: &str) -> AppResult<Wor
         return Err(AppError::msg("No rebase is in progress"));
     }
     run_operation(repo, &["rebase", flag], None)
-}
-
-pub(super) fn commits_to_replay(repo: &Repository, onto: &str) -> AppResult<Vec<RebaseCommit>> {
-    let range = format!("{onto}...HEAD");
-    let root = workdir(repo)?;
-    let bytes = run_git_stdout(
-        root,
-        &[
-            "-c",
-            "log.showSignature=false",
-            "-c",
-            "i18n.logOutputEncoding=utf-8",
-            "log",
-            "--reverse",
-            "--topo-order",
-            "--cherry-mark",
-            "--right-only",
-            "--no-merges",
-            "--no-patch",
-            "--no-notes",
-            "--no-decorate",
-            "-z",
-            "--format=%m%x00%H%x00%s%x00%B",
-            &range,
-            "--",
-        ],
-    )?;
-    let text = String::from_utf8_lossy(&bytes);
-    let mut fields = text.split_terminator('\0');
-    let mut commits = Vec::new();
-    let mut equivalent = String::new();
-    while let Some(mark) = fields.next() {
-        let (Some(id), Some(summary), Some(message)) =
-            (fields.next(), fields.next(), fields.next())
-        else {
-            return Err(AppError::msg("Could not read the rebase plan"));
-        };
-        if mark == "=" {
-            equivalent.push_str(id);
-            equivalent.push('\n');
-        }
-        commits.push(RebaseCommit {
-            id: id.to_owned(),
-            short_id: short_id(id),
-            summary: summary.trim().to_owned(),
-            message: message.trim().to_owned(),
-        });
-    }
-    // Git skips patches already upstream but keeps commits that started empty.
-    // diff-tree emits only the nonempty commits among these candidates.
-    if !equivalent.is_empty() {
-        let output = run_git_input(
-            root,
-            &[
-                "diff-tree",
-                "--stdin",
-                "--root",
-                "--no-renames",
-                "--no-patch",
-                "--format=%H",
-            ],
-            equivalent.as_bytes(),
-        )?;
-        let output = String::from_utf8_lossy(&output);
-        let skip: HashSet<_> = output.lines().collect();
-        commits.retain(|commit| !skip.contains(commit.id.as_str()));
-    }
-    Ok(commits)
 }
 
 pub(super) fn rebase_todo(commits: &[RebaseCommit], steps: &[RebaseStep]) -> AppResult<RebaseTodo> {

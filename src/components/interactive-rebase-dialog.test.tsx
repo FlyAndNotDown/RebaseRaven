@@ -94,8 +94,12 @@ it("ignores a late plan after closing and reopening", async () => {
   actions.plan.mockReturnValueOnce(pending.promise);
   await render();
   expect(document.querySelector('[role="status"]')).not.toBeNull();
+  const signal: AbortSignal = actions.plan.mock.calls[0][2];
+  expect(signal.aborted).toBe(false);
   await act(async () => root.render(null));
+  expect(signal.aborted).toBe(true);
   await render();
+  expect(actions.plan.mock.calls[1][2].aborted).toBe(false);
   await act(async () => pending.resolve([]));
   expect(document.querySelectorAll("[data-rebase-step]")).toHaveLength(2);
   expect(button("Start rebase").disabled).toBe(false);
