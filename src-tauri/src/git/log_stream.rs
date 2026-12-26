@@ -10,12 +10,7 @@ use std::time::Instant;
 const STREAM_IDLE: Duration = Duration::from_secs(120);
 
 struct LogStream {
-    root: PathBuf,
-    args: Vec<String>,
-    selected: Vec<String>,
-    query: Option<String>,
-    refs: Arc<refs::RefCatalog>,
-    tips: Option<BranchTips>,
+    request: Arc<LogQuery>,
     frontier: HashMap<String, u8>,
     child: Arc<Mutex<LoggedChild>>,
     reader: BufReader<LoggedReader<ChildStdout>>,
@@ -33,9 +28,9 @@ impl LogStream {
     ) -> bool {
         skip > 0
             && self.position == skip
-            && self.root == root
-            && self.selected == selected
-            && self.query.as_deref() == query
+            && self.request.root == root
+            && self.request.selected == selected
+            && self.request.query.as_deref() == query
     }
 }
 
@@ -143,13 +138,13 @@ pub fn retain_log_streams(open: &[String]) {
         .retain(|root, _| open.contains(&root_key(&root.to_string_lossy())));
 }
 
-pub(super) fn history_stream_refs(
+pub(super) fn history_stream_query(
     slot: &HistoryReader,
     root: &Path,
     skip: usize,
     selected: &[String],
     query: Option<&str>,
-) -> Option<Arc<refs::RefCatalog>> {
+) -> Option<Arc<LogQuery>> {
     if skip == 0 {
         return None;
     }
@@ -157,69 +152,54 @@ pub(super) fn history_stream_refs(
     stream
         .as_ref()
         .filter(|stream| stream.continues(root, skip, selected, query))
-        .map(|stream| stream.refs.clone())
+        .map(|stream| stream.request.clone())
 }
 
-/// Returns `limit` lines of `git <args>` output starting at line `skip`.
-///
-/// Date-ordered `git log` walks the whole graph before printing its first line,
-/// and `--skip` repeats that walk for every page. Instead the process for a
-/// repository stays open between pages, so only the first page pays for it.
-pub(super) struct LogQuery<'a> {
-    pub root: &'a Path,
-    pub args: &'a [String],
+/// Immutable inputs for one history walk. Keep the prepared labels and tips
+/// instead of rescanning the complete ref catalog for each consecutive page.
+pub(super) struct LogQuery {
+    pub root: PathBuf,
     pub selected: Vec<String>,
-    pub query: Option<&'a str>,
-    pub needle: &'a str,
-    pub labels: &'a HashMap<String, Vec<CommitRefLabel>>,
-    pub tips: Option<&'a BranchTips>,
-    pub refs: Arc<refs::RefCatalog>,
+    pub query: Option<String>,
+    pub args: Vec<String>,
+    pub labels: HashMap<String, Vec<CommitRefLabel>>,
+    pub needle: String,
+    pub tips: BranchTips,
+    pub in_log: bool,
 }
 
+/// Date-ordered Git logs walk the graph before printing the first line.
+/// Reuse the process so only the first page pays for that walk.
 pub(super) fn log_page(
     slot: &HistoryReader,
-    request: LogQuery<'_>,
+    request: &Arc<LogQuery>,
     skip: usize,
     limit: usize,
 ) -> AppResult<Vec<CommitSummary>> {
-    let LogQuery {
-        root,
-        args,
-        selected,
-        query,
-        needle,
-        labels,
-        tips,
-        refs,
-    } = request;
     let mut guard = slot.stream.lock().unwrap_or_else(|err| err.into_inner());
     slot.processes.active()?;
     // Only put the cursor back after a complete page. A failed read may
     // already have consumed part of the next record.
     let reusable = guard.take().filter(|stream| {
-        stream.continues(root, skip, &selected, query)
-            && stream.args == args
-            && stream.tips.as_ref() == tips
-            && Arc::ptr_eq(&stream.refs, &refs)
+        skip > 0 && stream.position == skip && Arc::ptr_eq(&stream.request, request)
     });
     let mut stream = if let Some(stream) = reusable {
         stream
     } else {
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        let mut child = spawn_git_stdout(root, &argv)?;
+        let argv: Vec<&str> = request.args.iter().map(String::as_str).collect();
+        let mut child = spawn_git_stdout(&request.root, &argv)?;
         let stdout = child
             .stdout
             .take()
             .ok_or_else(|| AppError::msg("Could not read git log"))?;
         let child = slot.processes.track(child)?;
         LogStream {
-            root: root.to_owned(),
-            args: args.to_vec(),
-            selected,
-            query: query.map(str::to_owned),
-            refs,
-            tips: tips.cloned(),
-            frontier: tips.map(BranchTips::frontier).unwrap_or_default(),
+            request: request.clone(),
+            frontier: if request.in_log {
+                request.tips.frontier()
+            } else {
+                HashMap::new()
+            },
             child,
             reader: BufReader::new(stdout),
             position: 0,
@@ -229,17 +209,17 @@ pub(super) fn log_page(
     let mut line = Vec::new();
     let mut page = Vec::new();
     let mut ended = false;
-    let search = query.map(|_| needle);
+    let search = request.query.as_ref().map(|_| request.needle.as_str());
     while stream.position < skip.saturating_add(limit) {
         if !read_git_line(&mut stream.reader, &mut line)? {
             ended = true;
             break;
         }
         slot.processes.active()?;
-        let Some(mut commit) = parse_log_row(&line, search, labels) else {
+        let Some(mut commit) = parse_log_row(&line, search, &request.labels) else {
             continue;
         };
-        if tips.is_some() {
+        if request.in_log {
             let mask = propagate_membership(
                 &mut stream.frontier,
                 &commit.id,

@@ -4,6 +4,53 @@ use std::fmt::Write;
 use std::time::Instant;
 
 #[test]
+#[ignore = "pages through a repository with 10,000 tags"]
+fn bench_history_ref_pages() {
+    let (root, repo) = temp_repo();
+    let mut input = String::new();
+    for index in 1..=2000 {
+        writeln!(input, "commit refs/heads/history\nmark :{index}\ncommitter Example <dev@example.invalid> {} +0000\ndata 4\nedit\n", 1_600_000_000 + index).unwrap();
+        for tag in 0..5 {
+            writeln!(
+                input,
+                "reset refs/tags/release-{index}-{tag}\nfrom :{index}\n"
+            )
+            .unwrap();
+        }
+    }
+    input.push_str("done\n");
+    run_git_input(
+        &root,
+        &["fast-import", "--quiet", "--done"],
+        input.as_bytes(),
+    )
+    .unwrap();
+    run_git_stdout(&root, &["symbolic-ref", "HEAD", "refs/heads/history"]).unwrap();
+    run_git_stdout(&root, &["pack-refs", "--all"]).unwrap();
+    for _ in 0..5 {
+        let reader = HistoryReader::search();
+        let page = |skip| read_commits(&reader, &repo, 80, skip, None, &[], |_| {}).unwrap();
+        let start = Instant::now();
+        assert_eq!(page(0).len(), 80);
+        let first = start.elapsed();
+        let start = Instant::now();
+        for index in 1..25 {
+            let items = page(index * 80);
+            assert_eq!(items.len(), 80);
+            assert!(items
+                .iter()
+                .all(|item| item.refs.len() == 5 && item.on_current_branch));
+        }
+        println!(
+            "10k tags: first page {first:?}, 24 following pages {:?}",
+            start.elapsed()
+        );
+        tauri::Resource::close(reader);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 #[ignore = "filters 100,000 synthetic history rows"]
 fn bench_history_text_search() {
     let labels = HashMap::new();

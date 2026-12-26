@@ -1444,6 +1444,30 @@ fn default_history_includes_unreferenced_detached_head_but_respects_branch_filte
 }
 
 #[test]
+fn history_reuses_labels_between_pages_and_reloads_them_on_restart() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "note", "base", "base");
+    commit_file(&repo, &root, "note", "later", "later");
+    let reader = HistoryReader::search();
+    let page = |skip| {
+        read_commits(&reader, &repo, 1, skip, None, &[], |_| {})
+            .unwrap()
+            .remove(0)
+    };
+    let head = page(0);
+    run_git_stdout(&root, &["tag", "release", "HEAD^"]).unwrap();
+    let before = page(1);
+    assert_eq!(page(0).id, head.id);
+    let after = page(1);
+    tauri::Resource::close(reader);
+    fs::remove_dir_all(root).unwrap();
+
+    assert_eq!(before.id, after.id);
+    assert!(!before.refs.iter().any(|label| label.name == "release"));
+    assert!(after.refs.iter().any(|label| label.name == "release"));
+}
+
+#[test]
 fn history_search_never_reuses_a_page_from_another_worktree() {
     let (one, first) = temp_repo();
     let (two, second) = temp_repo();
@@ -1579,20 +1603,11 @@ fn failed_history_command_surfaces_git_diagnostics_and_can_be_retried() {
     let (root, repo) = temp_repo();
     commit_file(&repo, &root, "base.txt", "base", "base");
     let missing_ref = "refs/heads/history-command-fixture";
-    let args = ["log", missing_ref, "--"].map(str::to_string);
-    let refs = Arc::new(refs::RefCatalog::read(&repo, true).unwrap());
+    let mut request = prepare_history(&repo, Vec::new(), None, true, &mut |_| {}).unwrap();
+    request.args = ["log", missing_ref, "--"].map(str::to_string).into();
     let error = log_page(
         &HistoryReader::for_root(repo.workdir()),
-        LogQuery {
-            root: repo.workdir(),
-            args: &args,
-            selected: Vec::new(),
-            query: None,
-            needle: "",
-            labels: &HashMap::new(),
-            tips: None,
-            refs,
-        },
+        &Arc::new(request),
         0,
         10,
     )

@@ -97,20 +97,42 @@ pub fn read_commits(
 ) -> AppResult<Vec<CommitSummary>> {
     reader.processes.active()?;
     let query = query.map(str::trim).filter(|value| !value.is_empty());
+    let root = workdir(repo)?;
+    let selected = normalize_revs(revs);
+    let request = match history_stream_query(reader, root, skip, &selected, query) {
+        Some(request) => request,
+        None => Arc::new(prepare_history(
+            repo,
+            selected,
+            query,
+            skip == 0,
+            &mut preview,
+        )?),
+    };
+    let mut items = log_page(reader, &request, skip, limit)?;
+    apply_ref_labels(&mut items, &request.labels);
+    if !request.in_log {
+        preview(HistoryPreview::Commits(&items));
+        mark_on_current_branch(&reader.processes, repo, &request.tips, &mut items)?;
+    }
+    Ok(items)
+}
+
+pub(super) fn prepare_history(
+    repo: &Repository,
+    selected: Vec<String>,
+    query: Option<&str>,
+    first_page: bool,
+    preview: &mut impl FnMut(HistoryPreview<'_>),
+) -> AppResult<LogQuery> {
     let parsed = query.map(parse_search_query).unwrap_or_default();
     if parsed.content.is_some() && parsed.regex.is_some() {
         return Err(AppError::ConflictingHistoryFilters);
     }
-    let root = workdir(repo)?;
-    let selected = normalize_revs(revs);
-    let cached = history_stream_refs(reader, root, skip, &selected, query);
-    let catalog = match cached {
-        Some(catalog) => catalog,
-        None => Arc::new(refs::RefCatalog::read(repo, true)?),
-    };
+    let catalog = refs::RefCatalog::read(repo, true)?;
     let tips = BranchTips::from_catalog(repo, &catalog);
     let (labels, revs) = history_labels(&catalog, tips.head.as_deref(), &selected);
-    if skip == 0 && query.is_none() {
+    if first_page && query.is_none() {
         let (current, detached) = catalog.current_branch(repo, tips.head.as_deref());
         preview(HistoryPreview::Branches(
             catalog.branch_list(current, detached),
@@ -127,27 +149,16 @@ pub fn read_commits(
                 .get(tip)
                 .is_some_and(|refs| refs.iter().any(|r| r.kind == "branch"))
         });
-    let mut items = log_page(
-        reader,
-        LogQuery {
-            root,
-            args: &args,
-            selected,
-            query,
-            needle: &needle,
-            labels: &labels,
-            tips: in_log.then_some(&tips),
-            refs: catalog,
-        },
-        skip,
-        limit,
-    )?;
-    apply_ref_labels(&mut items, &labels);
-    if !in_log {
-        preview(HistoryPreview::Commits(&items));
-        mark_on_current_branch(&reader.processes, repo, &tips, &mut items)?;
-    }
-    Ok(items)
+    Ok(LogQuery {
+        root: repo.workdir().to_owned(),
+        selected,
+        query: query.map(str::to_owned),
+        args,
+        labels,
+        needle,
+        tips,
+        in_log,
+    })
 }
 
 pub(super) fn normalize_revs(revs: &[String]) -> Vec<String> {
