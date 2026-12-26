@@ -20,12 +20,17 @@ pub fn head_reflog(repo: &Repository, limit: usize) -> AppResult<Vec<ReflogEntry
     let output = run_git(
         workdir(repo)?,
         &[
+            "-c",
+            "i18n.logOutputEncoding=utf-8",
+            "-c",
+            "log.showSignature=false",
             "reflog",
             "show",
             "-n",
             &count,
-            "--format=%H%x1f%gs%x1f%gd%x1f%ct",
+            "--format=%H%x00%gs%x00%gd%x00%ct%x00%s",
             "HEAD",
+            "--",
         ],
     )?;
     if !output.status.success() {
@@ -41,7 +46,7 @@ pub fn head_reflog(repo: &Repository, limit: usize) -> AppResult<Vec<ReflogEntry
     }
     let mut entries = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let mut fields = line.split('\u{1f}');
+        let mut fields = line.split('\0');
         let Some(id) = fields.next().map(str::trim).filter(|id| !id.is_empty()) else {
             continue;
         };
@@ -58,32 +63,8 @@ pub fn head_reflog(repo: &Repository, limit: usize) -> AppResult<Vec<ReflogEntry
             short_id: short_id(id),
             message,
             timestamp,
-            summary: String::new(),
+            summary: fields.next().unwrap_or_default().trim().to_owned(),
         });
-    }
-    if !entries.is_empty() {
-        let mut args = vec![
-            "-c",
-            "log.showSignature=false",
-            "log",
-            "--no-walk",
-            "--format=%H%x1f%s",
-        ];
-        let ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
-        args.extend(ids.iter().map(String::as_str));
-        if let Ok(stdout) = run_git_stdout(workdir(repo)?, &args) {
-            let mut subjects = HashMap::new();
-            for line in String::from_utf8_lossy(&stdout).lines() {
-                if let Some((id, summary)) = line.split_once('\u{1f}') {
-                    subjects.insert(id.to_string(), summary.trim().to_string());
-                }
-            }
-            for entry in &mut entries {
-                if let Some(summary) = subjects.get(&entry.id) {
-                    entry.summary = summary.clone();
-                }
-            }
-        }
     }
     Ok(entries)
 }

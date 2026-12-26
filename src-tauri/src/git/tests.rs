@@ -2664,6 +2664,52 @@ fn fetch_can_prune_and_remote_tags_can_be_deleted() {
 }
 
 #[test]
+fn commit_details_and_undo_preserve_separator_characters_in_messages() {
+    let (root, mut repo) = temp_repo();
+    let subject = "Design\u{1f}notes";
+    let body = "One\u{1e}two\u{1f}three";
+    let message = format!("{subject}\n\n{body}");
+    commit_file(&repo, &root, "notes.txt", "new\n", &message);
+    let info = commit_info(&repo, "HEAD").unwrap();
+    assert_eq!(info.summary, subject);
+    assert_eq!(info.body, body);
+    assert_eq!(info.message, message);
+    let undone = undo_last_commit(&mut repo).unwrap();
+    assert_eq!(undone.message, message);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn head_metadata_is_unambiguous_when_a_file_is_named_head() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "HEAD", "sample\n", "Add marker");
+    let head = commit_info(&repo, "HEAD").unwrap();
+    let entries = head_reflog(&repo, 1).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, head.id);
+    assert_eq!(entries[0].summary, "Add marker");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reflog_keeps_the_selector_and_subject_when_the_message_contains_separators() {
+    let (root, repo) = temp_repo();
+    let subject = "Café\u{1f}notes";
+    commit_file(&repo, &root, "notes.txt", "new\n", subject);
+    let first = head_id(&repo);
+    commit_file(&repo, &root, "notes.txt", "next\n", "Second");
+    run_git_stdout(&root, &["config", "i18n.logOutputEncoding", "ISO-8859-1"]).unwrap();
+    let entries = head_reflog(&repo, 2).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].summary, "Second");
+    assert_eq!(entries[1].id, first);
+    assert_eq!(entries[1].selector, "HEAD@{1}");
+    assert_eq!(entries[1].summary, subject);
+    assert!(entries[1].message.ends_with(subject));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn undoing_commits_keeps_their_changes_staged_and_shows_in_the_reflog() {
     let (root, mut repo) = temp_repo();
     fs::write(root.join("a.txt"), "a\n").unwrap();

@@ -204,8 +204,10 @@ pub(super) fn commit_info_at(root: &Path, spec: &str) -> AppResult<CommitInfo> {
             "log.showSignature=false",
             "log",
             "-1",
-            "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%at%x1f%P%x1f%s%x1e%b%x1e%B",
+            "--format=%H%x00%an%x00%ae%x00%cn%x00%at%x00%P%x00%s%x00%b%x00%B",
+            "--end-of-options",
             spec,
+            "--",
         ],
     )?;
     parse_commit_info(&stdout)
@@ -213,36 +215,25 @@ pub(super) fn commit_info_at(root: &Path, spec: &str) -> AppResult<CommitInfo> {
 
 fn parse_commit_info(bytes: &[u8]) -> AppResult<CommitInfo> {
     let text = String::from_utf8_lossy(bytes);
-    let text = text.trim_end_matches(['\r', '\n']);
-    let Some((head, rest)) = text.split_once('\u{1e}') else {
+    let fields: Vec<_> = text.splitn(9, '\0').collect();
+    let [id, author, email, committer, time, parents, summary, body, message] = fields.as_slice()
+    else {
         return Err(AppError::msg("Could not read commit"));
     };
-    let (body, message) = rest.split_once('\u{1e}').unwrap_or((rest, rest));
-    let fields: Vec<&str> = head.split('\u{1f}').collect();
-    if fields.len() < 7 || fields[0].len() < 7 {
+    if !super::is_full_oid(id) {
         return Err(AppError::msg("Could not read commit"));
     }
-    let parents = fields[5]
-        .split_whitespace()
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
-        .collect();
-    let summary = fields[6].to_string();
-    let author_name = fields[1].trim();
+    let author = author.trim();
     Ok(CommitInfo {
-        id: fields[0].to_string(),
-        summary,
+        id: (*id).to_owned(),
+        summary: (*summary).to_owned(),
         body: body.trim().to_string(),
         message: message.trim().to_string(),
-        author_name: if author_name.is_empty() {
-            "Unknown".to_string()
-        } else {
-            author_name.to_string()
-        },
-        author_email: fields[2].trim().to_string(),
-        committer_name: fields[3].trim().to_string(),
-        timestamp: fields[4].trim().parse().unwrap_or(0),
-        parents,
+        author_name: if author.is_empty() { "Unknown" } else { author }.to_owned(),
+        author_email: email.trim().to_string(),
+        committer_name: committer.trim().to_string(),
+        timestamp: time.trim().parse().unwrap_or(0),
+        parents: parents.split_whitespace().map(str::to_owned).collect(),
     })
 }
 
