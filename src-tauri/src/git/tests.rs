@@ -3357,6 +3357,24 @@ fn directory_listing_sorts_folders_first_without_case() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
+#[test]
+fn ignore_queries_treat_leading_colons_as_part_of_the_name() {
+    let (root, repo) = temp_repo();
+    fs::write(root.join(".gitignore"), ":cache/\n:exact\n*.tmp\n").unwrap();
+    let names = [
+        ":cache/",
+        ":exact",
+        ":(unknown)file.tmp",
+        "normal.tmp",
+        "note.txt",
+    ]
+    .map(str::to_owned);
+    let ignored = ignored_queries(&repo, &names);
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(ignored.unwrap(), names[..4].iter().cloned().collect());
+}
+
 #[test]
 fn directory_listing_grays_ignored_paths_but_not_tracked_ones() {
     let (root, repo) = temp_repo();

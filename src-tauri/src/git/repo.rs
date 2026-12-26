@@ -401,6 +401,11 @@ pub fn ignored_queries(repo: &Repository, queries: &[String]) -> AppResult<HashS
     }
     let mut input = Vec::new();
     for query in queries {
+        // check-ignore rejects --literal-pathspecs. A relative prefix keeps
+        // leading colons from being interpreted as pathspec magic.
+        if query.starts_with(':') {
+            input.extend_from_slice(b"./");
+        }
         input.extend_from_slice(query.as_bytes());
         input.push(0);
     }
@@ -410,19 +415,23 @@ pub fn ignored_queries(repo: &Repository, queries: &[String]) -> AppResult<HashS
         Some(1) => return Ok(HashSet::new()),
         _ => return Err(git_output_error(output)),
     }
+    fn key(path: &str) -> &str {
+        path.strip_prefix("./")
+            .unwrap_or(path)
+            .trim_end_matches('/')
+    }
+    // Git echoes the UTF-8 input with -z. Borrow its records until the
+    // matching original queries (including directory slashes) are selected.
     let reported: HashSet<_> = output
         .stdout
         .split(|byte| *byte == 0)
         .filter(|part| !part.is_empty())
-        .map(|part| {
-            String::from_utf8_lossy(part)
-                .trim_end_matches('/')
-                .to_string()
-        })
+        .filter_map(|part| std::str::from_utf8(part).ok())
+        .map(key)
         .collect();
     Ok(queries
         .iter()
-        .filter(|query| reported.contains(query.trim_end_matches('/')))
+        .filter(|query| reported.contains(key(query)))
         .cloned()
         .collect())
 }
