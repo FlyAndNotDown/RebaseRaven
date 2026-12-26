@@ -12,7 +12,7 @@ import { useActivityActions } from "./activity-context";
 import { usePublishedStore, useStorePick, useStoreSelector, type Store } from "./store";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { subscribeNativeEvent } from "./native-events";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { usePathPicker } from "./use-path-picker";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import { gitApi, isCancelled } from "@/lib/git";
@@ -514,18 +514,19 @@ export function GitProvider({children}: {children: ReactNode}) {
     [runMutation],
   );
 
+  const pickPatch = usePathPicker();
   const createPatch = useCallback(
     async (commit: CommitSummary) => {
       const repoPath = activeRepoPath();
       const tabId = activeTabIdRef.current;
       if (!repoPath) return;
       const ownsSession = operations.owner(tabId);
-      const dest = await save({
+      const dest = await pickPatch("save", {
         title: t("operations.save_patch"),
         defaultPath: patchFileName(commit),
         filters: [{ name: t("operations.patch"), extensions: ["patch"] }],
-      });
-      if (typeof dest !== "string" || !dest || !ownsSession()) return;
+      }, ownsSession);
+      if (!dest) return;
       try {
         await runActivity(
           t("operations.creating_patch"),
@@ -539,25 +540,24 @@ export function GitProvider({children}: {children: ReactNode}) {
         reportError(error);
       }
     },
-    [activeRepoPath, activeTabIdRef, operations, runActivity, sessionsRef],
+    [activeRepoPath, activeTabIdRef, operations, pickPatch, runActivity, sessionsRef],
   );
 
   const applyPatch = useCallback(async () => {
     const tabId = activeTabIdRef.current;
     const ownsSession = operations.owner(tabId);
-    const selected = await open({
-      multiple: false,
+    const selected = await pickPatch("file", {
       title: t("operations.apply_patch"),
       filters: [{ name: t("operations.patch"), extensions: ["patch", "diff"] }],
-    });
-    if (typeof selected !== "string" || !selected || !ownsSession()) return;
+    }, ownsSession);
+    if (!selected) return;
     await runWithRecovery(
       t("operations.applying_patch"),
       (repoPath) => gitApi.applyPatch(repoPath, selected),
       t("operations.applied_patch"),
       { tabId },
     );
-  }, [activeTabIdRef, operations, runWithRecovery]);
+  }, [activeTabIdRef, operations, pickPatch, runWithRecovery]);
 
   const fileFocusNonce = useRef(0);
   const showFile = useCallback(

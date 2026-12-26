@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { usePathPicker } from "./use-path-picker";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import { normalizeRepoPath } from "@/lib/format";
@@ -31,6 +31,7 @@ export function WorkspaceNavigationProvider({ children }: { children: ReactNode 
   const { tabsRef, commitTabs, commitActiveTabId, refreshRecents } = useWorkspacePick(["tabsRef", "commitTabs", "commitActiveTabId", "refreshRecents"]);
   const { loadGitTab, setActiveTab } = useGitPick(["loadGitTab", "setActiveTab"]);
   const { runActivity } = useActivityActions();
+  const pickPath = usePathPicker();
   const openingPathsRef = useRef(new Set<string>());
   const [kindPrompt, setKindPromptState] = useState<RepoKindPrompt | null>(null);
   const kindPromptRef = useRef<RepoKindPrompt | null>(null);
@@ -113,15 +114,9 @@ export function WorkspaceNavigationProvider({ children }: { children: ReactNode 
   const dismissRepoKind = useCallback(() => setKindPrompt(null), [setKindPrompt]);
 
   const openFolder = useCallback(async () => {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: t("operations.open_local_repository"),
-    });
-    if (typeof selected === "string") {
-      await openPath(selected);
-    }
-  }, [openPath]);
+    const selected = await pickPath("folder", { title: t("operations.open_local_repository") });
+    if (selected) await openPath(selected);
+  }, [openPath, pickPath]);
 
   const value = useMemo(() => ({ kindPrompt, openPath, openFolder, chooseRepoKind, dismissRepoKind }),
     [kindPrompt, openPath, openFolder, chooseRepoKind, dismissRepoKind]);

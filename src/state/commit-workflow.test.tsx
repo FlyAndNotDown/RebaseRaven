@@ -22,6 +22,7 @@ import { AppToolbar } from "@/components/app-toolbar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { resolveCommitEditor } from "@/state/commit-editor";
 import { activityApi } from "@/lib/activity";
+import { deferred } from "@/test/deferred";
 import detectionPayload from "@/test/ambiguous-repository.json?raw";
 import { gitApi } from "@/lib/git";
 import { defaultPrefs } from "@/lib/prefs";
@@ -250,6 +251,8 @@ async function startPush() {
 }
 beforeEach(async () => {
   setLanguagePreference("en");
+  vi.mocked(openDialog).mockReset();
+  vi.mocked(saveDialog).mockReset();
   snapshots = { [A]: initial(A), [B]: initial(B) };
   pending = [];
   vi.spyOn(activityApi, "reserve").mockResolvedValue({close: vi.fn(async () => {})});
@@ -343,14 +346,49 @@ it("drops late tool errors and progress updates after closing the provider", asy
   expect(frame).not.toHaveBeenCalled();
 });
 
+it("releases the folder picker after failure or dismissal without opening a repository", async () => {
+  const detect = vi.spyOn(workspaceApi, "detectRepository");
+  vi.mocked(openDialog).mockRejectedValueOnce(new Error("Cannot choose a folder")).mockResolvedValueOnce(null);
+  await model.openFolder();
+  expect(toast.error).toHaveBeenCalledWith("Cannot choose a folder");
+  await model.openFolder();
+  expect(openDialog).toHaveBeenCalledTimes(2);
+  expect(detect).not.toHaveBeenCalled();
+});
+
+it("lets a reopened tab pick a patch while an obsolete picker is still settling", async () => {
+  const previous = deferred<string>();
+  vi.mocked(openDialog).mockReturnValueOnce(previous.promise).mockResolvedValueOnce("/patches/current.diff");
+  const apply = vi.spyOn(gitApi, "applyPatch").mockImplementation(async path => snapshots[path]);
+  const pending = model.applyPatch();
+  await act(async () => model.closeTab(model.activeTabId));
+  await open(A);
+  await act(async () => { await model.applyPatch(); });
+  previous.reject(new Error("Old picker"));
+  await pending;
+  expect(toast.error).not.toHaveBeenCalledWith("Old picker");
+  expect(apply).toHaveBeenCalledExactlyOnceWith(A, "/patches/current.diff");
+});
+
+it.each(["apply", "export"])("reports native patch %s picker failures without running Git", async kind => {
+  const apply = vi.spyOn(gitApi, "applyPatch").mockResolvedValue(snapshots[A]);
+  const write = vi.spyOn(gitApi, "writeCommitPatch").mockResolvedValue();
+  vi.mocked(kind === "apply" ? openDialog : saveDialog).mockRejectedValueOnce(new Error("Picker unavailable"));
+  if (kind === "apply") await model.applyPatch();
+  else await model.createPatch(snapshots[A].headCommit!);
+  expect(toast.error).toHaveBeenCalledWith("Picker unavailable");
+  expect(apply).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("applies a selected patch to the repository that opened the picker", async () => {
-  let choose!: (file: string) => void;
-  vi.mocked(openDialog).mockReturnValueOnce(new Promise(resolve => { choose = resolve; }));
+  const choice = deferred<string>();
+  vi.mocked(openDialog).mockReturnValueOnce(choice.promise);
   const apply = vi.spyOn(gitApi, "applyPatch").mockImplementation(async path => snapshots[path]);
   const result = model.applyPatch();
   await open(B);
   await act(async () => {
-    choose("/patches/fix.diff");
+    choice.resolve("/patches/fix.diff");
     await result;
   });
   expect(apply).toHaveBeenCalledExactlyOnceWith(A, "/patches/fix.diff");
@@ -358,16 +396,15 @@ it("applies a selected patch to the repository that opened the picker", async ()
 });
 
 it.each(["apply", "export"])("ignores the pending patch %s picker after close and reopen", async kind => {
-  let choose!: (file: string) => void;
-  const selection = new Promise<string>(resolve => { choose = resolve; });
+  const selection = deferred<string>();
   const apply = vi.spyOn(gitApi, "applyPatch").mockResolvedValue(snapshots[A]);
   const write = vi.spyOn(gitApi, "writeCommitPatch").mockResolvedValue();
-  vi.mocked(kind === "apply" ? openDialog : saveDialog).mockReturnValueOnce(selection);
+  vi.mocked(kind === "apply" ? openDialog : saveDialog).mockReturnValueOnce(selection.promise);
   const result = kind === "apply" ? model.applyPatch() : model.createPatch(snapshots[A].headCommit!);
   await act(async () => { model.closeTab(model.activeTabId); });
   await open(A);
   await act(async () => {
-    choose("/patches/example.patch");
+    selection.resolve("/patches/example.patch");
     await result;
   });
   expect(apply).not.toHaveBeenCalled();

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { usePathPicker } from "@/state/use-path-picker";
 import { ArrowRightLeftIcon, ChevronDownIcon, GitBranchIcon, InfoIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,7 @@ export function P4WorkspaceDialog() {
   const { t } = useTranslation();
   const p4 = useP4Pick(["workspaceSettings", "saveWorkspace", "busy", "setWorkspaceOpen", "connection", "switchStream"]);
   const { workspaceSettings, saveWorkspace } = p4;
+  const pickPath = usePathPicker();
   const [loaded, setLoaded] = useState<P4WorkspaceSettings | null>(null);
   const [edit, setEdit] = useState<P4WorkspaceEdit | null>(null);
   const [tab, setTab] = useState<"general" | "mapping">("general");
@@ -43,8 +44,8 @@ export function P4WorkspaceDialog() {
   const dirty = loaded && edit && JSON.stringify(edit) !== JSON.stringify(draft(loaded));
   function change<K extends keyof P4WorkspaceEdit>(key: K, value: P4WorkspaceEdit[K]) { setEdit((current) => current ? {...current, [key]:value} : current); if (!stale) setError(null); }
   async function browse() {
-    const picked = await open({directory:true,multiple:false,title:t("p4.workspaceFolder"),defaultPath:edit?.root || undefined});
-    if (typeof picked === "string") change("root", picked);
+    const picked = await pickPath("folder", { title: t("p4.workspaceFolder"), defaultPath: edit?.root || undefined });
+    if (picked) change("root", picked);
   }
   async function save() {
     if (!edit || !loaded || blocked || stale || running.current) return;

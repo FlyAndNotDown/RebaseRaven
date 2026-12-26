@@ -1,6 +1,6 @@
 import { t, useTranslation } from "@/i18n";
 import { useEffect, useMemo, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { usePathPicker } from "@/state/use-path-picker";
 import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { ActivityProgress } from "@/components/activity-progress";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,7 @@ export function CreateClientDialog(props: CreateClientDialogProps) {
 
 function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }: CreateClientDialogProps) {
   const activity = useActivities().find(item => item.id === activityId);
+  const pickPath = usePathPicker();
   useTranslation();
   const [client, setClient] = useState("");
   const [mapping, setMapping] = useState<"stream" | "depot">("stream");
@@ -68,8 +69,8 @@ function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }:
     .slice(0, 80);
 
   async function browse() {
-    const selected = await open({ directory: true, multiple: false, title: t("desktop.cloneRepositoryDialog.choose_workspace_root") });
-    if (typeof selected === "string") setRoot(selected);
+    const selected = await pickPath("folder", { title: t("desktop.cloneRepositoryDialog.choose_workspace_root") });
+    if (selected) setRoot(selected);
   }
 
   return (

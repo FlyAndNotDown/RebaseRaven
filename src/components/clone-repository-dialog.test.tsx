@@ -53,6 +53,23 @@ afterEach(async () => {
 });
 
 describe("Git clone", () => {
+  it("reports picker failures, allows retry and ignores a picker closed with its form", async () => {
+    browse.mockRejectedValueOnce(new Error("Folder picker unavailable"));
+    await click("Browse");
+    expect(toast.error).toHaveBeenCalledWith("Folder picker unavailable");
+    const choice = deferred<string>();
+    browse.mockReturnValueOnce(choice.promise);
+    await click("Browse");
+    await click("Browse");
+    expect(browse).toHaveBeenCalledTimes(2);
+    await show(false);
+    await show();
+    await click("Browse");
+    await act(async () => choice.reject(new Error("Closed")));
+    expect(toast.error).toHaveBeenCalledOnce();
+    expect(field("clone-parent").value).toBe("/sample/work");
+  });
+
   it.each([
     ["git@example.invalid:project.git", "project"],
     ["ssh://git@example.invalid:2222/team/Example.GIT/", "Example"],

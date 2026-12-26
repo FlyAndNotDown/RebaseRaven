@@ -5,7 +5,7 @@ import { useActivityActions } from "@/state/activity-context";
 import { activityApi } from "@/lib/activity";
 import { t, useTranslation } from "@/i18n";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { usePathPicker } from "@/state/use-path-picker";
 import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { ActivityBar } from "@/components/activity-progress";
@@ -50,6 +50,7 @@ export function GitCloneForm({ cloning, setCloning, onOpenChange }: CloneFormPro
   useTranslation();
   const { openPath } = useWorkspaceNavigation();
   const { runActivity } = useActivityActions();
+  const pickPath = usePathPicker();
   const [url, setUrl] = useState("");
   const [parent, setParent] = useState("");
   const [folder, setFolder] = useState("");
@@ -69,12 +70,8 @@ export function GitCloneForm({ cloning, setCloning, onOpenChange }: CloneFormPro
   }
 
   async function browse() {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: t("desktop.cloneRepositoryDialog.choose_clone_location"),
-    });
-    if (typeof selected === "string") setParent(selected);
+    const selected = await pickPath("folder", { title: t("desktop.cloneRepositoryDialog.choose_clone_location") });
+    if (selected) setParent(selected);
   }
 
   async function submit() {

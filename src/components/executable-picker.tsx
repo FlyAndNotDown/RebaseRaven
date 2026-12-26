@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { usePathPicker } from "@/state/use-path-picker";
 import { toast } from "sonner";
 import { CheckIcon, ChevronDownIcon, CircleAlertIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { t, useTranslation } from "@/i18n";
@@ -23,6 +23,7 @@ export function useExecutableSetting(
   const [extras, setExtras] = useState(initialExtras);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
+  const pickPath = usePathPicker();
 
   const load = useCallback((onPath: string | null, applyPrefs: boolean, path: string, savedExtras: string[]) => {
     setSystemPath(onPath);
@@ -41,8 +42,8 @@ export function useExecutableSetting(
   }
 
   async function onAdd() {
-    const picked = await open({ multiple: false, title: t(`desktop.settingsDialog.${tool}_executable`) });
-    if (typeof picked !== "string") return;
+    const picked = await pickPath("file", { title: t(`desktop.settingsDialog.${tool}_executable`) });
+    if (!picked) return;
     if (!isExecutableFileName(picked, tool)) {
       const windows = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
       toast.error(windows ? t(`desktop.settingsDialog.choose_a_file_named_${tool}_on_windows_choose`)

@@ -3,7 +3,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { t, useTranslation } from "@/i18n";
 import { useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { usePathPicker } from "@/state/use-path-picker";
 import {
   AppWindowIcon,
   BoxIcon,
@@ -441,6 +441,7 @@ function AddWorktreeDialog({
 function AddWorktreeForm({ mutation, onClose, onCreated }: { mutation: ReturnType<typeof createExclusiveAction>; onClose: () => void; onCreated: (path: string) => void }) {
   useTranslation();
   const { snapshot } = useGitPick(["snapshot"]);
+  const pickPath = usePathPicker();
   const repoPath = snapshot?.repo.path ?? "";
   const branches = (snapshot?.branches.local ?? []).filter((branch) => !branch.isHead);
   const [folder, setFolder] = useState(() => `${repoPath.replace(/[\\/]+$/, "")}-worktree`);
@@ -456,8 +457,8 @@ function AddWorktreeForm({ mutation, onClose, onCreated }: { mutation: ReturnTyp
   const canSave = Boolean(folder.trim()) && validBranch && !saving;
 
   async function browse() {
-    const picked = await open({ defaultPath: repoPath, directory: true, multiple: false, title: t("git.ui.folder_for_the_new_worktree") });
-    if (typeof picked === "string") setFolder(picked);
+    const picked = await pickPath("folder", { defaultPath: repoPath, title: t("git.ui.folder_for_the_new_worktree") });
+    if (picked) setFolder(picked);
   }
 
   async function submit() {
