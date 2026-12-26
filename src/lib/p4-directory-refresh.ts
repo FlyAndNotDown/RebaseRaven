@@ -6,11 +6,11 @@ export function refreshDirectories(root: string, open: ReadonlySet<string>, file
   const relative = relativeToRepo(root);
   const parents = new Set<string>();
   for (const file of files) {
-    const path = relative(file)?.toLowerCase();
+    const path = relative(file);
     if (!path || path.includes("...") || path.includes("*")) return directories;
     for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
       parents.add(path.slice(0, i));
     }
   }
-  return directories.filter(dir => !dir || parents.has(relative(dir)?.toLowerCase() ?? ""));
+  return directories.filter(dir => !dir || parents.has(relative(dir) ?? ""));
 }

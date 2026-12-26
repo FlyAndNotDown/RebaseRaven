@@ -66,6 +66,51 @@ function depotEntry(path: string, dir = false): P4DirEntry {
   return { ...entry(path, dir), path };
 }
 
+it.each(["Windows", "Linux"])("reveals the exact depot path and status on %s", async platform => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(platform);
+  const depot = "//depot/output.tmp";
+  const other = "//depot/OUTPUT.tmp";
+  actions.locate.mockResolvedValue({ local: "/workspace/output.tmp", depot });
+  actions.listDepot.mockImplementation(async (path: string) => path
+    ? [depotEntry(other), depotEntry(depot)]
+    : [depotEntry("//depot", true)]);
+  actions.status.mockImplementation(async (_: unknown, path: string) => path === "//depot" ? [
+    { path: other, status: "edit", detail: "Opened for edit" },
+    { path: depot, status: "add", detail: "Opened for add" },
+  ] : []);
+  await render();
+  await showIn("/workspace/output.tmp", "Depot");
+  expect(container.querySelector("[data-file-view]")?.getAttribute("data-file-view")).toBe(depot);
+  expect(rows(other)[0].querySelector(".lucide-pencil")).not.toBeNull();
+  expect(rows(depot)[0].querySelector(".lucide-plus")).not.toBeNull();
+});
+
+it("does not mistake a literal backslash in a POSIX file name for a parent folder", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Linux");
+  const depot = "//file.txt";
+  actions.locate.mockResolvedValue({ local: "/workspace/src/file.txt", depot });
+  actions.listDepot.mockResolvedValue([depotEntry(depot)]);
+  actions.listDir.mockImplementation(async (path: string) => path
+    ? [entry("src/file.txt")] : [entry("src\\file.txt"), entry("src", true)]);
+  await openDepot();
+  await showIn(depot, "Workspace");
+  expect(rows("/workspace/src/file.txt")).toHaveLength(1);
+  expect(container.querySelector("[data-file-view]")?.getAttribute("data-file-view")).toBe("/workspace/src/file.txt");
+});
+
+it("matches Windows workspace aliases while keeping the actual row spelling", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows");
+  actions.connection = { ...actions.connection, root: "D:\\Work" };
+  const depot = "//file.txt";
+  const local = "D:\\Work\\Notes.txt";
+  actions.locate.mockResolvedValue({ local: "\\\\?\\D:\\WORK\\notes.txt", depot });
+  actions.listDepot.mockResolvedValue([depotEntry(depot)]);
+  actions.listDir.mockResolvedValue([{ ...entry("Notes.txt"), path: local }]);
+  await openDepot();
+  await showIn(depot, "Workspace");
+  expect(container.querySelector("[data-file-view]")?.getAttribute("data-file-view")).toBe(local);
+});
+
 it("stops reading deeper folders after selection supersedes a pending reveal", async () => {
   const folder = deferred<P4DirEntry[]>();
   actions.locate.mockResolvedValueOnce({ local: "/workspace/output.tmp", depot: "//depot/src/output.tmp" });

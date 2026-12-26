@@ -25,7 +25,7 @@ import {
 } from "@/components/ui/context-menu";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { FileTreeSkeleton } from "@/components/skeletons";
-import { normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
+import { foldRepoPath, normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
 import { notifyP4Error } from "@/lib/p4-output-notice";
 import { errorMessage, gitApi, isCancelled } from "@/lib/git";
 import { joinRoot, type SearchNode } from "@/lib/file-search";
@@ -595,17 +595,15 @@ function useRevealTree(
   }, [reveal, load, setOpen, epoch]);
 }
 
-function normalizeTreePath(path: string) {
-  return path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-}
-
 async function expandTree(
   load: (dir: string) => Promise<P4TreeEntry[]>,
-  { path: target, dir: openTarget }: TreeReveal,
+  { path: target, dir: openTarget, mode }: TreeReveal,
   signal: AbortSignal,
 ) {
   const open: string[] = [];
-  const wanted = normalizeTreePath(target);
+  const windows = mode === "workspace" && pathsIgnoreCase();
+  const separator = windows ? "\\" : "/";
+  const wanted = foldRepoPath(target, windows);
   let current = "";
   for (let depth = 0; depth < 40; depth += 1) {
     let children: P4TreeEntry[];
@@ -615,7 +613,7 @@ async function expandTree(
       return { open, path: target };
     }
     if (signal.aborted) return null;
-    const exact = children.find((child) => normalizeTreePath(child.path) === wanted);
+    const exact = children.find(child => foldRepoPath(child.path, windows) === wanted);
     if (exact) {
       if (openTarget && exact.dir) {
         open.push(exact.path);
@@ -628,7 +626,7 @@ async function expandTree(
       return { open, path: exact.path };
     }
     const next = children.find(
-      (child) => child.dir && wanted.startsWith(`${normalizeTreePath(child.path)}/`),
+      child => child.dir && wanted.startsWith(foldRepoPath(child.path, windows) + separator),
     );
     if (!next || next.path === current) return { open, path: target };
     open.push(next.path);
@@ -671,15 +669,17 @@ function mergeListingStatus(entries: P4TreeEntry[], statuses: P4EntryStatus[], d
   if (statuses.length === 0) return entries;
   const byPath = new Map<string, P4EntryStatus>();
   const byName = new Map<string, P4EntryStatus>();
-  const nameKey = (name: string) => pathsIgnoreCase() ? name.toLowerCase() : name;
+  const windows = !depot && pathsIgnoreCase();
+  const separator = windows ? "\\" : "/";
   for (const status of statuses) {
-    byPath.set(normalizeRepoPath(status.path), status);
-    const name = nameKey(status.path.split(pathsIgnoreCase() ? /[/\\]/ : /\//).pop() ?? "");
+    const key = foldRepoPath(status.path, windows);
+    byPath.set(key, status);
+    const name = key.slice(key.lastIndexOf(separator) + 1);
     if (name) byName.set(name, status);
   }
   return entries.map((entry) => {
     if (entry.dir) return entry;
-    const found = byPath.get(normalizeRepoPath(entry.path)) ?? byName.get(nameKey(entry.name));
+    const found = byPath.get(foldRepoPath(entry.path, windows)) ?? byName.get(windows ? entry.name.toLowerCase() : entry.name);
     if (!found && depot) return entry;
     const status = found?.status ?? "local";
     const detail = found?.detail || (found ? "" : "Not in the depot");

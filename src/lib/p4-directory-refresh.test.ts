@@ -18,3 +18,9 @@ it("matches Windows directory aliases while preserving the displayed path", () =
   const files = ["\\\\?\\D:\\WORK\\art\\mesh", "d:/work/Art/texture"];
   expect(refreshDirectories("D:\\Work", open, files)).toEqual(["", "D:\\Work\\Art"]);
 });
+
+it("leaves unrelated POSIX siblings that only differ in case alone", () => {
+  vi.stubGlobal("navigator", { userAgent: "Linux" });
+  const open = new Set(["/work/Art", "/work/art", "/work/ART"]);
+  expect(refreshDirectories("/work", open, ["/work/art/file.txt"])).toEqual(["", "/work/art"]);
+});
