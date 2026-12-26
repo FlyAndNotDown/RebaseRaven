@@ -62,12 +62,11 @@ impl ReviewedChanges {
         if selected
             .values()
             .any(|(unstaged, staged)| unstaged.is_some() || staged.is_some())
-            || repo::checked_branch(repo)? != self.branch
-            || repo::checked_revision(repo, "HEAD")? != self.head_id
         {
             return Err(stale());
         }
 
+        verify_checkout(repo, self.branch.as_deref(), self.head_id.as_deref())?;
         let mut parents = HashSet::new();
         let mut directories = Vec::new();
         let mut paths = Vec::with_capacity(self.files.len());

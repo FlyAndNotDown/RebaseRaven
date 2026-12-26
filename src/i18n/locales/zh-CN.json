@@ -538,6 +538,7 @@
     "unstaging_files": "正在取消暂存文件",
     "discarding_changes": "正在丢弃更改",
     "selected_changes_changed": "所选文件或 HEAD 已变化。请刷新后重新确认更改。",
+    "checkout_changed": "当前分支或最新提交已变化，请重新确认操作。",
     "discarded_changes": "已丢弃更改",
     "undoing_the_last_commit": "正在撤销上次提交",
     "undo_unavailable": "无法撤销此提交，请检查当前分支及其最新提交。",

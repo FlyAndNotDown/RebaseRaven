@@ -25,8 +25,7 @@ const actions = {
   resetCommit: vi.fn(),
   createPatch: vi.fn(),
   undoLastCommit: vi.fn(),
-  revertCommit: vi.fn(),
-  cherryPickCommit: vi.fn(),
+  replayCommits: vi.fn(),
   mergeRef: vi.fn(),
   rebaseOnto: vi.fn(),
 };
@@ -108,11 +107,21 @@ it.each(["Revert", "Cherry-pick", "Merge", "Rebase onto"])(
     data.repo.currentBranch = "main";
     await render();
     expect(document.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
-    for (const action of [actions.revertCommit, actions.cherryPickCommit, actions.mergeRef, actions.rebaseOnto]) {
+    for (const action of [actions.replayCommits, actions.mergeRef, actions.rebaseOnto]) {
       expect(action).not.toHaveBeenCalled();
     }
   },
 );
+
+it.each(["Revert", "Cherry-pick"])("sends the reviewed checkout and selected commit to %s", async label => {
+  commits[1].onCurrentBranch = label === "Revert";
+  await render();
+  await chooseCommitAction(label);
+  await click(label);
+  expect(actions.replayCommits).toHaveBeenCalledExactlyOnceWith(label.toLowerCase(), [commits[1]], {
+    tabId: "project", repoPath: data.repo.path, branch: "main", headId: data.repo.headId,
+  });
+});
 
 it("does not offer a stale HEAD row as the target of a later Undo", async () => {
   commits[1].refs = [{ name: "main", kind: "head" }];

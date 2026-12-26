@@ -28,6 +28,14 @@ describe("Git preview readers", () => {
     expect(invoke).toHaveBeenCalledExactlyOnceWith(command, { repoPath: "/project", entryId: "entry" });
   });
 
+  it.each(["cherry-pick", "revert"] as const)("passes the reviewed detached tip to %s", async action => {
+    const expected = { branch: null, headId: "a".repeat(40) };
+    const oid = "b".repeat(40);
+    vi.mocked(invoke).mockResolvedValueOnce({});
+    await gitApi.replayCommit("/project", oid, action, expected);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("replay_commit", { repoPath: "/project", oid, action, expected });
+  });
+
   it("passes the reviewed tip separately from the requested reset target", async () => {
     const expected = { branch: "review/main", headId: "a".repeat(40) };
     const oid = "b".repeat(40);

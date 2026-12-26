@@ -133,16 +133,16 @@ pub(crate) async fn delete_branch(
 }
 
 #[tauri::command]
-pub(crate) async fn revert_commit(repo_path: String, oid: String) -> AppResult<WorkspaceSnapshot> {
-    with_repo_async(repo_path, move |repo| git::revert_commit(repo, &oid)).await
-}
-
-#[tauri::command]
-pub(crate) async fn cherry_pick_commit(
+pub(crate) async fn replay_commit(
     repo_path: String,
     oid: String,
+    action: git::ReplayAction,
+    expected: git::ReviewedCheckout,
 ) -> AppResult<WorkspaceSnapshot> {
-    with_repo_async(repo_path, move |repo| git::cherry_pick_commit(repo, &oid)).await
+    with_repo_async(repo_path, move |repo| {
+        git::replay_commit(repo, &oid, action, &expected)
+    })
+    .await
 }
 
 #[tauri::command]

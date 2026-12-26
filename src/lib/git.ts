@@ -31,7 +31,9 @@ import type {
   LineRef,
   PushOptions,
   ReflogEntry,
+  ReplayAction,
   ReviewedChanges,
+  ReviewedCheckout,
   ReviewedHead,
   RemoteProbe,
   RemotePushSettings,
@@ -337,10 +339,8 @@ export const gitApi = {
     call<WorkspaceSnapshot>("rename_branch", { repoPath, name, newName }),
   setBranchUpstream: (repoPath: string, name: string, upstream: string | null) =>
     call<WorkspaceSnapshot>("set_branch_upstream", { repoPath, name, upstream }),
-  revertCommit: (repoPath: string, oid: string) =>
-    call<WorkspaceSnapshot>("revert_commit", { repoPath, oid }),
-  cherryPickCommit: (repoPath: string, oid: string) =>
-    call<WorkspaceSnapshot>("cherry_pick_commit", { repoPath, oid }),
+  replayCommit: (repoPath: string, oid: string, action: ReplayAction, expected: ReviewedCheckout) =>
+    call<WorkspaceSnapshot>("replay_commit", { repoPath, oid, action, expected }),
   rebasePlan: (repoPath: string, onto: string) =>
     call<RebaseCommit[]>("rebase_plan", { repoPath, onto }),
   rebaseOnto: (repoPath: string, onto: string, upstream?: string) =>

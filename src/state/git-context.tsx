@@ -55,6 +55,7 @@ import type {
   RecentRepo,
   PushOptions,
   RebaseStep,
+  ReplayAction,
   ReviewedChanges,
   StashDetails,
   StashInfo,
@@ -181,8 +182,7 @@ interface GitContextValue {
   deleteTag: (name: string, remotes?: readonly string[], owner?: RefDeletionOwner) => Promise<boolean>;
   pushTag: (remote: string, name: string) => Promise<boolean>;
   deleteBranch: (fullRef: string, force?: boolean, owner?: RefDeletionOwner) => Promise<boolean | "unmerged">;
-  revertCommit: (oid: string, tabId?: string) => Promise<boolean>;
-  cherryPickCommit: (oid: string, tabId?: string) => Promise<boolean>;
+  replayCommits: (action: ReplayAction, commits: readonly { id: string }[], scope: HeadScope) => Promise<boolean>;
   rebaseOnto: (onto: string, label: string, upstream?: string) => Promise<boolean>;
   rebaseInteractive: (onto: string, steps: RebaseStep[]) => Promise<boolean>;
   rebaseContinue: () => Promise<boolean>;

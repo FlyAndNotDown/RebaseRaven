@@ -538,6 +538,7 @@
     "unstaging_files": "Unstaging files",
     "discarding_changes": "Discarding changes",
     "selected_changes_changed": "The selected files or HEAD changed. Refresh and review the changes again.",
+    "checkout_changed": "The checked-out branch or its tip changed. Review the operation again.",
     "discarded_changes": "Discarded changes",
     "undoing_the_last_commit": "Undoing the last commit",
     "undo_unavailable": "Cannot undo this commit. Check the current branch and its latest commit.",

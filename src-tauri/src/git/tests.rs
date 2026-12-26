@@ -902,6 +902,13 @@ fn rebase_conflict_can_continue() {
     let _ = fs::remove_dir_all(&root);
 }
 
+fn review_checkout(repo: &Repository) -> ReviewedCheckout {
+    ReviewedCheckout {
+        branch: symbolic_branch(repo),
+        head_id: head_oid(repo),
+    }
+}
+
 fn review_head(repo: &Repository) -> ReviewedHead {
     ReviewedHead {
         branch: symbolic_branch(repo).unwrap(),
@@ -2637,6 +2644,72 @@ fn committing_during_a_merge_records_both_parents() {
 }
 
 #[test]
+fn replay_checks_the_branch_and_tip_between_commits() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "base", "base", "base");
+    branch_here(&repo, "target");
+    commit_file(&repo, &root, "first", "one", "first");
+    let first = head_id(&repo);
+    commit_file(&repo, &root, "second", "two", "second");
+    let second = head_id(&repo);
+    switch_to(&repo, "target");
+    let before = review_checkout(&repo);
+    let applied = replay_commit(&mut repo, &first, ReplayAction::CherryPick, &before).unwrap();
+    assert_eq!(applied.repo.head_id, Some(head_id(&repo)));
+    let reviewed = review_checkout(&repo);
+    branch_here(&repo, "other");
+    switch_to(&repo, "other");
+    for (action, oid) in [
+        (ReplayAction::CherryPick, &second),
+        (ReplayAction::Revert, &first),
+    ] {
+        assert!(matches!(
+            replay_commit(&mut repo, oid, action, &reviewed),
+            Err(AppError::StaleReview(_))
+        ));
+        assert_eq!(head_oid(&repo), reviewed.head_id);
+    }
+    switch_to(&repo, "target");
+    assert!(matches!(
+        replay_commit(&mut repo, &second, ReplayAction::CherryPick, &before),
+        Err(AppError::StaleReview(_))
+    ));
+    assert!(!root.join("second").exists());
+    replay_commit(&mut repo, &second, ReplayAction::CherryPick, &reviewed).unwrap();
+    let next = review_checkout(&repo);
+    replay_commit(&mut repo, &second, ReplayAction::Revert, &next).unwrap();
+    assert_eq!(fs::read(root.join("first")).unwrap(), b"one");
+    assert!(!root.join("second").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn replay_supports_a_reviewed_detached_tip_and_merge_mainline() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "base", "base", "base");
+    let base = head_id(&repo);
+    branch_here(&repo, "target");
+    commit_file(&repo, &root, "side", "side", "side");
+    let side = head_id(&repo);
+    switch_to(&repo, "target");
+    commit_file(&repo, &root, "target", "target", "target");
+    merge_ref(&mut repo, &side).unwrap();
+    let merge = head_id(&repo);
+    assert_eq!(commit_info(&repo, "HEAD").unwrap().parents.len(), 2);
+    checkout_detached(&repo, &base).unwrap();
+    let reviewed = review_checkout(&repo);
+    assert_eq!(reviewed.branch, None);
+    replay_commit(&mut repo, &merge, ReplayAction::CherryPick, &reviewed).unwrap();
+    assert_eq!(fs::read(root.join("side")).unwrap(), b"side");
+    assert!(!root.join("target").exists());
+    let expected = review_checkout(&repo);
+    replay_commit(&mut repo, &merge, ReplayAction::Revert, &expected).unwrap();
+    assert!(!root.join("side").exists());
+    assert_eq!(symbolic_branch(&repo), None);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn continuing_a_cherry_pick_with_an_edited_message_keeps_the_author() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "file.txt", "base\n", "base");
@@ -2661,7 +2734,8 @@ fn continuing_a_cherry_pick_with_an_edited_message_keeps_the_author() {
     checkout_branch(&repo, &main).unwrap();
     commit_file(&repo, &root, "file.txt", "main\n", "main change");
 
-    assert!(cherry_pick_commit(&mut repo, &picked).is_err());
+    let expected = review_checkout(&repo);
+    assert!(replay_commit(&mut repo, &picked, ReplayAction::CherryPick, &expected).is_err());
     assert_eq!(
         git_operation(&repo).unwrap().message.as_deref(),
         Some("side change")

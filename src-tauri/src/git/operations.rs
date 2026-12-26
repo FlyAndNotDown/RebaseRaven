@@ -2,19 +2,27 @@ use super::*;
 
 mod rebase_messages;
 
-pub fn revert_commit(repo: &mut Repository, spec: &str) -> AppResult<WorkspaceSnapshot> {
-    let commit = peel_commit(repo, spec)?;
-    ensure_clean_for_replay(repo)?;
-    let root = workdir(repo)?;
-    let result = if commit.is_merge() {
-        run_git_stdout(root, &["revert", "--no-edit", "-m", "1", &commit.id])
-    } else {
-        run_git_stdout(root, &["revert", "--no-edit", &commit.id])
-    };
-    if let Err(err) = result {
-        return Err(operation_stop_error(repo, err));
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedCheckout {
+    pub branch: Option<String>,
+    pub head_id: Option<String>,
+}
+
+pub(super) fn verify_checkout(
+    repo: &Repository,
+    branch: Option<&str>,
+    head: Option<&str>,
+) -> AppResult<()> {
+    if (branch.is_none() && head.is_none())
+        || repo::checked_branch(repo)?.as_deref() != branch
+        || repo::checked_revision(repo, "HEAD")?.as_deref() != head
+    {
+        return Err(AppError::StaleReview(
+            "The checked-out branch or its tip changed. Review the operation again.",
+        ));
     }
-    snapshot(repo)
+    Ok(())
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -26,14 +34,7 @@ pub struct ReviewedHead {
 
 impl ReviewedHead {
     pub(super) fn verify(&self, repo: &Repository) -> AppResult<()> {
-        if symbolic_branch(repo).as_deref() != Some(self.branch.as_str())
-            || head_oid(repo).as_deref() != Some(self.head_id.as_str())
-        {
-            return Err(AppError::StaleReview(
-                "The checked-out branch or its tip changed. Review the operation again.",
-            ));
-        }
-        Ok(())
+        verify_checkout(repo, Some(&self.branch), Some(&self.head_id))
     }
 }
 
@@ -63,18 +64,35 @@ pub(super) fn reset_flag(mode: &str) -> AppResult<&'static str> {
     }
 }
 
-pub fn cherry_pick_commit(repo: &mut Repository, spec: &str) -> AppResult<WorkspaceSnapshot> {
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReplayAction {
+    CherryPick,
+    Revert,
+}
+
+pub fn replay_commit(
+    repo: &mut Repository,
+    spec: &str,
+    action: ReplayAction,
+    expected: &ReviewedCheckout,
+) -> AppResult<WorkspaceSnapshot> {
     let commit = peel_commit(repo, spec)?;
     ensure_clean_for_replay(repo)?;
-    let root = workdir(repo)?;
-    let result = if commit.is_merge() {
-        run_git_stdout(root, &["cherry-pick", "-m", "1", &commit.id])
-    } else {
-        run_git_stdout(root, &["cherry-pick", &commit.id])
+    let mut args = match action {
+        ReplayAction::CherryPick => vec!["cherry-pick"],
+        ReplayAction::Revert => vec!["revert", "--no-edit"],
     };
-    if let Err(err) = result {
-        return Err(operation_stop_error(repo, err));
+    if commit.is_merge() {
+        args.extend(["-m", "1"]);
     }
+    args.push(&commit.id);
+    verify_checkout(
+        repo,
+        expected.branch.as_deref(),
+        expected.head_id.as_deref(),
+    )?;
+    run_git_stdout(workdir(repo)?, &args).map_err(|err| operation_stop_error(repo, err))?;
     snapshot(repo)
 }
 

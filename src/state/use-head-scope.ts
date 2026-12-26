@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import type { ReviewedHead, WorkspaceSnapshot } from "@/types/git";
+import type { ReviewedCheckout, ReviewedHead, WorkspaceSnapshot } from "@/types/git";
 import { checkedOutBranch } from "./session";
 
 export function captureHead(tabId: string, snapshot: WorkspaceSnapshot | null | undefined) {
@@ -31,13 +31,22 @@ export function useHeadConfirmation<T>(scope: HeadScope | null) {
   return [current?.target ?? null, setTarget] as const;
 }
 
+export function reviewedCheckout(
+  scope: HeadScope,
+  tabId: string,
+  snapshot: WorkspaceSnapshot | null | undefined,
+): ReviewedCheckout | null {
+  const { repoPath, branch, headId } = scope;
+  if (!snapshot || scope.tabId !== tabId || repoPath !== snapshot.repo.path) return null;
+  if (branch !== checkedOutBranch(snapshot) || headId !== snapshot.repo.headId) return null;
+  return { branch, headId };
+}
+
 export function reviewedHead(
   scope: HeadScope,
   activeTabId: string,
   snapshot: WorkspaceSnapshot | null | undefined,
 ): ReviewedHead | null {
-  const { tabId, repoPath, branch, headId } = scope;
-  if (!branch || !headId || !snapshot || tabId !== activeTabId || repoPath !== snapshot.repo.path) return null;
-  if (branch !== checkedOutBranch(snapshot) || headId !== snapshot.repo.headId) return null;
-  return { branch, headId };
+  const expected = reviewedCheckout(scope, activeTabId, snapshot);
+  return expected?.branch && expected.headId ? { branch: expected.branch, headId: expected.headId } : null;
 }

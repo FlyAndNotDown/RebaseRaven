@@ -81,9 +81,14 @@ export interface ReviewedFile {
   staged: FileStatus | null;
 }
 
-export interface ReviewedChanges {
+export type ReplayAction = "cherry-pick" | "revert";
+
+export interface ReviewedCheckout {
   branch: string | null;
   headId: string | null;
+}
+
+export interface ReviewedChanges extends ReviewedCheckout {
   files: ReviewedFile[];
 }
 

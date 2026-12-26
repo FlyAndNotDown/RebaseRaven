@@ -6,6 +6,8 @@ import { gitApi } from "@/lib/git";
 import { errorCode } from "@/lib/native-error";
 import type { StatusSnapshot, WorkspaceSnapshot } from "@/types/git";
 import { commitEditorSubmission } from "./commit-editor";
+import { replayCommitBatch } from "./repository-actions";
+import { reviewedCheckout, type HeadScope } from "./use-head-scope";
 import type { GitActions } from "./git-context";
 import type { RepoSession } from "./session";
 
@@ -83,7 +85,7 @@ const OPERATION_FINISHED: Record<string, string> = {
 };
 
 type Replay = Pick<GitActions,
-  | "revertCommit" | "cherryPickCommit" | "rebaseOnto" | "rebaseInteractive" | "mergeRef"
+  | "replayCommits" | "rebaseOnto" | "rebaseInteractive" | "mergeRef"
   | "rebaseContinue" | "rebaseSkip" | "rebaseAbort" | "operationContinue" | "operationAbort"
 >;
 
@@ -113,10 +115,26 @@ export function useGitReplay(
     }
 
     return {
-      revertCommit: (oid, tab) => replay(t("operations.reverting", { value: oid.slice(0, 7) }),
-        repo => gitApi.revertCommit(repo, oid), t("operations.reverted_commit"), tab),
-      cherryPickCommit: (oid, tab) => replay(t("operations.cherry_picking", { value: oid.slice(0, 7) }),
-        repo => gitApi.cherryPickCommit(repo, oid), t("operations.cherry_picked_commit"), tab),
+      replayCommits(action, commits, scope) {
+        const revert = action === "revert";
+        let target: HeadScope | null = scope;
+        return replayCommitBatch(scope.tabId, commits, (oid, tabId) => replay(
+          t(revert ? "operations.reverting" : "operations.cherry_picking", { value: oid.slice(0, 7) }),
+          async repo => {
+            const expected = target && reviewedCheckout(target, tabId, sessions.current[tabId]?.snapshot);
+            if (!expected) throw new Error(t("operations.checkout_changed"));
+            const result = await reviewedWrite(gitApi.replayCommit(repo, oid, action, expected), "operations.checkout_changed");
+            // Only the tip may advance between steps, and only by one commit
+            // extending the checkout that was verified for the last step.
+            const head = result.headCommit;
+            target = head && head.id === result.repo.headId && (head.parents[0] ?? null) === expected.headId
+              ? { ...scope, headId: head.id } : null;
+            return result;
+          },
+          t(revert ? "operations.reverted_commit" : "operations.cherry_picked_commit"),
+          tabId,
+        ));
+      },
       mergeRef: (onto, value) => replay(t("operations.merging", { value }),
         repo => gitApi.mergeRef(repo, onto), t("operations.merged", { value })),
       rebaseOnto: (onto, value, upstream) => replay(t("operations.rebasing_onto", { value }),

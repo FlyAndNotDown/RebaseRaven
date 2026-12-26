@@ -28,6 +28,7 @@ import { deferred } from "@/test/deferred";
 import { fillText, pressKey } from "@/test/input";
 import detectionPayload from "@/test/ambiguous-repository.json?raw";
 import { gitApi } from "@/lib/git";
+import { captureHead } from "./use-head-scope";
 import { defaultPrefs } from "@/lib/prefs";
 import { setLanguagePreference } from "@/i18n";
 import type { WorkspaceSnapshot } from "@/types/git";
@@ -132,6 +133,7 @@ function useModel() {
     "confirmPublish",
     "undoLastCommit",
     "resetCommit",
+    "replayCommits",
     "refreshRepository",
     "operationContinue",
     "rebaseOnto",
@@ -345,6 +347,52 @@ it("limits resets to the tab, checked-out branch and tip that were confirmed", a
     expect(await model.resetCommit("target", "hard", scope)).toBe(false);
   });
   expect(reset).toHaveBeenCalledOnce();
+});
+
+function afterReplay(id: string, parent: string) {
+  const result = initial(A);
+  result.repo.headId = id;
+  result.headCommit = { ...result.headCommit!, id, parents: [parent] };
+  return result;
+}
+
+it("pins the next replay step to the last new commit in the original tab", async () => {
+  const first = deferred<WorkspaceSnapshot>();
+  const replay = vi.spyOn(gitApi, "replayCommit").mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce(afterReplay("after-two", "after-one"));
+  const scope = captureHead(model.activeTabId, model.snapshot);
+  let result!: Promise<boolean>;
+  await act(async () => {
+    result = model.replayCommits("cherry-pick", [{ id: "one" }, { id: "two" }], scope);
+  });
+  await open(B);
+  await act(async () => {
+    first.resolve(afterReplay("after-one", "first"));
+    expect(await result).toBe(true);
+  });
+  expect(replay.mock.calls).toEqual([
+    [A, "one", "cherry-pick", { branch: "main", headId: "first" }],
+    [A, "two", "cherry-pick", { branch: "main", headId: "after-one" }],
+  ]);
+  expect(model.snapshot?.repo.path).toBe(B);
+  await switchTo(A);
+  expect(model.snapshot?.repo.headId).toBe("after-two");
+});
+
+it.each(["branch", "ancestry", "missing", "stale"])("stops replay after an unexpected %s result", async reason => {
+  const result = afterReplay("after", reason === "ancestry" ? "unrelated" : "first");
+  if (reason === "branch") result.repo.currentBranch = "other";
+  if (reason === "missing") result.headCommit = null;
+  const replay = vi.spyOn(gitApi, "replayCommit");
+  if (reason === "stale") replay.mockRejectedValueOnce({ code: "staleReview", message: "Changed" });
+  else replay.mockResolvedValueOnce(result);
+  const scope = captureHead(model.activeTabId, model.snapshot);
+  vi.mocked(toast.error).mockClear();
+  await act(async () => {
+    expect(await model.replayCommits("revert", [{ id: "one" }, { id: "two" }], scope)).toBe(false);
+  });
+  expect(replay).toHaveBeenCalledExactlyOnceWith(A, "one", "revert", { branch: "main", headId: "first" });
+  expect(toast.error).toHaveBeenCalledWith("The checked-out branch or its tip changed. Review the operation again.");
 });
 
 it("never submits a commit while the input method is still composing the message", async () => {

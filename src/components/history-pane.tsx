@@ -29,7 +29,7 @@ import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { useGitPick, type ResetMode } from "@/state/git-context";
 import { useHeadConfirmation, useHeadScope } from "@/state/use-head-scope";
-import { comparisonPair, orderReplayCommits, replayCommitBatch } from "@/state/repository-actions";
+import { comparisonPair, orderReplayCommits } from "@/state/repository-actions";
 import type { CommitSummary } from "@/types/git";
 import { toast } from "sonner";
 
@@ -83,8 +83,7 @@ export function HistoryPane() {
     loadMoreCommits,
     historyRevs,
     snapshot,
-    revertCommit,
-    cherryPickCommit,
+    replayCommits,
     resetCommit,
     createPatch,
     openComparison,
@@ -104,8 +103,7 @@ export function HistoryPane() {
     "loadMoreCommits",
     "historyRevs",
     "snapshot",
-    "revertCommit",
-    "cherryPickCommit",
+    "replayCommits",
     "resetCommit",
     "createPatch",
     "openComparison",
@@ -364,11 +362,7 @@ export function HistoryPane() {
                 const next = confirm;
                 if (!next) return;
                 setPendingHead(null);
-                void replayCommitBatch(
-                  activeTabId,
-                  next.commits,
-                  next.kind === "revert" ? revertCommit : cherryPickCommit,
-                );
+                void replayCommits(next.kind, next.commits, scope);
               }}
             >
               {confirm?.kind === "revert" ? t("git.ui.revert") : t("git.ui.cherry_pick")}
