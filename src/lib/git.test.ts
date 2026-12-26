@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/api/core", async original => ({
   ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn(),
 }));
 
-describe("worktree diff reader", () => {
+describe("Git preview readers", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.mocked(invoke).mockReset();
@@ -16,6 +16,17 @@ describe("worktree diff reader", () => {
   function read(signal: AbortSignal) {
     return gitApi.getWorkdirDiff("/project", "note.txt", true, false, signal);
   }
+
+  it("requests a blame pin on the same native resource as its file history", async () => {
+    const page = { commits: [], pinned: { id: "earlier" } };
+    vi.mocked(invoke).mockResolvedValueOnce(19).mockResolvedValueOnce(page);
+    const close = vi.spyOn(Resource.prototype, "close").mockResolvedValue(undefined);
+    const reader = await gitApi.openFileHistory("/project", "notes.txt");
+    await expect(reader.page(80, 0, "earlier")).resolves.toBe(page);
+    expect(invoke).toHaveBeenLastCalledWith("file_commits", { rid: 19, limit: 80, skip: 0, pin: "earlier" });
+    await reader.close();
+    expect(close).toHaveBeenCalledOnce();
+  });
 
   it("does not open a reader for an already cancelled request", async () => {
     const controller = new AbortController();

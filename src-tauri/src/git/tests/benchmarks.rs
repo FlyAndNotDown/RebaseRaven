@@ -184,7 +184,7 @@ fn bench_large_index() {
         .unwrap();
     }
     run_git_input(&root, &["update-index", "--index-info"], input.as_bytes()).unwrap();
-    let search = FileSearchIndex::new(repo);
+    let search = FileSearchIndex::new(repo.clone());
     let start = Instant::now();
     assert_eq!(search.page("module-099999", 1).unwrap().hits.len(), 1);
     println!("100k index, cold last hit: {:?}", start.elapsed());
@@ -198,6 +198,21 @@ fn bench_large_index() {
     assert!(directories.hits[0].dir && !directories.truncated);
     assert_eq!(directories.hits[0].path, "src");
     drop(search);
+
+    run_git_stdout(&root, &["commit", "-q", "-m", "Initial import"]).unwrap();
+    let id = head_id(&repo);
+
+    for _ in 0..5 {
+        let start = Instant::now();
+        let row = pinned_commit(&repo, &id, &ReadProcesses::default()).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(row.id, id);
+        assert_eq!(row.summary, "Initial import");
+        println!(
+            "Pinned revision: {elapsed:?}, payload: {} bytes",
+            serde_json::to_vec(&row).unwrap().len()
+        );
+    }
 
     let changes = (0..10_000)
         .map(|n| format!(" M src/file-{n}.txt\0"))

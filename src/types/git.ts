@@ -93,6 +93,12 @@ export interface CommitSummary {
   path?: string;
 }
 
+export interface FileHistoryPage {
+  commits: CommitSummary[];
+  /** A blame selection outside the first page does not count towards the cursor. */
+  pinned: CommitSummary | null;
+}
+
 /** A changed line picked for staging: an addition by its new number, a removal by its old one. */
 export interface LineRef {
   old: number | null;

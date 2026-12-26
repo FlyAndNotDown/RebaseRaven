@@ -1285,6 +1285,37 @@ fn file_history_follows_a_rename() {
 }
 
 #[test]
+fn file_history_adds_only_missing_first_page_pins_without_expanding_the_commit() {
+    let (root, repo) = temp_repo();
+    let path = "notes.txt";
+    commit_file(&repo, &root, path, "base", "First revision\n\nMessage body");
+    let first = head_id(&repo);
+    commit_file(&repo, &root, path, "edit", "Edit notes");
+    let tip = head_id(&repo);
+    let history = FileHistory::open(&repo, path).unwrap();
+    let recent = history.page_with_pin(1, 0, Some(&tip)).unwrap();
+    let selected = history.page_with_pin(1, 0, Some(&first)).unwrap();
+    let next = history.page_with_pin(1, 1, Some(&tip)).unwrap();
+    let invalid = history.page_with_pin(1, 0, Some("--all"));
+    tauri::Resource::close(history.clone());
+    let cancelled = history.page_with_pin(1, 0, Some(&first));
+    fs::remove_dir_all(root).unwrap();
+    assert!(recent.pinned.is_none());
+    assert_eq!(selected.commits.len(), 1);
+    assert_eq!(selected.commits[0].id, tip);
+    let pin = selected.pinned.unwrap();
+    assert_eq!(pin.id, first);
+    assert_eq!(pin.summary, "First revision");
+    assert!(pin.body.is_empty());
+    assert!(pin.path.is_none());
+    assert!(next.pinned.is_none());
+    assert_eq!(next.commits[0].id, pin.id);
+    assert_eq!(next.commits[0].path.as_deref(), Some(path));
+    assert!(invalid.is_err());
+    assert!(matches!(cancelled, Err(error) if error.is_cancelled()));
+}
+
+#[test]
 fn file_history_jumps_across_renames_and_rewinds_at_the_original_tip() {
     let (root, repo) = temp_repo();
     commit_file(&repo, &root, "first.txt", "original\n", "first");
@@ -4240,8 +4271,9 @@ fn sha256_history_search_and_file_history_keep_parents() {
     let hits = commits(&repo, 10, 0, Some("revision"), &[], |_| {}).unwrap();
     assert_eq!(hits.len(), 1);
     let history = FileHistory::open(&repo, "file.txt").unwrap();
-    let page = history.page(1, 0).unwrap();
-    for commit in [&hits[0], &page[0]] {
+    let page = history.page_with_pin(1, 0, Some(&parent)).unwrap();
+    assert_eq!(page.pinned.unwrap().id, parent);
+    for commit in [&hits[0], &page.commits[0]] {
         assert_eq!(commit.id, head);
         assert_eq!(commit.parents, [parent.as_str()]);
     }

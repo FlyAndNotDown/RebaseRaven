@@ -13,6 +13,12 @@ pub struct FileHistory {
     stream: Mutex<Option<Walk>>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct FileHistoryPage {
+    pub(super) commits: Vec<CommitSummary>,
+    pub(super) pinned: Option<CommitSummary>,
+}
+
 struct Walk {
     child: Arc<Mutex<LoggedChild>>,
     log: FollowLog<BufReader<LoggedReader<ChildStdout>>>,
@@ -73,6 +79,20 @@ impl FileHistory {
             position: 0,
             used: Instant::now(),
         })
+    }
+
+    pub(super) fn page_with_pin(
+        &self,
+        limit: usize,
+        skip: usize,
+        pin: Option<&str>,
+    ) -> AppResult<FileHistoryPage> {
+        let commits = self.page(limit, skip)?;
+        let pinned = pin
+            .filter(|id| skip == 0 && !commits.iter().any(|row| row.id == *id))
+            .map(|id| pinned_commit(&self.repo, id, &self.processes))
+            .transpose()?;
+        Ok(FileHistoryPage { commits, pinned })
     }
 
     pub fn page(&self, limit: usize, skip: usize) -> AppResult<Vec<CommitSummary>> {

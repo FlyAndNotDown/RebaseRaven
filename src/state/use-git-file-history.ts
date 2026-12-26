@@ -41,13 +41,9 @@ export function useGitFileHistory(repoPath: string, path: string, blame: Pick<Bl
           void reader.close().catch(() => {});
           return;
         }
-        const page = await reader.page(PAGE, fetched);
+        const { commits: page, pinned } = await reader.page(PAGE, fetched, fetched === 0 ? pin : null);
         if (!live) return;
-        if (!fetched && pin && !page.some(commit => commit.id === pin)) {
-          const details = await gitApi.getCommitDetails(repoPath, pin);
-          if (!live) return;
-          commits.set(pin, details.commit);
-        }
+        if (pinned) commits.set(pinned.id, pinned);
         // A later page may supply the historical path of the pinned commit.
         for (const commit of page) commits.set(commit.id, commit);
         fetched += page.length;

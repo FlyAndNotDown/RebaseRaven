@@ -1,32 +1,56 @@
 use super::*;
 
-/// Reads the complete message rather than reconstructing it from a folded subject.
-pub fn commit_message(repo: &Repository, oid: &str) -> AppResult<String> {
+const LOG_ROW_FORMAT: &str = "--pretty=format:%H%x00%h%x00%s%x00%an%x00%ae%x00%at%x00%P";
+
+fn read_commit_text(
+    repo: &Repository,
+    oid: &str,
+    format: &str,
+    processes: &ReadProcesses,
+) -> AppResult<Option<Vec<u8>>> {
     if !is_full_oid(oid) {
         return Err(AppError::msg("Choose one commit from history."));
     }
-    let text = ReadProcesses::default()
-        .read_bounded(
-            workdir(repo)?,
-            &[
-                "-c",
-                "i18n.logOutputEncoding=utf-8",
-                "-c",
-                "log.showSignature=false",
-                "show",
-                "--no-patch",
-                "--no-notes",
-                "--format=format:%B",
-                "--end-of-options",
-                &format!("{oid}^{{commit}}"),
-                "--",
-            ],
-            MAX_TEXT_BYTES,
-            "Could not read the commit message.",
-        )?
+    processes.read_bounded(
+        workdir(repo)?,
+        &[
+            "-c",
+            "i18n.logOutputEncoding=utf-8",
+            "-c",
+            "log.showSignature=false",
+            "show",
+            "--no-patch",
+            "--no-notes",
+            format,
+            "--end-of-options",
+            &format!("{oid}^{{commit}}"),
+            "--",
+        ],
+        MAX_TEXT_BYTES,
+        "Could not read commit.",
+    )
+}
+
+/// Read the original message, including multiline subjects and trailing whitespace.
+pub fn commit_message(repo: &Repository, oid: &str) -> AppResult<String> {
+    let text = read_commit_text(repo, oid, "--format=format:%B", &ReadProcesses::default())?
         .ok_or_else(|| AppError::msg("The commit message is too large to load into the editor."))?;
     Ok(String::from_utf8(text)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+}
+
+/// Read the same columns as a history row without loading the full message
+/// or enumerating every changed file in a pinned revision.
+pub(super) fn pinned_commit(
+    repo: &Repository,
+    oid: &str,
+    processes: &ReadProcesses,
+) -> AppResult<CommitSummary> {
+    let bytes = read_commit_text(repo, oid, LOG_ROW_FORMAT, processes)?
+        .ok_or_else(|| AppError::msg("The commit summary is too large to display."))?;
+    parse_log_row(&bytes, None, &HashMap::new())
+        .filter(|row| row.id.eq_ignore_ascii_case(oid))
+        .ok_or_else(|| AppError::msg("Could not read the selected commit."))
 }
 
 pub(super) fn summarize_oid(repo: &Repository, oid: &str) -> AppResult<CommitSummary> {
@@ -261,7 +285,7 @@ fn git_log_args(revs: &[String], head: Option<&str>, query: &SearchQuery) -> Vec
     if let Some(until) = &query.until {
         args.push(format!("--until={until}"));
     }
-    args.push("--pretty=format:%H%x00%h%x00%s%x00%an%x00%ae%x00%at%x00%P".to_string());
+    args.push(LOG_ROW_FORMAT.to_string());
     args.push("--end-of-options".to_string());
     if revs.is_empty() {
         // A detached HEAD can be unreachable from every branch. Use the

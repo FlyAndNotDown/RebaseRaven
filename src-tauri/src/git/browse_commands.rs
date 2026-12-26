@@ -187,12 +187,13 @@ pub(crate) async fn file_commits(
     rid: tauri::ResourceId,
     limit: usize,
     skip: usize,
-) -> AppResult<Vec<CommitSummary>> {
+    pin: Option<String>,
+) -> AppResult<super::file_history::FileHistoryPage> {
     let history = webview
         .resources_table()
         .get::<git::FileHistory>(rid)
         .map_err(|_| AppError::cancelled())?;
-    blocking(move || history.page(limit, skip)).await
+    blocking(move || history.page_with_pin(limit, skip, pin.as_deref())).await
 }
 
 #[tauri::command]

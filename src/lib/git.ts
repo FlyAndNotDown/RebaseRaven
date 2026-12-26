@@ -10,6 +10,7 @@ import type {
   GitRepositoryChange,
   CommitFile,
   CommitSummary,
+  FileHistoryPage,
   DirEntry,
   FileSearch,
   FileSearchResume,
@@ -184,7 +185,8 @@ export const gitApi = {
     const rid = await call<number>("open_git_file_history", { repoPath, path });
     const resource = new Resource(rid);
     return {
-      page: (limit: number, skip: number) => call<CommitSummary[]>("file_commits", { rid, limit, skip }),
+      page: (limit: number, skip: number, pin: string | null) =>
+        call<FileHistoryPage>("file_commits", { rid, limit, skip, pin }),
       close: () => resource.close(),
     };
   },
