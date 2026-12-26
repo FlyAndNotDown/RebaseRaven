@@ -1,8 +1,8 @@
 use super::*;
 
+use crate::command_io::CaptureLimits;
 use crate::diff::{image_magic_matches, image_side, ImagePair, ImageSide, MAX_IMAGE_BYTES};
 use std::cell::OnceCell;
-use std::process::ExitStatus;
 use std::time::Instant;
 
 /// Where the two sides of a file diff come from, for image diffs and external
@@ -68,45 +68,6 @@ fn lfs_pointer(bytes: &[u8]) -> Option<LfsPointer<'_>> {
 
 const MAX_STORAGE_CONFIG_BYTES: usize = 64 * 1024;
 
-/// Reads one local setting with finite time and memory, without invoking LFS or its filters.
-fn storage_config(root: &Path) -> Option<(ExitStatus, Vec<u8>)> {
-    let mut child = spawn_git_stdout(root, &["config", "--null", "--get", "lfs.storage"]).ok()?;
-    let Some(stdout) = child.stdout.take() else {
-        stop_child(&mut child);
-        return None;
-    };
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout
-            .take(MAX_STORAGE_CONFIG_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes);
-        let _ = sender.send(result);
-    });
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let result = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-    let bytes = match result {
-        Ok(Ok(bytes)) if bytes.len() <= MAX_STORAGE_CONFIG_BYTES => bytes,
-        _ => {
-            stop_child(&mut child);
-            let _ = reader.join();
-            return None;
-        }
-    };
-    let _ = reader.join();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some((status, bytes)),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-            _ => {
-                stop_child(&mut child);
-                return None;
-            }
-        }
-    }
-}
-
 fn media_dir(common_dir: &Path, storage: Option<&[u8]>) -> Option<PathBuf> {
     let storage = match storage {
         Some(bytes) => {
@@ -143,10 +104,20 @@ fn media_dir(common_dir: &Path, storage: Option<&[u8]>) -> Option<PathBuf> {
 }
 
 fn lfs_media_dir(repo: &Repository) -> Option<PathBuf> {
-    let (status, bytes) = storage_config(repo.workdir())?;
-    let storage = if status.success() {
-        Some(bytes.as_slice())
-    } else if status.code() == Some(1) && bytes.is_empty() {
+    let output = run_git_probe(
+        repo.workdir(),
+        &["config", "--null", "--get", "lfs.storage"],
+        Instant::now() + Duration::from_secs(2),
+        CaptureLimits {
+            bytes: MAX_STORAGE_CONFIG_BYTES,
+            timeout: "Git LFS storage lookup timed out.",
+            overflow: "Git LFS storage settings are too large.",
+        },
+    )
+    .ok()?;
+    let storage = if output.status.success() {
+        Some(output.stdout.as_slice())
+    } else if output.status.code() == Some(1) && output.stdout.is_empty() {
         None
     } else {
         return None;
@@ -156,34 +127,27 @@ fn lfs_media_dir(repo: &Repository) -> Option<PathBuf> {
 
 fn cached_lfs_image(path: &str, pointer: &LfsPointer<'_>, media: &Path) -> Option<ImageSide> {
     let media = fs::canonicalize(media).ok()?;
-    let object = media
+    let directory = media
         .join(&pointer.oid[..2])
         .join(&pointer.oid[2..4])
-        .join(pointer.oid);
-    // Never follow a cache entry that points outside its configured storage, or open a device.
-    if !fs::symlink_metadata(&object).ok()?.file_type().is_file() {
+        .canonicalize()
+        .ok()?;
+    if !directory.starts_with(&media) {
         return None;
     }
-    let object = fs::canonicalize(object).ok()?;
-    if !object.starts_with(&media) {
-        return None;
-    }
-    let file = fs::File::open(object).ok()?;
-    let metadata = file.metadata().ok()?;
+    // Resolve the parent only. A cache entry itself must never be a link,
+    // including when it is replaced between the metadata check and open.
+    let object = directory.join(pointer.oid);
+    let metadata = fs::symlink_metadata(&object).ok()?;
     if !metadata.is_file() || metadata.len() != pointer.size {
         return None;
     }
     if metadata.len() > MAX_IMAGE_BYTES as u64 {
         return Some(oversized_image(metadata.len()));
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_IMAGE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 != pointer.size
-        || bytes.len() > MAX_IMAGE_BYTES
-        || !image_magic_matches(path, &bytes)
-    {
+    let (bytes, truncated) =
+        crate::fsutil::read_regular_prefix(&object, pointer.size as usize).ok()?;
+    if truncated || bytes.len() as u64 != pointer.size || !image_magic_matches(path, &bytes) {
         return None;
     }
     Some(image_side(path, &bytes))
@@ -396,6 +360,31 @@ mod tests {
     }
 
     #[test]
+    fn oversized_storage_setting_is_not_treated_as_missing() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        run_git_stdout(temp.path(), &["init", "-b", "main"]).unwrap();
+        let repo = open_at(temp.path()).unwrap();
+        config_set_local(&repo, "lfs.storage", "local-cache").unwrap();
+        assert_eq!(
+            lfs_media_dir(&repo),
+            Some(repo.commondir().join("local-cache/objects"))
+        );
+        let mut config = fs::OpenOptions::new()
+            .append(true)
+            .open(repo.commondir().join("config"))
+            .unwrap();
+        writeln!(
+            config,
+            "[lfs]\n\tstorage = {}",
+            "x".repeat(MAX_STORAGE_CONFIG_BYTES)
+        )
+        .unwrap();
+        drop(config);
+        assert_eq!(lfs_media_dir(&repo), None);
+    }
+
+    #[test]
     fn cached_images_replace_pointers_only_when_size_and_magic_match() {
         let temp = tempfile::tempdir().unwrap();
         let media = temp.path().join("cache/objects");
@@ -452,6 +441,11 @@ mod tests {
         fs::remove_file(&cached).unwrap();
         symlink(&outside, &cached).unwrap();
         let bytes = pointer(OID, PNG.len() as u64);
+        assert!(image_with_cache("image.png", &bytes, || Some(media.clone())).lfs);
+        fs::remove_file(&cached).unwrap();
+        let inside = media.join("another.png");
+        fs::write(&inside, PNG).unwrap();
+        symlink(inside, &cached).unwrap();
         assert!(image_with_cache("image.png", &bytes, || Some(media.clone())).lfs);
         fs::remove_file(&cached).unwrap();
         fs::remove_dir(cached.parent().unwrap()).unwrap();

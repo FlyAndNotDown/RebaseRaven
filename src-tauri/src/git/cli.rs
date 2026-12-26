@@ -1,5 +1,5 @@
 use super::*;
-use crate::command_io::{read_bounded_bytes, read_record, OwnedChild, Record};
+use crate::command_io::{read_bounded_bytes, read_record, CaptureLimits, OwnedChild, Record};
 use crate::locate::Tool::Git;
 
 use crate::activity::current_cancel;
@@ -33,22 +33,6 @@ pub fn with_background<T>(background: bool, f: impl FnOnce() -> T) -> T {
     BACKGROUND.with(|flag| flag.set(true));
     let _reset = Reset;
     f()
-}
-
-/// `cmd\git.exe` on Windows is a launcher, so killing it alone would leave the
-/// real git and its remote helpers running with our pipes open. On Unix the
-/// same is true of `ssh` and `git-remote-https`, so the child is started in
-/// its own process group and the whole group is killed.
-fn kill_tree(child: &mut std::process::Child) {
-    if crate::platform::kill_process_tree(child.id()) {
-        return;
-    }
-    let _ = child.kill();
-}
-
-pub(super) fn stop_child(child: &mut std::process::Child) {
-    kill_tree(child);
-    let _ = child.wait();
 }
 
 /// Streams take ownership of stdout. Keep a separate handle so closing a view
@@ -331,15 +315,36 @@ pub(super) fn run_git_env(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> AppResult<std::process::Output> {
+    git_output(root, args, env, None)
+}
+
+pub(super) fn run_git_probe(
+    root: &Path,
+    args: &[&str],
+    deadline: Instant,
+    limits: CaptureLimits,
+) -> AppResult<std::process::Output> {
+    git_output(root, args, &[], Some((deadline, limits)))
+}
+
+fn git_output(
+    root: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    bounded: Option<(Instant, CaptureLimits)>,
+) -> AppResult<std::process::Output> {
     let git = require_git()?;
     let mut command = git_command(git);
     configure_git_args(&mut command, Some(root), args)?;
     command.env("GIT_TERMINAL_PROMPT", "0");
     command.envs(env.iter().copied());
     let mut trace = trace_command(&command, args, BACKGROUND.with(|flag| flag.get()));
-    let output = command
-        .output()
-        .map_err(|err| git_start_error(command.get_program(), err));
+    let output = match bounded {
+        Some((deadline, limits)) => limits.run(&mut command, deadline, git_start_error),
+        None => command
+            .output()
+            .map_err(|err| git_start_error(command.get_program(), err)),
+    };
     trace.output(&output);
     output
 }
@@ -1384,7 +1389,8 @@ mod progress_tests {
                 None,
             );
             let unrelated_alive = independent.try_wait().unwrap().is_none();
-            stop_child(&mut independent);
+            let _ = independent.kill();
+            independent.wait().unwrap();
             assert_eq!(result.unwrap_err().to_string(), BACKGROUND_TIMEOUT);
             assert!(started.elapsed() < Duration::from_secs(3));
             assert!(unrelated_alive, "An unrelated process must not be stopped");
