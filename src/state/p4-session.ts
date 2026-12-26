@@ -104,27 +104,62 @@ export function savePendingDescription(
   };
 }
 
+function sortedFiles(files: P4File[]) {
+  return files.map(file => ({ file, key: file.depotPath.toLowerCase() }))
+    .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
+// Native pending lists are sorted by lowercase depot path. Keep existing
+// rows first on ties, including shelves that share a path with an opened file.
+function mergePendingFiles(original: P4File[], paths: Set<string>, added: P4File[]) {
+  const updates = sortedFiles(added);
+  const files: P4File[] = [];
+  let index = 0;
+  let previous = "";
+  let sorted = true;
+  for (const file of original) {
+    if (!file.shelved && paths.has(file.depotPath)) {
+      if (file.action.startsWith("move/")) return null;
+      continue;
+    }
+    if (!sorted) continue;
+    const key = file.depotPath.toLowerCase();
+    if (key < previous) { sorted = false; continue; }
+    while (index < updates.length && updates[index].key < key) files.push(updates[index++].file);
+    files.push(file);
+    previous = key;
+  }
+  // Rust and JavaScript may order Unicode paths differently.
+  if (!sorted) {
+    const kept = original.filter(row => row.shelved || !paths.has(row.depotPath));
+    return sortedFiles(kept.concat(added)).map(entry => entry.file);
+  }
+  while (index < updates.length) files.push(updates[index++].file);
+  return files;
+}
+
 /** Apply authoritative rows for exact paths. Move pairs and new changelists need a full read. */
 export function mergeOpenedFiles(pending: P4Changelist[], paths: Set<string>, rows: { change: string; file: P4File }[]) {
   const replacements = new Map<string, P4File[]>();
   const ids = new Set(pending.map(change => change.id));
-  for (const {change, file} of rows) {
-    if (!ids.has(change) || !paths.has(file.depotPath) || file.action.startsWith("move/")) return null;
+  const seen = new Set<string>();
+  for (const { change, file } of rows) {
+    if (!ids.has(change) || !paths.has(file.depotPath) || file.shelved || file.action.startsWith("move/")) return null;
+    if (seen.has(file.depotPath)) return null;
+    seen.add(file.depotPath);
     const group = replacements.get(change) ?? [];
     group.push(file);
     replacements.set(change, group);
   }
   const result: P4Changelist[] = [];
   for (const change of pending) {
-    const removed = change.files.filter(file => !file.shelved && paths.has(file.depotPath));
-    if (removed.some(file => file.action.startsWith("move/"))) return null;
     const added = replacements.get(change.id);
-    if (!removed.length && !added) { result.push(change); continue; }
-    const files = change.files.filter(file => file.shelved || !paths.has(file.depotPath)).concat(added ?? []);
-    files.sort((a, b) => {
-      const left = a.depotPath.toLowerCase(), right = b.depotPath.toLowerCase();
-      return left < right ? -1 : left > right ? 1 : 0;
-    });
+    if (!added && !change.files.some(file => !file.shelved && paths.has(file.depotPath))) {
+      result.push(change);
+      continue;
+    }
+    const files = mergePendingFiles(change.files, paths, added ?? []);
+    if (!files) return null;
     result.push({ ...change, files });
   }
   return result;
