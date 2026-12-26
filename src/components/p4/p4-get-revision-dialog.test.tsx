@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { chooseChoice } from "@/test/choose-choice";
+import { fillText, pressKey } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -28,10 +29,24 @@ async function render(target:P4RevisionTarget) {await act(async () => root.rende
 function button(label:string) {return [...document.querySelectorAll("button")].find(item => item.textContent?.trim() === label)!;}
 async function click(label:string) {await act(async () => button(label).click());}
 async function change(label:string,value:string,select=false) {
-  const element=document.querySelector(`${select ? "button" : "input"}[aria-label="${label}"]`)!;
-  if (select) {await chooseChoice(element as HTMLElement,value);return;}
-  await act(async () => {Object.getOwnPropertyDescriptor(select ? HTMLSelectElement.prototype : HTMLInputElement.prototype,"value")!.set!.call(element,value);element.dispatchEvent(new Event(select ? "change" : "input",{bubbles:true}));});
+  const element = document.querySelector<HTMLElement>(`${select ? "button" : "input"}[aria-label="${label}"]`)!;
+  if (select) await chooseChoice(element, value);
+  else await fillText(element, value);
 }
+
+it("adds a typed target only on a confirmed Enter outside composition", async () => {
+  await render({path: "//depot/a.txt", recursive: false});
+  await click("Add");
+  const path = document.querySelector<HTMLInputElement>('input[aria-label="File or folder path"]')!;
+  await fillText(path, "//depot/b.txt");
+  expect(await pressKey(path, "Enter", { keyCode: 229 })).toBe(false);
+  expect(path.value).toBe("//depot/b.txt");
+  expect(document.querySelectorAll('button[aria-label="Remove"]')).toHaveLength(1);
+  expect(await pressKey(path, "Enter")).toBe(true);
+  expect(path.value).toBe("");
+  expect(document.querySelectorAll('button[aria-label="Remove"]')).toHaveLength(2);
+  expect(actions.getRevision).not.toHaveBeenCalled();
+});
 
 it("preselects a changelist and previews mixed file and folder targets before syncing", async () => {
   await render({changeId:"1200"});

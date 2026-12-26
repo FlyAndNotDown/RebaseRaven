@@ -9,6 +9,7 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { nestSearchNodes, type SearchNode } from "@/lib/file-search";
 import { directoryListing, fileTreeRows } from "@/lib/file-tree-rows";
 import { fileName } from "@/lib/format";
+import { isComposingKey } from "@/lib/shortcuts";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 
@@ -199,7 +200,7 @@ export function FileTreeFilter({
           value={query}
           onChange={(event) => onQuery(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Escape") {
+            if (event.key === "Escape" && !isComposingKey(event.nativeEvent)) {
               event.preventDefault();
               onQuery("");
             }

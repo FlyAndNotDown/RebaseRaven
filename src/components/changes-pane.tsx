@@ -1,4 +1,5 @@
 import { joinRoot } from "@/lib/file-search";
+import { isComposingKey } from "@/lib/shortcuts";
 import { t, useTranslation } from "@/i18n";
 import { useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 import {
@@ -717,6 +718,7 @@ export function ChangesPane() {
           placeholder={t("git.ui.commit_message")}
           className="min-h-20 resize-none"
           onKeyDown={(event) => {
+            if (isComposingKey(event.nativeEvent)) return;
             if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
               event.preventDefault();
               submitCommit();

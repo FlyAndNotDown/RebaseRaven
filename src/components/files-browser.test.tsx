@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fillText } from "@/test/input";
+import { fillText, pressKey } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -58,6 +58,17 @@ async function search(query: string) {
   await act(async () => { await vi.advanceTimersByTimeAsync(220); });
 }
 
+it("leaves Escape to the input method until composition ends", async () => {
+  vi.useFakeTimers();
+  await render();
+  const input = host.querySelector("input")!;
+  await fillText(input, "draft");
+  expect(await pressKey(input, "Escape", { isComposing: true })).toBe(false);
+  expect(input.value).toBe("draft");
+  expect(await pressKey(input, "Escape")).toBe(true);
+  expect(input.value).toBe("");
+});
+
 it("refreshes an expanded directory in search results when its children change", async () => {
   vi.useFakeTimers();
   vi.spyOn(gitApi, "openFileSearch").mockResolvedValue({
@@ -77,9 +88,7 @@ it("refreshes an expanded directory in search results when its children change",
   await act(async () => { await vi.advanceTimersByTimeAsync(220); });
   expect(host.textContent).toContain("renamed.txt");
   expect(host.textContent).not.toContain("note.txt");
-  await act(async () => {
-    host.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  });
+  await pressKey(host.querySelector("input")!, "Escape");
   expect(host.querySelector('[data-tree-path="src"]')?.getAttribute("aria-expanded")).toBe("false");
   await click('[data-tree-path="src"]');
   expect(host.textContent).toContain("renamed.txt");

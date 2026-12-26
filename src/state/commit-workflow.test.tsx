@@ -24,6 +24,7 @@ import { resolveCommitEditor } from "@/state/commit-editor";
 import { activityApi } from "@/lib/activity";
 import { deleteBranchBatch } from "@/lib/branch-deletion";
 import { deferred } from "@/test/deferred";
+import { fillText, pressKey } from "@/test/input";
 import detectionPayload from "@/test/ambiguous-repository.json?raw";
 import { gitApi } from "@/lib/git";
 import { defaultPrefs } from "@/lib/prefs";
@@ -175,13 +176,7 @@ function input() {
   return container.querySelector("textarea")!;
 }
 async function type(text: string) {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      "value",
-    )!.set!.call(input(), text);
-    input().dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await fillText(input(), text);
   expect(input().value).toBe(text);
   expect(model.commitEditor?.text).toBe(text);
 }
@@ -335,6 +330,18 @@ afterEach(async () => {
   });
   container.remove();
   vi.restoreAllMocks();
+});
+
+it("never submits a commit while the input method is still composing the message", async () => {
+  await type("Draft note");
+  expect(await pressKey(input(), "Enter", { metaKey: true, isComposing: true })).toBe(false);
+  expect(await pressKey(input(), "Enter", { ctrlKey: true, keyCode: 229 })).toBe(false);
+  expect(gitApi.commit).not.toHaveBeenCalled();
+  await type("Ready message");
+  expect(await pressKey(input(), "Enter", { metaKey: true })).toBe(true);
+  expect(gitApi.commit).toHaveBeenCalledExactlyOnceWith(A, "Ready message", false);
+  await finish();
+  expect(input().value).toBe("");
 });
 
 it("drops late tool errors and progress updates after closing the provider", async () => {

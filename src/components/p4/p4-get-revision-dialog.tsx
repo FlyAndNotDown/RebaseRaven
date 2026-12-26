@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { HoverTip } from "@/components/ui/tooltip";
 import { P4RevisionPicker } from "@/components/p4/p4-revision-picker";
 import { p4Api, relativeToRoot } from "@/lib/p4";
+import { isComposingKey } from "@/lib/shortcuts";
 import { errorMessage } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import { useActivities, useActivityActions } from "@/state/activity-context";
@@ -102,7 +103,38 @@ export function P4GetRevisionDialog({ target, onClose }: { target: P4RevisionTar
             {targets.map((item,index) => <div key={`${item.path}:${item.recursive}`} className="flex h-9 items-center gap-2 px-2 text-xs">{item.recursive ? <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />}<PathLabel path={(relativeToRoot(connection?.root ?? "", item.path) || item.path) + (item.recursive ? "/..." : "")} title={item.path} className="flex-1" /><HoverTip label={t("common.remove")}><Button variant="ghost" size="icon-xs" disabled={blocked} aria-label={t("common.remove")} onClick={() => {setTargets(current => current.filter((_,position) => index !== position));invalidate();}}><Trash2Icon /></Button></HoverTip></div>)}
             {scopeLoading ? <p role="status" className="p-3 text-xs text-muted-foreground">{t("p4.revisionTargetsLoading")}</p> : scopeError ? <div className="grid gap-2 p-3"><p role="alert" className="text-xs text-destructive">{scopeError}</p><Button variant="outline" size="sm" onClick={() => {setScopeLoading(true);setScopeAttempt(value => value+1);}}>{t("common.retry")}</Button></div> : !targets.length ? <p className="p-3 text-xs text-muted-foreground">{t("p4.emptyRevisionTargets")}</p> : null}
           </div>
-          {adding ? <div className="flex flex-wrap gap-2"><ChoiceSelect aria-label={t("p4.targetPath")} className="w-28" value={folder ? "folder" : "file"} disabled={blocked} onValueChange={value => setFolder(value === "folder")} options={[{value:"file",label:t("p4.targetFile")},{value:"folder",label:t("p4.targetFolder")}]} /><Input autoFocus value={newPath} aria-label={t("p4.targetPath")} placeholder="//depot/path" className="min-w-40 flex-1 font-mono" disabled={blocked} onChange={event => setNewPath(event.target.value)} onKeyDown={event => {if (event.key === "Enter") {event.preventDefault();addPaths([newPath]);}}} /><Button size="sm" variant="outline" disabled={blocked} onClick={() => void browsePaths()}>{t("p4.browse")}</Button><Button size="sm" disabled={blocked || !newPath.trim()} onClick={() => addPaths([newPath])}>{t("common.add")}</Button></div> : null}
+          {adding ? (
+            <div className="flex flex-wrap gap-2">
+              <ChoiceSelect
+                aria-label={t("p4.targetPath")}
+                className="w-28"
+                value={folder ? "folder" : "file"}
+                disabled={blocked}
+                onValueChange={value => setFolder(value === "folder")}
+                options={[{ value: "file", label: t("p4.targetFile") }, { value: "folder", label: t("p4.targetFolder") }]}
+              />
+              <Input
+                autoFocus
+                value={newPath}
+                aria-label={t("p4.targetPath")}
+                placeholder="//depot/path"
+                className="min-w-40 flex-1 font-mono"
+                disabled={blocked}
+                onChange={event => setNewPath(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key !== "Enter" || isComposingKey(event.nativeEvent)) return;
+                  event.preventDefault();
+                  addPaths([newPath]);
+                }}
+              />
+              <Button size="sm" variant="outline" disabled={blocked} onClick={() => void browsePaths()}>
+                {t("p4.browse")}
+              </Button>
+              <Button size="sm" disabled={blocked || !newPath.trim()} onClick={() => addPaths([newPath])}>
+                {t("common.add")}
+              </Button>
+            </div>
+          ) : null}
         </section>
         <fieldset className="grid gap-3" disabled={blocked}>
           <label className="flex items-center gap-2 text-sm"><input type="radio" name={group} className="size-3.5 accent-foreground" checked={latest} onChange={() => {setLatest(true);invalidate();}} />{t("p4.getLatestRevision")}</label>
