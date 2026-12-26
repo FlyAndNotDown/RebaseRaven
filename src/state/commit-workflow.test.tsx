@@ -705,6 +705,33 @@ it("retains the editor when an open worktree tab is retargeted", async () => {
   expect(resolveCommitEditor(model).amend).toBe(true);
 });
 
+it("reuses the initialized root tab and draft when another tab resolves to its subdirectory", async () => {
+  await type("Keep the root draft");
+  await open(B);
+  const folder = A + "/src";
+  vi.mocked(gitApi.openRepository).mockResolvedValueOnce(initial(A));
+  await act(async () => model.retargetRepoTab("repo:" + B, folder, "src"));
+  expect(model.activeTabId).toBe("repo:" + A);
+  expect(input().value).toBe("Keep the root draft");
+  expect(workspaceApi.saveSession).toHaveBeenLastCalledWith(expect.objectContaining({
+    openPaths: [A], active: "repo:" + A,
+  }));
+});
+
+it("persists the actual Git root as the active tab without opening it twice", async () => {
+  await open(B);
+  const rootPath = "/work/relocated";
+  const folder = rootPath + "/nested";
+  const read = vi.mocked(gitApi.openRepository).mockClear().mockResolvedValueOnce(initial(rootPath));
+  await act(async () => model.retargetRepoTab("repo:" + B, folder, "nested"));
+  expect(read).toHaveBeenCalledExactlyOnceWith(folder);
+  expect(model.activeTabId).toBe("repo:" + rootPath);
+  expect(model.snapshot?.repo.path).toBe(rootPath);
+  expect(workspaceApi.saveSession).toHaveBeenLastCalledWith(expect.objectContaining({
+    openPaths: [A, rootPath], active: "repo:" + rootPath,
+  }));
+});
+
 it("allows a replacement tab to load while an old read at the same path is still pending", async () => {
   await open(B);
   const path = "/work/reused";

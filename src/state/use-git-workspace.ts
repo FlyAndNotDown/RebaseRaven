@@ -5,6 +5,7 @@ import { RepositoryOperations } from "./repository-operations";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "@/i18n";
 import { gitApi } from "@/lib/git";
+import { sameRepoPath } from "@/lib/format";
 import { canClearCommitEditor, commitEditorSubmission, editCommitEditor, type CommitEditorState } from "@/state/commit-editor";
 import {
   WELCOME_TAB_ID,
@@ -64,13 +65,15 @@ export function useGitWorkspace() {
 
   const retargetRepoTab = useCallback((id: string, path: string, name: string, preserveSession = false) => {
     const moved = retargetTab(id, path, name, preserveSession);
-    if (!moved || id === moved.targetId) return;
+    if (!moved || id === moved.targetId) return id;
     operations.close(id);
     setPublishPrompt(prompt => prompt?.tabId === id ? null : prompt);
     const { [id]: previous, ...rest } = sessionsRef.current;
-    if (!previous) return;
-    if (preserveSession && !moved.duplicate) rest[moved.targetId] = relocatedSession(previous, path, name);
-    commitSessions(rest);
+    if (previous) {
+      if (preserveSession && !moved.duplicate) rest[moved.targetId] = relocatedSession(previous, path, name);
+      commitSessions(rest);
+    }
+    return moved.targetId;
   }, [commitSessions, operations, retargetTab]);
 
   const newSession = useCallback((path: string) => {
@@ -152,7 +155,9 @@ export function useGitWorkspace() {
           tabId,
         );
         if (!valid() || !tabsRef.current.some((item) => item.id === tabId)) return;
-        initializeTab(tabId, snapshot);
+        const { path, name } = snapshot.repo;
+        const targetId = sameRepoPath(tab.path, path) ? tabId : retargetRepoTab(tabId, path, name, true);
+        initializeTab(targetId, snapshot);
         await refreshRecents();
       } catch (error) {
         if (valid() && !sessionsRef.current[tabId]?.snapshot) reportError(error);
@@ -160,7 +165,7 @@ export function useGitWorkspace() {
         if (pending.get(tabId) === valid) pending.delete(tabId);
       }
     },
-    [initializeTab, operations, refreshRecents, runActivity, tabsRef],
+    [initializeTab, operations, refreshRecents, retargetRepoTab, runActivity, tabsRef],
   );
 
   const setActiveTab = useCallback(
