@@ -3114,6 +3114,38 @@ fn staging_selected_lines_leaves_the_rest_unstaged() {
 }
 
 #[test]
+fn line_selections_keep_offsets_across_skipped_insertions_and_deletions() {
+    let (root, mut repo) = temp_repo();
+    let base = numbered_lines(60);
+    commit_file(&repo, &root, "file.txt", &base, "base");
+    let selected = base
+        .replace("line 4\n", "line 4\nfirst\nsecond\n")
+        .replace("line 52\n", "");
+    let edited = selected
+        .replace("line 18\n", "line 18\nskip\n")
+        .replace("line 35\n", "");
+    fs::write(root.join("file.txt"), &edited).unwrap();
+
+    for (staged, action) in [(false, "stage"), (true, "unstage"), (false, "discard")] {
+        let (mut picked, fingerprint) = pick_lines(&repo, "file.txt", staged, |text| {
+            matches!(text, "first" | "second" | "line 52")
+        });
+        assert_eq!(picked.len(), 3);
+        picked.reverse();
+        apply_lines(&mut repo, "file.txt", staged, action, &picked, &fingerprint).unwrap();
+        let expected = if action == "stage" { &selected } else { &base };
+        assert_eq!(&blob_text(&repo, ":file.txt"), expected);
+    }
+    let remaining = workdir_text(&root, "file.txt");
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(
+        remaining,
+        base.replace("line 18\n", "line 18\nskip\n")
+            .replace("line 35\n", "")
+    );
+}
+
+#[test]
 fn unstaging_and_discarding_selected_lines_touch_only_those_lines() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "file.txt", &numbered_lines(20), "base");
@@ -3248,7 +3280,7 @@ fn stale_line_selections_are_rejected() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "file.txt", "one\ntwo\n", "base");
     fs::write(root.join("file.txt"), "one\nTWO\n").unwrap();
-    let (_, fingerprint) = pick_lines(&repo, "file.txt", false, |_| true);
+    let (mut selected, fingerprint) = pick_lines(&repo, "file.txt", false, |_| true);
     let stale = vec![LineRef {
         old: Some(40),
         new: None,
@@ -3256,6 +3288,23 @@ fn stale_line_selections_are_rejected() {
     let err = apply_lines(&mut repo, "file.txt", false, "stage", &stale, &fingerprint).unwrap_err();
     assert!(err.to_string().contains("no longer changes"), "{err}");
     assert!(apply_lines(&mut repo, "file.txt", true, "stage", &stale, &fingerprint).is_err());
+    selected.extend(stale);
+    for action in ["stage", "discard"] {
+        assert!(apply_lines(
+            &mut repo,
+            "file.txt",
+            false,
+            action,
+            &selected,
+            &fingerprint
+        )
+        .is_err());
+        assert_eq!(
+            run_git_stdout(&root, &["show", ":file.txt"]).unwrap(),
+            b"one\ntwo\n"
+        );
+        assert_eq!(workdir_text(&root, "file.txt"), "one\nTWO\n");
+    }
     let _ = fs::remove_dir_all(&root);
 }
 

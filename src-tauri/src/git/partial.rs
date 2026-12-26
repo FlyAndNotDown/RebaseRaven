@@ -24,6 +24,91 @@ fn quote_patch_path(path: &str) -> Vec<u8> {
     out
 }
 
+fn patch_header(rel: &str, new_mode: Option<&[u8]>) -> Vec<u8> {
+    let a = quote_patch_path(&format!("a/{rel}"));
+    let b = quote_patch_path(&format!("b/{rel}"));
+    let mut out = Vec::new();
+    out.extend_from_slice(b"diff --git ");
+    out.extend_from_slice(&a);
+    out.push(b' ');
+    out.extend_from_slice(&b);
+    if let Some(mode) = new_mode {
+        out.extend_from_slice(b"\nnew file mode ");
+        out.extend_from_slice(mode);
+        out.extend_from_slice(b"\n--- /dev/null");
+    } else {
+        out.extend_from_slice(b"\n--- ");
+        out.extend_from_slice(&a);
+    }
+    out.extend_from_slice(b"\n+++ ");
+    out.extend_from_slice(&b);
+    out.push(b'\n');
+    out
+}
+
+fn stale_selection() -> AppError {
+    AppError::msg("The selected lines are no longer changes in this file. Refresh and try again.")
+}
+
+struct LineSelection {
+    removed: std::iter::Peekable<std::vec::IntoIter<u32>>,
+    added: std::iter::Peekable<std::vec::IntoIter<u32>>,
+}
+
+impl LineSelection {
+    fn new(lines: &[LineRef]) -> AppResult<Self> {
+        let (mut removed, mut added) = (Vec::new(), Vec::new());
+        for line in lines {
+            match (line.old, line.new) {
+                (Some(number), None) => removed.push(number),
+                (None, Some(number)) => added.push(number),
+                _ => return Err(stale_selection()),
+            }
+        }
+        for numbers in [&mut removed, &mut added] {
+            numbers.sort_unstable();
+            numbers.dedup();
+        }
+        Ok(Self {
+            removed: removed.into_iter().peekable(),
+            added: added.into_iter().peekable(),
+        })
+    }
+
+    fn remaining(&self) -> usize {
+        self.removed.len() + self.added.len()
+    }
+
+    fn may_overlap(&mut self, hunk: &ParsedHunk) -> bool {
+        // A hunk cannot span more line numbers on either side than it has lines.
+        let in_reach = |next: Option<&u32>, start: u32| {
+            next.is_some_and(|n| (n.saturating_sub(start) as usize) < hunk.lines.len())
+        };
+        in_reach(self.removed.peek(), hunk.old_start) || in_reach(self.added.peek(), hunk.new_start)
+    }
+
+    fn mark(&mut self, line: &ParsedLine, reverse: bool) -> Option<u8> {
+        match line.origin {
+            b'+' if line
+                .new_lineno
+                .is_some_and(|n| self.added.next_if_eq(&n).is_some()) =>
+            {
+                Some(b'+')
+            }
+            b'-' if line
+                .old_lineno
+                .is_some_and(|n| self.removed.next_if_eq(&n).is_some()) =>
+            {
+                Some(b'-')
+            }
+            b' ' => Some(b' '),
+            b'-' if !reverse => Some(b' '),
+            b'+' if reverse => Some(b' '),
+            _ => None,
+        }
+    }
+}
+
 /// Builds a patch holding only the selected lines of `diff`.
 ///
 /// Applied forwards, an unselected removal stays as context and an unselected
@@ -43,52 +128,24 @@ pub(super) fn selected_patch(
     if diff.hunks.is_empty() {
         return Err(AppError::msg("This file has no changes to apply"));
     }
-    let olds: HashSet<u32> = lines.iter().filter_map(|line| line.old).collect();
-    let news: HashSet<u32> = lines.iter().filter_map(|line| line.new).collect();
-
-    let a = quote_patch_path(&format!("a/{rel}"));
-    let b = quote_patch_path(&format!("b/{rel}"));
-    let mut out = Vec::new();
-    out.extend_from_slice(b"diff --git ");
-    out.extend_from_slice(&a);
-    out.push(b' ');
-    out.extend_from_slice(&b);
-    if let Some(mode) = new_mode {
-        out.extend_from_slice(b"\nnew file mode ");
-        out.extend_from_slice(mode);
-        out.extend_from_slice(b"\n--- /dev/null");
-    } else {
-        out.extend_from_slice(b"\n--- ");
-        out.extend_from_slice(&a);
-    }
-    out.extend_from_slice(b"\n+++ ");
-    out.extend_from_slice(&b);
-    out.push(b'\n');
-
+    let mut selection = LineSelection::new(lines)?;
+    let mut out = patch_header(rel, new_mode);
     let mut offset: i64 = 0;
-    let mut emitted = 0;
+    let mut body = Vec::new();
     for hunk in &diff.hunks {
-        let mut body = Vec::new();
-        let (mut old_count, mut new_count, mut changes) = (0i64, 0i64, 0);
+        let remaining = selection.remaining();
+        if remaining == 0 {
+            break;
+        }
+        if !selection.may_overlap(hunk) {
+            continue;
+        }
+        body.clear();
+        let (mut old_count, mut new_count) = (0i64, 0i64);
         for line in &hunk.lines {
-            let origin = line.origin as char;
-            let selected = match origin {
-                '+' => line.new_lineno.is_some_and(|number| news.contains(&number)),
-                '-' => line.old_lineno.is_some_and(|number| olds.contains(&number)),
-                _ => false,
+            let Some(mark) = selection.mark(line, reverse) else {
+                continue;
             };
-            let mark = match (origin, selected, reverse) {
-                (' ', _, _) => b' ',
-                ('+', true, _) => b'+',
-                ('-', true, _) => b'-',
-                ('-', false, false) | ('+', false, true) => b' ',
-                // Unselected lines that are not in the preimage, and the
-                // end-of-file markers, which are added back below.
-                _ => continue,
-            };
-            if mark != b' ' {
-                changes += 1;
-            }
             if mark != b'+' {
                 old_count += 1;
             }
@@ -102,7 +159,7 @@ pub(super) fn selected_patch(
                 body.extend_from_slice(b"\n\\ No newline at end of file\n");
             }
         }
-        if changes == 0 {
+        if selection.remaining() == remaining {
             continue;
         }
         let (old_start, new_start) = if reverse {
@@ -131,12 +188,9 @@ pub(super) fn selected_patch(
         );
         out.extend_from_slice(&body);
         offset += new_count - old_count;
-        emitted += 1;
     }
-    if emitted == 0 {
-        return Err(AppError::msg(
-            "The selected lines are no longer changes in this file. Refresh and try again.",
-        ));
+    if lines.is_empty() || selection.remaining() != 0 {
+        return Err(stale_selection());
     }
     Ok(out)
 }
@@ -217,6 +271,70 @@ pub fn apply_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn added(number: u32) -> LineRef {
+        LineRef {
+            old: None,
+            new: Some(number),
+        }
+    }
+
+    #[test]
+    fn rejects_partial_matches_and_normalizes_repeated_selections() {
+        let bytes = b"@@ -1 +1 @@\n-old\n+new\n@@ -8 +8 @@\n-before\n+after\n";
+        let diff = parse_unified_diff(bytes, "file");
+        for reverse in [false, true] {
+            let selected = |lines: &[LineRef]| selected_patch(&diff, "file", lines, reverse, None);
+            let expected = selected(&[added(1), added(8)]).unwrap();
+            assert_eq!(selected(&[added(8), added(1), added(8)]).unwrap(), expected);
+            assert!(selected(&[added(1), added(9)]).is_err());
+            assert!(selected(&[
+                added(1),
+                LineRef {
+                    old: Some(7),
+                    new: None
+                }
+            ])
+            .is_err());
+            assert!(selected(&[
+                added(1),
+                LineRef {
+                    old: None,
+                    new: None
+                }
+            ])
+            .is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "measures sparse and dense line selections in a large diff"]
+    fn bench_selected_patch() {
+        use std::fmt::Write;
+        let mut source = String::new();
+        let mut all = Vec::new();
+        for index in 0..10_000 {
+            let start = 1 + index * 12;
+            writeln!(source, "@@ -{start},7 +{start},7 @@").unwrap();
+            source.push_str(" a\n b\n c\n-old\n+new\n d\n e\n f\n");
+            all.push(added(start + 3));
+        }
+        let diff = parse_unified_diff(source.as_bytes(), "file");
+        assert_eq!(diff.hunks.len(), 10_000);
+        for selection in [&all[9_999..], all.as_slice()] {
+            let start = std::time::Instant::now();
+            let patch = selected_patch(&diff, "file", selection, false, None).unwrap();
+            eprintln!(
+                "Selected {} additions in {:?}",
+                selection.len(),
+                start.elapsed()
+            );
+            assert_eq!(
+                patch.windows(5).filter(|line| *line == b"+new\n").count(),
+                selection.len()
+            );
+        }
+    }
 
     #[test]
     fn builds_a_new_executable_from_only_the_reviewed_lines() {
