@@ -5,18 +5,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLanguagePreference } from "@/i18n";
 import { deferred } from "@/test/deferred";
 import { button, click, dialog } from "@/test/dialog";
-import type { StatusSnapshot, SubmoduleInfo, WorktreeInfo } from "@/types/git";
+import { snapshot as workspace } from "@/state/snapshot-fixture";
+import type { StatusSnapshot, SubmoduleInfo, WorkspaceSnapshot, WorktreeInfo } from "@/types/git";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RepoStructure } from "./repo-structure";
 
-const { snapshot, api, actions } = vi.hoisted(() => ({
-  snapshot: {
-    repo: { path: "/sample", headId: "abc", currentBranch: "main" },
-    branches: { local: [{ name: "feature", isHead: false }] },
-    status: { staged: [], unstaged: [] } as StatusSnapshot,
-  },
+const { api, actions } = vi.hoisted(() => ({
   api: {
-    addWorktree: vi.fn(), removeWorktree: vi.fn(), listWorktrees: vi.fn(), listSubmodules: vi.fn(),
+    addWorktree: vi.fn(), removeWorktree: vi.fn(), pruneWorktrees: vi.fn(), listWorktrees: vi.fn(), listSubmodules: vi.fn(),
   },
   actions: { beginActivity: vi.fn(), endActivity: vi.fn(), openPath: vi.fn(), updateSubmodules: vi.fn(), changeSubmodule: vi.fn() },
 }));
@@ -39,15 +35,20 @@ function status(...paths: string[]): StatusSnapshot {
 }
 let host: HTMLDivElement;
 let root: Root;
+let snapshot: WorkspaceSnapshot;
+
+function branch(name: string) {
+  return { name, fullRef: `refs/heads/${name}`, isHead: false, isRemote: false, upstream: null };
+}
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   setLanguagePreference("en");
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.resetAllMocks();
-  snapshot.repo = { path: "/sample", headId: "abc", currentBranch: "main" };
-  snapshot.status = status();
-  snapshot.branches.local = [{ name: "feature", isHead: false }];
+  snapshot = workspace();
+  snapshot.repo.path = "/sample";
+  snapshot.branches.local = [branch("feature")];
   api.listSubmodules.mockResolvedValue([]);
   api.listWorktrees.mockResolvedValue([side]);
   actions.beginActivity.mockReturnValue("removal");
@@ -61,8 +62,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render() {
-  await act(async () => root.render(<TooltipProvider><RepoStructure /></TooltipProvider>));
+async function render(next: Partial<WorkspaceSnapshot> = {}) {
+  snapshot = { ...snapshot, ...next };
+  await act(async () => root.render(<TooltipProvider><RepoStructure snapshot={snapshot} /></TooltipProvider>));
 }
 
 function row(label: string) {
@@ -71,6 +73,10 @@ function row(label: string) {
 
 async function context(label: string) {
   await act(async () => { row(label).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })); });
+}
+
+async function doubleClick(label: string) {
+  await act(async () => { row(label).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
 }
 
 function item(label: string) {
@@ -89,8 +95,7 @@ it("requires a new branch choice if the worktree target disappears while the dia
   const form = dialog().querySelector("form")!;
   const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   expect(submit.disabled).toBe(false);
-  snapshot.branches.local = [{ name: "another", isHead: false }];
-  await render();
+  await render({ branches: { ...snapshot.branches, local: [branch("another")] } });
   expect(submit.disabled).toBe(true);
   await act(async () => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
   expect(api.addWorktree).not.toHaveBeenCalled();
@@ -137,21 +142,17 @@ it("runs one deletion and one activity until Git finishes", async () => {
 });
 
 it("loads a dirty submodule once and scopes file-only refreshes to submodule paths", async () => {
-  snapshot.status = status(shared.path);
   api.listSubmodules.mockResolvedValue([shared]);
-  await render();
+  await render({ status: status(shared.path) });
   expect(row(shared.path).textContent).toContain("Local changes");
   expect(api.listSubmodules).toHaveBeenCalledOnce();
   expect(api.listWorktrees).toHaveBeenCalledOnce();
-  snapshot.status = status(shared.path, "unrelated");
-  await render();
+  await render({ status: status(shared.path, "unrelated") });
   expect(api.listSubmodules).toHaveBeenCalledOnce();
-  snapshot.status = status("unrelated");
-  await render();
+  await render({ status: status("unrelated") });
   expect(row(shared.path).textContent).not.toContain("Local changes");
   expect(api.listSubmodules).toHaveBeenCalledTimes(2);
-  snapshot.status = status(".gitmodules");
-  await render();
+  await render({ status: status(".gitmodules") });
   expect(api.listSubmodules).toHaveBeenCalledTimes(3);
   expect(api.listWorktrees).toHaveBeenCalledOnce();
 });
@@ -160,11 +161,10 @@ it("reloads definitions when .gitmodules is the source of a rename", async () =>
   api.listSubmodules.mockResolvedValueOnce([shared]);
   await render();
   expect(row(shared.path)).toBeDefined();
-  snapshot.status = {
+  await render({ status: {
     staged: [{ path: "archived", oldPath: ".gitmodules", kind: "renamed", staged: true }],
     unstaged: [],
-  };
-  await render();
+  } });
   expect(row(shared.path)).toBeUndefined();
   expect(api.listWorktrees).toHaveBeenCalledOnce();
 });
@@ -186,14 +186,12 @@ it("rechecks a newly discovered path edited during loading, including when it is
   const first = deferred<SubmoduleInfo[]>();
   api.listSubmodules.mockReturnValueOnce(first.promise).mockResolvedValue([shared]);
   await render();
-  snapshot.status = status(shared.path);
-  await render();
+  await render({ status: status(shared.path) });
   expect(api.listSubmodules).toHaveBeenCalledOnce();
   await act(async () => first.resolve([shared]));
   expect(api.listSubmodules).toHaveBeenCalledTimes(2);
   expect(row(shared.path).textContent).toContain("Local changes");
-  snapshot.status = { staged: snapshot.status.unstaged.map(file => ({ ...file, staged: true })), unstaged: [] };
-  await render();
+  await render({ status: { staged: snapshot.status.unstaged.map(file => ({ ...file, staged: true })), unstaged: [] } });
   expect(api.listSubmodules).toHaveBeenCalledTimes(3);
   expect(api.listWorktrees).toHaveBeenCalledOnce();
 });
@@ -202,13 +200,10 @@ it("does not restart a pending module refresh on unrelated edits or accept an ol
   const pending = deferred<SubmoduleInfo[]>();
   api.listSubmodules.mockResolvedValueOnce([shared]).mockReturnValueOnce(pending.promise).mockResolvedValue([]);
   await render();
-  snapshot.status = status(shared.path);
-  await render();
-  snapshot.status = status(shared.path, "unrelated");
-  await render();
+  await render({ status: status(shared.path) });
+  await render({ status: status(shared.path, "unrelated") });
   expect(api.listSubmodules).toHaveBeenCalledTimes(2);
-  snapshot.status = status(".gitmodules");
-  await render();
+  await render({ status: status(".gitmodules") });
   expect(api.listSubmodules).toHaveBeenCalledTimes(3);
   await act(async () => pending.resolve([shared]));
   expect(row(shared.path)).toBeUndefined();
@@ -220,11 +215,82 @@ it("ignores late lists from the previous repository even after the current list 
   api.listWorktrees.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error("Current failure"));
   api.listSubmodules.mockResolvedValueOnce([shared]);
   await render();
-  snapshot.repo = { ...snapshot.repo, path: "/next" };
-  await render();
+  await render({ repo: { ...snapshot.repo, path: "/next" } });
   await act(async () => pending.resolve([side]));
   expect(row("side")).toBeUndefined();
   expect(row(shared.path)).toBeUndefined();
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("Current failure");
   expect(api.listWorktrees).toHaveBeenLastCalledWith("/next");
+});
+
+it("preserves independent section expansion and shows fresh entries on reopen", async () => {
+  api.listSubmodules.mockResolvedValue([shared]);
+  await render();
+  await act(async () => row("Worktrees").click());
+  expect(row("Worktrees").getAttribute("aria-expanded")).toBe("false");
+  expect(row("side")).toBeUndefined();
+  expect(row(shared.path)).toBeDefined();
+  await act(async () => row("Submodules").click());
+  api.listWorktrees.mockResolvedValue([{ ...side, branch: "updated" }]);
+  await render({ repo: { ...snapshot.repo, headId: "updated" } });
+  expect(row(shared.path)).toBeUndefined();
+  expect(row("updated")).toBeUndefined();
+  await act(async () => row("Worktrees").click());
+  expect(row("updated")).toBeDefined();
+  expect(row("Submodules").getAttribute("aria-expanded")).toBe("false");
+  expect(api.listWorktrees).toHaveBeenCalledTimes(2);
+});
+
+it("opens initialized submodules and checks out only the selected missing one", async () => {
+  const missing = { ...shared, path: "lib/other", state: "uninitialized" };
+  api.listSubmodules.mockResolvedValue([shared, missing]);
+  await render();
+  await doubleClick(missing.path);
+  expect(actions.openPath).not.toHaveBeenCalled();
+  await doubleClick(shared.path);
+  expect(actions.openPath).toHaveBeenCalledExactlyOnceWith("/sample/lib/shared", "git");
+  await context(missing.path);
+  expect(item("Open in a new tab")).toBeUndefined();
+  expect(item("Deinitialize…")).toBeUndefined();
+  await act(async () => item("Check out").click());
+  expect(actions.updateSubmodules).toHaveBeenCalledExactlyOnceWith([missing.path]);
+});
+
+it("synchronizes the selected URL recursively and refreshes only the submodule list", async () => {
+  api.listSubmodules.mockResolvedValue([shared]);
+  actions.changeSubmodule.mockResolvedValue(true);
+  await render();
+  await context(shared.path);
+  await act(async () => item("Synchronize URL").click());
+  expect(actions.changeSubmodule).toHaveBeenCalledExactlyOnceWith({ kind: "sync", paths: [shared.path], recursive: true });
+  expect(api.listSubmodules).toHaveBeenCalledTimes(2);
+  expect(api.listWorktrees).toHaveBeenCalledOnce();
+});
+
+it("does not open missing, bare or current worktrees or remove a locked worktree", async () => {
+  api.listWorktrees.mockResolvedValue([
+    { ...side, path: "/sample", branch: "primary", main: true, current: true },
+    { ...side, path: "/store", branch: "store", bare: true },
+    { ...side, path: "/missing", branch: "relocated", missing: true },
+    { ...side, locked: true, lockReason: "External drive" },
+  ]);
+  await render();
+  for (const label of ["primary", "store", "relocated", "side"]) await doubleClick(label);
+  expect(actions.openPath).toHaveBeenCalledExactlyOnceWith(side.path, "git");
+  expect(row("side").getAttribute("aria-description")).toContain("External drive");
+  await context("side");
+  expect(item("Unlock worktree")).toBeDefined();
+  expect(item("Remove…")).toBeUndefined();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(api.removeWorktree).not.toHaveBeenCalled();
+});
+
+it("refreshes just the worktrees after pruning from the section menu", async () => {
+  await render();
+  await context("Worktrees");
+  await act(async () => item("Prune missing").click());
+  expect(api.pruneWorktrees).toHaveBeenCalledExactlyOnceWith("/sample");
+  expect(api.listWorktrees).toHaveBeenCalledTimes(2);
+  expect(api.listSubmodules).toHaveBeenCalledOnce();
+  expect(actions.endActivity).toHaveBeenCalledOnce();
 });

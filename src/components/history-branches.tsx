@@ -256,7 +256,7 @@ export function HistoryBranches() {
           />
         ) : null}
         <div className={cn((!sidebarReady || Boolean(needle)) && "hidden")}>
-          <RepoStructure />
+          <RepoStructure snapshot={snapshot} />
         </div>
       </ScrollArea>
       <MergeDialog

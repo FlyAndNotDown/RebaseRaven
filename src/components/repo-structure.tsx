@@ -2,7 +2,7 @@ import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { t, useTranslation } from "@/i18n";
-import { useState } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { usePathPicker } from "@/state/use-path-picker";
 import {
   AppWindowIcon,
@@ -34,6 +34,7 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuTrigger,
+  LazyContextMenu,
 } from "@/components/ui/context-menu";
 import {
   Dialog,
@@ -53,7 +54,7 @@ import { useRepoStructure } from "@/state/use-repo-structure";
 import { useGitPick } from "@/state/git-context";
 import { WorktreeDialog, type WorktreeDialogAction } from "@/components/worktree-dialog";
 import { SubmoduleDialogs, type SubmoduleDialogAction } from "@/components/submodule-dialogs";
-import type { WorktreeInfo } from "@/types/git";
+import type { WorkspaceSnapshot, WorktreeInfo } from "@/types/git";
 
 const STATE_LABEL: Record<string, string> = {
   uninitialized: "git.submodule.uninitialized",
@@ -62,11 +63,10 @@ const STATE_LABEL: Record<string, string> = {
 };
 
 /** Submodule and worktree sections for the branches sidebar. */
-export function RepoStructure() {
+export const RepoStructure = memo(function RepoStructure({ snapshot }: { snapshot: WorkspaceSnapshot | null }) {
   useTranslation();
   const { openPath } = useWorkspaceNavigation();
-  const { snapshot, updateSubmodules, beginActivity, endActivity, setOpenPanel, changeSubmodule } = useGitPick([
-    "snapshot",
+  const { updateSubmodules, beginActivity, endActivity, setOpenPanel, changeSubmodule } = useGitPick([
     "updateSubmodules",
     "beginActivity",
     "endActivity",
@@ -78,7 +78,6 @@ export function RepoStructure() {
   const { modules, trees, ready: structureReady } = useRepoStructure(snapshot);
   const { items: submodules, changedPaths } = modules;
   const { items: worktrees } = trees;
-  const [openSections, setOpenSections] = useState({ submodules: true, worktrees: true });
   const [adding, setAdding] = useState(false);
   const [worktreeDialog, setWorktreeDialog] = useState<WorktreeDialogAction | null>(null);
   const [removing, setRemoving] = useState<WorktreeInfo | null>(null);
@@ -150,14 +149,12 @@ export function RepoStructure() {
   return (
     <>
       {structureReady ? (
-        <section>
-          <ContextMenu><ContextMenuTrigger asChild><div>
-          <SectionHeader
-            label={t("git.ui.submodules")}
-            open={openSections.submodules}
-            onToggle={() => setOpenSections((current) => ({ ...current, submodules: !current.submodules }))}
-            action={
-              <div className="flex items-center">
+        <StructureSection
+          label={t("git.ui.submodules")}
+          list={modules}
+          busy={busy}
+          action={
+            <div className="flex items-center">
               <HoverTip label={t("git.submodule.addTitle")}><Button variant="ghost" size="icon-xs" className="size-6 rounded-sm" aria-label={t("git.submodule.addTitle")} disabled={definitionsBlocked} onClick={() => setOpenPanel("add-submodule")}><PlusIcon className="size-3.5" /></Button></HoverTip>
               {submodules.length > 0 ? <HoverTip label={t("git.ui.update_all_submodules")}>
                 <Button
@@ -172,22 +169,46 @@ export function RepoStructure() {
                   <RefreshCwIcon className="size-3.5" />
                 </Button>
               </HoverTip> : null}
-              </div>
-            }
-          />
-          </div></ContextMenuTrigger><ContextMenuContent className="min-w-48">
-            <ContextMenuItem disabled={definitionsBlocked} onClick={() => setOpenPanel("add-submodule")}><PlusIcon />{t("git.submodule.addMenu")}</ContextMenuItem>
-            <ContextMenuItem disabled={busy || submodules.length === 0} onClick={() => setSubmoduleDialog({ kind: "update", paths: [], remote: false })}><RefreshCwIcon />{t("git.submodule.updateAllMenu")}</ContextMenuItem>
-            <ContextMenuItem disabled={busy || submodules.length === 0} onClick={() => void sync([])}><LinkIcon />{t("git.submodule.syncAll")}</ContextMenuItem>
-            <ContextMenuItem disabled={busy} onClick={modules.reload}><RefreshCwIcon />{t("git.submodule.reload")}</ContextMenuItem>
-          </ContextMenuContent></ContextMenu>
-          {modules.error ? <StructureError message={modules.error} busy={busy} onRetry={modules.reload} /> : null}
-          {openSections.submodules && !modules.error
-            ? submodules.map((module) => {
-              const stateLabel = STATE_LABEL[module.state] ?? (changedPaths.has(module.path) ? "git.submodule.localChanges" : null);
-              return (
-                <ContextMenu key={module.path}>
-                  <HoverTip label={module.url ?? module.path}>
+            </div>
+          }
+          menu={
+            <ContextMenuContent className="min-w-48">
+              <ContextMenuItem disabled={definitionsBlocked} onClick={() => setOpenPanel("add-submodule")}><PlusIcon />{t("git.submodule.addMenu")}</ContextMenuItem>
+              <ContextMenuItem disabled={busy || submodules.length === 0} onClick={() => setSubmoduleDialog({ kind: "update", paths: [], remote: false })}><RefreshCwIcon />{t("git.submodule.updateAllMenu")}</ContextMenuItem>
+              <ContextMenuItem disabled={busy || submodules.length === 0} onClick={() => void sync([])}><LinkIcon />{t("git.submodule.syncAll")}</ContextMenuItem>
+              <ContextMenuItem disabled={busy} onClick={modules.reload}><RefreshCwIcon />{t("git.submodule.reload")}</ContextMenuItem>
+            </ContextMenuContent>
+          }
+        >
+          {() => submodules.map(module => {
+            const stateLabel = STATE_LABEL[module.state] ?? (changedPaths.has(module.path) ? "git.submodule.localChanges" : null);
+            return (
+              <LazyContextMenu key={module.path} content={() => (
+                <ContextMenuContent className="min-w-48">
+                  {module.state !== "uninitialized" ? (
+                    <ContextMenuItem onClick={() => void openPath(joinRoot(repoPath, module.path), "git")}>
+                      <AppWindowIcon />{t("git.ui.open_in_a_new_tab")}</ContextMenuItem>
+                  ) : null}
+                  <ContextMenuItem disabled={busy} onClick={() => void update([module.path])}>
+                    {module.state === "uninitialized" ? <DownloadIcon /> : <RefreshCwIcon />}
+                    {module.state === "uninitialized" ? t("git.ui.check_out") : t("git.ui.update_to_recorded_commit")}
+                  </ContextMenuItem>
+                  <ContextMenuItem disabled={busy || module.state === "conflicted"} onClick={() => setSubmoduleDialog({ kind: "update", paths: [module.path], remote: true })}><DownloadIcon />{t("git.submodule.updateMenu")}</ContextMenuItem>
+                  <ContextMenuItem disabled={busy} onClick={() => void sync([module.path])}><LinkIcon />{t("git.submodule.sync")}</ContextMenuItem>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem disabled={definitionsBlocked} onClick={() => setSubmoduleDialog({ kind: "edit", module })}><Settings2Icon />{t("git.submodule.editMenu")}</ContextMenuItem>
+                  <ContextMenuItem disabled={definitionsBlocked || module.state === "uninitialized"} onClick={() => setSubmoduleDialog({ kind: "remove", module, mode: "deinit" })}><UnplugIcon />{t("git.submodule.deinitMenu")}</ContextMenuItem>
+                  <ContextMenuItem disabled={definitionsBlocked} variant="destructive" onClick={() => setSubmoduleDialog({ kind: "remove", module, mode: "remove" })}><Trash2Icon />{t("git.submodule.removeMenu")}</ContextMenuItem>
+                  <ContextMenuSeparator />
+                  {module.url ? (
+                    <ContextMenuItem onClick={() => void copy(module.url ?? "")}>
+                      <LinkIcon />{t("git.ui.copy_url")}</ContextMenuItem>
+                  ) : null}
+                  <ContextMenuItem onClick={() => void copy(module.path)}>
+                    <CopyIcon />{t("git.ui.copy_path")}</ContextMenuItem>
+                </ContextMenuContent>
+              )}>
+                <HoverTip label={module.url ?? module.path}>
                   <ContextMenuTrigger asChild>
                     <button
                       type="button"
@@ -214,84 +235,75 @@ export function RepoStructure() {
                       ) : null}
                     </button>
                   </ContextMenuTrigger>
-                  </HoverTip>
-                  <ContextMenuContent className="min-w-48">
-                    {module.state !== "uninitialized" ? (
-                      <ContextMenuItem onClick={() => void openPath(joinRoot(repoPath, module.path), "git")}>
-                        <AppWindowIcon />{t("git.ui.open_in_a_new_tab")}</ContextMenuItem>
-                    ) : null}
-                    <ContextMenuItem disabled={busy} onClick={() => void update([module.path])}>
-                      {module.state === "uninitialized" ? <DownloadIcon /> : <RefreshCwIcon />}
-                      {module.state === "uninitialized" ? t("git.ui.check_out") : t("git.ui.update_to_recorded_commit")}
-                    </ContextMenuItem>
-                    <ContextMenuItem disabled={busy || module.state === "conflicted"} onClick={() => setSubmoduleDialog({ kind: "update", paths: [module.path], remote: true })}><DownloadIcon />{t("git.submodule.updateMenu")}</ContextMenuItem>
-                    <ContextMenuItem disabled={busy} onClick={() => void sync([module.path])}><LinkIcon />{t("git.submodule.sync")}</ContextMenuItem>
-                    <ContextMenuSeparator />
-                    <ContextMenuItem disabled={definitionsBlocked} onClick={() => setSubmoduleDialog({ kind: "edit", module })}><Settings2Icon />{t("git.submodule.editMenu")}</ContextMenuItem>
-                    <ContextMenuItem disabled={definitionsBlocked || module.state === "uninitialized"} onClick={() => setSubmoduleDialog({ kind: "remove", module, mode: "deinit" })}><UnplugIcon />{t("git.submodule.deinitMenu")}</ContextMenuItem>
-                    <ContextMenuItem disabled={definitionsBlocked} variant="destructive" onClick={() => setSubmoduleDialog({ kind: "remove", module, mode: "remove" })}><Trash2Icon />{t("git.submodule.removeMenu")}</ContextMenuItem>
-                    <ContextMenuSeparator />
-                    {module.url ? (
-                      <ContextMenuItem onClick={() => void copy(module.url ?? "")}>
-                        <LinkIcon />{t("git.ui.copy_url")}</ContextMenuItem>
-                    ) : null}
-                    <ContextMenuItem onClick={() => void copy(module.path)}>
-                      <CopyIcon />{t("git.ui.copy_path")}</ContextMenuItem>
-                  </ContextMenuContent>
-                </ContextMenu>
-              );
-            })
-            : null}
-        </section>
+                </HoverTip>
+              </LazyContextMenu>
+            );
+          })}
+        </StructureSection>
       ) : null}
       {structureReady ? (
-      <section>
-        <ContextMenu>
-          <ContextMenuTrigger asChild>
-            <div>
-              <SectionHeader
-                label={t("git.ui.worktrees")}
-                open={openSections.worktrees}
-                onToggle={() => setOpenSections((current) => ({ ...current, worktrees: !current.worktrees }))}
-                action={
-                  <HoverTip label={canAddWorktree ? t("git.ui.new_worktree") : t("git.ui.create_a_commit_first")}>
-                    <span className="inline-flex shrink-0" tabIndex={canAddWorktree ? undefined : 0}>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t("git.ui.new_worktree")}
-                        type="button"
-                        className="flex size-6 shrink-0 items-center justify-center rounded-sm hover:bg-muted hover:text-foreground"
-                        disabled={busy || !canAddWorktree}
-                        onClick={() => setAdding(true)}
-                      >
-                        <PlusIcon className="size-3.5" />
-                      </Button>
-                    </span>
-                  </HoverTip>
-                }
-              />
-            </div>
-          </ContextMenuTrigger>
-          <ContextMenuContent className="min-w-44">
-            <HoverTip label={canAddWorktree ? undefined : t("git.ui.create_a_commit_first")}>
-              <span className="block">
-                <ContextMenuItem disabled={busy || !canAddWorktree} aria-description={canAddWorktree ? undefined : t("git.ui.create_a_commit_first")} onClick={() => setAdding(true)}>
-                  <PlusIcon />{t("git.ui.new_worktree_menu")}</ContextMenuItem>
+        <StructureSection
+          label={t("git.ui.worktrees")}
+          list={trees}
+          busy={busy}
+          action={
+            <HoverTip label={canAddWorktree ? t("git.ui.new_worktree") : t("git.ui.create_a_commit_first")}>
+              <span className="inline-flex shrink-0" tabIndex={canAddWorktree ? undefined : 0}>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("git.ui.new_worktree")}
+                  type="button"
+                  className="flex size-6 shrink-0 items-center justify-center rounded-sm hover:bg-muted hover:text-foreground"
+                  disabled={busy || !canAddWorktree}
+                  onClick={() => setAdding(true)}
+                >
+                  <PlusIcon className="size-3.5" />
+                </Button>
               </span>
             </HoverTip>
-            <ContextMenuItem disabled={busy || !worktrees.some(tree => !tree.main)} onClick={() => setWorktreeDialog({ kind: "repairAll" })}><WrenchIcon />{t("git.worktree.repairAllTitle")}</ContextMenuItem>
-            <ContextMenuItem disabled={busy} onClick={trees.reload}><RefreshCwIcon />{t("git.worktree.reload")}</ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem disabled={busy} onClick={() => void prune()}>
-              <ScissorsIcon />{t("git.ui.prune_missing")}</ContextMenuItem>
-          </ContextMenuContent>
-        </ContextMenu>
-        {trees.error ? <StructureError message={trees.error} busy={busy} onRetry={trees.reload} /> : null}
-        {openSections.worktrees && !trees.error
-          ? worktrees.map((tree) => (
-              <ContextMenu key={tree.path}>
-                <HoverTip label={<div className="space-y-1"><p className="break-all font-mono">{tree.path}</p>{tree.locked ? <p>{t("git.worktree.locked")}{tree.lockReason ? ` · ${tree.lockReason}` : ""}</p> : null}{tree.pruneReason ? <p>{tree.pruneReason}</p> : null}</div>}>
+          }
+          menu={
+            <ContextMenuContent className="min-w-44">
+              <HoverTip label={canAddWorktree ? undefined : t("git.ui.create_a_commit_first")}>
+                <span className="block">
+                  <ContextMenuItem disabled={busy || !canAddWorktree} aria-description={canAddWorktree ? undefined : t("git.ui.create_a_commit_first")} onClick={() => setAdding(true)}>
+                    <PlusIcon />{t("git.ui.new_worktree_menu")}</ContextMenuItem>
+                </span>
+              </HoverTip>
+              <ContextMenuItem disabled={busy || !worktrees.some(tree => !tree.main)} onClick={() => setWorktreeDialog({ kind: "repairAll" })}><WrenchIcon />{t("git.worktree.repairAllTitle")}</ContextMenuItem>
+              <ContextMenuItem disabled={busy} onClick={trees.reload}><RefreshCwIcon />{t("git.worktree.reload")}</ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem disabled={busy} onClick={() => void prune()}>
+                <ScissorsIcon />{t("git.ui.prune_missing")}</ContextMenuItem>
+            </ContextMenuContent>
+          }
+        >
+          {() => worktrees.map(tree => (
+            <LazyContextMenu key={tree.path} content={() => (
+              <ContextMenuContent className="min-w-48">
+                {!tree.current && !tree.missing && !tree.bare ? (
+                  <ContextMenuItem onClick={() => void openPath(tree.path, "git")}>
+                    <AppWindowIcon />{t("git.ui.open_in_a_new_tab")}</ContextMenuItem>
+                ) : null}
+                <ContextMenuItem onClick={() => void copy(tree.path)}>
+                  <CopyIcon />{t("git.ui.copy_path")}</ContextMenuItem>
+                {!tree.main ? <>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem disabled={busy} onClick={() => setWorktreeDialog({ kind: tree.locked ? "unlock" : "lock", tree })}>{tree.locked ? <UnlockIcon /> : <LockIcon />}{t(tree.locked ? "git.worktree.unlockTitle" : "git.worktree.lockTitle")}</ContextMenuItem>
+                  <HoverTip label={tree.current || tree.locked || tree.missing ? t("git.worktree.moveUnavailable") : undefined}><span className="block"><ContextMenuItem disabled={busy || tree.current || tree.locked || tree.missing} onClick={() => setWorktreeDialog({ kind: "move", tree })}><MoveIcon />{t("git.worktree.moveTitle")}</ContextMenuItem></span></HoverTip>
+                  <ContextMenuItem disabled={busy} onClick={() => setWorktreeDialog({ kind: "repair", tree })}><WrenchIcon />{t("git.worktree.repairTitle")}</ContextMenuItem>
+                </> : null}
+                {!tree.main && !tree.current ? (
+                  <>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem disabled={busy || tree.locked} variant="destructive" onClick={() => setRemoving(tree)}>
+                      <Trash2Icon />{t("git.ui.remove_menu")}</ContextMenuItem>
+                  </>
+                ) : null}
+              </ContextMenuContent>
+            )}>
+              <HoverTip label={<div className="space-y-1"><p className="break-all font-mono">{tree.path}</p>{tree.locked ? <p>{t("git.worktree.locked")}{tree.lockReason ? ` · ${tree.lockReason}` : ""}</p> : null}{tree.pruneReason ? <p>{tree.pruneReason}</p> : null}</div>}>
                 <ContextMenuTrigger asChild>
                   <button
                     type="button"
@@ -313,32 +325,10 @@ export function RepoStructure() {
                     ) : null}
                   </button>
                 </ContextMenuTrigger>
-                </HoverTip>
-                <ContextMenuContent className="min-w-48">
-                  {!tree.current && !tree.missing && !tree.bare ? (
-                    <ContextMenuItem onClick={() => void openPath(tree.path, "git")}>
-                      <AppWindowIcon />{t("git.ui.open_in_a_new_tab")}</ContextMenuItem>
-                  ) : null}
-                  <ContextMenuItem onClick={() => void copy(tree.path)}>
-                    <CopyIcon />{t("git.ui.copy_path")}</ContextMenuItem>
-                  {!tree.main ? <>
-                    <ContextMenuSeparator />
-                    <ContextMenuItem disabled={busy} onClick={() => setWorktreeDialog({ kind: tree.locked ? "unlock" : "lock", tree })}>{tree.locked ? <UnlockIcon /> : <LockIcon />}{t(tree.locked ? "git.worktree.unlockTitle" : "git.worktree.lockTitle")}</ContextMenuItem>
-                    <HoverTip label={tree.current || tree.locked || tree.missing ? t("git.worktree.moveUnavailable") : undefined}><span className="block"><ContextMenuItem disabled={busy || tree.current || tree.locked || tree.missing} onClick={() => setWorktreeDialog({ kind: "move", tree })}><MoveIcon />{t("git.worktree.moveTitle")}</ContextMenuItem></span></HoverTip>
-                    <ContextMenuItem disabled={busy} onClick={() => setWorktreeDialog({ kind: "repair", tree })}><WrenchIcon />{t("git.worktree.repairTitle")}</ContextMenuItem>
-                  </> : null}
-                  {!tree.main && !tree.current ? (
-                    <>
-                      <ContextMenuSeparator />
-                      <ContextMenuItem disabled={busy || tree.locked} variant="destructive" onClick={() => setRemoving(tree)}>
-                        <Trash2Icon />{t("git.ui.remove_menu")}</ContextMenuItem>
-                    </>
-                  ) : null}
-                </ContextMenuContent>
-              </ContextMenu>
-            ))
-          : null}
-      </section>
+              </HoverTip>
+            </LazyContextMenu>
+          ))}
+        </StructureSection>
       ) : null}
       {worktreeDialog ? <WorktreeDialog key={JSON.stringify([repoPath, worktreeDialog])} repoPath={repoPath} action={worktreeDialog} onClose={() => setWorktreeDialog(null)} onDone={trees.reload} /> : null}
       <AddWorktreeDialog
@@ -357,33 +347,48 @@ export function RepoStructure() {
       {submoduleDialog ? <SubmoduleDialogs key={JSON.stringify([repoPath, submoduleDialog])} repoPath={repoPath} action={submoduleDialog} onClose={() => setSubmoduleDialog(null)} /> : null}
     </>
   );
-}
+});
 
-function StructureError({ message, busy, onRetry }: { message: string; busy: boolean; onRetry: () => void }) {
-  useTranslation();
-  return <div role="alert" className="grid gap-1 px-3 py-2 text-xs text-destructive"><p className="break-words">{message}</p><Button variant="outline" size="xs" className="w-fit" disabled={busy} onClick={onRetry}>{t("git.ui.retry")}</Button></div>;
-}
-
-function SectionHeader({
-  label,
-  open,
-  onToggle,
-  action,
-}: {
+// Toggling a section should leave its sibling's rows and menus untouched.
+function StructureSection({ label, action, menu, list, busy, children }: {
   label: string;
-  open: boolean;
-  onToggle: () => void;
-  action?: React.ReactNode;
+  action: ReactNode;
+  menu: ReactNode;
+  list: { error?: string | null; reload: () => void };
+  busy: boolean;
+  children: () => ReactNode;
 }) {
-  useTranslation();
+  const [open, setOpen] = useState(true);
   return (
-    <div className="flex h-7 items-center gap-1 pr-1 pl-2 text-muted-foreground hover:bg-muted/70 hover:text-foreground">
-      <button type="button" className="flex min-w-0 flex-1 items-center gap-1 text-left" onClick={onToggle} aria-expanded={open}>
-        <ChevronRightIcon className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
-        <span className="min-w-0 flex-1 truncate text-[10px] font-medium tracking-wide uppercase">{label}</span>
-      </button>
-      {action}
-    </div>
+    <section>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <div>
+            <div className="flex h-7 items-center gap-1 pr-1 pl-2 text-muted-foreground hover:bg-muted/70 hover:text-foreground">
+              <button
+                type="button"
+                className="flex min-w-0 flex-1 items-center gap-1 text-left"
+                onClick={() => setOpen(value => !value)}
+                aria-expanded={open}
+              >
+                <ChevronRightIcon className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
+                <span className="min-w-0 flex-1 truncate text-[10px] font-medium tracking-wide uppercase">{label}</span>
+              </button>
+              {action}
+            </div>
+          </div>
+        </ContextMenuTrigger>
+        {menu}
+      </ContextMenu>
+      {list.error ? (
+        <div role="alert" className="grid gap-1 px-3 py-2 text-xs text-destructive">
+          <p className="break-words">{list.error}</p>
+          <Button variant="outline" size="xs" className="w-fit" disabled={busy} onClick={list.reload}>
+            {t("git.ui.retry")}
+          </Button>
+        </div>
+      ) : open ? children() : null}
+    </section>
   );
 }
 
