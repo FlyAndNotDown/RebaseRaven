@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// Callers resolve permitted links before opening a preview. A save or rename
 /// can replace the final entry between path validation and the actual read.
-pub(crate) fn read_regular_prefix(path: &Path, limit: usize) -> io::Result<(Vec<u8>, bool)> {
+fn open_regular(path: &Path) -> io::Result<(std::fs::File, u64)> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -27,8 +27,28 @@ pub(crate) fn read_regular_prefix(path: &Path, limit: usize) -> io::Result<(Vec<
             "Expected a regular file.",
         ));
     }
+    Ok((file, metadata.len()))
+}
+
+/// Return None for oversized files. Check the open handle before allocating
+/// and enforce the limit again while reading in case a writer appends data.
+pub(crate) fn read_regular_file(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let (file, size) = open_regular(path)?;
+    if size > limit as u64 {
+        return Ok(None);
+    }
+    let (bytes, truncated) = read_prefix(file, size, limit)?;
+    Ok((!truncated).then_some(bytes))
+}
+
+pub(crate) fn read_regular_prefix(path: &Path, limit: usize) -> io::Result<(Vec<u8>, bool)> {
+    let (file, size) = open_regular(path)?;
+    read_prefix(file, size, limit)
+}
+
+fn read_prefix(file: std::fs::File, size: u64, limit: usize) -> io::Result<(Vec<u8>, bool)> {
     let read_limit = (limit as u64).saturating_add(1);
-    let mut bytes = Vec::with_capacity(metadata.len().min(read_limit) as usize);
+    let mut bytes = Vec::with_capacity(size.min(read_limit) as usize);
     file.take(read_limit).read_to_end(&mut bytes)?;
     let truncated = bytes.len() > limit;
     bytes.truncate(limit);
@@ -127,7 +147,7 @@ fn normalized_components(parts: std::path::Components<'_>) -> Option<Vec<Compone
 
 #[cfg(test)]
 mod tests {
-    use super::{path_depth, path_is_within, read_regular_prefix, write_atomic};
+    use super::{path_depth, path_is_within, read_regular_file, read_regular_prefix, write_atomic};
     use std::fs;
     use std::path::Path;
 
@@ -184,18 +204,22 @@ mod tests {
         let path = dir.path().join("note.txt");
         fs::write(&path, []).unwrap();
         assert_eq!(read_regular_prefix(&path, 0).unwrap(), (vec![], false));
+        assert_eq!(read_regular_file(&path, 0).unwrap(), Some(vec![]));
         fs::write(&path, b"note").unwrap();
+        assert_eq!(read_regular_file(&path, 4).unwrap(), Some(b"note".to_vec()));
         assert_eq!(
             read_regular_prefix(&path, 4).unwrap(),
             (b"note".to_vec(), false)
         );
         fs::write(&path, b"notes").unwrap();
+        assert_eq!(read_regular_file(&path, 4).unwrap(), None);
         assert_eq!(
             read_regular_prefix(&path, 4).unwrap(),
             (b"note".to_vec(), true)
         );
         assert_eq!(read_regular_prefix(&path, 0).unwrap(), (vec![], true));
         assert!(read_regular_prefix(dir.path(), 10).is_err());
+        assert!(read_regular_file(dir.path(), 10).is_err());
     }
 
     #[cfg(unix)]
@@ -207,6 +231,7 @@ mod tests {
         fs::write(&target, "other").unwrap();
         std::os::unix::fs::symlink(&target, &path).unwrap();
         assert!(read_regular_prefix(&path, 10).is_err());
+        assert!(read_regular_file(&path, 10).is_err());
         fs::remove_file(&path).unwrap();
         assert!(std::process::Command::new("mkfifo")
             .arg(&path)

@@ -1,5 +1,24 @@
 use super::*;
 
+#[test]
+fn submodule_configurations_are_optional_but_never_read_as_partial_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".gitmodules");
+    assert_eq!(optional_file(&path).unwrap(), None);
+    fs::write(&path, []).unwrap();
+    assert_eq!(optional_file(&path).unwrap(), Some(Vec::new()));
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(config_file::LIMIT).unwrap();
+    let bytes = optional_file(&path).unwrap().unwrap();
+    assert_eq!(bytes.len() as u64, config_file::LIMIT);
+    file.set_len(config_file::LIMIT + 1).unwrap();
+    assert_eq!(
+        optional_file(&path).unwrap_err().to_string(),
+        "Submodule configuration is too large to edit here"
+    );
+    assert!(optional_file(dir.path()).is_err());
+}
+
 fn isolated(name: &str) -> bool {
     const FLAG: &str = "REBASERAVEN_SUBMODULE_OPERATIONS_TEST";
     if std::env::var(FLAG).as_deref() == Ok(name) {

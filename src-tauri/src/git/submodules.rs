@@ -233,26 +233,21 @@ pub struct SubmoduleAdd {
 }
 
 fn optional_file(path: &Path) -> AppResult<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(bytes) if bytes.len() <= 4_194_304 => Ok(Some(bytes)),
-        Ok(_) => Err(AppError::msg(
-            "Submodule configuration is too large to edit here",
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    config_file::read_optional_with_error(path, "Submodule configuration is too large to edit here")
+}
+
+fn hash_config(repo: &Repository, hash: &mut impl Hasher) -> AppResult<()> {
+    optional_file(&repo.commondir().join("config"))?.hash(hash);
+    optional_file(&repo.path().join("config.worktree"))?.hash(hash);
+    Ok(())
 }
 
 fn catalog_hash(repo: &Repository) -> AppResult<std::collections::hash_map::DefaultHasher> {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    (
-        repo.path(),
-        head_oid(repo),
-        optional_file(&repo.workdir().join(".gitmodules"))?,
-        optional_file(&repo.commondir().join("config"))?,
-        optional_file(&repo.path().join("config.worktree"))?,
-    )
-        .hash(&mut hash);
+    repo.path().hash(&mut hash);
+    head_oid(repo).hash(&mut hash);
+    optional_file(&repo.workdir().join(".gitmodules"))?.hash(&mut hash);
+    hash_config(repo, &mut hash)?;
     run_git_stdout(
         repo.workdir(),
         &[
@@ -390,12 +385,8 @@ pub fn submodule_settings(repo: &Repository, path: &str) -> AppResult<SubmoduleS
     )?
     .hash(&mut hash);
     if let Some(child) = child_repo(repo, &path)? {
-        (
-            optional_file(&child.commondir().join("config"))?,
-            optional_file(&child.path().join("config.worktree"))?,
-            head_oid(&child),
-        )
-            .hash(&mut hash);
+        hash_config(&child, &mut hash)?;
+        head_oid(&child).hash(&mut hash);
     }
     Ok(SubmoduleSettings {
         module,

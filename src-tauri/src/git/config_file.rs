@@ -1,21 +1,30 @@
 //! Read and replace the repository's shared or worktree-specific Git config.
 use super::*;
-use crate::command_io::read_bounded_bytes;
 use std::io::{ErrorKind, Write};
 
 pub(super) const LIMIT: u64 = 4 * 1024 * 1024;
 const TOO_LARGE: &str = "Repository configuration is too large to edit here.";
 
 pub(super) fn read(path: &Path) -> AppResult<Vec<u8>> {
-    let file = fs::File::open(path)?;
-    if file.metadata()?.len() > LIMIT {
-        return Err(AppError::msg(TOO_LARGE));
-    }
-    read_bounded_bytes(file, LIMIT)?.ok_or_else(|| AppError::msg(TOO_LARGE))
+    read_config(path, TOO_LARGE)
+}
+
+fn read_config(path: &Path, too_large: &'static str) -> AppResult<Vec<u8>> {
+    // A shared config can be linked for reading. Editing still requires a
+    // regular, writable entry at the original path.
+    crate::fsutil::read_regular_file(&path.canonicalize()?, LIMIT as usize)?
+        .ok_or_else(|| AppError::msg(too_large))
 }
 
 pub(super) fn read_optional(path: &Path) -> AppResult<Option<Vec<u8>>> {
-    match read(path) {
+    read_optional_with_error(path, TOO_LARGE)
+}
+
+pub(super) fn read_optional_with_error(
+    path: &Path,
+    too_large: &'static str,
+) -> AppResult<Option<Vec<u8>>> {
+    match read_config(path, too_large) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(AppError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -107,6 +116,49 @@ pub(super) fn edit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_configuration_is_readable_but_cannot_be_replaced_by_an_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let shared = dir.path().join("shared");
+        let contents = b"[core]\n\tbare = false\n";
+        fs::write(&shared, contents).unwrap();
+        std::os::unix::fs::symlink("shared", &path).unwrap();
+        assert_eq!(read(&path).unwrap(), contents);
+        assert_eq!(
+            read_optional(&path).unwrap().as_deref(),
+            Some(contents.as_slice())
+        );
+        assert!(edit(&path, || Ok(()), |copy| Ok(fs::write(copy, "edited")?)).is_err());
+        assert!(path.is_symlink());
+        assert_eq!(fs::read(shared).unwrap(), contents);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_config_cannot_block_the_reader_on_a_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe");
+        let path = dir.path().join("config");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success());
+        std::os::unix::fs::symlink(pipe, &path).unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(read_optional(&path));
+        });
+        let result = receive
+            .recv_timeout(Duration::from_secs(2))
+            .expect("config read blocked");
+        assert!(
+            matches!(result, Err(AppError::Io(error)) if error.kind() == ErrorKind::InvalidInput)
+        );
+    }
 
     #[test]
     fn changed_inputs_abort_the_edit_and_release_only_the_worktree_lock() {
