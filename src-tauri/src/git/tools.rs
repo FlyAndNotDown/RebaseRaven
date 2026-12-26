@@ -463,11 +463,8 @@ pub(super) fn difftool_args(repo: &Repository, source: &FileSource) -> AppResult
             path,
             old_path,
         } => {
-            args.extend([
-                "-M".to_string(),
-                peel_commit(repo, base)?.id().to_string(),
-                peel_commit(repo, head)?.id().to_string(),
-            ]);
+            let (base, head) = repo::comparison_commits(repo, base, head)?;
+            args.extend(["-M".to_string(), base, head]);
             paths.extend(
                 old_path
                     .iter()

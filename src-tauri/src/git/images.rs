@@ -296,8 +296,7 @@ pub fn image_pair(repo: &Repository, source: &FileSource) -> AppResult<ImagePair
         } => {
             let rel = safe_repo_path(path)?;
             let old = safe_repo_path(old_path.as_deref().unwrap_or(path))?;
-            let base = peel_commit(repo, base)?.id().to_string();
-            let head = peel_commit(repo, head)?.id().to_string();
+            let (base, head) = repo::comparison_commits(repo, base, head)?;
             (
                 blob_at(&mut reader, &old, &format!("{base}:{old}")),
                 blob_at(&mut reader, &rel, &format!("{head}:{rel}")),

@@ -170,13 +170,7 @@ pub(super) fn parse_name_status_z(bytes: &[u8]) -> AppResult<Vec<CommitFile>> {
 }
 
 pub fn compare_files(repo: &Repository, base: &str, head: &str) -> AppResult<Vec<CommitFile>> {
-    let base = base.trim();
-    let head = head.trim();
-    if base.is_empty() || head.is_empty() {
-        return Err(AppError::msg("Two revisions are required"));
-    }
-    let base = peel_commit(repo, base)?.id().to_string();
-    let head = peel_commit(repo, head)?.id().to_string();
+    let (base, head) = repo::comparison_commits(repo, base, head)?;
     compare_files_from_git(workdir(repo)?, &base, &head)
 }
 
@@ -200,8 +194,7 @@ pub fn compare_file_diff(
     old_path: Option<&str>,
     ignore_whitespace: bool,
 ) -> AppResult<FileDiff> {
-    let base = peel_commit(repo, base.trim())?.id().to_string();
-    let head = peel_commit(repo, head.trim())?.id().to_string();
+    let (base, head) = repo::comparison_commits(repo, base, head)?;
     let Some(old_path) = old_path.filter(|old| !old.is_empty() && *old != path) else {
         return diff_between(repo, &base, &head, path, ignore_whitespace);
     };

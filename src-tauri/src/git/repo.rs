@@ -186,6 +186,43 @@ pub(super) fn peel_commit(repo: &Repository, spec: &str) -> AppResult<CommitInfo
     commit_info(repo, spec)
 }
 
+/// Resolve both ends in one Git process without reading either message.
+/// Do not let a range or a non-commit object supply a comparison endpoint.
+pub(super) fn comparison_commits(
+    repo: &Repository,
+    base: &str,
+    head: &str,
+) -> AppResult<(String, String)> {
+    let mut input = String::new();
+    for spec in [base.trim(), head.trim()] {
+        if spec.is_empty() || spec.contains(['\r', '\n']) {
+            return Err(AppError::msg("Two revisions are required"));
+        }
+        input.push_str(spec);
+        // The rest of a :/pattern revision is a commit-message search.
+        if !spec.starts_with(":/") {
+            input.push_str("^{commit}");
+        }
+        input.push('\n');
+    }
+    let output = super::run_git_input(
+        repo.workdir(),
+        &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        input.as_bytes(),
+    )?;
+    let text = String::from_utf8_lossy(&output);
+    let mut lines = text.lines();
+    let mut read = || {
+        lines
+            .next()
+            .and_then(|line| line.strip_suffix(" commit"))
+            .filter(|id| super::is_full_oid(id))
+            .map(str::to_owned)
+            .ok_or_else(|| AppError::msg("Could not resolve both revisions to commits"))
+    };
+    Ok((read()?, read()?))
+}
+
 pub(super) fn commit_info(repo: &Repository, spec: &str) -> AppResult<CommitInfo> {
     commit_info_at(repo.workdir(), spec)
 }

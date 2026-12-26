@@ -58,12 +58,10 @@ pub fn editor_file(
         } => {
             let relative = safe_repo_path(path)?;
             let old = safe_repo_path(old_path.as_deref().unwrap_or(path))?;
+            let (base, head) = repo::comparison_commits(repo, base, head)?;
             (
                 path,
-                vec![
-                    format!("{}:{relative}", peel_commit(repo, head)?.id),
-                    format!("{}:{old}", peel_commit(repo, base)?.id),
-                ],
+                vec![format!("{head}:{relative}"), format!("{base}:{old}")],
             )
         }
         FileSource::Stash { oid, path } => {

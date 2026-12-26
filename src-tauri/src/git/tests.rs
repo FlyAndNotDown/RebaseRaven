@@ -1503,6 +1503,79 @@ fn status_and_search_keep_literal_backslashes_through_file_actions() {
 }
 
 #[test]
+fn comparison_endpoints_peel_tags_and_support_relative_and_message_revisions() {
+    let (root, repo) = sha256_repo();
+    commit_file(&repo, root.path(), "note.txt", "base\n", "Initial notes");
+    let first = head_id(&repo);
+    run_git_stdout(
+        root.path(),
+        &[
+            "-c",
+            "tag.gpgSign=false",
+            "tag",
+            "-a",
+            "baseline",
+            "-m",
+            "Base",
+        ],
+    )
+    .unwrap();
+    commit_file(&repo, root.path(), "note.txt", "updated\n", "Update notes");
+    let last = head_id(&repo);
+    for (base, head) in [
+        ("HEAD~", "HEAD"),
+        (" refs/tags/baseline ", &last[..14]),
+        (":/Initial notes", "HEAD^{/Update notes}"),
+    ] {
+        let pair = repo::comparison_commits(&repo, base, head).unwrap();
+        assert_eq!(pair.0, first);
+        assert_eq!(pair.1, last);
+    }
+    let pair = repo::comparison_commits(&repo, "HEAD", "HEAD").unwrap();
+    assert_eq!(pair.0, pair.1);
+}
+
+#[test]
+fn comparison_requires_exactly_two_commit_revisions() {
+    let (root, repo) = sha256_repo();
+    commit_file(&repo, root.path(), "note.txt", "content\n", "Initial notes");
+    for invalid in [
+        "",
+        "unknown",
+        "HEAD^{tree}",
+        "HEAD:note.txt",
+        "HEAD..HEAD",
+        "HEAD\nHEAD",
+        "--all",
+    ] {
+        assert!(
+            repo::comparison_commits(&repo, "HEAD", invalid).is_err(),
+            "{invalid}"
+        );
+        assert!(
+            repo::comparison_commits(&repo, invalid, "HEAD").is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "measures local comparison lookups with long commit messages"]
+fn bench_comparison_lookups() {
+    let (root, repo) = temp_repo();
+    let message = format!("Update notes\n\n{}", "detail\n".repeat(40_000));
+    commit_file(&repo, &root, "note.txt", "base\n", &message);
+    commit_file(&repo, &root, "note.txt", "changed\n", &message);
+    let start = std::time::Instant::now();
+    for _ in 0..20 {
+        let files = compare_files(&repo, "HEAD~", "HEAD").unwrap();
+        assert_eq!(files.len(), 1);
+    }
+    eprintln!("Compared 20 revision pairs in {:?}", start.elapsed());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn revision_comparison_shows_only_the_edit_inside_a_rename() {
     let (root, repo) = temp_repo();
     let original = numbered_lines(30);
