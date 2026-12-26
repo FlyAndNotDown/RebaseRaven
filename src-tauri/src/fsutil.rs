@@ -76,57 +76,96 @@ pub(crate) fn existing_dir(path: &str) -> AppResult<PathBuf> {
 }
 
 pub fn path_is_within(root: &Path, path: &Path) -> bool {
-    let root = folded_components(root);
-    let path = folded_components(path);
-    !root.is_empty() && path.len() >= root.len() && path[..root.len()] == root[..]
+    path_depth(root, path).is_some()
 }
 
 pub fn path_depth(root: &Path, path: &Path) -> Option<usize> {
-    if !path_is_within(root, path) {
+    #[cfg(windows)]
+    let (root, path) = (fold_windows_path(root)?, fold_windows_path(path)?);
+    let root = normalized_components(root.components())?;
+    if root.is_empty() {
         return None;
     }
-    Some(folded_components(path).len() - folded_components(root).len())
+    let path = normalized_components(path.components())?;
+    path.strip_prefix(root.as_slice()).map(<[_]>::len)
 }
 
-fn folded_components(path: &Path) -> Vec<String> {
-    let text = strip_verbatim_prefix(&path.to_string_lossy());
-    let path = PathBuf::from(text);
+#[cfg(windows)]
+fn fold_windows_path(path: &Path) -> Option<PathBuf> {
+    let mut text = strip_verbatim_prefix(path.to_str()?);
+    text.make_ascii_lowercase();
+    Some(text.into())
+}
+
+// Keep native components: lossy UTF-8 conversion can make different names equal.
+fn normalized_components(parts: std::path::Components<'_>) -> Option<Vec<Component<'_>>> {
     let mut components = Vec::new();
-    for component in path.components() {
+    for component in parts {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !matches!(components.last(), Some(Component::Normal(_))) {
-                    return Vec::new();
+                if !matches!(components.pop(), Some(Component::Normal(_))) {
+                    return None;
                 }
-                components.pop();
             }
             _ => components.push(component),
         }
     }
-    components
-        .into_iter()
-        .filter_map(|component| match component {
-            Component::CurDir | Component::ParentDir => None,
-            Component::RootDir => Some(String::new()),
-            Component::Prefix(prefix) => Some(fold(&prefix.as_os_str().to_string_lossy())),
-            Component::Normal(part) => Some(fold(&part.to_string_lossy())),
-        })
-        .collect()
-}
-
-fn fold(text: &str) -> String {
-    if cfg!(windows) {
-        text.to_ascii_lowercase()
-    } else {
-        text.to_string()
-    }
+    Some(components)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{read_regular_prefix, write_atomic};
+    use super::{path_depth, path_is_within, read_regular_prefix, write_atomic};
     use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn path_depth_normalizes_both_sides_and_rejects_invalid_roots() {
+        let root = Path::new("/work/temp/../client");
+        assert_eq!(path_depth(root, Path::new("/work/client/.")), Some(0));
+        assert_eq!(
+            path_depth(root, Path::new("/work/client/a/../b/c")),
+            Some(2)
+        );
+        assert!(!path_is_within(Path::new(""), Path::new("file")));
+        assert!(!path_is_within(Path::new("dir/.."), Path::new("file")));
+        assert!(!path_is_within(
+            Path::new("/../work"),
+            Path::new("/work/file")
+        ));
+        assert!(!path_is_within(Path::new("/"), Path::new("/../work")));
+        assert!(!path_is_within(Path::new("work"), Path::new("/work/file")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn distinct_non_utf8_directories_do_not_share_a_root() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = Path::new(OsStr::from_bytes(b"/work/\xff"));
+        let other = Path::new(OsStr::from_bytes(b"/work/\xfe/file"));
+        assert!(!path_is_within(root, other));
+        assert!(!path_is_within(root, Path::new("/work/\u{fffd}/file")));
+        assert_eq!(path_depth(root, &root.join("file")), Some(1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_depth_strips_verbatim_prefixes_and_folds_case() {
+        assert_eq!(
+            path_depth(Path::new(r"\\?\C:\Work"), Path::new(r"c:\work\repo")),
+            Some(1)
+        );
+        assert_eq!(
+            path_depth(
+                Path::new(r"\\HOST\share"),
+                Path::new(r"\\?\UNC\host\Share\dir")
+            ),
+            Some(1)
+        );
+    }
 
     #[test]
     fn regular_prefix_distinguishes_empty_exact_and_truncated_files() {
