@@ -379,7 +379,7 @@ fn revision_page(stdout: &str) -> P4RevisionPage {
             continue;
         }
         for group in indexed_groups(&record) {
-            let rev = field(&group, "rev");
+            let rev = group.field("rev").to_owned();
             if rev
                 .parse::<u64>()
                 .ok()
@@ -391,11 +391,11 @@ fn revision_page(stdout: &str) -> P4RevisionPage {
             revisions.push(P4Revision {
                 depot_path: depot_path.clone(),
                 rev,
-                change: field(&group, "change"),
-                action: field(&group, "action"),
-                user: field(&group, "user"),
-                time: field_i64(&group, "time"),
-                description: clean_description(&field(&group, "desc")),
+                change: group.field("change").to_owned(),
+                action: group.field("action").to_owned(),
+                user: group.field("user").to_owned(),
+                time: group.field("time").parse().unwrap_or(0),
+                description: clean_description(group.field("desc")),
             });
             if revisions.len() == 51 {
                 break;

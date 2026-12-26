@@ -4,6 +4,30 @@ use super::*;
 use crate::repository_detection::{pick_closer, RepoDetection};
 use std::collections::BTreeSet;
 
+#[test]
+fn large_shelf_preserves_the_final_file_and_its_review_metadata() {
+    use std::fmt::Write;
+    let root = tempfile::tempdir().unwrap();
+    let connection = mutation_connection(root.path());
+    let mut output = String::from("... change 42\n");
+    for index in 0..10_002 {
+        writeln!(output, "... depotFile{index} //depot/item-{index}.txt").unwrap();
+    }
+    output.push_str(
+        "... action10001 edit\n... rev10001 4\n... digest10001 abc\n... fileSize10001 25\n",
+    );
+    let record = parse_ztag(&output).remove(0);
+    let files = files_from_groups(&connection, &indexed_groups(&record), true);
+    assert_eq!(files.len(), 10_002);
+    let last = files.last().unwrap();
+    assert!(last.shelved);
+    assert_eq!(last.depot_path, "//depot/item-10001.txt");
+    assert_eq!(last.action, "edit");
+    assert_eq!(last.rev, "4");
+    assert_eq!(last.digest, "abc");
+    assert_eq!(last.file_size, "25");
+}
+
 struct TestDirectory(PathBuf);
 
 impl TestDirectory {

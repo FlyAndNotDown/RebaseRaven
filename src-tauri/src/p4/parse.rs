@@ -61,30 +61,27 @@ pub fn parse_ztag(text: &str) -> Vec<ZtagRecord> {
     records
 }
 
-/// Groups `depotFile0` / `action0` style keys into one map per index.
-pub fn indexed_groups(record: &ZtagRecord) -> Vec<ZtagRecord> {
-    let mut max_index = None;
-    for key in record.keys() {
-        if let Some((_, index)) = split_index(key) {
-            if index > 10_000 {
-                continue;
-            }
-            max_index = Some(max_index.map_or(index, |current: usize| current.max(index)));
-        }
+#[derive(Default)]
+pub(super) struct IndexedGroup<'a> {
+    fields: BTreeMap<&'a str, &'a str>,
+}
+
+impl IndexedGroup<'_> {
+    pub(super) fn field(&self, key: &str) -> &str {
+        self.fields.get(key).copied().unwrap_or_default()
     }
-    let Some(max_index) = max_index else {
-        return Vec::new();
-    };
-    let mut groups = vec![ZtagRecord::new(); max_index + 1];
+}
+
+/// Group fields like `depotFile0` and `action0` by numeric suffix. Only
+/// allocate for indices actually present, and borrow values from the record.
+pub(super) fn indexed_groups(record: &ZtagRecord) -> Vec<IndexedGroup<'_>> {
+    let mut groups = BTreeMap::<usize, IndexedGroup>::new();
     for (key, value) in record {
         if let Some((stem, index)) = split_index(key) {
-            if index > 10_000 {
-                continue;
-            }
-            groups[index].insert(stem.to_string(), value.clone());
+            groups.entry(index).or_default().fields.insert(stem, value);
         }
     }
-    groups
+    groups.into_values().collect()
 }
 
 fn split_index(key: &str) -> Option<(&str, usize)> {
@@ -696,11 +693,24 @@ and the rest
         record.insert("action1".into(), "add".into());
         let groups = indexed_groups(&record);
         assert_eq!(groups.len(), 2);
-        assert_eq!(
-            groups[1].get("depotFile").map(String::as_str),
-            Some("//depot/b")
-        );
-        assert_eq!(groups[1].get("action").map(String::as_str), Some("add"));
+        assert_eq!(groups[1].field("depotFile"), "//depot/b");
+        assert_eq!(groups[1].field("action"), "add");
+    }
+
+    #[test]
+    fn indexed_groups_preserve_large_and_sparse_records_in_numeric_order() {
+        let mut record = ZtagRecord::new();
+        for index in [10001, 2, 10, 0, 1_000_000_000] {
+            record.insert(format!("depotFile{index}"), format!("//depot/item-{index}"));
+            record.insert(format!("rev{index}"), index.to_string());
+        }
+        record.insert("desc".into(), "summary".into());
+        let groups = indexed_groups(&record);
+        assert_eq!(groups.len(), 5);
+        for (group, index) in groups.iter().zip([0, 2, 10, 10001, 1_000_000_000]) {
+            assert_eq!(group.field("rev"), index.to_string());
+            assert_eq!(group.field("depotFile"), format!("//depot/item-{index}"));
+        }
     }
 
     #[test]

@@ -1016,11 +1016,11 @@ fn other_opens(record: &ZtagRecord) -> Vec<OtherOpen> {
     let lock = split_user_client(&field(record, "otherLock"));
     let mut openers = Vec::new();
     for group in indexed_groups(record) {
-        let who = field(&group, "otherOpen");
+        let who = group.field("otherOpen");
         if who.is_empty() {
             continue;
         }
-        let (user, client) = split_user_client(&who);
+        let (user, client) = split_user_client(who);
         if user.is_empty() {
             continue;
         }
@@ -1029,7 +1029,7 @@ fn other_opens(record: &ZtagRecord) -> Vec<OtherOpen> {
             && (lock.1.is_empty() || client.eq_ignore_ascii_case(&lock.1));
         openers.push(OtherOpen {
             label: person_label(&user, &client),
-            change: field(&group, "otherChange"),
+            change: group.field("otherChange").to_owned(),
             locked,
         });
     }

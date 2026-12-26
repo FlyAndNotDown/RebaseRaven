@@ -53,7 +53,7 @@ use crate::p4::cli::{self, P4Env};
 use crate::p4::parse::{
     classic_client_spec, file_type_is_binary, indexed_groups, known_p4_value, normalize_charset,
     parse_p4_set, parse_p4config, parse_ztag, path_is_within, read_description, set_spec_field,
-    valid_client_name, valid_depot_path, ZtagRecord,
+    valid_client_name, valid_depot_path, IndexedGroup, ZtagRecord,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -917,13 +917,13 @@ pub(super) fn connection_after_create(
 
 pub(super) fn files_from_groups(
     connection: &P4Connection,
-    groups: &[ZtagRecord],
+    groups: &[IndexedGroup<'_>],
     shelved: bool,
 ) -> Vec<P4File> {
     groups
         .iter()
         .filter_map(|group| {
-            let depot_path = field(group, "depotFile");
+            let depot_path = group.field("depotFile");
             if depot_path.is_empty() {
                 return None;
             }
@@ -931,15 +931,15 @@ pub(super) fn files_from_groups(
                 local_path: local_from_client(
                     Path::new(&connection.root),
                     &connection.client,
-                    &field(group, "clientFile"),
+                    group.field("clientFile"),
                 ),
-                depot_path,
-                action: field(group, "action"),
-                rev: field(group, "rev"),
-                digest: field(group, "digest"),
-                file_size: field(group, "fileSize"),
+                depot_path: depot_path.to_owned(),
+                action: group.field("action").to_owned(),
+                rev: group.field("rev").to_owned(),
+                digest: group.field("digest").to_owned(),
+                file_size: group.field("fileSize").to_owned(),
                 shelved,
-                binary: file_type_is_binary(&field(group, "type")),
+                binary: file_type_is_binary(group.field("type")),
                 status: String::new(),
                 detail: String::new(),
             })
