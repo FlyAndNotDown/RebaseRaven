@@ -12,9 +12,34 @@ import type { P4DirEntry, P4EntryStatus, P4FileSearch } from "@/types/p4";
 import { analyticsP4FilesMode } from "@/state/analytics-screen";
 import * as notices from "@/lib/p4-output-notice";
 
-const actions=vi.hoisted(()=>({listDir:vi.fn(),listDepot:vi.fn(),locate:vi.fn(),status:vi.fn(),search:vi.fn(),depotSearch:vi.fn(),closeSearch:vi.fn(),reconcile:vi.fn(),openClean:vi.fn(),epoch:0,connection:{root:"/workspace",port:"server:1666",user:"alice",client:"client",stream:""}}));
-vi.mock("@/state/p4-context",()=>({useP4Pick:()=>({connection:actions.connection,listDir:actions.listDir,listDepot:actions.listDepot,reconcile:actions.reconcile,openClean:actions.openClean,filesEpoch:actions.epoch,busy:false})}));
-vi.mock("@/lib/p4",async importOriginal=>({...await importOriginal<typeof import("@/lib/p4")>(),p4Api:{locate:actions.locate,searchDepot:actions.depotSearch,listingStatus:actions.status,openWorkspaceSearch:async()=>({page:actions.search,close:actions.closeSearch})}}));
+const actions = vi.hoisted(() => ({
+  connection: { root: "/workspace", port: "server:1666", user: "alice", client: "client", stream: "" },
+  epoch: 0,
+  listDir: vi.fn(),
+  listDepot: vi.fn(),
+  locate: vi.fn(),
+  status: vi.fn(),
+  search: vi.fn(),
+  depotSearch: vi.fn(),
+  closeSearch: vi.fn(),
+  reconcile: vi.fn(),
+  openClean: vi.fn(),
+  sync: vi.fn(),
+  fileAction: vi.fn(),
+  openIntegration: vi.fn(),
+}));
+vi.mock("@/state/p4-context", () => ({
+  useP4Pick: () => ({ ...actions, filesEpoch: actions.epoch, busy: false }),
+}));
+vi.mock("@/lib/p4", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/p4")>(),
+  p4Api: {
+    locate: actions.locate,
+    searchDepot: actions.depotSearch,
+    listingStatus: actions.status,
+    openWorkspaceSearch: async () => ({ page: actions.search, close: actions.closeSearch }),
+  },
+}));
 vi.mock("./p4-move-dialog", () => ({
   P4MoveDialog: ({ onMoved, onClose }: { onMoved: (path: string) => void; onClose: () => void }) =>
     <button data-move onClick={() => { onMoved("cache/child.txt"); onClose(); }}>Confirm move</button>,
@@ -175,6 +200,38 @@ it("reports only current location errors and ignores a failure after leaving the
   await render(false);
   await act(async () => pending.reject(new Error("Late error")));
   expect(notify).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["/work", "/work/a\\b", "/work/a\\b/..."],
+  ["/work", "/work/folder\\", "/work/folder\\/..."],
+  ["C:\\work", "C:\\work\\folder", "C:\\work\\folder\\..."],
+  ["C:/work", "C:/work/folder/", "C:/work/folder/..."],
+])("keeps directory actions scoped to the selected folder in %s at %s", async (rootPath, path, expected) => {
+  actions.connection = { ...actions.connection, root: rootPath };
+  actions.listDir.mockResolvedValue([{ ...entry("folder", true), path }]);
+  await render();
+  await openMenu(path);
+  await act(async () => item("Get latest").click());
+  expect(actions.sync).toHaveBeenCalledExactlyOnceWith([expected]);
+  await openMenu(path);
+  await act(async () => item("Check out").click());
+  expect(actions.fileAction).toHaveBeenCalledExactlyOnceWith("edit", [expected]);
+});
+
+it("uses separate client and depot scopes for directory integration", async () => {
+  await render();
+  await openMenu();
+  await act(async () => item("Merge / Integrate").click());
+  expect(actions.openIntegration).toHaveBeenCalledWith({ target: "//" + actions.connection.client + "/cache/..." });
+  await openMenu("/workspace");
+  await act(async () => item("Merge / Integrate").click());
+  expect(actions.openIntegration).toHaveBeenCalledWith({ target: "//" + actions.connection.client + "/..." });
+  actions.listDepot.mockResolvedValue([depotEntry("//depot", true)]);
+  await openDepot();
+  await openMenu("//depot");
+  await act(async () => item("Merge / Integrate").click());
+  expect(actions.openIntegration).toHaveBeenCalledWith({ source: "//depot/..." });
 });
 
 it("scopes directory reconciliation and cleanup to the right-clicked folder", async () => {

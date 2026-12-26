@@ -28,7 +28,7 @@ import { FileTreeSkeleton } from "@/components/skeletons";
 import { foldRepoPath, normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
 import { notifyP4Error } from "@/lib/p4-output-notice";
 import { errorMessage, gitApi, isCancelled } from "@/lib/git";
-import { joinRoot, type SearchNode } from "@/lib/file-search";
+import { joinRoot, rootFolderName, trimRootSeparators, type SearchNode } from "@/lib/file-search";
 import { p4Api, relativeToRoot, workspaceFilePath } from "@/lib/p4";
 import { p4DisplayText } from "@/lib/p4-display";
 import { useWorkspaceSearch } from "./use-workspace-search";
@@ -51,7 +51,7 @@ export function P4Files() {
   const [moving, setMoving] = useState<string | null>(null);
   const [operation, setOperation] = useState<{ kind: P4OperationKind; path: string; depot: boolean } | null>(null);
   const root = p4.connection?.root ?? "";
-  const workspaceRoot: FileTreeEntry = { path: root, name: root.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || root, dir: true };
+  const workspaceRoot: FileTreeEntry = { path: root, name: rootFolderName(root) || root, dir: true };
   const depotRoot: FileTreeEntry = { path: "//", name: "//", dir: true };
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<"workspace" | "depot">("workspace");
@@ -191,13 +191,23 @@ export function P4Files() {
       <ContextMenuItem onSelect={() => chooseDirectory(entry.path)}><HistoryIcon />{t("git-files.history")}</ContextMenuItem>
     </ContextMenuContent>;
     const path = p4TreeTarget(entry.path, entry.dir);
+    function integrateDirectory() {
+      if (!connection) return;
+      if (mode === "depot") return p4.openIntegration({ source: path });
+      const clientPath = joinRoot(`//${connection.client}`, relativeToRoot(root, entry.path));
+      p4.openIntegration({ target: joinRoot(clientPath, "...") });
+    }
     return (
       <ContextMenuContent className="min-w-60">
         <ContextMenuItem disabled={p4.busy} onClick={() => void p4.sync([path])}>
           <DownloadIcon />{t("p4.getLatest")}</ContextMenuItem>
         <ContextMenuItem disabled={p4.busy} onSelect={() => setRevisionTarget({ path: entry.path, recursive: entry.dir })}>
           <HistoryIcon />{t("p4.getRevision")}</ContextMenuItem>
-        {entry.dir ? <ContextMenuItem disabled={p4.busy} onClick={() => p4.openIntegration(mode === "depot" ? {source:path} : {target:`//${connection?.client}/${relativeToRoot(root,entry.path).replace(/\/+$/, "")}${relativeToRoot(root,entry.path) ? "/" : ""}...`})}><GitMergeIcon />{t("p4.integration.title")}</ContextMenuItem> : null}
+        {entry.dir ? (
+          <ContextMenuItem disabled={p4.busy} onClick={integrateDirectory}>
+            <GitMergeIcon />{t("p4.integration.title")}
+          </ContextMenuItem>
+        ) : null}
         {entry.dir && mode === "workspace" ? <>
           <ContextMenuItem disabled={p4.busy} onClick={() => void p4.reconcile(entry.path)}><ListChecksIcon />{t("p4.reconcileReview.menu")}</ContextMenuItem>
           <ContextMenuItem disabled={p4.busy} onClick={() => p4.openClean(entry.path)}><BrushCleaningIcon />{t("p4.clean.menu")}</ContextMenuItem>
@@ -530,9 +540,8 @@ function P4DirectoryTree({
 
 function p4TreeTarget(path: string, dir: boolean) {
   if (!dir) return path;
-  const trimmed = path.replace(/[/\\]+$/, "");
-  if (trimmed.endsWith("...")) return trimmed;
-  return trimmed.startsWith("//") ? `${trimmed}/...` : `${trimmed}${trimmed.includes("\\") ? "\\" : "/"}...`;
+  const trimmed = trimRootSeparators(path);
+  return trimmed.endsWith("...") ? trimmed : joinRoot(path, "...");
 }
 
 function TreeMode({
