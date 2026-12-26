@@ -27,6 +27,14 @@ describe("Perforce revision validation", () => {
 });
 
 describe("Perforce operation preview approval", () => {
+  it("keeps empty command failures visible without replacing typed errors or trimming diagnostics", () => {
+    for (const error of [null, undefined, "", new Error(" \n "), { message: "" }]) {
+      expect(p4DisplayError(error, "en")).toBe("Perforce command failed");
+      expect(p4DisplayError(error, "zh-CN")).toBe(i18n.getResource("zh-CN", "translation", "p4.feedback.failed"));
+    }
+    expect(p4DisplayError({ code: "staleReview", message: "" }, "en")).toContain("workspace changed");
+    expect(p4DisplayError("  server message\n", "en")).toBe("  server message\n");
+  });
   it("localizes known application errors while preserving native command diagnostics", () => {
     expect(p4OperationErrorKey("The operation or workspace changed. Preview it again before applying.")).toBe("p4-operations.errors.stale");
     expect(p4OperationErrorKey("Perforce client error: fixture diagnostic")).toBeNull();

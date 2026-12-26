@@ -186,7 +186,8 @@ export function p4DisplayError(error: unknown, language?: string): string {
   const field = /^Enter a valid value for (.+)\.$/.exec(message)?.[1];
   if (field) return t("p4-operations.errors.jobFieldValue", {field, lng: language});
   const key = p4OperationErrorKey(error);
-  return key ? t(key, { lng: language }) : message;
+  if (key) return t(key, { lng: language });
+  return error != null && message.trim() ? message : t("p4.feedback.failed", { lng: language });
 }
 
 export function p4OperationKey(kind: P4OperationKind, connection: P4Connection, request: P4IntegrateRequest | P4UndoRequest): string {

@@ -85,7 +85,7 @@ export function useP4Pending({
         );
         if (!signal.aborted) finish(diff);
       } catch (caught) {
-        if (!signal.aborted) finish(null, p4DisplayError(caught) || t("common.retry"));
+        if (!signal.aborted) finish(null, p4DisplayError(caught));
       }
     });
   }, [cache, guard, updateSession]);

@@ -12,9 +12,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { errorMessage } from "@/lib/git";
-import { errorCode } from "@/lib/native-error";
-import { p4OperationErrorKey, p4OperationKey, validP4Range, validP4Revision, type P4OperationKind } from "@/lib/p4-operation-preview";
+import { errorCode, errorMessage } from "@/lib/native-error";
+import { p4DisplayError, p4OperationKey, validP4Range, validP4Revision, type P4OperationKind } from "@/lib/p4-operation-preview";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4IntegrateRequest, P4UndoRequest, P4UndoSelector } from "@/types/p4";
 
@@ -54,10 +53,9 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
     preview: () => operation === "integrate" ? p4.previewIntegrate(integrateRequest) : p4.previewUndo(undoRequest),
     apply: value => operation === "integrate" ? p4.applyIntegrate(integrateRequest, value) : p4.applyUndo(undoRequest, value),
     formatError(caught) {
-      const message = errorMessage(caught);
-      const errorKey = p4OperationErrorKey(caught);
-      return errorKey ? t(errorKey) : errorCode(caught) === "p4Missing" ? t("desktop.dependencies.p4Missing")
-        : message === "Login cancelled" ? t("p4-operations.cancelled") : message;
+      if (errorCode(caught) === "p4Missing") return t("desktop.dependencies.p4Missing");
+      if (errorMessage(caught) === "Login cancelled") return t("p4-operations.cancelled");
+      return p4DisplayError(caught);
     },
   });
 

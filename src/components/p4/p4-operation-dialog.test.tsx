@@ -142,6 +142,16 @@ it("counts zero, one and multiple files in the integration preview", async () =>
   expect(heading()).toBe("Preview · 2 files");
 });
 
+it("offers recovery even when integration fails without diagnostics", async () => {
+  await show(integration());
+  await click("Preview");
+  p4.applyIntegration.mockRejectedValueOnce(new Error(""));
+  await click("Integrate");
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toBe("Perforce command failed");
+  expect(button("Review pending files").disabled).toBe(false);
+  expect(button("Integrate").disabled).toBe(true);
+});
+
 it("opens pending files for review after a partially failed integration", async () => {
   await show(integration());
   await input("p4-integration-source", "//depot/dev/...");
