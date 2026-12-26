@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -49,21 +48,14 @@ impl Default for WindowState {
 
 fn load_state(app: &AppHandle) -> Option<WindowState> {
     let path = crate::persistence::data_file(app, "window.json").ok()?;
-    if !path.exists() {
-        return None;
-    }
-    let data = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&data).ok()
+    crate::persistence::read_json(&path, || None).unwrap_or_default()
 }
 
 fn save_state(app: &AppHandle, state: &WindowState) {
     let Ok(path) = crate::persistence::data_file(app, "window.json") else {
         return;
     };
-    let Ok(data) = serde_json::to_string_pretty(state) else {
-        return;
-    };
-    let _ = crate::fsutil::write_atomic(&path, data.as_bytes());
+    let _ = crate::persistence::write_json(&path, state);
 }
 
 fn clamp_size(width: f64, height: f64) -> (f64, f64) {

@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
@@ -35,11 +34,7 @@ pub fn load_recents(app: &AppHandle) -> AppResult<Vec<RecentRepo>> {
 
 fn read_recents(app: &AppHandle) -> AppResult<Vec<RecentRepo>> {
     let path = crate::persistence::data_file(app, "recents.json")?;
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let data = fs::read_to_string(&path)?;
-    let mut recents: Vec<RecentRepo> = serde_json::from_str(&data).unwrap_or_default();
+    let mut recents: Vec<RecentRepo> = crate::persistence::read_json(&path, Vec::new)?;
     let mut changed = false;
     for item in &mut recents {
         let normalized = strip_verbatim_prefix(&item.path);
@@ -56,9 +51,7 @@ fn read_recents(app: &AppHandle) -> AppResult<Vec<RecentRepo>> {
 
 fn save_recents(app: &AppHandle, recents: &[RecentRepo]) -> AppResult<()> {
     let path = crate::persistence::data_file(app, "recents.json")?;
-    let data = serde_json::to_string_pretty(recents).unwrap_or_else(|_| "[]".into());
-    crate::fsutil::write_atomic(&path, data.as_bytes())?;
-    Ok(())
+    crate::persistence::write_json(&path, recents)
 }
 
 pub fn remember_repo(

@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use tauri::AppHandle;
 
 use crate::error::AppResult;
@@ -54,13 +53,7 @@ impl Default for AppSession {
 
 pub fn load_session(app: &AppHandle) -> AppResult<AppSession> {
     let path = crate::persistence::data_file(app, "session.json")?;
-    if !path.exists() {
-        return Ok(AppSession::default());
-    }
-    let data = fs::read_to_string(&path)?;
-    Ok(normalize_session(
-        serde_json::from_str(&data).unwrap_or_default(),
-    ))
+    crate::persistence::read_json(&path, AppSession::default).map(normalize_session)
 }
 
 fn normalize_session(mut session: AppSession) -> AppSession {
@@ -124,13 +117,7 @@ fn normalize_path_lists(map: HashMap<String, Vec<String>>) -> HashMap<String, Ve
 pub fn save_session(app: &AppHandle, session: AppSession) -> AppResult<()> {
     let session = normalize_session(session);
     let path = crate::persistence::data_file(app, "session.json")?;
-    crate::fsutil::write_atomic(
-        &path,
-        serde_json::to_string_pretty(&session)
-            .unwrap_or_else(|_| "{}".into())
-            .as_bytes(),
-    )?;
-    Ok(())
+    crate::persistence::write_json(&path, &session)
 }
 
 #[cfg(test)]
