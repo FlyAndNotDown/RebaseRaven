@@ -1,6 +1,6 @@
 import { t, useTranslation } from "@/i18n";
 import { memo, useMemo } from "react";
-import { XIcon } from "lucide-react";
+import { InfoIcon, XIcon } from "lucide-react";
 import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
 import { DiffCode, type DiffLineActions } from "@/components/diff-code";
 import { ConflictEditor } from "@/components/conflict-editor";
@@ -216,8 +216,6 @@ export function DiffViewer({ source }: { source: DiffSource }) {
         <div className="relative min-h-0 flex-1 overflow-hidden">
           <DiffSkeleton fill />
         </div>
-      ) : diff.lines.length === 0 ? (
-        <p className="p-4 text-sm text-muted-foreground">{t("git-files.noTextDiff")}</p>
       ) : (
         <DiffLines
           key={`${source}:${title}`}
@@ -235,5 +233,19 @@ export const DiffLines = memo(function DiffLines({ diff, lineActions, split }: {
   split?: boolean;
 }) {
   const preferredSplit = useWorkspaceSelect((state) => state.prefs.diffSplit);
-  return <DiffCode diff={diff} lineActions={lineActions} split={split ?? preferredSplit} />;
+  useTranslation();
+  return <>
+    {diff.truncated && (
+      <div role="status" className="flex shrink-0 items-center gap-1.5 border-b bg-muted/25 px-3 py-1.5 text-xs text-muted-foreground">
+        <InfoIcon className="size-3.5 shrink-0" />{t("git-files.truncated")}
+      </div>
+    )}
+    {diff.lines.length > 0 ? (
+      <DiffCode diff={diff} lineActions={lineActions} split={split ?? preferredSplit} />
+    ) : !diff.truncated && (
+      <div role="status" className="flex flex-1 flex-col items-center justify-center gap-1.5 p-4 text-center text-sm text-muted-foreground">
+        {t("git-files.noTextDiff")}
+      </div>
+    )}
+  </>;
 });

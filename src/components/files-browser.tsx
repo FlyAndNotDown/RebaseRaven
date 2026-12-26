@@ -782,7 +782,7 @@ function FileCommitDiff({
     <DiffSearchScope lines={diff} enabled={textual} className="absolute inset-0">
       <div className="flex h-10 shrink-0 items-center justify-end border-b px-2"><DiffToolbar textual={Boolean(textual)} source={source ? {kind:"git", repoPath, source} : null} line={diff.lines.find(line => line.newLineno)?.newLineno ?? null} /></div>
       <DiffSearchBar />
-      {image ? <ImageDiff repoPath={repoPath} source={source} refreshIdentity={diff} /> : diff.binary ? <p className="p-4 text-sm text-muted-foreground">{t("git-files.binaryFile")}</p> : diff.lines.length === 0 ? <p className="p-4 text-sm text-muted-foreground">{t("git-files.noTextDiff")}</p> : <DiffLines diff={diff} />}
+      {image ? <ImageDiff repoPath={repoPath} source={source} refreshIdentity={diff} /> : diff.binary ? <p className="p-4 text-sm text-muted-foreground">{t("git-files.binaryFile")}</p> : <DiffLines diff={diff} />}
     </DiffSearchScope>
   );
 }

@@ -393,9 +393,6 @@ export const DiffCode = memo(function DiffCode({
             ? pairs.slice(rows.start, rows.end).map((row, offset) => splitRow(row, rows.start + offset))
             : diff.lines.slice(rows.start, rows.end).map((_, offset) => unifiedRow(rows.start + offset))}
           <div className="transition-none" style={{ height: rows.after }} />
-          {diff.truncated ? (
-            <div className="px-3 py-2 text-muted-foreground">{t("git-files.truncated")}</div>
-          ) : null}
         </pre>
       </ScrollArea>
       <Dialog open={confirmDiscard !== null} onOpenChange={(open) => !open && setConfirmDiscard(null)}>

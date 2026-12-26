@@ -36,7 +36,7 @@
   "clear": "清除",
   "historyFailed": "无法加载提交历史",
   "searchFailed": "无法搜索文件",
-  "truncated": "差异已截断",
+  "truncated": "差异已截断，仅显示部分内容",
   "discardDescription": "所选改动将从工作区中移除。此操作无法撤销。",
   "cancel": "取消",
   "discard": "丢弃",

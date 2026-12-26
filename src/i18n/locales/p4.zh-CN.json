@@ -16,7 +16,6 @@
   "diff": "差异",
   "sideBySide": "并排显示",
   "binaryFile": "二进制文件",
-  "diffTruncated": "差异内容已截断",
   "thatPathIsNotInThisWorkspace": "此路径不在当前工作区中。",
   "progress": {
     "counting": "正在统计文件",

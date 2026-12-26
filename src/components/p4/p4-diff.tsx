@@ -97,16 +97,9 @@ export function P4Diff({
       ) : null}
       {error ? <p role="alert" className="p-3 text-sm text-destructive">{error}</p> : loading ? <div className="relative min-h-0 flex-1"><DiffSkeleton fill /></div> : fileSource && image ? <P4ImageDiff source={fileSource} refreshIdentity={diff} captions={captions} /> : diff.binary ? (
         <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">{t("p4.binaryFile")}</div>
-      ) : diff.lines.length === 0 ? (
-        <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
-          {t("p4.noTextDifferences")}
-        </div>
       ) : (
         <DiffLines diff={diff} split={sideBySide} />
       )}
-      {diff.truncated && !image ? (
-        <div className="shrink-0 border-t px-3 py-1.5 text-[11px] text-muted-foreground">{t("p4.diffTruncated")}</div>
-      ) : null}
     </DiffSearchScope>
   );
 }

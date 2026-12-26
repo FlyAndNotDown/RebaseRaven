@@ -16,7 +16,6 @@
   "diff": "Diff",
   "sideBySide": "Side by side",
   "binaryFile": "Binary file",
-  "diffTruncated": "Diff truncated",
   "thatPathIsNotInThisWorkspace": "That path is not in this workspace.",
   "progress": {
     "counting": "Counting files",
