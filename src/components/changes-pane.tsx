@@ -321,7 +321,11 @@ export function ChangesPane() {
   }
 
   function onListKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (combined.length === 0) return;
+    if (!combined.length || event.defaultPrevented || isComposingKey(event.nativeEvent)) return;
+    // Buttons and portalled menus own their keyboard actions. Only a file row
+    // shares the list shortcuts when it retains focus after a pointer click.
+    const target = event.target;
+    if (target !== event.currentTarget && !(target instanceof HTMLElement && target.hasAttribute("data-change-file"))) return;
     const current = changeSelection
       ? combined.findIndex(
           (item) => item.section === activeSection && item.file.path === changeSelection.path,
@@ -631,6 +635,7 @@ export function ChangesPane() {
             <HoverTip label={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
             <button
               type="button"
+              data-change-file=""
               tabIndex={-1}
               className="flex min-w-0 flex-1 items-baseline gap-2 text-left"
               onClick={(event) => clickFile(event, section, file.path)}
