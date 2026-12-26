@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const FILE_LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) const FILE_TOO_LARGE: &str = "External file previews are limited to 64 MiB.";
 
 pub struct FilePair {
     pub path: String,
@@ -90,9 +91,7 @@ impl ExternalFiles {
     }
     pub fn revision(&self, name: &str, bytes: &[u8]) -> AppResult<PathBuf> {
         if bytes.len() > FILE_LIMIT {
-            return Err(AppError::msg(
-                "External file previews are limited to 64 MiB.",
-            ));
+            return Err(AppError::msg(FILE_TOO_LARGE));
         }
         let directory = tempfile::Builder::new()
             .prefix("rebaseraven-revision-")

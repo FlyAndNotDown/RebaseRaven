@@ -549,16 +549,13 @@ pub fn launch_difftool(
         if !object_exists(repo, &format!(":0:{rel}")) {
             let file = ensure_inside_workdir(repo, &rel)?;
             if file.is_file() {
-                if fs::metadata(&file)?.len() > crate::file_tools::FILE_LIMIT as u64 {
-                    return Err(AppError::msg(
-                        "External file previews are limited to 64 MiB.",
-                    ));
-                }
+                let bytes = crate::fsutil::read_regular_file(&file, crate::file_tools::FILE_LIMIT)?
+                    .ok_or_else(|| AppError::msg(crate::file_tools::FILE_TOO_LARGE))?;
                 return crate::file_tools::external_diff(
                     crate::file_tools::FilePair {
                         path: rel,
                         before: None,
-                        after: Some(fs::read(file)?),
+                        after: Some(bytes),
                         working_path: None,
                     },
                     None,
