@@ -1,12 +1,12 @@
 import { t, useTranslation } from "@/i18n";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { ArchiveRestoreIcon, CheckIcon, Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
-  ContextMenu,
+  LazyContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
@@ -57,10 +57,10 @@ export function StashPane() {
                 key={stash.entryId}
                 stash={stash}
                 selected={stashSelection?.entryId === stash.entryId}
-                onSelect={() => void selectStash(stash)}
-                onApply={() => void stashApply(stash.entryId)}
-                onPop={() => void stashPop(stash.entryId)}
-                onDrop={() => setDropping(stash)}
+                onSelect={selectStash}
+                onApply={stashApply}
+                onPop={stashPop}
+                onDrop={setDropping}
               />
             ))}
           </div>
@@ -145,7 +145,7 @@ export function StashComposer() {
   );
 }
 
-function StashRow({
+const StashRow = memo(function StashRow({
   stash,
   selected,
   onSelect,
@@ -155,43 +155,44 @@ function StashRow({
 }: {
   stash: StashInfo;
   selected: boolean;
-  onSelect: () => void;
-  onApply: () => void;
-  onPop: () => void;
-  onDrop: () => void;
+  onSelect: (stash: StashInfo) => void;
+  onApply: (entryId: string) => void;
+  onPop: (entryId: string) => void;
+  onDrop: (stash: StashInfo) => void;
 }) {
   useTranslation();
   const label = stash.message || t("git.ui.no_message");
 
   return (
-    <ContextMenu>
-      <HoverTip label={label}>
-      <ContextMenuTrigger asChild>
-        <button
-          type="button"
-          className={cn(
-            "block w-full min-w-0 overflow-hidden rounded-md px-1.5 py-2 text-left hover:bg-muted/70",
-            selected && "bg-muted",
-          )}
-          onClick={onSelect}
-        >
-          <div className="truncate text-sm">{label}</div>
-          <div className="mt-0.5 flex min-w-0 items-center gap-2 font-mono text-[11px] text-muted-foreground">
-            <span className="shrink-0">{`stash@{${stash.index}}`}</span>
-            <span className="min-w-0 truncate">{stash.id.slice(0, 7)}</span>
-          </div>
-        </button>
-      </ContextMenuTrigger>
-      </HoverTip>
+    <LazyContextMenu content={() => (
       <ContextMenuContent className="min-w-36">
-        <ContextMenuItem onClick={onApply}>
+        <ContextMenuItem onClick={() => onApply(stash.entryId)}>
           <CheckIcon />{t("git.ui.apply")}</ContextMenuItem>
-        <ContextMenuItem onClick={onPop}>
+        <ContextMenuItem onClick={() => onPop(stash.entryId)}>
           <ArchiveRestoreIcon />{t("git.ui.pop")}</ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem variant="destructive" onClick={onDrop}>
+        <ContextMenuItem variant="destructive" onClick={() => onDrop(stash)}>
           <Trash2Icon />{t("git.ui.drop")}</ContextMenuItem>
       </ContextMenuContent>
-    </ContextMenu>
+    )}>
+      <HoverTip label={label}>
+        <ContextMenuTrigger asChild>
+          <button
+            type="button"
+            className={cn(
+              "block w-full min-w-0 overflow-hidden rounded-md px-1.5 py-2 text-left hover:bg-muted/70",
+              selected && "bg-muted",
+            )}
+            onClick={() => onSelect(stash)}
+          >
+            <div className="truncate text-sm">{label}</div>
+            <div className="mt-0.5 flex min-w-0 items-center gap-2 font-mono text-[11px] text-muted-foreground">
+              <span className="shrink-0">{`stash@{${stash.index}}`}</span>
+              <span className="min-w-0 truncate">{stash.id.slice(0, 7)}</span>
+            </div>
+          </button>
+        </ContextMenuTrigger>
+      </HoverTip>
+    </LazyContextMenu>
   );
-}
+});
