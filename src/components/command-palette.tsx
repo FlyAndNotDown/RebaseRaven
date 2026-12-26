@@ -4,13 +4,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SearchIcon } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
-import { normalizeRepoPath } from "@/lib/format";
 import { fuzzyMatcher } from "@/lib/fuzzy";
 import { rankedMatches } from "@/lib/ranked-matches";
 import { SHORTCUTS, formatCombo, isComposingKey, isEditableTarget, matchesCombo, type ShortcutId } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { WELCOME_TAB_ID, useGitPick } from "@/state/git-context";
-import { asVcs } from "@/state/session";
+import { asVcs, repoTabKey } from "@/state/session";
 import { useP4Pick } from "@/state/p4-context";
 import type { BranchInfo } from "@/types/git";
 
@@ -238,12 +237,17 @@ function usePaletteResults(commands: Command[], repoOpen: boolean, query: string
         for (const remote of branches.remote) list.push(remote);
       }
     }
-    const open = new Set(tabs.flatMap(tab => tab.kind === "repo" ? [normalizeRepoPath(tab.path)] : []));
+    const seen = new Set<string>();
+    for (const tab of tabs) {
+      if (tab.kind === "repo") seen.add(repoTabKey(tab.path, tab.vcs));
+    }
     let shown = 0;
     for (const recent of recents) {
-      if (open.has(normalizeRepoPath(recent.path))) continue;
+      const id = repoTabKey(recent.path, recent.vcs);
+      if (seen.has(id)) continue;
+      seen.add(id);
       list.push({
-        id: `repo:${recent.path}`,
+        id,
         label: t("desktop.commandPalette.openRepository", { name: recent.name }),
         detail: recent.path,
         group: t("desktop.appMenu.recent_repositories"),

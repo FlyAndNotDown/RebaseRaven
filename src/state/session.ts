@@ -116,6 +116,11 @@ export function repoTabId(path: string, vcs: VcsKind = "git"): string {
   return vcs === "perforce" ? `p4:${path}` : `repo:${path}`;
 }
 
+/** Comparison key only. Preserve the original path for tab IDs and native commands. */
+export function repoTabKey(path: string, vcs?: string): string {
+  return repoTabId(normalizeRepoPath(path), asVcs(vcs));
+}
+
 export function emptySession(
   path: string,
   historyRevs: string[] = [],
@@ -206,25 +211,25 @@ export function restoreWorkspaceTabs(session: AppSession, recents: readonly Rece
   const entries = session.openRepos?.length ? session.openRepos : session.openPaths.map(path => ({ path, vcs: "git" }));
   const names = new Map<string, string>();
   for (const recent of recents) {
-    const key = repoTabId(normalizeRepoPath(recent.path), asVcs(recent.vcs));
+    const key = repoTabKey(recent.path, recent.vcs);
     if (!names.has(key)) names.set(key, recent.name);
   }
   const open = new Map<string, RepoTab>();
   for (const entry of entries) {
     const vcs = asVcs(entry.vcs);
-    const key = repoTabId(normalizeRepoPath(entry.path), vcs);
+    const key = repoTabKey(entry.path, vcs);
     if (!open.has(key)) open.set(key, tabFromPath(entry.path, names.get(key), vcs));
   }
   // A tab opened during startup already has a live ID and possibly a snapshot.
   for (const tab of opened) {
-    if (tab.kind === "repo") open.set(repoTabId(normalizeRepoPath(tab.path), tab.vcs), tab);
+    if (tab.kind === "repo") open.set(repoTabKey(tab.path, tab.vcs), tab);
   }
   const tabs = Array.from(open.values());
   if (session.active === WELCOME_TAB_ID || !tabs.length) return { tabs, activeId: WELCOME_TAB_ID };
 
   // Sessions predating Perforce stored the Git path without a tab prefix.
   const path = session.active.replace(/^(?:repo|p4):/, "");
-  const activeKey = repoTabId(normalizeRepoPath(path), session.active.startsWith("p4:") ? "perforce" : "git");
+  const activeKey = repoTabKey(path, session.active.startsWith("p4:") ? "perforce" : "git");
   return { tabs, activeId: (open.get(activeKey) ?? tabs[0]).id };
 }
 

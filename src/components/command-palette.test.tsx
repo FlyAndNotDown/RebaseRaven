@@ -195,3 +195,28 @@ it("cycles between repositories from the welcome tab and wraps both ends", async
   await press("PageDown", window, modifier);
   expect(git.setActiveTab.mock.calls).toEqual([[project.id], [scene.id], [project.id]]);
 });
+
+it("hides open aliases without hiding a recent workspace of the other system", async () => {
+  git.recents = [
+    { path: project.path + "/", name: "already-open", lastOpened: 8, vcs: "git" },
+    { path: project.path, name: "other-client", lastOpened: 7, vcs: "perforce" },
+  ];
+  await render();
+  expect(dialog().textContent).not.toContain("already-open");
+  await search("other-client");
+  expect(options()).toHaveLength(1);
+  await press("Enter", input());
+  expect(navigation.openPath).toHaveBeenCalledExactlyOnceWith(project.path, "perforce");
+});
+
+it("keeps the first six unopened recents, searches by path, and detects legacy entries", async () => {
+  git.recents = Array.from({ length: 9 }, (_, i) => ({
+    path: `/team/special-${i}`, name: `project-${i}`, lastOpened: 10 - i,
+  }));
+  await render();
+  expect(options().filter(item => item.textContent?.includes("/team/"))).toHaveLength(6);
+  await search("special-8");
+  expect(options()).toHaveLength(1);
+  await act(async () => options()[0].click());
+  expect(navigation.openPath).toHaveBeenCalledExactlyOnceWith("/team/special-8", undefined);
+});
