@@ -1,0 +1,196 @@
+// @vitest-environment jsdom
+import { act, useLayoutEffect } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { invoke } from "@tauri-apps/api/core";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { gitApi } from "@/lib/git";
+import type { BranchList } from "@/types/git";
+import type { GitMutation } from "./git-mutations";
+import { RepositoryOperations } from "./repository-operations";
+import { emptySession, type RepoSession } from "./session";
+import { snapshot } from "./snapshot-fixture";
+import { useGitHistory } from "./use-git-history";
+import { useGitRefs } from "./use-git-refs";
+
+const tab = { id: "tab", kind: "repo", vcs: "git", path: "/project" };
+const saveHistory = vi.fn();
+const loadComparison = vi.fn(async () => {});
+const runMutation = vi.fn<GitMutation>();
+vi.mock("@tauri-apps/api/core", async original => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn(),
+}));
+vi.mock("./workspace-context", () => ({ useWorkspacePick: () => ({
+  activeTabIdRef: { current: tab.id }, tabsRef: { current: [tab] }, saveHistory,
+}) }));
+vi.mock("./activity-context", () => ({ useActivityActions: () => ({
+  runActivity: (_label: string, _detail: string, run: (id: string) => Promise<unknown>) => run("activity"),
+}) }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+
+const branches: BranchList = {
+  current: "main", isDetached: false, remoteLoaded: true,
+  local: [{ name: "topic", fullRef: "refs/heads/topic", isHead: false, isRemote: false, upstream: null }],
+  remote: [{ name: "origin/main", fullRef: "refs/remotes/origin/main", isHead: false, isRemote: true, upstream: null }],
+  tags: [{ name: "v1" }],
+};
+const sessionForTab = (): RepoSession => ({
+  ...emptySession(tab.path, ["topic", "origin/main", "v1"], ["remote:origin", "remote:origin/team", "remote:fork"]),
+  snapshot: snapshot({ branches }), view: "history", commitsLoaded: true,
+});
+let root: Root, operations: RepositoryOperations, actions: ReturnType<typeof useGitRefs>;
+const sessionsRef = { current: { tab: sessionForTab() } };
+const patchSession = vi.fn((_id: string, patch: Partial<RepoSession>) => {
+  sessionsRef.current.tab = { ...sessionsRef.current.tab, ...patch };
+});
+
+function Probe() {
+  const access = { sessionsRef, operations, patchSession };
+  const history = useGitHistory(access);
+  const refs = useGitRefs({ ...access, history, runMutation, loadComparison });
+  useLayoutEffect(() => { actions = refs; });
+  return null;
+}
+
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.clearAllMocks();
+  sessionsRef.current.tab = sessionForTab();
+  operations = new RepositoryOperations();
+  vi.mocked(invoke).mockResolvedValue(snapshot({ branches }));
+  runMutation.mockImplementation(async (_label, action) => {
+    await action(tab.path, "activity");
+    return true;
+  });
+  vi.spyOn(gitApi, "getCommits").mockResolvedValue([]);
+  vi.spyOn(gitApi, "getBranches").mockResolvedValue(branches);
+  root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const changes = {
+  create: () => actions.createBranch("new", true),
+  rename: () => actions.renameBranch("topic", "renamed"),
+  upstream: () => actions.setBranchUpstream("topic", "origin/main"),
+  tag: () => actions.deleteTag("v1"),
+  renameRemote: () => actions.renameRemote("origin", "upstream"),
+  deleteRemote: () => actions.deleteRemote("origin"),
+};
+
+it.each(Object.entries(changes))("discards %s follow-up work after a close and reopen", async (_, change) => {
+  const pending = change();
+  operations.close(tab.id);
+  operations.owner(tab.id);
+  sessionsRef.current.tab = sessionForTab();
+  await pending;
+  expect(patchSession).not.toHaveBeenCalled();
+  expect(saveHistory).not.toHaveBeenCalled();
+  expect(gitApi.getCommits).not.toHaveBeenCalled();
+  expect(gitApi.getBranches).not.toHaveBeenCalled();
+});
+
+it("renames a remote in the comparison, filters and expanded folders with one history read", async () => {
+  const base = { rev: "refs/remotes/origin/main", label: "origin/main" };
+  const head = { rev: "refs/heads/topic", label: "topic" };
+  const session = sessionsRef.current.tab;
+  session.comparison = { base, head, files: [], path: null };
+  expect(await changes.renameRemote()).toBe(true);
+  expect(loadComparison).toHaveBeenCalledExactlyOnceWith(
+    { rev: "refs/remotes/upstream/main", label: "upstream/main" }, head, tab.id,
+  );
+  expect(sessionsRef.current.tab.historyRevs).toEqual(["refs/heads/topic", "refs/remotes/upstream/main", "refs/tags/v1"]);
+  expect(sessionsRef.current.tab.historyExpanded).toEqual(["remote:upstream", "remote:upstream/team", "remote:fork"]);
+  expect(gitApi.getCommits).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["branch", () => actions.checkoutBranch("refs/heads/topic")],
+  ["detached commit", () => actions.checkoutDetached("abc123")],
+  ["new branch", changes.create],
+] as const)("revokes the old change preview after checking out a %s", async (_, checkout) => {
+  const current = operations.latestRead(tab.id, "change");
+  const session = sessionsRef.current.tab;
+  session.changeSelection = { type: "change", path: "note", staged: false };
+  session.changeDiffError = "Previous read failed";
+  await checkout();
+  expect(current()).toBe(false);
+  expect(sessionsRef.current.tab.changeSelection).toBeNull();
+  expect(sessionsRef.current.tab.changeDiffError).toBeNull();
+});
+
+it("preserves the selection when creating a branch without switching or when checkout fails", async () => {
+  const current = operations.latestRead(tab.id, "change");
+  const session = sessionsRef.current.tab;
+  const selection = { type: "change" as const, path: "note", staged: false };
+  session.changeSelection = selection;
+  expect(await actions.createBranch("new", false)).toBe(true);
+  runMutation.mockResolvedValueOnce(false);
+  await actions.checkoutBranch("refs/heads/topic");
+  expect(sessionsRef.current.tab.changeSelection).toBe(selection);
+  expect(current()).toBe(true);
+  expect(gitApi.getCommits).toHaveBeenCalledOnce();
+});
+
+it("renames and removes selected refs without clearing unrelated filters", async () => {
+  await changes.rename();
+  expect(sessionsRef.current.tab.historyRevs).toEqual(["refs/heads/renamed", "refs/remotes/origin/main", "refs/tags/v1"]);
+  await changes.tag();
+  expect(sessionsRef.current.tab.historyRevs).toEqual(["refs/heads/renamed", "refs/remotes/origin/main"]);
+  await changes.deleteRemote();
+  expect(sessionsRef.current.tab.historyRevs).toEqual(["refs/heads/renamed"]);
+  expect(sessionsRef.current.tab.historyExpanded).toEqual(["remote:fork"]);
+  expect(gitApi.getCommits).toHaveBeenCalledTimes(3);
+});
+
+it("does not delete against a changed repository or force an unmerged local branch", async () => {
+  const remove = vi.spyOn(gitApi, "deleteBranch").mockRejectedValue(new Error("not fully merged"));
+  const ref = "refs/heads/topic";
+  expect(await actions.deleteBranch(ref, false, { tabId: tab.id, repoPath: "/another" })).toBe(false);
+  expect(remove).not.toHaveBeenCalled();
+  expect(await actions.deleteBranch(ref)).toBe("unmerged");
+  expect(remove).toHaveBeenCalledExactlyOnceWith(tab.path, ref, "activity", false);
+  expect(patchSession).not.toHaveBeenCalled();
+});
+
+it("keeps history intact on cancellation and reloads it after remote branch deletion", async () => {
+  const remove = vi.spyOn(gitApi, "deleteBranch").mockRejectedValueOnce(new Error("Cancelled"))
+    .mockResolvedValueOnce(snapshot({ branches: { ...branches, remote: [] } }));
+  const ref = "refs/remotes/origin/main";
+  expect(await actions.deleteBranch(ref)).toBe(false);
+  expect(toast.info).toHaveBeenCalledOnce();
+  expect(patchSession).not.toHaveBeenCalled();
+  expect(await actions.deleteBranch(ref)).toBe(true);
+  expect(remove).toHaveBeenCalledTimes(2);
+  expect(sessionsRef.current.tab.historyRevs).toEqual(["refs/heads/topic", "refs/tags/v1"]);
+  expect(gitApi.getBranches).toHaveBeenCalledOnce();
+  expect(gitApi.getCommits).toHaveBeenCalledOnce();
+});
+
+it("passes the start point and an explicit upstream removal to Git", async () => {
+  await actions.createBranch("release", false, "refs/tags/v1");
+  await actions.setBranchUpstream("topic", null);
+  expect(invoke).toHaveBeenCalledWith("create_branch", {
+    repoPath: tab.path, name: "release", switch: false, start: "refs/tags/v1",
+  });
+  expect(invoke).toHaveBeenCalledWith("set_branch_upstream", {
+    repoPath: tab.path, name: "topic", upstream: null,
+  });
+});
+
+it("fetches only the added remote and keeps the follow-up cancellable", async () => {
+  expect(await actions.addRemote("fork", "https://example.com/project.git")).toBe(true);
+  expect(invoke).toHaveBeenNthCalledWith(1, "add_remote", {
+    repoPath: tab.path, name: "fork", url: "https://example.com/project.git",
+  });
+  expect(invoke).toHaveBeenNthCalledWith(2, "fetch_remote", {
+    repoPath: tab.path, remote: "fork", all: false, prune: false, activityId: "activity",
+  });
+  expect(runMutation.mock.calls[1][3]).toEqual({ cancellable: true, tabId: tab.id });
+  expect(gitApi.getBranches).toHaveBeenCalledOnce();
+});
