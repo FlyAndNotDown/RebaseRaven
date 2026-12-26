@@ -298,13 +298,10 @@ pub(super) fn work_file_path(repo: &Repository, path: &str) -> AppResult<PathBuf
 
 /// Reads at most `MAX_TEXT_BYTES`; the flag reports whether the file was longer.
 pub(super) fn read_text_prefix(path: &Path) -> AppResult<(Vec<u8>, bool)> {
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(MAX_TEXT_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    let truncated = bytes.len() as u64 > MAX_TEXT_BYTES;
-    bytes.truncate(MAX_TEXT_BYTES as usize);
-    Ok((bytes, truncated))
+    Ok(crate::fsutil::read_regular_prefix(
+        path,
+        MAX_TEXT_BYTES as usize,
+    )?)
 }
 
 pub(super) fn parse_blame_porcelain(

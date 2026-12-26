@@ -1,5 +1,4 @@
 use super::*;
-use std::io::Read;
 
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
@@ -103,12 +102,7 @@ fn added_file_diff(root: &Path, local: &Path, path: &str, file_type: &str) -> Ap
     if !fs::metadata(&local)?.is_file() {
         return Err(AppError::msg("Choose a regular workspace file."));
     }
-    let mut bytes = Vec::new();
-    fs::File::open(local)?
-        .take((MAX_PREVIEW_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    let truncated = bytes.len() > MAX_PREVIEW_BYTES;
-    bytes.truncate(MAX_PREVIEW_BYTES);
+    let (bytes, truncated) = crate::fsutil::read_regular_prefix(&local, MAX_PREVIEW_BYTES)?;
     Ok(content_file_diff(
         path,
         &bytes,

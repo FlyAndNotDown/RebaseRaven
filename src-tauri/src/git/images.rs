@@ -245,10 +245,10 @@ fn worktree_side(
     if metadata.len() > MAX_IMAGE_BYTES as u64 {
         return Ok(Some(oversized_image(metadata.len())));
     }
-    let mut bytes = Vec::new();
-    fs::File::open(full)?
-        .take(MAX_IMAGE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    let (bytes, truncated) = crate::fsutil::read_regular_prefix(full, MAX_IMAGE_BYTES)?;
+    if truncated {
+        return Ok(Some(oversized_image(MAX_IMAGE_BYTES as u64 + 1)));
+    }
     Ok(Some(reader.side(path, &bytes)))
 }
 

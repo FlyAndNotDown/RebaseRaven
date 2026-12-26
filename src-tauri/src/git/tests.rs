@@ -3632,6 +3632,9 @@ fn file_views_reject_symlinks_that_leave_the_repository() {
     std::os::unix::fs::symlink(&outside, root.join("linked-directory")).unwrap();
     std::os::unix::fs::symlink(outside.join("private.txt"), root.join("linked-file")).unwrap();
 
+    fs::write(root.join("note.txt"), "inside\n").unwrap();
+    std::os::unix::fs::symlink("note.txt", root.join("local-link")).unwrap();
+    assert_eq!(read_file(&repo, "local-link").unwrap().text, "inside");
     assert!(list_directory(&repo, "linked-directory").is_err());
     assert!(read_file(&repo, "linked-file").is_err());
     assert!(read_file(&repo, "linked-directory/private.txt").is_err());

@@ -10,7 +10,6 @@ use crate::diff::FileDiff;
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const TEXT_LIMIT: usize = 2 * 1024 * 1024;
@@ -276,13 +275,7 @@ pub(super) fn read_version(
         return Ok((Vec::new(), false));
     }
     if let Some(local) = &version.local {
-        let mut bytes = Vec::new();
-        fs::File::open(local)?
-            .take((limit + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        let truncated = bytes.len() > limit;
-        bytes.truncate(limit);
-        return Ok((bytes, truncated));
+        return Ok(crate::fsutil::read_regular_prefix(local, limit)?);
     }
     cli::read_file_prefix(
         &env_for(connection),
