@@ -829,6 +829,42 @@ fn rebase_skip_keeps_later_commits_after_a_conflict() {
 }
 
 #[test]
+fn rebase_conflict_uses_the_repository_comment_prefix() {
+    check_rebase_comment_prefix(";");
+}
+
+#[test]
+fn rebase_conflict_keeps_headings_with_automatic_comments() {
+    check_rebase_comment_prefix("auto");
+}
+
+fn check_rebase_comment_prefix(prefix: &str) {
+    let (root, mut repo) = temp_repo();
+    config_set_local(&repo, "core.commentChar", prefix).unwrap();
+    commit_file(&repo, &root, "note.txt", "base\n", "base");
+    branch_here(&repo, "topic");
+    commit_file(&repo, &root, "note.txt", "upstream\n", "upstream");
+    let onto = head_id(&repo);
+    switch_to(&repo, "topic");
+    commit_file(
+        &repo,
+        &root,
+        "note.txt",
+        "local\n",
+        "#42 Update\n\n# Details",
+    );
+    assert!(rebase_onto(&mut repo, &onto, None).is_err());
+    let message = git_operation(&repo).unwrap().message;
+    resolve_conflict(&mut repo, "note.txt", "theirs").unwrap();
+    let continued = operation_continue(&mut repo, message.as_deref());
+    let summary = head_summary(&repo);
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(message.as_deref(), Some("#42 Update\n\n# Details"));
+    continued.unwrap();
+    assert_eq!(summary, "#42 Update");
+}
+
+#[test]
 fn rebase_conflict_can_continue() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "file.txt", "base\n", "base");

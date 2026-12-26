@@ -509,7 +509,7 @@ pub(super) fn operation_with_progress(
     let git_dir = repo.path();
     if let Some(rebase) = rebase {
         let message = rebase_messages::paused_message(repo)
-            .or_else(|| read_commit_message(&git_dir.join("rebase-merge/message")))
+            .or_else(|| read_commit_message(repo, "rebase-merge/message"))
             .or_else(|| {
                 // The apply backend has already removed the patch and comments.
                 // A leading '#' in this file is part of the actual message.
@@ -518,7 +518,7 @@ pub(super) fn operation_with_progress(
                     .map(|text| text.trim().to_owned())
                     .filter(|text| !text.is_empty())
             })
-            .or_else(|| read_commit_message(&git_dir.join("MERGE_MSG")));
+            .or_else(|| read_commit_message(repo, "MERGE_MSG"));
         return Some(GitOperation {
             kind: "rebase".to_string(),
             head_name: rebase.head_name.clone(),
@@ -546,19 +546,57 @@ pub(super) fn operation_with_progress(
         onto,
         step: None,
         total: None,
-        message: read_commit_message(&git_dir.join("MERGE_MSG")),
+        message: read_commit_message(repo, "MERGE_MSG"),
     })
 }
 
-/// Reads a prepared commit message without the `#` comment lines git adds,
-/// such as the list of conflicted files.
-pub(super) fn read_commit_message(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
-    let kept: Vec<&str> = text
+/// Git writes its conflict list using the last configured comment prefix.
+/// Query both aliases in config order only when a prepared message exists.
+fn read_commit_message(repo: &Repository, relative: &str) -> Option<String> {
+    let text = fs::read_to_string(repo.path().join(relative)).ok()?;
+    let config = run_git_stdout(
+        repo.workdir(),
+        &[
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^core\.comment(char|string)$",
+        ],
+    )
+    .unwrap_or_default();
+    let prefix = std::str::from_utf8(&config)
+        .ok()
+        .and_then(|entries| entries.split_terminator('\0').next_back())
+        .and_then(|entry| entry.split_once('\n'))
+        .map(|(_, value)| value)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("#");
+    clean_prepared_message(&text, prefix)
+}
+
+fn clean_prepared_message(text: &str, prefix: &str) -> Option<String> {
+    let automatic = prefix.eq_ignore_ascii_case("auto");
+    let prefix = if automatic { "#" } else { prefix };
+    let scissors = format!("{prefix} ------------------------ >8");
+    let mut kept: Vec<&str> = text
         .lines()
-        .take_while(|line| !line.starts_with("# ------------------------ >8"))
-        .filter(|line| !line.starts_with('#'))
+        .take_while(|line| !line.starts_with(&scissors))
+        .filter(|line| automatic || !line.starts_with(prefix))
         .collect();
+    // In auto mode Git chooses an unused marker when editing, but the
+    // prepared file already contains a '#' conflict footer. Only remove
+    // the trailing heading and its tab-indented paths, not authored headings.
+    if automatic {
+        if let Some(heading) = kept.iter().rposition(|line| !line.starts_with("#\t")) {
+            if heading + 1 < kept.len()
+                && kept[heading].starts_with("# ")
+                && kept[heading].ends_with(':')
+                && (heading == 0 || kept[heading - 1].is_empty())
+            {
+                kept.truncate(heading);
+            }
+        }
+    }
     let message = kept.join("\n").trim().to_string();
     (!message.is_empty()).then_some(message)
 }
@@ -686,6 +724,28 @@ mod tests {
         .unwrap()
         .status
         .success()
+    }
+
+    #[test]
+    fn automatic_comments_preserve_authored_hash_lines() {
+        let body = "#12 Title\n\n# Heading\n#\tExample";
+        assert_eq!(
+            super::clean_prepared_message(body, "auto").as_deref(),
+            Some(body)
+        );
+    }
+
+    #[test]
+    fn prepared_messages_preserve_non_comment_headings_and_stop_at_scissors() {
+        let body = "#42 Update\r\n// note\r\n\r\n# heading\r\n// ------------------------ >8 ------------------------\r\npatch";
+        assert_eq!(
+            super::clean_prepared_message(body, "//").as_deref(),
+            Some("#42 Update\n\n# heading")
+        );
+        assert_eq!(
+            super::clean_prepared_message("# Conflicts:\n#\tfile\n", "#"),
+            None
+        );
     }
 
     #[test]
