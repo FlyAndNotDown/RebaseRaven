@@ -207,22 +207,15 @@ pub(super) fn file_kinds(
 
 pub fn read_file(repo: &Repository, path: &str) -> AppResult<FileText> {
     let full = work_file_path(repo, path)?;
-    let too_large = fs::metadata(&full)
-        .map_err(|_| AppError::msg("File not found"))?
-        .len()
-        > MAX_TEXT_BYTES;
-    let (bytes, grew_too_large) = if too_large {
-        (Vec::new(), false)
-    } else {
-        read_text_prefix(&full).map_err(|_| AppError::msg("File not found"))?
-    };
-    if too_large || grew_too_large || bytes.iter().take(8192).any(|byte| *byte == 0) {
+    let bytes = read_text_bytes(&full).map_err(|_| AppError::msg("File not found"))?;
+    let Some(bytes) = bytes.filter(|bytes| !bytes.iter().take(8192).any(|byte| *byte == 0)) else {
         return Ok(FileText {
             binary: true,
             text: String::new(),
         });
-    }
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    };
+    let mut text = String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
     if text.ends_with('\n') {
         text.pop();
         if text.ends_with('\r') {
@@ -294,9 +287,8 @@ pub(super) fn work_file_path(repo: &Repository, path: &str) -> AppResult<PathBuf
     ensure_inside_workdir(repo, &rel)
 }
 
-/// Reads at most `MAX_TEXT_BYTES`; the flag reports whether the file was longer.
-pub(super) fn read_text_prefix(path: &Path) -> AppResult<(Vec<u8>, bool)> {
-    Ok(crate::fsutil::read_regular_prefix(
+pub(super) fn read_text_bytes(path: &Path) -> AppResult<Option<Vec<u8>>> {
+    Ok(crate::fsutil::read_regular_file(
         path,
         MAX_TEXT_BYTES as usize,
     )?)
@@ -365,4 +357,32 @@ pub(super) fn parse_blame_porcelain(
         });
     }
     Ok(hunks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_text_previews_keep_lossy_decoding_and_trim_one_line_ending() {
+        let dir = tempfile::tempdir().unwrap();
+        run_git_stdout(dir.path(), &["init", "-q"]).unwrap();
+        let repo = open_at(dir.path()).unwrap();
+        let path = dir.path().join("notes.txt");
+        for (content, expected) in [
+            (b"line\r\n\r\n".as_slice(), "line\r\n"),
+            (b"line\n", "line"),
+            (b"bad\xff\n", "bad\u{fffd}"),
+            ("café".as_bytes(), "café"),
+            (b"", ""),
+        ] {
+            fs::write(&path, content).unwrap();
+            let preview = read_file(&repo, "notes.txt").unwrap();
+            assert!(!preview.binary);
+            assert_eq!(preview.text, expected);
+        }
+        fs::write(&path, b"binary\0file").unwrap();
+        let binary = read_file(&repo, "notes.txt").unwrap();
+        assert!(binary.binary && binary.text.is_empty());
+    }
 }

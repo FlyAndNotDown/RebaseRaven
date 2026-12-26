@@ -160,18 +160,15 @@ fn attribute_directory(repo: &Repository, source: &str) -> AppResult<PathBuf> {
     Ok(parent.to_path_buf())
 }
 
+fn read_attributes(path: &Path) -> AppResult<Vec<u8>> {
+    files::read_text_bytes(path)?
+        .ok_or_else(|| AppError::msg("Git LFS attribute files must be smaller than 2 MiB."))
+}
+
 fn hash_file(path: &Path, hash: &mut impl Hasher) -> AppResult<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => fs::read_link(path)?.hash(hash),
-        Ok(_) => {
-            let (bytes, too_large) = files::read_text_prefix(path)?;
-            if too_large {
-                return Err(AppError::msg(
-                    "Git LFS attribute files must be smaller than 2 MiB.",
-                ));
-            }
-            bytes.hash(hash);
-        }
+        Ok(_) => read_attributes(path)?.hash(hash),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None::<u8>.hash(hash),
         Err(error) => return Err(error.into()),
     }
@@ -221,7 +218,7 @@ fn index_patterns(
         let Ok(directory) = attribute_directory(repo, &group[0].source) else {
             continue;
         };
-        let Ok((bytes, false)) = files::read_text_prefix(&directory.join(".gitattributes")) else {
+        let Ok(bytes) = read_attributes(&directory.join(".gitattributes")) else {
             continue;
         };
         let Ok(text) = std::str::from_utf8(&bytes) else {
@@ -253,12 +250,7 @@ fn remove_rule(repo: &Repository, pattern: &str, source: &str) -> AppResult<()> 
     let directory = attribute_directory(repo, source)?;
     let relative = local_pattern(pattern, source)?;
     let path = directory.join(".gitattributes");
-    let (before, truncated) = files::read_text_prefix(&path)?;
-    if truncated {
-        return Err(AppError::msg(
-            "Git LFS attribute files must be smaller than 2 MiB.",
-        ));
-    }
+    let before = read_attributes(&path)?;
     let text = std::str::from_utf8(&before)
         .map_err(|_| AppError::msg("Refresh and select an editable Git LFS rule."))?;
     // Native untrack cannot round-trip literal glob escapes from track --json.
@@ -277,7 +269,7 @@ fn remove_rule(repo: &Repository, pattern: &str, source: &str) -> AppResult<()> 
     file.write_all(after.as_bytes())?;
     file.flush()?;
     attribute_directory(repo, source)?;
-    if fs::read(&path)? != before {
+    if files::read_text_bytes(&path)?.as_deref() != Some(before.as_slice()) {
         return Err(AppError::msg(STALE));
     }
     file.persist(&path).map_err(|error| error.error)?;

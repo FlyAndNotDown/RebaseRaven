@@ -70,14 +70,7 @@ fn editable_text(bytes: Vec<u8>) -> Option<String> {
 }
 
 fn worktree_text(file: &Path) -> AppResult<Option<String>> {
-    if fs::metadata(file)?.len() > MAX_TEXT_BYTES {
-        return Ok(None);
-    }
-    let (bytes, truncated) = files::read_text_prefix(file)?;
-    if truncated {
-        return Ok(None);
-    }
-    Ok(editable_text(bytes))
+    Ok(files::read_text_bytes(file)?.and_then(editable_text))
 }
 
 fn stage_text(blobs: &mut objects::BlobReader<'_>, oid: Option<&str>) -> Option<String> {

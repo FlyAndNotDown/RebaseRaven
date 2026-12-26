@@ -53,6 +53,28 @@ fn track(pattern: &str) -> LfsAction {
 }
 
 #[test]
+fn oversized_attributes_are_not_hashed_or_rewritten_partially() {
+    let dir = tempfile::tempdir().unwrap();
+    run_git_stdout(dir.path(), &["init", "-q"]).unwrap();
+    let repo = open_at(dir.path()).unwrap();
+    let path = dir.path().join(".gitattributes");
+    let mut contents = b"*.bin filter=lfs diff=lfs merge=lfs -text\n# ".to_vec();
+    contents.resize(MAX_TEXT_BYTES as usize, b'x');
+    fs::write(&path, &contents).unwrap();
+    assert_eq!(read_attributes(&path).unwrap(), contents);
+    contents.push(b'\n');
+    fs::write(&path, &contents).unwrap();
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    assert!(hash_file(&path, &mut hash).is_err());
+    let error = remove_rule(&repo, "*.bin", ".gitattributes").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Git LFS attribute files must be smaller than 2 MiB."
+    );
+    assert_eq!(fs::read(path).unwrap(), contents);
+}
+
+#[test]
 fn filter_status_uses_the_last_complete_setting_from_the_fingerprinted_config() {
     assert!(!filters_configured(b""));
     assert!(filters_configured(b"filter.lfs.process\ncommand\0"));
