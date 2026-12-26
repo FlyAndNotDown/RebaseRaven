@@ -61,11 +61,12 @@ impl Drop for WorktreeLock {
     }
 }
 
-fn hash_path(path: &Path, hash: &mut DefaultHasher, contents: bool) -> AppResult<()> {
+fn hash_metadata_file(path: &Path, hash: &mut DefaultHasher) -> AppResult<()> {
+    const MAX_BYTES: u64 = 64 * 1024;
     path.hash(hash);
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if contents && meta.is_dir() {
+            if meta.is_dir() {
                 "directory".hash(hash);
                 return Ok(());
             }
@@ -76,15 +77,15 @@ fn hash_path(path: &Path, hash: &mut DefaultHasher, contents: bool) -> AppResult
                 meta.file_type().is_symlink(),
             )
                 .hash(hash);
-            if contents && meta.is_file() {
-                if meta.len() > 64 * 1024 {
+            if meta.is_file() {
+                if meta.len() > MAX_BYTES {
                     return Err(AppError::msg("Worktree metadata is too large to inspect."));
                 }
-                let mut bytes = Vec::new();
+                let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
                 fs::File::open(path)?
-                    .take(64 * 1024 + 1)
+                    .take(MAX_BYTES + 1)
                     .read_to_end(&mut bytes)?;
-                if bytes.len() > 64 * 1024 {
+                if bytes.len() > MAX_BYTES as usize {
                     return Err(AppError::msg("Worktree metadata changed while reading."));
                 }
                 bytes.hash(hash);
@@ -143,18 +144,19 @@ pub(super) fn catalog_fingerprint(
     repo.workdir().hash(&mut hash);
     output.hash(&mut hash);
     for tree in trees {
-        hash_path(&Path::new(&tree.path).join(".git"), &mut hash, true)?;
+        hash_metadata_file(&Path::new(&tree.path).join(".git"), &mut hash)?;
     }
     let directory = repo.commondir().join("worktrees");
     if directory.is_dir() {
         let mut entries = fs::read_dir(&directory)?.collect::<Result<Vec<_>, _>>()?;
-        entries.sort_by_key(|entry| entry.file_name());
+        entries.sort_by_cached_key(|entry| entry.file_name());
         for entry in entries {
             if !entry.file_type()?.is_dir() {
                 continue;
             }
+            let path = entry.path();
             for name in ["gitdir", "commondir", "HEAD", "locked", "config.worktree"] {
-                hash_path(&entry.path().join(name), &mut hash, true)?;
+                hash_metadata_file(&path.join(name), &mut hash)?;
             }
         }
     }
@@ -213,6 +215,7 @@ fn read_link(file: &Path, prefix: &str) -> AppResult<PathBuf> {
 
 fn administrative_path(repo: &Repository, tree: &WorktreeInfo) -> AppResult<PathBuf> {
     let directory = repo.commondir().join("worktrees");
+    let expected = folder_key(Path::new(&tree.path));
     let mut found = None;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -222,7 +225,7 @@ fn administrative_path(repo: &Repository, tree: &WorktreeInfo) -> AppResult<Path
         let Ok(link) = read_link(&entry.path().join("gitdir"), "") else {
             continue;
         };
-        if same_folder(&tree.path, link.parent().unwrap_or(&link)) {
+        if folder_key(link.parent().unwrap_or(&link)) == expected {
             if found.is_some() {
                 return Err(AppError::msg(
                     "Worktree records are ambiguous. Repair the repository first.",
@@ -410,7 +413,7 @@ pub fn preview_worktree_change(
                 ));
             }
             repair_target(repo, tree, &target)?;
-            hash_path(&target.join(".git"), &mut hash, true)?;
+            hash_metadata_file(&target.join(".git"), &mut hash)?;
             hash_directory(&target, &mut hash)?;
             destination = strip_verbatim_prefix(&target.to_string_lossy());
         }

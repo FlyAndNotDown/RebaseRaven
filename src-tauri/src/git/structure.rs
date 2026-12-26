@@ -76,27 +76,33 @@ pub(super) fn parse_worktree_list(text: &str) -> Vec<WorktreeInfo> {
     items
 }
 
-pub(super) fn same_folder(left: &str, right: &Path) -> bool {
-    let left = Path::new(left);
-    let left = strip_verbatim_path(left.canonicalize().unwrap_or_else(|_| left.to_path_buf()));
-    let right = strip_verbatim_path(right.canonicalize().unwrap_or_else(|_| right.to_path_buf()));
-    if cfg!(windows) {
-        left.to_string_lossy().replace('\\', "/").to_lowercase()
-            == right.to_string_lossy().replace('\\', "/").to_lowercase()
-    } else {
-        left == right
+pub(super) fn folder_key(path: &Path) -> impl Eq {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        strip_verbatim_prefix(&resolved.to_string_lossy())
+            .replace('\\', "/")
+            .to_lowercase()
     }
+    #[cfg(not(windows))]
+    resolved
+}
+
+pub(super) fn same_folder(left: &str, right: &Path) -> bool {
+    folder_key(Path::new(left)) == folder_key(right)
 }
 
 pub fn list_worktrees(repo: &Repository) -> AppResult<Vec<WorktreeInfo>> {
-    let root = workdir_owned(repo)?;
-    let stdout = run_git_stdout(&root, &["worktree", "list", "--porcelain", "-z"])?;
+    let root = repo.workdir();
+    let stdout = run_git_stdout(root, &["worktree", "list", "--porcelain", "-z"])?;
     let mut items = parse_worktree_list(&String::from_utf8_lossy(&stdout));
     let fingerprint = super::worktrees::catalog_fingerprint(repo, &stdout, &items)?;
+    let current = folder_key(root);
     for item in &mut items {
-        item.missing = !Path::new(&item.path).is_dir();
+        let path = Path::new(&item.path);
+        item.missing = !path.is_dir();
         item.fingerprint = fingerprint.clone();
-        item.current = same_folder(&item.path, &root);
+        item.current = folder_key(path) == current;
     }
     Ok(items)
 }
@@ -170,6 +176,20 @@ pub fn prune_worktrees(repo: &Repository) -> AppResult<()> {
 #[cfg(test)]
 mod structure_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_keys_resolve_aliases_without_collapsing_distinct_missing_paths() {
+        use std::os::unix::{ffi::OsStringExt, fs::symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Worktree");
+        let alias = temp.path().join("Alias");
+        fs::create_dir(&root).unwrap();
+        symlink(&root, &alias).unwrap();
+        assert!(folder_key(&root) == folder_key(&alias));
+        let missing = root.join(std::ffi::OsString::from_vec(b"file-\xff".to_vec()));
+        assert!(folder_key(&missing) != folder_key(&root.join("file-\u{fffd}")));
+    }
 
     #[cfg(windows)]
     #[test]

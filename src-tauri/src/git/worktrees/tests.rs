@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn metadata_fingerprints_keep_the_file_size_limit_inclusive() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("config.worktree");
+    fs::write(&file, vec![b'a'; 64 * 1024]).unwrap();
+    hash_metadata_file(&file, &mut DefaultHasher::new()).unwrap();
+    fs::write(&file, vec![b'a'; 64 * 1024 + 1]).unwrap();
+    assert!(hash_metadata_file(&file, &mut DefaultHasher::new()).is_err());
+}
+
 fn repository(path: &Path) -> Repository {
     fs::create_dir_all(path).unwrap();
     for args in [
