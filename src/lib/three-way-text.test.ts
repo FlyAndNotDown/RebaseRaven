@@ -45,5 +45,8 @@ describe("three-way text", () => {
     expect(hasConflictMarkers("text\n<<<<<<< Yours\nunfinished\n")).toBe(true);
     expect(hasConflictMarkers("clean text\n")).toBe(false);
     expect(hasConflictMarkers("Heading\n=======\nMarkdown body\n")).toBe(false);
+    expect(hasConflictMarkers("<<<<<<<literal\n>>>>>>>literal\n|||||||literal\n")).toBe(false);
+    expect(hasConflictMarkers("||||||| Base\n")).toBe(true);
+    expect(hasConflictMarkers(">>>>>>>>> next")).toBe(true);
   });
 });

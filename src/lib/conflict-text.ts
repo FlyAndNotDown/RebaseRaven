@@ -17,14 +17,67 @@ export type ConflictSegment =
   | { kind: "text"; start: number; end: number; text: string }
   | { kind: "conflict"; index: number; hunk: ConflictHunk };
 
+// Labels follow a space or tab. A divider only contains equals signs and
+// optional whitespace, so headings with text after the signs remain editable.
+const unresolvedMarker = /^(?:<{7,}|\|{7,}|>{7,})(?=[ \t]|$)/m;
+const hunkMarker = unresolvedMarker.source + "|^={7,}(?=[ \\t]*$)";
+
+export function hasConflictMarkers(text: string): boolean {
+  return unresolvedMarker.test(text);
+}
+
+function nextLine(text: string, offset: number): number {
+  const end = text.indexOf("\n", offset);
+  return end < 0 ? text.length : end + 1;
+}
+
 export function conflictHunks(text: string): ConflictHunk[] {
   const hunks: ConflictHunk[] = [];
-  let from = 0;
-  while (from < text.length) {
-    const found = readHunk(text, from);
-    if (!found) break;
-    hunks.push(found);
-    from = found.end;
+  const markers = new RegExp(hunkMarker, "gm");
+  let start = -1, width = 0, base = -1, divider = -1;
+  for (;;) {
+    // Skip unchanged stretches without testing every line for all four markers.
+    if (start < 0) {
+      const next = text.indexOf("<<<<<<<", markers.lastIndex);
+      if (next < 0) break;
+      markers.lastIndex = next;
+    }
+    const match = markers.exec(text);
+    if (!match) break;
+    const token = match[0], at = match.index;
+    if (start < 0) {
+      if (token[0] !== "<") continue;
+      start = at;
+      width = token.length;
+      base = divider = -1;
+      continue;
+    }
+    if (token.length !== width) continue;
+    if (token[0] === "|" && base < 0 && divider < 0) {
+      base = at;
+    } else if (token[0] === "=" && divider < 0) {
+      divider = at;
+    } else if (token[0] === ">" && divider >= 0) {
+      const oursStart = nextLine(text, start);
+      const oursEnd = base < 0 ? divider : base;
+      const theirsStart = nextLine(text, divider);
+      hunks.push({
+        ours: text.slice(oursStart, oursEnd),
+        theirs: text.slice(theirsStart, at),
+        base: base < 0 ? "" : text.slice(nextLine(text, base), divider),
+        hasBase: base >= 0,
+        start,
+        end: nextLine(text, at),
+        oursStart,
+        oursEnd,
+        theirsStart,
+        theirsEnd: at,
+      });
+      start = -1;
+    } else {
+      // A broken block must never consume the next conflict.
+      break;
+    }
   }
   return hunks;
 }
@@ -45,8 +98,8 @@ export function conflictSegments(text: string, hunks = conflictHunks(text)): Con
   return segments;
 }
 
-export function applyConflictChoice(text: string, index: number, side: ConflictSide): string {
-  const hunk = conflictHunks(text)[index];
+export function applyConflictChoice(text: string, index: number | ConflictHunk, side: ConflictSide): string {
+  const hunk = typeof index === "number" ? conflictHunks(text)[index] : index;
   if (!hunk) return text;
   return text.slice(0, hunk.start) + sideText(hunk, side) + text.slice(hunk.end);
 }
@@ -75,49 +128,4 @@ function sideText(hunk: ConflictHunk, side: ConflictSide): string {
   if (!hunk.theirs) return hunk.ours;
   const gap = hunk.ours.endsWith("\n") ? "" : "\n";
   return `${hunk.ours}${gap}${hunk.theirs}`;
-}
-
-function readHunk(text: string, from: number): ConflictHunk | null {
-  const start = lineIndex(text, "<<<<<<<", from);
-  if (start < 0) return null;
-  const body = nextLine(text, start);
-  if (body < 0) return null;
-  const divider = lineIndex(text, "=======", body);
-  if (divider < 0) return null;
-  const relativeBase = lineIndex(text.slice(body, divider), "|||||||", 0);
-  const baseAt = relativeBase < 0 ? -1 : body + relativeBase;
-  const hasBase = baseAt >= 0 && baseAt < divider;
-  const oursEnd = hasBase ? baseAt : divider;
-  const baseBody = hasBase ? nextLine(text, baseAt) : divider;
-  const afterDivider = nextLine(text, divider);
-  if (afterDivider < 0 || baseBody < 0) return null;
-  const close = lineIndex(text, ">>>>>>>", afterDivider);
-  if (close < 0) return null;
-  const end = nextLine(text, close);
-  return {
-    ours: text.slice(body, oursEnd),
-    theirs: text.slice(afterDivider, close),
-    base: hasBase ? text.slice(baseBody, divider) : "",
-    hasBase,
-    start,
-    end: end < 0 ? text.length : end,
-    oursStart: body,
-    oursEnd,
-    theirsStart: afterDivider,
-    theirsEnd: close,
-  };
-}
-
-function lineIndex(text: string, prefix: string, from: number): number {
-  let at = text.indexOf(prefix, from);
-  while (at >= 0) {
-    if (at === 0 || text[at - 1] === "\n") return at;
-    at = text.indexOf(prefix, at + prefix.length);
-  }
-  return -1;
-}
-
-function nextLine(text: string, at: number): number {
-  const nl = text.indexOf("\n", at);
-  return nl < 0 ? -1 : nl + 1;
 }

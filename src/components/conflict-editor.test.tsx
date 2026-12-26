@@ -44,6 +44,20 @@ it("keeps conflict choices and undo history when switching between single and sp
   await click("Undo"); expect(button("Mark resolved").disabled).toBe(true); await click("Redo"); await click("Mark resolved"); expect(save).toHaveBeenCalledWith("header\nlocal\ntail\n");
 });
 
+it("keeps headings and literal marker prefixes when saving both sides", async () => {
+  const marked = "title\n<<<<<<< HEAD\nleft\n======= heading\n<<<<<<<literal\n=======\nright\n>>>>>>> next\ntail\n";
+  await act(async () => root.render(
+    <TooltipProvider>
+      <ConflictTextEditor initialText={marked} current="Current" incoming="Incoming" onSave={save} onExternal={external} />
+    </TooltipProvider>,
+  ));
+  expect(button("Mark resolved").disabled).toBe(true);
+  await click("Both");
+  expect(button("Mark resolved").disabled).toBe(false);
+  await click("Mark resolved");
+  expect(save).toHaveBeenCalledWith("title\nleft\n======= heading\n<<<<<<<literal\nright\ntail\n");
+});
+
 it("keeps full editing results across layout changes and imports external output without saving", async () => {
   external.mockResolvedValue("external result\n"); await render(); await click("Open in merge tool"); expect(save).not.toHaveBeenCalled();
   await click("Edit full text"); await click("Side by side"); await render(); expect(document.body.textContent).toContain("Before edits");

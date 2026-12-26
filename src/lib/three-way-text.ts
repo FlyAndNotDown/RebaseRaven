@@ -1,4 +1,5 @@
 import { diffArrays } from "diff";
+export { hasConflictMarkers } from "./conflict-text";
 
 interface Edit { start: number; end: number; lines: string[]; side: "ours" | "theirs" }
 const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -75,8 +76,4 @@ export function threeWayText(baseText: string, yoursText: string, theirsText: st
   }
   result.push(original.slice(cursor).join(""));
   return result.join("");
-}
-
-export function hasConflictMarkers(text: string): boolean {
-  return /^(?:<{7}|\|{7}|>{7})/m.test(text);
 }

@@ -10,6 +10,7 @@ import {
   applyConflictChoice,
   conflictHunks,
   conflictSegments,
+  hasConflictMarkers,
   replaceRange,
   setConflictSide,
   visibleBody,
@@ -17,7 +18,6 @@ import {
   type ConflictSegment,
 } from "@/lib/conflict-text";
 import { errorMessage, gitApi } from "@/lib/git";
-import { hasConflictMarkers } from "@/lib/three-way-text";
 import { cn } from "@/lib/utils";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { useGitPick } from "@/state/git-context";
@@ -188,9 +188,12 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   }, []);
 
   function choose(index: number, side: ConflictSide) {
-    const next = applyConflictChoice(textRef.current, index, side);
-    const count = conflictHunks(next).length;
-    const focus = count === 0 ? 0 : Math.min(index, count - 1);
+    if (blocked || echo.current || textRef.current !== text) return;
+    const hunk = hunks[index];
+    if (!hunk) return;
+    const next = applyConflictChoice(text, hunk, side);
+    const remaining = hunks.length - 1;
+    const focus = remaining === 0 ? 0 : Math.min(index, remaining - 1);
     pendingScroll.current = focus;
     edit(next);
     setActive(focus);
