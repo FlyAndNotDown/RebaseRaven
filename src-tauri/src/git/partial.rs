@@ -221,7 +221,7 @@ fn reviewed_patch(
     } else {
         None
     };
-    selected_patch(&parse_unified_diff(bytes, rel), rel, lines, reverse, mode)
+    selected_patch(&parse_unified_diff(bytes, rel)?, rel, lines, reverse, mode)
 }
 
 /// Stages, unstages, or discards only the selected lines of one file.
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn rejects_partial_matches_and_normalizes_repeated_selections() {
         let bytes = b"@@ -1 +1 @@\n-old\n+new\n@@ -8 +8 @@\n-before\n+after\n";
-        let diff = parse_unified_diff(bytes, "file");
+        let diff = parse_unified_diff(bytes, "file").unwrap();
         for reverse in [false, true] {
             let selected = |lines: &[LineRef]| selected_patch(&diff, "file", lines, reverse, None);
             let expected = selected(&[added(1), added(8)]).unwrap();
@@ -320,7 +320,7 @@ mod tests {
             source.push_str(" a\n b\n c\n-old\n+new\n d\n e\n f\n");
             all.push(added(start + 3));
         }
-        let diff = parse_unified_diff(source.as_bytes(), "file");
+        let diff = parse_unified_diff(source.as_bytes(), "file").unwrap();
         assert_eq!(diff.hunks.len(), 10_000);
         for selection in [&all[9_999..], all.as_slice()] {
             let start = std::time::Instant::now();

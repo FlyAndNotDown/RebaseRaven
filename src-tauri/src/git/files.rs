@@ -311,6 +311,11 @@ pub(super) fn parse_blame_porcelain(
         // The tab marks a source line. Only the preceding metadata needs
         // decoding, even when the file contains non-UTF-8 text.
         if !bytes.starts_with(b"\t") {
+            if let Some(value) = bytes.strip_prefix(b"filename ") {
+                let name = unquote_git_path(value)?;
+                path = (name != current_path).then_some(name);
+                continue;
+            }
             let line = String::from_utf8_lossy(&bytes);
             let Some((key, value)) = line.split_once(' ') else {
                 continue;
@@ -318,10 +323,6 @@ pub(super) fn parse_blame_porcelain(
             match key {
                 "author" => author = Some(value.to_owned()),
                 "author-time" => time = value.trim().parse().unwrap_or(0),
-                "filename" => {
-                    let name = unquote_git_path(value);
-                    path = (name != current_path).then_some(name);
-                }
                 id if id == oid || is_full_oid(id) => {
                     id.clone_into(&mut oid);
                     author = None;

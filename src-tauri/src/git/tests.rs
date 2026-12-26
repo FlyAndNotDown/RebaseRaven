@@ -1957,6 +1957,26 @@ fn blame_recovers_the_historical_filename_for_disjoint_lines_after_a_rename() {
 }
 
 #[test]
+fn blame_parser_rejects_ambiguous_historical_paths() {
+    let parse = |filename: &[u8]| {
+        let mut raw = format!("{} 1 1 1\nauthor Example\nfilename ", "a".repeat(40)).into_bytes();
+        raw.extend_from_slice(filename);
+        raw.extend_from_slice(b"\n\tline-\xff\n");
+        parse_blame_porcelain(raw.as_slice(), "new")
+    };
+    for path in [
+        &b"old-\xff"[..],
+        br#""old-\377""#,
+        br#""old-\400""#,
+        br#""old"#,
+    ] {
+        assert!(parse(path).is_err());
+    }
+    let hunks = parse(br#""old-\357\277\275""#).unwrap();
+    assert_eq!(hunks[0].path.as_deref(), Some("old-\u{fffd}"));
+}
+
+#[test]
 fn blame_parser_merges_runs_and_skips_uncommitted_lines() {
     let first = "1".repeat(40);
     let second = "2".repeat(40);
@@ -5188,7 +5208,8 @@ fn diff_preview_keeps_line_endings_separate_from_patch_bytes() {
     let parsed = parse_unified_diff(
         b"@@ -1,2 +1,2 @@\n-old\r\n-no end\n\\ No newline at end of file\n+old\n+new\n",
         "a",
-    );
+    )
+    .unwrap();
     let preview = file_diff_from_parsed(&parsed, "a");
     assert_eq!(preview.lines[1].content, "old");
     assert_eq!(preview.lines[1].crlf, Some(true));

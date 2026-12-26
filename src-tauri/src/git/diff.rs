@@ -102,7 +102,7 @@ fn untracked_diff_preview(
     processes: &ReadProcesses,
 ) -> AppResult<GitDiff> {
     let (bytes, truncated) = untracked_diff_bytes(repo, path, ignore_whitespace, processes)?;
-    let mut diff = file_diff_from_parsed(&parse_unified_diff(&bytes, path), path);
+    let mut diff = file_diff_from_parsed(&parse_unified_diff(&bytes, path)?, path);
     diff.truncated |= truncated;
     let fingerprint =
         (!ignore_whitespace && !diff.binary).then(|| diff_fingerprint(path, false, &bytes));
@@ -357,7 +357,7 @@ fn read_diff_preview(
 ) -> AppResult<(GitDiff, bool)> {
     let mut digest = fingerprint.then(|| fingerprint_hasher(path, staged));
     let (preview, truncated) = read_patch_prefix(reader, digest.as_mut())?;
-    let mut diff = file_diff_from_parsed(&parse_unified_diff(&preview, path), path);
+    let mut diff = file_diff_from_parsed(&parse_unified_diff(&preview, path)?, path);
     diff.truncated |= truncated;
     let stopped_early = truncated && !fingerprint;
     let fingerprint = digest
@@ -535,9 +535,9 @@ pub(super) fn file_diff_from_parsed(parsed: &ParsedDiff, fallback: &str) -> File
     }
 }
 
-/// Keep hunk contents byte-for-byte for partial staging. Git metadata and
-/// display strings may be decoded lossily, but patch data must round-trip.
-pub(super) fn parse_unified_diff<'a>(bytes: &'a [u8], fallback: &str) -> ParsedDiff<'a> {
+/// Keep hunk contents byte-for-byte for partial staging. Only display text
+/// can be decoded lossily. Rename paths have to round-trip.
+pub(super) fn parse_unified_diff<'a>(bytes: &'a [u8], fallback: &str) -> AppResult<ParsedDiff<'a>> {
     // String splitting uses the standard library's optimized newline search.
     match std::str::from_utf8(bytes) {
         Ok(text) => parse_patch_lines(text.split_inclusive('\n').map(str::as_bytes), fallback),
@@ -545,7 +545,10 @@ pub(super) fn parse_unified_diff<'a>(bytes: &'a [u8], fallback: &str) -> ParsedD
     }
 }
 
-fn parse_patch_lines<'a>(lines: impl Iterator<Item = &'a [u8]>, fallback: &str) -> ParsedDiff<'a> {
+fn parse_patch_lines<'a>(
+    lines: impl Iterator<Item = &'a [u8]>,
+    fallback: &str,
+) -> AppResult<ParsedDiff<'a>> {
     let mut lines = lines.peekable();
     let crlf = lines.peek().is_some_and(|line| line.ends_with(b"\r\n"));
     let mut parsed = ParsedDiff {
@@ -593,14 +596,14 @@ fn parse_patch_lines<'a>(lines: impl Iterator<Item = &'a [u8]>, fallback: &str) 
             continue;
         }
         if let Some(name) = line.strip_prefix(b"rename from ") {
-            let name = unquote_git_path(&String::from_utf8_lossy(name));
+            let name = unquote_git_path(name)?;
             if name != parsed.path {
                 parsed.old_path = Some(name);
             }
             continue;
         }
         if let Some(name) = line.strip_prefix(b"rename to ") {
-            parsed.path = unquote_git_path(&String::from_utf8_lossy(name));
+            parsed.path = unquote_git_path(name)?;
             continue;
         }
         if line.starts_with(b"Binary files ") || line.starts_with(b"GIT binary patch") {
@@ -646,7 +649,7 @@ fn parse_patch_lines<'a>(lines: impl Iterator<Item = &'a [u8]>, fallback: &str) 
     if parsed.binary {
         parsed.hunks.clear();
     }
-    parsed
+    Ok(parsed)
 }
 
 fn parse_hunk_line<'a>(raw: &'a [u8], crlf: bool, old: &mut u32, new: &mut u32) -> ParsedLine<'a> {
@@ -689,52 +692,50 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
     Some((old_start, new_start))
 }
 
-pub(super) fn unquote_git_path(value: &str) -> String {
-    if !value.starts_with('"') {
-        return value.to_string();
-    }
-    let bytes = value.as_bytes();
-    let mut out = Vec::new();
-    let mut index = 1;
-    while index < bytes.len() {
-        if bytes[index] == b'"' {
-            break;
+pub(super) fn unquote_git_path(value: &[u8]) -> AppResult<String> {
+    let invalid = || AppError::msg("Invalid quoted Git path");
+    let Some(rest) = value.strip_prefix(b"\"") else {
+        if value.contains(&0) {
+            return Err(invalid());
         }
-        if bytes[index] == b'\\' && index + 1 < bytes.len() {
-            index += 1;
-            match bytes[index] {
-                b'\\' => out.push(b'\\'),
-                b'"' => out.push(b'"'),
-                b'a' => out.push(7),
-                b'b' => out.push(8),
-                b'f' => out.push(12),
-                b'v' => out.push(11),
-                b'n' => out.push(b'\n'),
-                b't' => out.push(b'\t'),
-                b'r' => out.push(b'\r'),
-                digit @ b'0'..=b'7' => {
-                    let mut value = u32::from(digit - b'0');
-                    let mut taken = 1;
-                    while taken < 3 && index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit()
-                    {
-                        let next = bytes[index + 1];
-                        if !matches!(next, b'0'..=b'7') {
-                            break;
-                        }
-                        index += 1;
-                        taken += 1;
-                        value = (value << 3) + u32::from(next - b'0');
-                    }
-                    out.push(value as u8);
+        return status_path(Some(value)).map(str::to_owned);
+    };
+    let inner = rest.strip_suffix(b"\"").ok_or_else(invalid)?;
+    let mut bytes = inner.iter().copied();
+    let mut out = Vec::with_capacity(inner.len());
+    while let Some(byte) = bytes.next() {
+        let decoded = match byte {
+            b'"' => return Err(invalid()),
+            b'\\' => match bytes.next().ok_or_else(invalid)? {
+                escaped @ (b'\\' | b'"') => escaped,
+                b'a' => 7,
+                b'b' => 8,
+                b'f' => 12,
+                b'v' => 11,
+                b'n' => b'\n',
+                b't' => b'\t',
+                b'r' => b'\r',
+                // Git always emits three octal digits for a single byte.
+                first @ b'0'..=b'3' => {
+                    let mut octal = || match bytes.next() {
+                        Some(digit @ b'0'..=b'7') => Ok(digit - b'0'),
+                        _ => Err(invalid()),
+                    };
+                    ((first - b'0') << 6) | (octal()? << 3) | octal()?
                 }
-                other => out.push(other),
-            }
-        } else {
-            out.push(bytes[index]);
+                _ => return Err(invalid()),
+            },
+            other => other,
+        };
+        if decoded == 0 {
+            return Err(invalid());
         }
-        index += 1;
+        out.push(decoded);
     }
-    String::from_utf8_lossy(&out).into_owned()
+    if out.is_empty() {
+        return Err(invalid());
+    }
+    String::from_utf8(out).map_err(|_| AppError::msg(INVALID_GIT_PATH))
 }
 
 #[cfg(test)]
@@ -829,7 +830,7 @@ mod tests {
             patch.extend_from_slice(b"+example setting is enabled\n");
         }
         let start = std::time::Instant::now();
-        let parsed = parse_unified_diff(&patch, "note");
+        let parsed = parse_unified_diff(&patch, "note").unwrap();
         assert_eq!(parsed.hunks[0].lines.len(), 100_000);
         eprintln!("Parsed 100k patch lines in {:?}", start.elapsed());
     }
@@ -877,7 +878,7 @@ index 1111111..2222222 100644
  same
 \\ No newline at end of file
 ";
-        let parsed = parse_unified_diff(raw.as_bytes(), "file.txt");
+        let parsed = parse_unified_diff(raw.as_bytes(), "file.txt").unwrap();
         assert!(!parsed.binary);
         assert_eq!(parsed.hunks.len(), 1);
         let hunk = &parsed.hunks[0];
@@ -900,20 +901,39 @@ index 1111111..2222222 100644
     #[test]
     fn rename_paths_keep_significant_spaces_and_git_escapes() {
         let raw = b"diff --git a/ old  b/ new \nrename from  old \nrename to  new \n";
-        let parsed = parse_unified_diff(raw, " new ");
+        let parsed = parse_unified_diff(raw, " new ").unwrap();
         assert_eq!(parsed.old_path.as_deref(), Some(" old "));
         assert_eq!(parsed.path, " new ");
         let quoted = r#""old\a\b\f\v\t\n\r\\\"\040""#;
         assert_eq!(
-            super::unquote_git_path(quoted),
+            super::unquote_git_path(quoted.as_bytes()).unwrap(),
             "old\x07\x08\x0c\x0b\t\n\r\\\" "
         );
     }
 
     #[test]
+    fn rename_paths_reject_invalid_bytes_and_malformed_escapes() {
+        for path in [
+            &b"old-\xff"[..],
+            br#""old-\377""#,
+            br#""bad\000""#,
+            br#""bad\4""#,
+            br#""bad\zz""#,
+            br#""bad"tail"#,
+            b"bad\0",
+            b"",
+        ] {
+            for prefix in [&b"rename from "[..], b"rename to "] {
+                let patch = [prefix, path, b"\n"].concat();
+                assert!(parse_unified_diff(&patch, "a").is_err(), "{path:?}");
+            }
+        }
+    }
+
+    #[test]
     fn transport_crlf_does_not_replace_the_files_own_line_endings() {
         let patch = b"@@ -1,2 +1,2 @@\r\n base\r\n-before\r\r\n+after\xe9\r\n\\ No newline at end of file\r\n";
-        let parsed = parse_unified_diff(patch, "note");
+        let parsed = parse_unified_diff(patch, "note").unwrap();
         let lines = &parsed.hunks[0].lines;
         assert_eq!(lines[0].content.as_ref(), b"base\n");
         assert_eq!(lines[1].content.as_ref(), b"before\r\n");
@@ -922,7 +942,7 @@ index 1111111..2222222 100644
 
     #[test]
     fn a_nul_in_an_otherwise_text_patch_suppresses_all_hunks() {
-        let parsed = parse_unified_diff(b"@@ -1 +1,2 @@\n line\n+bin\0ary\n", "note");
+        let parsed = parse_unified_diff(b"@@ -1 +1,2 @@\n line\n+bin\0ary\n", "note").unwrap();
         assert!(parsed.binary);
         assert!(parsed.hunks.is_empty());
     }
@@ -934,7 +954,7 @@ diff --git a/icon.png b/icon.png
 index 1111111..2222222 100644
 Binary files a/icon.png and b/icon.png differ
 ";
-        let parsed = parse_unified_diff(raw.as_bytes(), "icon.png");
+        let parsed = parse_unified_diff(raw.as_bytes(), "icon.png").unwrap();
         assert!(parsed.binary);
         assert!(parsed.hunks.is_empty());
     }
