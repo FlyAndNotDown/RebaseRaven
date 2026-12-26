@@ -13,6 +13,7 @@ export class ShelfPages {
     signal: AbortSignal,
     filtering: boolean,
   ): Promise<P4ChangePage> {
+    signal.throwIfAborted();
     const cached = this.unread;
     const now = Date.now();
     const hit = cached && cached.before === before && cached.expires > now ? cached : null;

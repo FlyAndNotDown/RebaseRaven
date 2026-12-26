@@ -37,9 +37,13 @@ export async function withP4Read<T>(signal: AbortSignal, read: (id: string) => P
   signal.throwIfAborted();
   const id = crypto.randomUUID();
   const reservation = await activityApi.reserve(id);
+  let result: T;
   try {
-    return await abortableScan(signal, id, () => read(id));
+    result = await abortableScan(signal, id, () => read(id));
   } finally {
     await reservation.close();
   }
+  // Native completion can race cancellation or the release of the reservation.
+  signal.throwIfAborted();
+  return result;
 }
