@@ -147,11 +147,28 @@ function flatten(stream: Prism.TokenStream, inherited: string | null, out: Flat[
   flatten(stream.content, tokenClass(stream) ?? inherited, out);
 }
 
+// Prism's greedy generic-function rule rescans even long comments in full.
+// A TypeScript call with type arguments needs both brackets in the same block.
+const plainTypeScript = new WeakMap<Prism.Grammar, Prism.Grammar>();
+function blockGrammar(text: string, grammar: Prism.Grammar) {
+  if (grammar !== Prism.languages.typescript && grammar !== Prism.languages.tsx) return grammar;
+  const open = text.indexOf("<");
+  if (open >= 0 && text.indexOf(">", open + 1) >= 0) return grammar;
+  let plain = plainTypeScript.get(grammar);
+  if (!plain) {
+    plain = { ...grammar };
+    if ("generic-function" in plain) delete plain["generic-function"];
+    plainTypeScript.set(grammar, plain);
+  }
+  return plain;
+}
+
 /** Tokenizes consecutive lines as one block and returns ranges per line. */
 function tokenizeBlock(texts: string[], grammar: Prism.Grammar): TokenRange[][] {
   const out: TokenRange[][] = texts.map(() => []);
   const flat: Flat[] = [];
-  flatten(Prism.tokenize(texts.join("\n"), grammar), null, flat);
+  const text = texts.join("\n");
+  flatten(Prism.tokenize(text, blockGrammar(text, grammar)), null, flat);
   let line = 0;
   let column = 0;
   for (const piece of flat) {

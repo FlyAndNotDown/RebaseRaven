@@ -86,7 +86,19 @@ describe("highlightText", () => {
     const lines = ["const first = 1;", ...Array(210).fill("//" + "x".repeat(1998)), "const last = 2;"];
     const ranges = highlightText(lines, "typescript");
     expect(classesOf(ranges?.[0])).toContain("keyword");
+    expect(ranges?.[1]).toEqual([{ start: 0, end: 2000, cls: "comment" }]);
     expect(ranges?.at(-1)).toEqual([]);
+  });
+
+  it.each(["typescript", "tsx"])("keeps %s generic calls intact after highlighting plain blocks", language => {
+    for (const text of ["const first = 1;", "const second = first < 2;", "const third = second > 1;"]) {
+      expect(classesOf(highlightText([text], language)?.[0])).toContain("keyword");
+    }
+    const single = highlightText(["render<Widget>(result);"], language);
+    expect(single?.[0][0]).toEqual({ start: 0, end: 6, cls: "function" });
+    const multiline = highlightText(["render<", "  Array<Widget>", ">(result);"], language);
+    expect(multiline?.[0][0]).toEqual({ start: 0, end: 6, cls: "function" });
+    expect(classesOf(multiline?.[2])).toContain("punct");
   });
 
   it("colors a file as one block, including a comment that spans lines", () => {
