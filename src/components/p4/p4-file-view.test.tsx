@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { P4FileView } from "./p4-file-view";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
+import { deferred } from "@/test/deferred";
 import type { P4FileSource, P4RevisionPage } from "@/types/p4";
 
 const calls = vi.hoisted(() => ({ filelog: vi.fn(), annotate: vi.fn(), describeSubmitted: vi.fn(), revisionDiff: vi.fn(), selectSubmitted: vi.fn(), setView: vi.fn() }));
@@ -29,7 +30,7 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 
 it("shows latest submitted content and line authors without loading changelist details or a diff", async () => {
   await render();
-  expect(calls.annotate).toHaveBeenCalledExactlyOnceWith("//depot/app.ts", "4");
+  expect(calls.annotate).toHaveBeenCalledExactlyOnceWith("//depot/app.ts", "4", expect.any(AbortSignal));
   expect(host.textContent).toContain("const streaming = true;");
   expect(host.textContent).toContain("morgan");
   expect(calls.describeSubmitted).not.toHaveBeenCalled(); expect(calls.revisionDiff).not.toHaveBeenCalled();
@@ -46,8 +47,35 @@ it("discards an old file response after switching files", async () => {
   let finish!: (value: P4RevisionPage) => void;
   calls.filelog.mockImplementation(path => path.endsWith("old.ts") ? new Promise<P4RevisionPage>(resolve => { finish = resolve; }) : Promise.resolve(page("//depot/new.ts")));
   await render("//depot/old.ts"); await render("//depot/new.ts");
+  expect(calls.filelog.mock.calls[0][2].aborted).toBe(true);
+  expect(calls.filelog.mock.calls[1][2].aborted).toBe(false);
   await act(async () => finish(page("//depot/old.ts")));
-  expect(calls.annotate).toHaveBeenCalledExactlyOnceWith("//depot/new.ts", "4");
+  expect(calls.annotate).toHaveBeenCalledExactlyOnceWith("//depot/new.ts", "4", expect.any(AbortSignal));
+});
+
+it("aborts pending line history on file replacement and ignores its late response", async () => {
+  const previous = deferred<never[]>();
+  calls.filelog.mockImplementation(async path => page(path));
+  calls.annotate.mockReturnValueOnce(previous.promise);
+  await render("//depot/before.ts");
+  const before = calls.annotate.mock.calls[0][2];
+  await render("//depot/after.ts");
+  expect(before.aborted).toBe(true);
+  expect(calls.annotate.mock.calls[1][2].aborted).toBe(false);
+  await act(async () => previous.reject(new Error("Old read failed")));
+  expect(host.textContent).toContain("const streaming = true;");
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("retries only annotations and retires the previous signal after an error", async () => {
+  calls.annotate.mockRejectedValueOnce(new Error("Interrupted"));
+  await render();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Interrupted");
+  await act(async () => [...host.querySelectorAll("button")].find(item => item.textContent === "Retry")!.click());
+  expect(calls.filelog).toHaveBeenCalledOnce();
+  expect(calls.annotate).toHaveBeenCalledTimes(2);
+  expect(calls.annotate.mock.calls[0][2].aborted).toBe(true);
+  expect(host.textContent).toContain("const streaming = true;");
 });
 
 it("retries a failed metadata request", async () => {

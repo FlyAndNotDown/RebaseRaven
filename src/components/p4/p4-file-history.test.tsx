@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { P4FileHistory } from "./p4-file-history";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
+import { deferred } from "@/test/deferred";
 import type { FileDiff } from "@/types/diff";
 import type { P4Changelist, P4HistoryCursor, P4Revision } from "@/types/p4";
 
@@ -32,21 +33,39 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
 it("shows the clicked revision immediately and lets its changelist files drive the diff", async () => {
-  await render(); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "3");
+  await render(); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "3", expect.any(AbortSignal));
   expect(document.querySelector('input')).toBeNull(); expect(document.body.textContent).not.toContain("Compare");
-  await act(async () => button("theme.ts").click()); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "3");
-  await clickRevision(1, true); expect(calls.describeSubmitted).toHaveBeenLastCalledWith("2"); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "2");
+  await act(async () => button("theme.ts").click()); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "3", expect.any(AbortSignal));
+  await clickRevision(1, true); expect(calls.describeSubmitted).toHaveBeenLastCalledWith("2"); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "2", expect.any(AbortSignal));
+});
+
+it("cancels an unfinished page when closing history before the first response", async () => {
+  const pending = deferred<{ revisions: P4Revision[]; next: null }>();
+  calls.filelog.mockReturnValue(pending.promise);
+  await render();
+  expect(calls.filelog).toHaveBeenCalledOnce();
+  const signal = calls.filelog.mock.calls[0][2];
+  expect(signal.aborted).toBe(false);
+  await act(async () => root.render(null));
+  expect(signal.aborted).toBe(true);
+  await act(async () => pending.resolve({ revisions: [revision("3")], next: null }));
+  expect(calls.describeSubmitted).not.toHaveBeenCalled();
+  expect(calls.revisionDiff).not.toHaveBeenCalled();
 });
 
 it("discards late changelist details and diffs after another revision is selected", async () => {
   let oldDetail!: (value: P4Changelist) => void, oldDiff!: (value: FileDiff) => void;
   calls.describeSubmitted.mockImplementation(id => id === "3" ? new Promise(resolve => { oldDetail = resolve; }) : Promise.resolve(details(id)));
   calls.revisionDiff.mockImplementation((path, rev) => rev === "3" ? new Promise(resolve => { oldDiff = resolve; }) : Promise.resolve(diff(path + "#" + rev)));
-  await render(); await clickRevision(1);
+  await render();
+  const first = calls.revisionDiff.mock.calls.at(-1)![2];
+  await clickRevision(1);
+  expect(first.aborted).toBe(true);
+  expect(calls.revisionDiff.mock.calls.at(-1)![2].aborted).toBe(false);
   await act(async () => { oldDetail(details("3")); oldDiff(diff("stale")); });
   expect(document.body.textContent).not.toContain("stale");
   expect(document.querySelector('[data-diff-source]')?.getAttribute('data-diff-source')).toContain('"revision":"2"');
-  await act(async () => button("theme.ts").click()); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "2");
+  await act(async () => button("theme.ts").click()); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "2", expect.any(AbortSignal));
 });
 
 it("pages across renames and shows the selected historical depot path", async () => {
@@ -65,8 +84,8 @@ it("pages across renames and shows the selected historical depot path", async ()
   } finally {
     vi.useRealTimers();
   }
-  expect(calls.filelog).toHaveBeenLastCalledWith("//depot/app.ts", cursor);
-  await clickRevision(1); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/old.ts", "7");
+  expect(calls.filelog).toHaveBeenLastCalledWith("//depot/app.ts", cursor, expect.any(AbortSignal));
+  await clickRevision(1); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/old.ts", "7", expect.any(AbortSignal));
   expect(button("old.ts")).toBeDefined();
   expect(viewport.querySelector("[data-loading-placeholder]")).toBeNull();
 });
@@ -74,14 +93,14 @@ it("pages across renames and shows the selected historical depot path", async ()
 it("keeps the selected revision usable when its changelist detail fails", async () => {
   calls.describeSubmitted.mockRejectedValueOnce(new Error("Detail unavailable"));
   await render(); expect(document.body.textContent).toContain("Detail unavailable");
-  expect(calls.revisionDiff).toHaveBeenCalledWith("//depot/app.ts", "3");
+  expect(calls.revisionDiff).toHaveBeenCalledWith("//depot/app.ts", "3", expect.any(AbortSignal));
   await act(async () => button("Retry").click());
   expect(document.body.textContent).not.toContain("Detail unavailable"); expect(button("theme.ts")).toBeDefined();
 });
 
 it("keeps history focused on revision details and diff without nested view controls", async () => {
   await render(); await act(async () => button("theme.ts").click());
-  expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "3");
+  expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "3", expect.any(AbortSignal));
   expect(document.querySelector('[role="group"][aria-label="File view"]')).toBeNull();
   expect(document.body.textContent).not.toContain("Line history");
 });

@@ -36,7 +36,7 @@ export function P4FileHistory({ path }: { path: string }) {
   const [picked, setPicked] = useState<string | null>(null);
   const [revisionTarget, setRevisionTarget] = useState<P4RevisionTarget | null>(null);
   const mounted = useRef(false);
-  const loadingRef = useRef(false);
+  const pendingPage = useRef<AbortController | null>(null);
   const detailToken = useRef(0);
   const { viewportRef, viewport, start, end, before, after } = useWindowedRows(revisions?.length ?? 0, 32);
 
@@ -51,22 +51,38 @@ export function P4FileHistory({ path }: { path: string }) {
   }, [describeSubmitted]);
 
   const load = useCallback(async (cursor: P4HistoryCursor | null) => {
-    if (!mounted.current || loadingRef.current) return;
-    loadingRef.current = true; setLoading(true); setError(null);
+    if (!mounted.current || pendingPage.current) return;
+    const controller = new AbortController();
+    pendingPage.current = controller;
+    setLoading(true);
+    setError(null);
     try {
-      const page = await filelog(path, cursor);
-      if (!mounted.current) return;
+      const page = await filelog(path, cursor, controller.signal);
+      if (controller.signal.aborted) return;
       setRevisions((current) => cursor && current ? appendRevisions(current, page.revisions) : page.revisions);
       setNext(page.next);
       if (!cursor && page.revisions[0]) void showRevision(page.revisions[0]);
-    } catch (caught) { if (mounted.current) setError(p4DisplayError(caught)); }
-    finally { loadingRef.current = false; if (mounted.current) setLoading(false); }
+    } catch (caught) {
+      if (!controller.signal.aborted) setError(p4DisplayError(caught));
+    } finally {
+      if (pendingPage.current === controller) {
+        pendingPage.current = null;
+        setLoading(false);
+      }
+    }
   }, [filelog, path, showRevision]);
 
   useEffect(() => {
     mounted.current = true;
-    void Promise.resolve().then(() => { if (mounted.current) void load(null); });
-    return () => { mounted.current = false; };
+    let current = true;
+    void Promise.resolve().then(() => { if (current) void load(null); });
+    return () => {
+      current = false;
+      mounted.current = false;
+      detailToken.current++;
+      pendingPage.current?.abort();
+      pendingPage.current = null;
+    };
   }, [load]);
 
   const change = useMemo<P4Changelist | null>(() => {

@@ -22,7 +22,7 @@ import { changeSummary, p4ActionStatus, sharedDepotDirectory } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
-import { useDiffRequest } from "@/state/use-diff-request";
+import { useReadRequest } from "@/state/use-read-request";
 import { DiffReadError } from "@/components/diff-read-error";
 import type { P4ChangePage, P4Changelist } from "@/types/p4";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
@@ -61,7 +61,7 @@ function ShelfBrowser() {
   const directory = useMemo(() => sharedDepotDirectory(detail?.files ?? []), [detail?.files]);
   const loadDiff = useMemo(() => detailId && file ? (signal: AbortSignal) => shelfDiff(file, detailId, signal) : null,
     [detailId, file, shelfDiff]);
-  const { result, loading: diffLoading, retry } = useDiffRequest(loadDiff);
+  const { result, loading: diffLoading, retry } = useReadRequest(loadDiff);
   const needle = query.trim().replace(/^#(?=\d+$)/, "").toLowerCase();
   const changes = useMemo(() => (page?.changes ?? []).filter(entry => !needle || [entry.id, entry.description, entry.user, entry.client].some(value => value.toLowerCase().includes(needle))), [page, needle]);
 
@@ -213,7 +213,7 @@ function ShelfBrowser() {
                 <DiffReadError message={p4DisplayError(result.error)} retry={retry} />
               ) : (
                 <P4Diff fileSource={file ? {kind:"shelf",path:file,changeId:detail.id} : undefined}
-                  diff={result?.diff ?? null} loading={diffLoading} empty={t("p4.noTextDifferences")} />
+                  diff={result?.value ?? null} loading={diffLoading} empty={t("p4.noTextDifferences")} />
               )}
             </ResizablePanel>
           </ResizablePanelGroup> : <p className="p-8 text-center text-sm text-muted-foreground">{t("p4.shelves.select")}</p>}

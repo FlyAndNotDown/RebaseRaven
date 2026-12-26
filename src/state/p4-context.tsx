@@ -146,12 +146,12 @@ export interface P4ContextValue {
   selectSubmitted: (id: string) => void;
   listDir: (relative: string, onNames?: (entries: P4DirEntry[]) => void) => Promise<P4DirEntry[]>;
   listDepot: (path: string) => Promise<P4DirEntry[]>;
-  filelog: (path: string, cursor?: P4HistoryCursor | null) => Promise<P4RevisionPage>;
+  filelog: (path: string, cursor: P4HistoryCursor | null, signal: AbortSignal) => Promise<P4RevisionPage>;
   pathHistory: (path: string, request: P4PathHistoryRequest) => Promise<P4ChangePage>;
   describeSubmitted: (id: string) => Promise<P4Changelist>;
-  annotate: (depotPath: string, revision: string) => Promise<P4BlameLine[]>;
+  annotate: (depotPath: string, revision: string, signal: AbortSignal) => Promise<P4BlameLine[]>;
   compareFiles: (request: P4CompareRequest) => Promise<FileDiff>;
-  revisionDiff: (depotPath: string, rev: string) => Promise<FileDiff | null>;
+  revisionDiff: (depotPath: string, rev: string, signal: AbortSignal) => Promise<FileDiff | null>;
   searchSubmitted: (
     query: string,
     before: number | null,

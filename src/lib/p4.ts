@@ -136,14 +136,15 @@ export const p4Api = {
   shelfDiff: (connection: P4Connection, depotPath: string, changeId: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
     withCancellableRead(signal, activityId => call<FileDiff>("p4_shelf_diff", { connection, depotPath, changeId, ignoreWhitespace, activityId })),
   imagePair: (connection: P4Connection, source: P4FileSource) => call<ImagePair>("p4_image_pair", {connection, source}),
-  annotate: (connection: P4Connection, depotPath: string, revision: string) => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision }),
+  annotate: (connection: P4Connection, depotPath: string, revision: string, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision, activityId })),
   compareFiles: (connection: P4Connection, request: P4CompareRequest, ignoreWhitespace = false) =>
     call<P4Comparison>("p4_compare_files", { connection, request, ignoreWhitespace })
       .then((result) => compareP4Text(result, ignoreWhitespace)),
-  revisionDiff: (connection: P4Connection, depotPath: string, rev: string, ignoreWhitespace = false) =>
-    call<FileDiff>("p4_revision_diff", { connection, depotPath, rev, ignoreWhitespace }),
-  filelog: (connection: P4Connection, path: string, cursor: P4HistoryCursor | null = null) =>
-    call<P4RevisionPage>("p4_filelog", { connection, path, cursor }),
+  revisionDiff: (connection: P4Connection, depotPath: string, rev: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<FileDiff>("p4_revision_diff", { connection, depotPath, rev, ignoreWhitespace, activityId })),
+  filelog: (connection: P4Connection, path: string, cursor: P4HistoryCursor | null, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<P4RevisionPage>("p4_filelog", { connection, path, cursor, activityId })),
   pathHistory: (connection: P4Connection, path: string, request: P4PathHistoryRequest) =>
     call<P4ChangePage>("p4_path_history", {connection, path, request}),
   locate: (connection: P4Connection, path: string) =>

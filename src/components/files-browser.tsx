@@ -3,7 +3,7 @@ import { HistoryFooter } from "@/components/history-footer";
 import { FileViewSwitch, type FileView } from "@/components/file-view-switch";
 import { PathLabel } from "@/components/path-label";
 import { DiffReadError } from "@/components/diff-read-error";
-import { useDiffRequest } from "@/state/use-diff-request";
+import { useReadRequest } from "@/state/use-read-request";
 import { SyntaxLine } from "@/components/syntax-text";
 import { useFileSyntax } from "@/lib/use-file-syntax";
 import { DiffToolbar } from "@/components/diff-toolbar";
@@ -255,7 +255,7 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
   const loadDiff = useMemo(() => selectedId
     ? () => gitApi.getCommitDiff(repoPath, selectedId, diffPath, ignoreWhitespace)
     : null, [repoPath, selectedId, diffPath, ignoreWhitespace]);
-  const { result, loading: diffLoading, retry } = useDiffRequest(loadDiff);
+  const { result, loading: diffLoading, retry } = useReadRequest(loadDiff);
 
   return (
     <ResizablePanelGroup
@@ -281,7 +281,7 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
         {result?.status === "error" ? (
           <DiffReadError message={errorMessage(result.error)} retry={retry} />
         ) : (
-          <FileCommitDiff repoPath={repoPath} diff={result?.diff ?? null} commitId={selectedId} loading={diffLoading} />
+          <FileCommitDiff repoPath={repoPath} diff={result?.value ?? null} commitId={selectedId} loading={diffLoading} />
         )}
       </ResizablePanel>
     </ResizablePanelGroup>

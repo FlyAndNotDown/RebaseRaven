@@ -69,6 +69,32 @@ it("routes depot search cancellation to the reserved request on the same connect
   expect(close).toHaveBeenCalledTimes(2);
 });
 
+describe("file history activities", () => {
+  const connection = {
+    root: "/work", port: "perforce.example.invalid:1666", user: "alice", client: "work",
+    charset: "utf8", stream: null, server: "",
+  };
+  const path = "//depot/app.ts";
+  const cursor = { depotPath: "//depot/before.ts", beforeRevision: 5 };
+  it.each([
+    ["p4_filelog", { path, cursor }, (signal: AbortSignal) => p4Api.filelog(connection, path, cursor, signal)],
+    ["p4_annotate", { depotPath: path, revision: "3" }, (signal: AbortSignal) => p4Api.annotate(connection, path, "3", signal)],
+    ["p4_revision_diff", { depotPath: path, rev: "3", ignoreWhitespace: true },
+      (signal: AbortSignal) => p4Api.revisionDiff(connection, path, "3", true, signal)],
+  ] as const)("cancels and releases only the reservation dispatched to %s", async (command, args, read) => {
+    const controller = new AbortController();
+    const close = vi.fn(async () => {});
+    const reserve = vi.spyOn(activityApi, "reserve").mockResolvedValue({ close });
+    const cancel = vi.spyOn(activityApi, "cancel").mockResolvedValue(true);
+    vi.mocked(invoke).mockImplementationOnce(async () => { controller.abort(); });
+    await expect(read(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    const activityId = reserve.mock.calls[0][0];
+    expect(invoke).toHaveBeenLastCalledWith(command, { connection, ...args, activityId });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(activityId);
+    expect(close).toHaveBeenCalledOnce();
+  });
+});
+
 describe("syncSummary", () => {
   it("localizes the summary without changing how CLI output is counted", async () => {
     await i18n.changeLanguage("zh-CN");

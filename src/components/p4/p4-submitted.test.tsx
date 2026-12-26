@@ -112,7 +112,10 @@ it("distinguishes a failed revision read from an empty diff and retries that rev
     const alert = host.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Offline");
     await act(async () => alert!.parentElement!.querySelector("button")!.click());
-    expect(revisionDiff.mock.calls).toEqual([[file.depotPath, "2"], [file.depotPath, "2"]]);
+    expect(revisionDiff.mock.calls).toEqual([
+      [file.depotPath, "2", expect.objectContaining({ aborted: true })],
+      [file.depotPath, "2", expect.objectContaining({ aborted: false })],
+    ]);
     expect(host.querySelector('[role="alert"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());

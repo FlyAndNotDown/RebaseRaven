@@ -33,10 +33,10 @@ export function useP4Queries(
     listStreams: () => read(({ port, user, charset }) => p4Api.listStreams({ port, user, charset, password: "" }), []),
     listDir: (relative, onNames) => read(c => p4Api.listDir(c, relative, onNames), []),
     listDepot: path => read(c => p4Api.listDepot(c, path), []),
-    filelog: (path, cursor = null) => read(c => p4Api.filelog(c, path, cursor)),
+    filelog: (path, cursor, signal) => read(c => p4Api.filelog(c, path, cursor, signal)),
     pathHistory: (path, request) => read(c => p4Api.pathHistory(c, path, request)),
     describeSubmitted: async id => (await read(c => p4Api.describe(c, id))).change,
-    annotate: (path, revision) => read(c => p4Api.annotate(c, path, revision)),
+    annotate: (path, revision, signal) => read(c => p4Api.annotate(c, path, revision, signal)),
     manualResolveView: path => read(c => p4Api.manualResolveView(c, path)),
     listShelves: (user, client, before, loaded, signal) => read(connection =>
       withCancellableRead(signal, id => p4Api.listShelves(connection, user, client, before, loaded, id))),
@@ -51,7 +51,7 @@ export function useP4Queries(
 
   const diffQueries = useMemo<DiffQueries>(() => ({
     compareFiles: request => read(c => p4Api.compareFiles(c, request, ignoreWhitespace)),
-    revisionDiff: (path, rev) => read(c => p4Api.revisionDiff(c, path, rev, ignoreWhitespace), null),
+    revisionDiff: (path, rev, signal) => read(c => p4Api.revisionDiff(c, path, rev, ignoreWhitespace, signal), null),
     resolveView: path => read(c => p4Api.resolveView(c, path, ignoreWhitespace), null),
     shelfDiff: (path, id, signal) => read(c => p4Api.shelfDiff(c, path, id, ignoreWhitespace, signal)),
   }), [read, ignoreWhitespace]);
