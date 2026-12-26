@@ -1,0 +1,123 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setLanguagePreference } from "@/i18n";
+import { tabFromPath, type AppTab } from "@/state/session";
+import { TabStrip } from "./tab-strip";
+import { TooltipProvider } from "./ui/tooltip";
+
+const tabs = [
+  tabFromPath("/team/core"),
+  tabFromPath("/other/core"),
+  tabFromPath("/data", "Assets", "perforce"),
+  tabFromPath("/tools"),
+];
+const actions = {
+  setActiveTab: vi.fn(),
+  closeTab: vi.fn(),
+  reorderTabs: vi.fn(),
+  onOpenWelcome: vi.fn(),
+};
+let root: Root;
+let host: HTMLDivElement;
+let width: number;
+const observers = new Set<() => void>();
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly callback: () => void) {}
+    observe() { observers.add(this.callback); }
+    unobserve() { observers.delete(this.callback); }
+    disconnect() { observers.delete(this.callback); }
+  });
+  setLanguagePreference("en");
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  width = 640;
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => width);
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  observers.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+async function render(active = tabs[0].id, items: AppTab[] = tabs) {
+  await act(async () => root.render(
+    <TooltipProvider>
+      <TabStrip tabs={items} activeTabId={active} {...actions} />
+    </TooltipProvider>,
+  ));
+}
+
+const visible = () => [...host.querySelectorAll<HTMLElement>("[data-tab-id]")];
+const labels = () => visible().map(node => node.textContent);
+const menu = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+
+async function openMenu() {
+  await act(async () => {
+    host.querySelector('[aria-haspopup="menu"]')!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+  });
+}
+
+it("keeps the welcome action separate and disambiguates repository names", async () => {
+  await render("welcome", [{ kind: "welcome", id: "welcome" }, ...tabs]);
+  expect(labels()).toEqual(["core (team)", "core (other)", "Assets", "tools"]);
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Welcome"]')!.click());
+  expect(actions.onOpenWelcome).toHaveBeenCalledOnce();
+  await render("welcome", []);
+  expect(visible()).toHaveLength(0);
+  expect(host.querySelector('[aria-haspopup="menu"]')).toBeNull();
+  expect(host.querySelectorAll("button")).toHaveLength(1);
+});
+
+it("keeps the active repository visible across resizes and lists the others in order", async () => {
+  width = 360;
+  await render(tabs[3].id);
+  expect(labels()).toEqual(["core (team)", "tools"]);
+  expect(host.querySelector('[aria-haspopup="menu"]')?.textContent).toBe("2");
+  expect(menu()).toHaveLength(0);
+  await openMenu();
+  expect(menu().map(item => item.textContent)).toEqual(["core (other)", "Assets"]);
+  await act(async () => menu()[1].click());
+  expect(actions.setActiveTab).toHaveBeenCalledExactlyOnceWith(tabs[2].id);
+  await render(tabs[2].id);
+  expect(labels()).toEqual(["core (team)", "Assets"]);
+  width = 640;
+  await act(async () => observers.forEach(update => update()));
+  expect(labels()).toEqual(["core (team)", "core (other)", "Assets", "tools"]);
+  expect(host.querySelector('[aria-haspopup="menu"]')).toBeNull();
+});
+
+it("closes a hidden tab without selecting it", async () => {
+  width = 360;
+  await render();
+  await openMenu();
+  await act(async () => menu()[0].querySelector<HTMLButtonElement>('[aria-label="Close Assets"]')!.click());
+  expect(actions.closeTab).toHaveBeenCalledExactlyOnceWith(tabs[2].id);
+  expect(actions.setActiveTab).not.toHaveBeenCalled();
+});
+
+it("supports selection, middle click and the separate close button", async () => {
+  await render();
+  const select = visible()[1].querySelector("button")!;
+  await act(async () => select.click());
+  expect(actions.setActiveTab).toHaveBeenCalledExactlyOnceWith(tabs[1].id);
+  await act(async () => {
+    select.dispatchEvent(new MouseEvent("auxclick", { button: 2, bubbles: true }));
+    select.dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true }));
+    visible()[2].querySelector<HTMLButtonElement>('[aria-label="Close Assets"]')!.click();
+  });
+  expect(actions.closeTab.mock.calls).toEqual([[tabs[1].id], [tabs[2].id]]);
+  expect(actions.setActiveTab).toHaveBeenCalledOnce();
+});
