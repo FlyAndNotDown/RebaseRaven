@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { chooseChoice } from "@/test/choose-choice";
 import { fillText, pressKey } from "@/test/input";
 import { deferred } from "@/test/deferred";
@@ -22,7 +23,7 @@ vi.mock("@/components/p4/p4-revision-picker", () => ({P4RevisionPicker:() => nul
 let root:Root, container:HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  stubResizeObserver();
   actions.activities = [];
   actions.getRevision.mockResolvedValue("Preview result");actions.revisionTargets.mockResolvedValue(["//depot/a.txt"]);
   container=document.createElement("div");document.body.append(container);root=createRoot(container);

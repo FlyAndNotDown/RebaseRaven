@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { fillText, pressKey } from "@/test/input";
 import { Resource } from "@tauri-apps/api/core";
 import { act } from "react";
@@ -49,7 +50,7 @@ let root: Root;
 const close = vi.fn(async () => {});
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  stubResizeObserver();
   setLanguagePreference("en");
   data = snapshot();
   commits = [commit(1), commit(2), commit(3)];

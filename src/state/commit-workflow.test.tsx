@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { WorkspaceNavigationProvider, useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { workspaceApi } from "@/lib/workspace";
 import { WorkspaceProvider } from "@/state/workspace-context";
@@ -157,14 +158,7 @@ function Harness() {
 }
 beforeAll(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
+  stubResizeObserver();
 });
 afterAll(() => vi.unstubAllGlobals());
 async function open(path: string) {

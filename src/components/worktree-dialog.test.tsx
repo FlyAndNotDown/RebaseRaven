@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { open } from "@tauri-apps/plugin-dialog";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -43,7 +44,7 @@ async function check() {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  stubResizeObserver();
   setLanguagePreference("en");
   vi.useFakeTimers();
   vi.clearAllMocks();

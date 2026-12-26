@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -23,7 +24,7 @@ let container: HTMLDivElement;
 
 beforeEach(() => {
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
-  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  stubResizeObserver();
   setLanguagePreference("en");
   vi.resetAllMocks();
   busy = false;

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { fillText, pressKey } from "@/test/input";
 import { deferred } from "@/test/deferred";
 import { act, type ReactNode } from "react";
@@ -53,14 +54,14 @@ function entry(name:string,dir=false,ignored=false):P4DirEntry {return {name:nam
 function rows(path:string) {return [...container.querySelectorAll<HTMLButtonElement>('button[data-tree-path]')].filter(row=>row.dataset.treePath===path);}
 async function render(visible = true) {await act(async()=>root.render(<TooltipProvider><P4TreeCacheProvider>{visible && <P4Files/>}</P4TreeCacheProvider></TooltipProvider>));}
 beforeEach(()=>{
-  vi.stubGlobal("ResizeObserver",class {observe(){} unobserve(){} disconnect(){}});
+  stubResizeObserver();
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();actions.epoch=0;actions.connection={...actions.connection,root:"/workspace",client:`client-${++sequence}`};
   actions.listDir.mockImplementation(async (relative:string)=>relative ? [entry(`${relative}/child.txt`)] : [entry("cache",true,true),entry("output.tmp",false,true)]);actions.status.mockResolvedValue([]);
   actions.listDepot.mockResolvedValue([]);
   actions.closeSearch.mockResolvedValue(undefined);
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
-afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();vi.restoreAllMocks();});
+afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllGlobals();});
 
 it("reports the selected file-tree mode and clears it when leaving the files view",async()=>{
   await render();expect(analyticsP4FilesMode()).toBe("workspace");

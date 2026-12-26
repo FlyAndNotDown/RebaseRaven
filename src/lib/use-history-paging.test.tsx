@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -6,7 +7,7 @@ import { useHistoryPaging } from "./use-history-paging";
 
 it("bounds sparse automatic scans and resumes on a downward wheel gesture", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  stubResizeObserver();
   vi.useFakeTimers();
   const root = createRoot(document.createElement("div"));
   const viewport = document.createElement("div");

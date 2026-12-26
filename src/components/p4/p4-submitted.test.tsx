@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -19,7 +20,7 @@ vi.mock("@/components/ui/resizable", () => ({
 
 it("windows submitted rows and selects the right change after a deep scroll", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  stubResizeObserver();
   const host = document.createElement("div");
   const root = createRoot(host);
   const submitted = Array.from({ length: 1000 }, (_, i) => ({
@@ -76,7 +77,7 @@ it("windows submitted rows and selects the right change after a deep scroll", as
 
 it("offers a retry for the selected change when describe fails", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  stubResizeObserver();
   const rootNode = document.createElement("div");
   const root = createRoot(rootNode);
   const selectSubmitted = vi.fn();
@@ -99,7 +100,7 @@ it("offers a retry for the selected change when describe fails", async () => {
 
 it("retries the current folder search and clears its failure when the query is removed", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  stubResizeObserver();
   vi.useFakeTimers();
   const host = document.createElement("div");
   const root = createRoot(host);
@@ -140,7 +141,7 @@ it("retries the current folder search and clears its failure when the query is r
 
 it("distinguishes a failed revision read from an empty diff and retries that revision", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  stubResizeObserver();
   const host = document.createElement("div");
   const root = createRoot(host);
   const file = { depotPath: "//depot/sample.txt", action: "edit", rev: "2", binary: false, detail: "", status: "" };

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -15,7 +16,7 @@ const drag = (entry: PendingFile): PendingDragFile => ({ path: entry.depotPath, 
 
 it.each([["52", 1000, 0], ["default", 4096, 2]] as const)("windows change %s and selects its last file", async (id, size, action) => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  stubResizeObserver();
   const viewport = document.createElement("div");
   const host = document.createElement("div");
   viewport.append(host);

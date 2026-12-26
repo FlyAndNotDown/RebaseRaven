@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -18,7 +19,7 @@ let root: Root, host: HTMLDivElement;
 async function render(path = "//depot/app.ts") { await act(async () => root.render(<TooltipProvider><P4FileView path={path} /></TooltipProvider>)); }
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); setLanguagePreference("en"); vi.resetAllMocks();
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  stubResizeObserver();
   calls.filelog.mockResolvedValue(page());
   calls.annotate.mockResolvedValue([
     { line: 1, change: "1286", user: "alice", time: "1", content: "const streaming = true;" },

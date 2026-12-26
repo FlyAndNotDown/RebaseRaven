@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { dispatchText } from "@/test/input";
 import { gitApi } from "@/lib/git";
 import { act } from "react";
@@ -22,7 +23,7 @@ function data(editorAvailable=true): Awaited<ReturnType<typeof loadSettingsData>
 }
 beforeEach(() => {
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();
-  vi.stubGlobal("ResizeObserver",class {observe(){} unobserve(){} disconnect(){}});
+  stubResizeObserver();
   actions.load.mockReturnValue(new Promise(done => {resolve=done;}));
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
