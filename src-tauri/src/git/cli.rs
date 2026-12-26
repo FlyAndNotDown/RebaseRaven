@@ -293,40 +293,12 @@ pub(super) fn run_git_input_output(
     args: &[&str],
     input: &[u8],
 ) -> AppResult<std::process::Output> {
-    git_input_output(root, args, input)
-}
-
-fn git_input_output(root: &Path, args: &[&str], input: &[u8]) -> AppResult<std::process::Output> {
     let git = require_git()?;
     let mut command = git_command(git);
     configure_git_args(&mut command, Some(root), args)?;
     command.env("GIT_TERMINAL_PROMPT", "0");
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     let mut trace = trace_command(&command, args, false);
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(err) => {
-            let error = git_start_error(command.get_program(), err);
-            trace.finish(Status::Failure, CommandOutput::default(), Some(&error));
-            return Err(error);
-        }
-    };
-    let mut stdin = child.stdin.take();
-    let input = input.to_vec();
-    let writer = thread::spawn(move || {
-        if let Some(pipe) = stdin.as_mut() {
-            let _ = std::io::Write::write_all(pipe, &input);
-        }
-    });
-    let output = child
-        .wait_with_output()
-        .map_err(|err| AppError::msg(err.to_string()));
-    if output.is_ok() {
-        let _ = writer.join();
-    }
+    let output = crate::command_io::output_with_input(&mut command, input, git_start_error);
     trace.output(&output);
     output
 }

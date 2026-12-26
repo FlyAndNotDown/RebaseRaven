@@ -543,35 +543,22 @@ fn finish_parts(ok: bool, stdout: String, stderr: String) -> AppResult<String> {
 fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::process::Output> {
     let program = require_p4()?;
     let mut command = prepared(program, env, args);
-    command.stdin(if input.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut trace = CommandTrace::new(diagnostic_code(args), &command);
-    // Sync estimates, revision lookups and auto-resolve run inside the same
-    // scope as the transfer. They have no input and must stop with it.
-    if input.is_none() && activity::current_cancel().is_some() {
-        let result = collect_activity_output(&mut command, None);
-        trace.output(&result);
-        return result;
-    }
-    let result = (|| {
-        let mut child = command
-            .spawn()
-            .map_err(|err| p4_start_error(command.get_program(), err))?;
-        if let Some(text) = input {
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(text.as_bytes())
-                    .map_err(|err| AppError::msg(err.to_string()))?;
-            }
-        }
-        child
-            .wait_with_output()
-            .map_err(|err| AppError::msg(err.to_string()))
-    })();
+    let result = if let Some(input) = input {
+        crate::command_io::output_with_input(&mut command, input.as_bytes(), p4_start_error)
+    } else if activity::current_cancel().is_some() {
+        // Sync estimates, revision lookups and auto-resolve run inside the
+        // transfer scope and must stop with it.
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        collect_activity_output(&mut command, None)
+    } else {
+        command
+            .output()
+            .map_err(|err| p4_start_error(command.get_program(), err))
+    };
     trace.output(&result);
     result
 }

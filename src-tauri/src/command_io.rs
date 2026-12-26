@@ -3,11 +3,50 @@
 use crate::error::{AppError, AppResult};
 use crate::platform::{kill_process_tree, spawn_probe_command, ProbeProcessTreeGuard};
 use std::ffi::OsStr;
-use std::io::{self, BufRead, Read};
+use std::io::{self, BufRead, Read, Write};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Drain output concurrently with stdin. Both directions can exceed pipe
+/// capacity, and a scoped writer can borrow even a large form or path list.
+pub(crate) fn output_with_input(
+    command: &mut Command,
+    input: &[u8],
+    start_error: impl FnOnce(&OsStr, io::Error) -> AppError,
+) -> AppResult<Output> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| start_error(command.get_program(), error))?;
+    if input.is_empty() {
+        return Ok(child.wait_with_output()?);
+    }
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    thread::scope(|scope| {
+        let writer =
+            match thread::Builder::new().spawn_scoped(scope, move || stdin.write_all(input)) {
+                Ok(writer) => writer,
+                Err(error) => {
+                    drop(OwnedChild::new(child, None));
+                    return Err(error.into());
+                }
+            };
+        let output = child.wait_with_output()?;
+        let sent = writer
+            .join()
+            .map_err(|_| AppError::msg("Command input writer failed."))?;
+        // An early rejection often closes stdin. Preserve the command's
+        // diagnostic instead of replacing it with a broken pipe error.
+        if output.status.success() {
+            sent?;
+        }
+        Ok(output)
+    })
+}
 
 /// Keep the launcher unreaped while helpers may still hold pipes. After
 /// try_wait succeeds, never signal a PID that the OS may have recycled.
@@ -224,6 +263,54 @@ pub(crate) fn read_record(
 mod tests {
     use super::*;
     use std::io::BufReader;
+
+    #[cfg(unix)]
+    #[test]
+    fn early_rejection_keeps_the_command_error_but_partial_success_is_not_silent() {
+        let input = vec![b'x'; 2 * 1024 * 1024];
+        let run = |script: &str| {
+            let mut command = crate::platform::background_command("/bin/sh");
+            command.args(["-c", script]);
+            output_with_input(&mut command, &input, |_, error| error.into())
+        };
+        let output = run("exec 0<&-; printf 'invalid form' >&2; exit 3").unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(output.stderr, b"invalid form");
+        assert!(run("exec 0<&-; exit 0").is_err());
+    }
+
+    #[test]
+    fn command_drains_output_before_the_child_accepts_large_input() {
+        const SIZE: usize = 2 * 1024 * 1024;
+        const CHILD: &str = "REBASERAVEN_TEST_DUPLEX";
+        if std::env::var_os(CHILD).is_some() {
+            // A regression should fail rather than hang the entire test suite.
+            thread::spawn(|| {
+                thread::sleep(Duration::from_secs(5));
+                std::process::exit(2);
+            });
+            io::stderr().write_all(&vec![b'e'; SIZE]).unwrap();
+            io::stdout().write_all(&vec![b'o'; SIZE]).unwrap();
+            let mut received = Vec::new();
+            io::stdin().read_to_end(&mut received).unwrap();
+            assert!(received.len() == SIZE && received.iter().all(|byte| *byte == b'i'));
+            return;
+        }
+
+        let mut command = crate::platform::background_command(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "command_io::tests::command_drains_output_before_the_child_accepts_large_input",
+                "--nocapture",
+            ])
+            .env(CHILD, "1");
+        let output =
+            output_with_input(&mut command, &vec![b'i'; SIZE], |_, err| err.into()).unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.len() >= SIZE);
+        assert!(output.stderr.len() >= SIZE);
+    }
 
     #[cfg(unix)]
     #[test]
