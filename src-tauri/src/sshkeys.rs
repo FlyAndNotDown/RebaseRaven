@@ -608,7 +608,6 @@ fn validate_component(name: &str) -> AppResult<()> {
         || name
             .chars()
             .any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | ':'))
-        || is_public_name(name)
         || is_reserved_name(name)
     {
         return Err(AppError::msg("Enter a file name such as id_ed25519."));
@@ -636,10 +635,7 @@ fn validate_passphrase(value: &str) -> AppResult<()> {
 }
 
 fn is_listed_private_name(name: &str) -> bool {
-    !name.starts_with('.')
-        && !is_public_name(name)
-        && !is_putty_name(name)
-        && !is_reserved_name(name)
+    !name.starts_with('.') && !is_reserved_name(name)
 }
 
 fn is_public_name(name: &str) -> bool {
@@ -654,15 +650,10 @@ fn is_reserved_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     matches!(
         name.as_str(),
-        "config"
-            | "known_hosts"
-            | "known_hosts.old"
-            | "authorized_keys"
-            | "authorized_keys2"
-            | "environment"
-            | "rc"
-            | "moduli"
+        "config" | "authorized_keys" | "authorized_keys2" | "environment" | "rc" | "moduli"
     ) || name.starts_with("known_hosts")
+        || name.ends_with(".pub")
+        || name.ends_with(".ppk")
 }
 
 fn file_name_of(path: &Path) -> AppResult<String> {
@@ -1131,6 +1122,21 @@ mod tests {
         assert!(is_putty_text("PuTTY-User-Key-File-3: ssh-ed25519\n"));
         assert!(validate_passphrase(&"x".repeat(1023)).is_ok());
         assert!(validate_passphrase(&"x".repeat(1024)).is_err());
+    }
+
+    #[test]
+    fn generated_filenames_must_be_visible_in_the_key_list() {
+        for name in [
+            "sample.ppk",
+            "work.PpK",
+            "identity.PUB",
+            "known_hosts.bak",
+            ".hidden",
+        ] {
+            assert!(!is_listed_private_name(name));
+            assert!(validate_new_name(name).is_err(), "{name}");
+        }
+        assert!(validate_new_name("work.ppk.backup").is_ok());
     }
 
     #[test]

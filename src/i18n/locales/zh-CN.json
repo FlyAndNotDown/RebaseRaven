@@ -154,6 +154,7 @@
       "rsa_4096_remains_the_type_some_older_hosts": "部分较旧的托管服务仍需要 RSA 4096 类型。",
       "file_name": "文件名",
       "use_letters_numbers_dots_hyphens_and_underscores": "可使用字母、数字、点、连字符和下划线。",
+      "reservedExtension": "请选择不带 .pub 或 .ppk 后缀的文件名。",
       "openssh_tries_id_ed25519_id_ecdsa_and_id": "OpenSSH 会自动尝试 id_ed25519、id_ecdsa 和 id_rsa。",
       "comment": "备注",
       "leave_this_empty_to_use_the_key_without": "留空可免口令使用密钥。密钥口令可在文件被复制后提供保护。",

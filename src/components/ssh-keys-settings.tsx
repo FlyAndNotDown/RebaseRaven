@@ -23,7 +23,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { displayPath } from "@/lib/format";
+import { displayPath, pathsIgnoreCase } from "@/lib/format";
 import { errorMessage, gitApi } from "@/lib/git";
 import { isComposingKey } from "@/lib/shortcuts";
 import type { SshKeyInfo, SshKeyList } from "@/types/git";
@@ -49,13 +49,16 @@ type ImportDraft = {
 
 function suggestedName(algorithm: Algorithm, keys: SshKeyInfo[]) {
   const base = algorithm === "rsa" ? "id_rsa" : "id_ed25519";
-  if (!keys.some((key) => key.name === base)) return base;
-  for (let index = 2; index < 100; index += 1) {
-    const name = `${base}_${index}`;
-    if (!keys.some((key) => key.name === name)) return name;
+  const ignoreCase = pathsIgnoreCase();
+  const used = new Set(keys.map(key => ignoreCase ? key.name.toLowerCase() : key.name));
+  let name = base;
+  for (let index = 2; used.has(name); index++) {
+    name = `${base}_${index}`;
   }
-  return base;
+  return name;
 }
+
+const reservedExtension = /\.(pub|ppk)$/i;
 
 function keyFileNameOk(name: string) {
   const trimmed = name.trim();
@@ -63,7 +66,8 @@ function keyFileNameOk(name: string) {
     trimmed.length > 0 &&
     trimmed.length <= 80 &&
     !trimmed.startsWith(".") &&
-    !trimmed.toLowerCase().endsWith(".pub") &&
+    !reservedExtension.test(trimmed) &&
+    !(pathsIgnoreCase() && trimmed.endsWith(".")) &&
     /^[A-Za-z0-9._-]+$/.test(trimmed)
   );
 }
@@ -541,7 +545,11 @@ function GenerateKeyDialog({
                   }
                 />
                 {nameInvalid ? (
-                  <p className="text-xs text-destructive">{t("desktop.sshKeysSettings.use_letters_numbers_dots_hyphens_and_underscores")}</p>
+                  <p className="text-xs text-destructive">
+                    {reservedExtension.test(draft.name.trim())
+                      ? t("desktop.sshKeysSettings.reservedExtension")
+                      : t("desktop.sshKeysSettings.use_letters_numbers_dots_hyphens_and_underscores")}
+                  </p>
                 ) : (
                   <p className="text-xs text-muted-foreground">
                     {t("desktop.sshKeysSettings.openssh_tries_id_ed25519_id_ecdsa_and_id")}</p>

@@ -154,6 +154,7 @@
       "rsa_4096_remains_the_type_some_older_hosts": "RSA 4096 remains the type some older hosts require.",
       "file_name": "File name",
       "use_letters_numbers_dots_hyphens_and_underscores": "Use letters, numbers, dots, hyphens, and underscores.",
+      "reservedExtension": "Choose a file name without the .pub or .ppk extension.",
       "openssh_tries_id_ed25519_id_ecdsa_and_id": "OpenSSH tries id_ed25519, id_ecdsa, and id_rsa on its own.",
       "comment": "Comment",
       "leave_this_empty_to_use_the_key_without": "Leave this empty to use the key without a prompt. A passphrase protects the file if it is copied.",

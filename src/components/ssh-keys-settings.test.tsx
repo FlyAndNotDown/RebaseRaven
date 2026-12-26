@@ -193,7 +193,7 @@ it("suggests an unused name, validates matching inputs and sends the exact passp
   await click("Generate key");
   expect(field("ssh-key-name").value).toBe("id_ed25519_2");
   expect(field("ssh-key-comment").value).toBe("sample@example.invalid");
-  for (const name of ["", "../example", ".hidden", "work.PUB", "a".repeat(81)]) {
+  for (const name of ["", "../example", ".hidden", "work.PUB", "work.PpK", "a".repeat(81)]) {
     await input("ssh-key-name", name);
     expect(button("Create key").disabled).toBe(true);
   }
@@ -207,4 +207,39 @@ it("suggests an unused name, validates matching inputs and sends the exact passp
   expect(gitApi.generateSshKey).toHaveBeenCalledExactlyOnceWith("sample", "ed25519", "sample@example.invalid", " sample input ");
   expect(gitApi.listSshKeys).toHaveBeenCalledTimes(2);
   expect(dialog().querySelector("#ssh-key-name")).toBeNull();
+});
+
+it("suggests the first unused suffix even when earlier suggestions are all taken", async () => {
+  const keys = Array.from({ length: 99 }, (_, index) => ({
+    ...key, name: index ? `id_ed25519_${index + 1}` : "id_ed25519",
+  }));
+  vi.mocked(gitApi.listSshKeys).mockResolvedValue({ ...list, keys });
+  await show();
+  await click("Generate key");
+  expect(field("ssh-key-name").value).toBe("id_ed25519_100");
+});
+
+it("uses platform case rules and keeps an edited name when changing the algorithm", async () => {
+  vi.stubGlobal("navigator", { userAgent: "Windows" });
+  vi.mocked(gitApi.listSshKeys).mockResolvedValue({
+    ...list, keys: [{ ...key, name: "ID_ED25519" }, { ...key, name: "id_rsa" }],
+  });
+  await show();
+  await click("Generate key");
+  expect(field("ssh-key-name").value).toBe("id_ed25519_2");
+  async function select(algorithm: string) {
+    await act(async () => {
+      dialog().querySelector("#ssh-key-type")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const options = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    await act(async () => options.find(item => item.textContent?.trim() === algorithm)!.click());
+  }
+  await select("RSA 4096");
+  expect(field("ssh-key-name").value).toBe("id_rsa_2");
+  await input("ssh-key-name", "example.");
+  expect(button("Create key").disabled).toBe(true);
+  await input("ssh-key-name", "example.ppk.backup");
+  await select("Ed25519");
+  expect(field("ssh-key-name").value).toBe("example.ppk.backup");
+  expect(button("Create key").disabled).toBe(false);
 });
