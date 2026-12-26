@@ -405,7 +405,7 @@ export const DiffCode = memo(function DiffCode({
           </Button>
         </div>
       ) : null}
-      <ScrollArea className="min-h-0 flex-1" gutter={false} viewportRef={rows.viewportRef} viewportClassName="[overflow-anchor:none]">
+      <ScrollArea className="min-h-0 flex-1" gutter={false} viewportRef={rows.viewportRef}>
         <pre
           className={cn("font-mono text-[12px] leading-5 [tab-size:4]", pairs && "w-full")}
           style={pairs ? undefined : { minWidth: `calc(${DIFF_GUTTER} + ${widest}ch)` }}

@@ -1,7 +1,7 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { type RefCallback, useCallback, useLayoutEffect, useMemo, useState } from "react";
 
 export interface WindowedRows {
-  viewportRef: (node: HTMLDivElement | null) => void;
+  viewportRef: RefCallback<HTMLDivElement>;
   viewport: HTMLDivElement | null;
   start: number;
   end: number;
@@ -35,6 +35,21 @@ export function useWindowedRows(
   const prefix = useMemo(() => prefixSums(heights), [heights]);
   const embedded = scrollContainer !== undefined;
   const viewport = embedded ? scrollContainer : node;
+
+  // Moving the spacers already preserves the requested offset. If the browser
+  // anchors a recycled row it can shift the viewport a second time. For an
+  // embedded list only opt its own rows out, leaving the shared scroller alone.
+  const viewportRef = useCallback<RefCallback<HTMLDivElement>>(element => {
+    setNode(element);
+    if (!element) return;
+    const previous = element.style.overflowAnchor;
+    element.style.overflowAnchor = "none";
+    return () => {
+      element.style.overflowAnchor = previous;
+      setNode(null);
+    };
+  }, []);
+
   const measure = useCallback(() => {
     if (!node || !viewport) return;
     const height = viewport.clientHeight;
@@ -78,7 +93,7 @@ export function useWindowedRows(
     const start = Math.max(0, startIndex - extra);
     const end = Math.min(count, endIndex + extra);
     return {
-      viewportRef: setNode,
+      viewportRef,
       viewport,
       start,
       end,
@@ -91,7 +106,7 @@ export function useWindowedRows(
   const start = Math.min(count, Math.max(0, Math.floor(view.top / rowHeight) - extra));
   const end = embedded && !view.ready ? 0 : Math.min(count, Math.max(0, Math.ceil((view.top + height) / rowHeight) + extra));
   return {
-    viewportRef: setNode,
+    viewportRef,
     viewport,
     start,
     end,
