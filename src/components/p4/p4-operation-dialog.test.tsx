@@ -129,6 +129,17 @@ it("uses a browsed file target and invalidates the exact preview on edits and st
   expect(close).not.toHaveBeenCalled();
 });
 
+it("counts zero, one and multiple files in the integration preview", async () => {
+  await show(integration());
+  const heading = () => [...dialog().querySelectorAll("p")].find(item => item.textContent.startsWith("Preview ·"))?.textContent;
+  expect(heading()).toBe("Preview · 0 files");
+  await click("Preview");
+  expect(heading()).toBe("Preview · 1 file");
+  p4.previewIntegration.mockResolvedValueOnce({ ...review, files: [file, { ...file, path: "/sample/second" }] });
+  await click("Preview");
+  expect(heading()).toBe("Preview · 2 files");
+});
+
 it("opens pending files for review after a partially failed integration", async () => {
   await show(integration());
   await input("p4-integration-source", "//depot/dev/...");

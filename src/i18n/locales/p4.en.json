@@ -416,7 +416,8 @@
     "target": "Target · current workspace",
     "noSource": "No related source stream is available.",
     "loading": "Loading streams…",
-    "preview": "Preview · {{count}} files",
+    "preview_one": "Preview · {{count}} file",
+    "preview_other": "Preview · {{count}} files",
     "mergeHint": "Merge the parent into this workspace. Resolve conflicts and submit from Pending after integration.",
     "copyHint": "Copy a child into this workspace. This can replace target content. Preview carefully, then review and submit from Pending."
   },
