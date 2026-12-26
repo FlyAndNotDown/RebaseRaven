@@ -78,6 +78,7 @@ impl Streams {
 
 pub(crate) struct CommandTrace {
     code: Code,
+    extra_success: Option<i32>,
     report: CommandReport,
     started: Instant,
     streams: Arc<Mutex<Streams>>,
@@ -87,14 +88,28 @@ impl CommandTrace {
     pub(crate) fn new(code: Code, command: &Command) -> Self {
         let trace = Self {
             code,
+            extra_success: None,
             report: CommandReport::for_command(command),
             started: Instant::now(),
             streams: Arc::default(),
             finished: false,
         };
-        let report = trace.report.clone();
-        enqueue(code, Status::Started, None, || (None, Some(report)));
+        enqueue(code, Status::Started, None, || {
+            (None, Some(trace.report.clone()))
+        });
         trace
+    }
+    /// Some read-only queries use a nonzero exit code to report a result.
+    /// This affects diagnostics only. Callers still receive the raw status.
+    pub(crate) fn accept_exit_code(&mut self, code: i32) {
+        self.extra_success = Some(code);
+    }
+    fn completion_status(&self, code: Option<i32>) -> Status {
+        match code {
+            Some(0) => Status::Success,
+            Some(value) if self.extra_success == Some(value) => Status::Success,
+            _ => Status::Failure,
+        }
     }
     pub(crate) fn failed(&mut self, error: AppError) -> AppError {
         self.finish(Status::Failure, CommandOutput::default(), Some(&error));
@@ -103,11 +118,7 @@ impl CommandTrace {
     pub(crate) fn output(&mut self, result: &AppResult<Output>) {
         match result {
             Ok(output) => self.finish(
-                if output.status.success() {
-                    Status::Success
-                } else {
-                    Status::Failure
-                },
+                self.completion_status(output.status.code()),
                 output.into(),
                 None,
             ),
@@ -156,16 +167,15 @@ impl CommandTrace {
         self.finished = true;
         self.emit(status, output, error);
     }
-    pub(crate) fn spawn(mut command: Command, code: Code) -> AppResult<LoggedChild> {
-        let mut trace = Self::new(code, &command);
+    pub(crate) fn spawn(mut self, mut command: Command) -> AppResult<LoggedChild> {
         match command.spawn() {
             Ok(mut child) => {
                 let stdout = child.stdout.take().map(|reader| LoggedReader {
                     reader,
-                    streams: Arc::clone(&trace.streams),
+                    streams: Arc::clone(&self.streams),
                 });
                 let stderr = child.stderr.take();
-                let streams = Arc::clone(&trace.streams);
+                let streams = Arc::clone(&self.streams);
                 let (done, stderr_done) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     if let Some(mut pipe) = stderr {
@@ -186,14 +196,10 @@ impl CommandTrace {
                     child,
                     stderr_done,
                     stdout,
-                    trace,
+                    trace: self,
                 })
             }
-            Err(error) => {
-                let error = AppError::from(error);
-                trace.finish(Status::Failure, CommandOutput::default(), Some(&error));
-                Err(error)
-            }
+            Err(error) => Err(self.failed(error.into())),
         }
     }
 }
@@ -231,11 +237,7 @@ impl LoggedChild {
     }
     fn completed(&mut self, status: ExitStatus) {
         self.trace.finish(
-            if status.success() {
-                Status::Success
-            } else {
-                Status::Failure
-            },
+            self.trace.completion_status(status.code()),
             CommandOutput {
                 status: Some(status),
                 ..Default::default()
@@ -331,6 +333,18 @@ impl Drop for LoggedChild {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extra_success_codes_do_not_hide_errors_or_termination_by_signal() {
+        let mut trace = CommandTrace::new(Code::GitDiff, &Command::new("git"));
+        assert_eq!(trace.completion_status(Some(1)), Status::Failure);
+        assert_eq!(trace.completion_status(None), Status::Failure);
+        trace.accept_exit_code(1);
+        assert_eq!(trace.completion_status(Some(0)), Status::Success);
+        assert_eq!(trace.completion_status(Some(1)), Status::Success);
+        assert_eq!(trace.completion_status(Some(128)), Status::Failure);
+        assert_eq!(trace.completion_status(None), Status::Failure);
+    }
+
     #[test]
     fn logging_does_not_change_streamed_bytes_or_record_delimiters() {
         let bytes = b"commit\0author\x1fbody\n";

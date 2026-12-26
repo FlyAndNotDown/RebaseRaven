@@ -94,6 +94,20 @@ pub(super) fn git_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     crate::platform::background_command(program)
 }
 
+fn git_subcommand<'a, 'b>(mut tail: &'a [&'b str]) -> &'a [&'b str] {
+    while let Some((arg, rest)) = tail.split_first() {
+        match *arg {
+            "-c" | "-C" => tail = rest.get(1..).unwrap_or_default(),
+            "--no-optional-locks"
+            | "--literal-pathspecs"
+            | "--no-literal-pathspecs"
+            | "--no-pager" => tail = rest,
+            _ => break,
+        }
+    }
+    tail
+}
+
 fn configure_git_args(command: &mut Command, root: Option<&Path>, args: &[&str]) -> AppResult<()> {
     #[cfg(any(windows, test))]
     {
@@ -101,17 +115,7 @@ fn configure_git_args(command: &mut Command, root: Option<&Path>, args: &[&str])
         let force_helper = std::env::var_os("REBASERAVEN_GIT_SUBMODULE_TRANSPORT_TEST").is_some();
         #[cfg(not(test))]
         let force_helper = false;
-        let mut tail = args;
-        while let Some((arg, rest)) = tail.split_first() {
-            match *arg {
-                "-c" | "-C" => tail = rest.get(1..).unwrap_or_default(),
-                "--no-optional-locks"
-                | "--literal-pathspecs"
-                | "--no-literal-pathspecs"
-                | "--no-pager" => tail = rest,
-                _ => break,
-            }
-        }
+        let tail = git_subcommand(args);
         if (cfg!(windows) || force_helper) && tail.first() == Some(&"submodule") {
             // Prefer a public native builtin. Legacy Git uses a shell wrapper;
             // dispatch to that wrapper's native helper so MSYS cannot reinterpret
@@ -229,62 +233,53 @@ fn remove_stale_locks(root: &Path, since: SystemTime) {
     }
 }
 
-fn diagnostic_command<'a, 'b>(
-    mut args: &'a [&'b str],
-    background: bool,
-) -> Option<(Code, &'a [&'b str])> {
-    let original = args;
-    while let Some((arg, rest)) = args.split_first() {
-        match *arg {
-            "-c" | "-C" => args = rest.get(1..)?,
-            "--no-optional-locks"
-            | "--literal-pathspecs"
-            | "--no-literal-pathspecs"
-            | "--no-pager" => args = rest,
-            verb => {
-                let code = match verb {
-                    "status" => Code::GitStatus,
-                    "diff" => Code::GitDiff,
-                    "log" | "show" => Code::GitHistory,
-                    "fetch" if background => Code::GitBackgroundFetch,
-                    "fetch" => Code::GitFetch,
-                    "pull" => Code::GitPull,
-                    "push" => Code::GitPush,
-                    "clone" => Code::GitClone,
-                    "commit" => Code::GitCommit,
-                    "add" | "rm" | "apply" => Code::GitStage,
-                    "branch" | "tag" if rest.contains(&"--") => Code::GitWorkspace,
-                    "remote" if matches!(rest.first(), Some(&"add" | &"set-url" | &"remove")) => {
-                        Code::GitWorkspace
-                    }
-                    "worktree" if matches!(rest.first(), Some(&"add" | &"remove" | &"prune")) => {
-                        Code::GitWorkspace
-                    }
-                    "checkout" | "switch" | "restore" | "reset" | "clean" | "merge" | "rebase"
-                    | "revert" | "cherry-pick" | "mv" | "submodule" | "update-ref" => {
-                        Code::GitWorkspace
-                    }
-                    "stash" if !matches!(rest.first(), Some(&"list" | &"show")) => Code::GitStash,
-                    _ => Code::GitMetadata,
-                };
-                return Some((code, original));
-            }
+fn diagnostic_code(subcommand: &[&str], background: bool) -> Code {
+    let Some((&verb, rest)) = subcommand.split_first() else {
+        return Code::GitMetadata;
+    };
+    match verb {
+        "status" => Code::GitStatus,
+        "diff" => Code::GitDiff,
+        "log" | "show" => Code::GitHistory,
+        "fetch" if background => Code::GitBackgroundFetch,
+        "fetch" => Code::GitFetch,
+        "pull" => Code::GitPull,
+        "push" => Code::GitPush,
+        "clone" => Code::GitClone,
+        "commit" => Code::GitCommit,
+        "add" | "rm" | "apply" => Code::GitStage,
+        "branch" | "tag" if rest.contains(&"--") => Code::GitWorkspace,
+        "remote" if matches!(rest.first(), Some(&"add" | &"set-url" | &"remove")) => {
+            Code::GitWorkspace
         }
+        "worktree" if matches!(rest.first(), Some(&"add" | &"remove" | &"prune")) => {
+            Code::GitWorkspace
+        }
+        "checkout" | "switch" | "restore" | "reset" | "clean" | "merge" | "rebase" | "revert"
+        | "cherry-pick" | "mv" | "submodule" | "update-ref" => Code::GitWorkspace,
+        "stash" if !matches!(rest.first(), Some(&"list" | &"show")) => Code::GitStash,
+        _ => Code::GitMetadata,
     }
-    None
 }
 
-fn record_output(args: &[&str], started: Instant, output: &AppResult<std::process::Output>) {
-    if let Some((code, args)) = diagnostic_command(args, BACKGROUND.with(|flag| flag.get())) {
-        diagnostics::record_cli_output(code, args, started, output, |output| {
-            output.status.success()
-                || (code == Code::GitDiff
-                    && args
-                        .iter()
-                        .any(|arg| matches!(*arg, "--no-index" | "--exit-code" | "--quiet"))
-                    && output.status.code() == Some(1))
-        });
+fn accepts_exit_one(subcommand: &[&str]) -> bool {
+    match subcommand {
+        ["check-ignore", ..] => true,
+        ["diff", args @ ..] => args
+            .iter()
+            .take_while(|arg| **arg != "--")
+            .any(|arg| matches!(*arg, "--no-index" | "--exit-code" | "--quiet")),
+        _ => false,
     }
+}
+
+fn trace_command(command: &Command, args: &[&str], background: bool) -> CommandTrace {
+    let subcommand = git_subcommand(args);
+    let mut trace = CommandTrace::new(diagnostic_code(subcommand, background), command);
+    if accepts_exit_one(subcommand) {
+        trace.accept_exit_code(1);
+    }
+    trace
 }
 
 pub(super) fn run_git(root: &Path, args: &[&str]) -> AppResult<std::process::Output> {
@@ -301,9 +296,7 @@ pub(super) fn run_git_env(
     configure_git_args(&mut command, Some(root), args)?;
     command.env("GIT_TERMINAL_PROMPT", "0");
     command.envs(env.iter().copied());
-    let code = diagnostic_command(args, BACKGROUND.with(|flag| flag.get()))
-        .map_or(Code::GitMetadata, |(code, _)| code);
-    let mut trace = CommandTrace::new(code, &command);
+    let mut trace = trace_command(&command, args, BACKGROUND.with(|flag| flag.get()));
     let output = command
         .output()
         .map_err(|err| git_start_error(command.get_program(), err));
@@ -330,8 +323,7 @@ fn git_input_output(root: &Path, args: &[&str], input: &[u8]) -> AppResult<std::
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let code = diagnostic_command(args, false).map_or(Code::GitMetadata, |(code, _)| code);
-    let mut trace = CommandTrace::new(code, &command);
+    let mut trace = trace_command(&command, args, false);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
@@ -436,27 +428,21 @@ fn run_git_progress_io(
     mut on_progress: impl FnMut(&str) + Send,
 ) -> AppResult<()> {
     let timer = Instant::now();
-    let git = match require_git() {
-        Ok(git) => git,
-        Err(error) => {
-            let failed = Err(error);
-            record_output(args, timer, &failed);
-            return failed.map(|_| ());
-        }
+    let background = BACKGROUND.with(|flag| flag.get());
+    let start_error = |error: &AppError| {
+        let code = diagnostic_code(git_subcommand(args), background);
+        diagnostics::record_cli_start_error(code, args, timer, error);
     };
+    let git = require_git().inspect_err(start_error)?;
     let mut command = git_command(git);
-    if let Err(error) = configure_git_args(&mut command, root, args) {
-        let failed = Err(error);
-        record_output(args, timer, &failed);
-        return failed.map(|_| ());
-    }
+    configure_git_args(&mut command, root, args).inspect_err(start_error)?;
     command.env("GIT_TERMINAL_PROMPT", "0");
     command
         .stdin(input.map_or_else(Stdio::null, Stdio::from))
         .stdout(output.map_or_else(Stdio::piped, Stdio::from))
         .stderr(Stdio::piped());
     let scope = current_cancel();
-    if BACKGROUND.with(|flag| flag.get()) {
+    if background {
         command.env("GIT_ASKPASS", "");
         command.env("SSH_ASKPASS", "");
         command.env("SSH_ASKPASS_REQUIRE", "never");
@@ -467,12 +453,7 @@ fn run_git_progress_io(
         }
     }
     let started = SystemTime::now();
-    let background = BACKGROUND.with(|flag| flag.get());
-    let diagnostic = diagnostic_command(args, background);
-    let mut trace = CommandTrace::new(
-        diagnostic.map_or(Code::GitMetadata, |(code, _)| code),
-        &command,
-    );
+    let mut trace = trace_command(&command, args, background);
     let mut capture = ProgressCapture::default();
     let lfs_transfer = matches!(args, ["lfs", "fetch" | "pull" | "push" | "checkout", ..]);
     let result = run_progress_command(
@@ -967,12 +948,13 @@ pub(super) fn spawn_git_stream(
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let code = diagnostic_command(args, false).map_or(Code::GitMetadata, |(code, _)| code);
     let program = command.get_program().to_owned();
-    CommandTrace::spawn(command, code).map_err(|error| match error {
-        AppError::Io(error) => git_start_error(&program, error),
-        other => other,
-    })
+    trace_command(&command, args, false)
+        .spawn(command)
+        .map_err(|error| match error {
+            AppError::Io(error) => git_start_error(&program, error),
+            other => other,
+        })
 }
 
 fn git_start_error(program: &std::ffi::OsStr, error: std::io::Error) -> AppError {
@@ -1162,6 +1144,31 @@ mod git_executable_tests {
 mod stream_tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn diagnostics_distinguish_query_results_from_failed_commands_and_literal_paths() {
+        let args = [
+            "--literal-pathspecs",
+            "-C",
+            "submodule",
+            "-c",
+            "diff.noprefix=false",
+            "diff",
+            "--no-index",
+            "--",
+            "old",
+            "new",
+        ];
+        let command = git_subcommand(&args);
+        assert_eq!(diagnostic_code(command, false), Code::GitDiff);
+        assert!(accepts_exit_one(command));
+        assert!(accepts_exit_one(&["diff", "--cached", "--quiet"]));
+        assert!(accepts_exit_one(&["diff", "--exit-code"]));
+        assert!(accepts_exit_one(&["check-ignore", "--stdin", "-z"]));
+        assert!(!accepts_exit_one(&["diff", "--", "--no-index", "--quiet"]));
+        assert!(!accepts_exit_one(&["switch", "--quiet", "main"]));
+        assert!(git_subcommand(&["--no-pager", "-c"]).is_empty());
+    }
 
     #[test]
     fn nul_fields_keep_empty_values_and_reject_incomplete_output() {
