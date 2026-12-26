@@ -56,15 +56,30 @@ export function threeWayText(baseText: string, yoursText: string, theirsText: st
   if (yours === theirs || theirs === base) return yours;
   if (yours === base) return theirs;
   const original = lines(base);
-  const pending = [...edits(original, lines(yours), "ours"), ...edits(original, lines(theirs), "theirs")].sort((a, b) => a.start - b.start || a.end - b.end);
+  const pending = [...edits(original, lines(yours), "ours"), ...edits(original, lines(theirs), "theirs")]
+    .sort((a, b) => a.start - b.start || a.end - b.end);
   const result: string[] = [];
   let cursor = 0, index = 0;
   while (index < pending.length) {
-    const group = [pending[index++]];
-    while (index < pending.length && group.some((edit) => overlaps(edit, pending[index]))) group.push(pending[index++]);
-    const start = group.reduce((value, edit) => Math.min(value, edit.start), group[0].start), end = group.reduce((value, edit) => Math.max(value, edit.end), group[0].end);
+    const first = pending[index++];
+    const start = first.start;
     result.push(original.slice(cursor, start).join(""));
-    const ours = group.filter((edit) => edit.side === "ours"), incoming = group.filter((edit) => edit.side === "theirs");
+    if (index === pending.length || !overlaps(first, pending[index])) {
+      result.push(first.lines.join(""));
+      cursor = first.end;
+      continue;
+    }
+    const ours = first.side === "ours" ? [first] : [];
+    const incoming = first.side === "theirs" ? [first] : [];
+    let edge = first;
+    do {
+      const edit = pending[index++];
+      (edit.side === "ours" ? ours : incoming).push(edit);
+      // Starts are sorted. On a tie retain the later edit so an insertion
+      // at the right edge can connect the substitution that follows it.
+      if (edit.end >= edge.end) edge = edit;
+    } while (index < pending.length && overlaps(edge, pending[index]));
+    const end = edge.end;
     const a = apply(original, start, end, ours), b = apply(original, start, end, incoming), common = original.slice(start, end).join("");
     if (!ours.length || a === common) result.push(b);
     else if (!incoming.length || b === common || a === b) result.push(a);

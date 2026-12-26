@@ -33,6 +33,32 @@ describe("three-way text", () => {
     expect(applyConflictChoice(merged, 0, "ours")).toBe("a\nB\nc\nD\ne\n");
     expect(applyConflictChoice(merged, 0, "theirs")).toBe("a\ncombined\ne\n");
   });
+  it("keeps both sides of a transitive overlap chain in a single conflict", () => {
+    const base = "head\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\ntail\n";
+    const left = "head\nA1\n4\nA2\n8\n9\n10\ntail\n";
+    const right = "head\n1\n2\nB1\n6\nB2\n10\ntail\n";
+    for (const [ours, theirs] of [[left, right], [right, left]]) {
+      const merged = threeWayText(base, ours, theirs);
+      expect(conflictHunks(merged)).toHaveLength(1);
+      expect(applyConflictChoice(merged, 0, "ours")).toBe(ours);
+      expect(applyConflictChoice(merged, 0, "theirs")).toBe(theirs);
+    }
+  });
+  it("includes substitutions on both sides of an insertion at their shared boundary", () => {
+    const base = "lead\none\ntwo\nend\n";
+    const replacement = "lead\nONE\nTWO\nend\n";
+    const insertion = "lead\none\nadded\ntwo\nend\n";
+    const merged = threeWayText(base, replacement, insertion);
+    expect(conflictHunks(merged)).toMatchObject([{
+      ours: "ONE\nTWO\n", base: "one\ntwo\n", theirs: "one\nadded\ntwo\n",
+    }]);
+    expect(applyConflictChoice(merged, 0, "theirs")).toBe(insertion);
+  });
+  it("keeps a deletion in conflict with an insertion just after the deleted range", () => {
+    const merged = threeWayText("one\ntwo\n", "one\n", "one\ntwo\nextra\n");
+    expect(conflictHunks(merged)).toMatchObject([{ ours: "", base: "two\n", theirs: "two\nextra\n" }]);
+    expect(applyConflictChoice(merged, 0, "ours")).toBe("one\n");
+  });
   it("handles large unchanged regions without overflowing the JavaScript argument stack", () => {
     const original = Array.from({ length: 150_000 }, (_, index) => `line ${index}\n`);
     const base = original.join("");
