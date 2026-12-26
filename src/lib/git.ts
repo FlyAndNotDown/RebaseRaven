@@ -1,4 +1,5 @@
 import { reportGitError } from "./executable-availability";
+import { withCancellableRead } from "./activity";
 import { Channel, Resource, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { LfsState, LfsAction, LfsOutcome } from "@/types/lfs";
 import type { SparseCheckoutState, SparseCheckoutRequest, SparseCheckoutPreview, SparseCheckoutOutcome } from "@/types/sparse-checkout";
@@ -281,8 +282,8 @@ export const gitApi = {
     call<RemotePushSettings>("remote_push_settings", {repoPath, name}),
   setRemotePushUrls: (repoPath: string, name: string, urls: string[], fingerprint: string) =>
     call<WorkspaceSnapshot>("set_remote_push_urls", {repoPath, name, urls, fingerprint}),
-  probeRemoteUrl: (repoPath: string, url: string) =>
-    call<RemoteProbe>("probe_remote_url", { repoPath, url }),
+  probeRemoteUrl: (repoPath: string, url: string, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<RemoteProbe>("probe_remote_url", { repoPath, url, activityId })),
   pullRemote: (repoPath: string, activityId?: string, remote?: string, rebase = false) =>
     call<WorkspaceSnapshot>("pull_remote", {
       repoPath,

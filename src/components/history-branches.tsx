@@ -76,7 +76,7 @@ export function HistoryBranches() {
   const [tagRemotes, setTagRemotes] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [needle, setNeedle] = useState("");
-  const [addOpen, setAddOpen] = useState(false);
+  const [addingRemote, setAddingRemote] = useState<{ repoPath: string } | null>(null);
   const [deletingRemote, setDeletingRemote] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ repoPath: string; branch: BranchInfo } | null>(null);
   const [upstreamBranch, setUpstreamBranch] = useState<{ repoPath: string; branch: BranchInfo } | null>(null);
@@ -192,17 +192,6 @@ export function HistoryBranches() {
     { tabId: activeTabId, repoPath }, () => setSelectedRefs([]),
   );
 
-  async function handleAddRemote(name: string, url: string) {
-    const ok = await addRemote(name, url);
-    if (ok) {
-      const next = new Set(expanded);
-      next.add("section:remotes");
-      next.add(`remote:${name}`);
-      setHistoryExpanded([...next]);
-    }
-    return ok;
-  }
-
   const forceOpen = Boolean(needle);
   const root = useMemo<BranchTreeNode[]>(() => {
     const remotesTree = remotes
@@ -283,7 +272,7 @@ export function HistoryBranches() {
             onRenameRemote={name => setRenamingRemote({repoPath,name})}
             onEditRemote={(name) => setEditingRemote({ repoPath, name })}
             onFetchRemote={(name) => void fetchRemote(name)}
-            onAddRemote={() => setAddOpen(true)}
+            onAddRemote={() => setAddingRemote({ repoPath })}
             onCreateTag={() => setCreatingTag(true)}
             createTagDisabled={!snapshot?.repo.headId}
             onDeleteTag={setDeletingTag}
@@ -355,10 +344,13 @@ export function HistoryBranches() {
         }}
       />
       <AddRemoteDialog
-        open={addOpen}
-        onOpenChange={setAddOpen}
+        repoPath={repoPath}
+        open={addingRemote?.repoPath === repoPath}
+        onOpenChange={(open) => {
+          if (!open) setAddingRemote(current => current === addingRemote ? null : current);
+        }}
         existingNames={snapshot?.remotes.map((remote) => remote.name) ?? []}
-        onAdd={handleAddRemote}
+        onAdd={addRemote}
       />
       {dialog}
       <CreateTagDialog open={creatingTag} onOpenChange={setCreatingTag} />

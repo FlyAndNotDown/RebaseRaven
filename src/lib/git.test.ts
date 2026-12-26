@@ -1,6 +1,7 @@
 import { Resource, invoke } from "@tauri-apps/api/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BranchInfo } from "@/types/git";
+import { deferred } from "@/test/deferred";
 import { emptyBinaryDiff, errorMessage, expandHistoryRevs, gitApi, isCancelled, isRemoteTrackingBranch } from "./git";
 
 vi.mock("@tauri-apps/api/core", async original => ({
@@ -16,6 +17,35 @@ describe("Git preview readers", () => {
   function read(signal: AbortSignal) {
     return gitApi.getWorkdirDiff("/project", "note.txt", true, false, signal);
   }
+
+  it("cancels the exact reservation used to probe a remote and ignores late success", async () => {
+    const controller = new AbortController();
+    const url = "https://git.example.invalid/team/project.git";
+    const started = deferred<void>();
+    const result = deferred<{ heads: number }>();
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === "reserve_activity") return 41;
+      if (command === "probe_remote_url") {
+        started.resolve();
+        return result.promise;
+      }
+      return true;
+    });
+    const close = vi.spyOn(Resource.prototype, "close").mockResolvedValue(undefined);
+    const pending = gitApi.probeRemoteUrl("/project", url, controller.signal);
+    await started.promise;
+    controller.abort();
+    result.resolve({ heads: 2 });
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    const id = (vi.mocked(invoke).mock.calls[0][1] as { id: string }).id;
+    expect(id).toBeTruthy();
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ["reserve_activity", { id }],
+      ["probe_remote_url", { repoPath: "/project", url, activityId: id }],
+      ["cancel_activity", { id }],
+    ]);
+    expect(close).toHaveBeenCalledOnce();
+  });
 
   it("requests a blame pin on the same native resource as its file history", async () => {
     const page = { commits: [], pinned: { id: "earlier" } };

@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { gitApi } from "@/lib/git";
+import { deferred } from "@/test/deferred";
 import type { BranchList } from "@/types/git";
 import type { GitMutation } from "./git-mutations";
 import { RepositoryOperations } from "./repository-operations";
@@ -72,6 +73,7 @@ afterEach(async () => {
 });
 
 const changes = {
+  addRemote: () => actions.addRemote("backup", "https://git.example.invalid/project.git"),
   create: () => actions.createBranch("new", true),
   rename: () => actions.renameBranch("topic", "renamed"),
   upstream: () => actions.setBranchUpstream("topic", "origin/main"),
@@ -190,4 +192,42 @@ it("fetches only the added remote and keeps the follow-up cancellable", async ()
   });
   expect(runMutation.mock.calls[1][3]).toEqual({ cancellable: true, tabId: tab.id });
   expect(gitApi.getBranches).toHaveBeenCalledOnce();
+  expect(sessionsRef.current.tab.historyExpanded).toEqual([
+    "remote:origin", "remote:origin/team", "remote:fork", "section:remotes",
+  ]);
+});
+
+it("expands the added remote without losing selections made during a fetch", async () => {
+  const fetched = deferred<boolean>();
+  const started = deferred<void>();
+  runMutation.mockResolvedValueOnce(true).mockImplementationOnce(() => {
+    started.resolve();
+    return fetched.promise;
+  });
+  const pending = changes.addRemote();
+  await started.promise;
+  sessionsRef.current.tab.historyExpanded = ["local:review", "section:tags"];
+  fetched.resolve(false);
+  expect(await pending).toBe(true);
+  const expanded = ["local:review", "section:tags", "section:remotes", "remote:backup"];
+  expect(sessionsRef.current.tab.historyExpanded).toEqual(expanded);
+  expect(saveHistory).toHaveBeenCalledExactlyOnceWith(tab.path, "expanded", expanded);
+});
+
+it("never expands an added remote in a session reopened during the branch refresh", async () => {
+  const listed = deferred<BranchList>();
+  const started = deferred<void>();
+  vi.mocked(gitApi.getBranches).mockImplementationOnce(() => {
+    started.resolve();
+    return listed.promise;
+  });
+  const pending = changes.addRemote();
+  await started.promise;
+  operations.close(tab.id);
+  operations.owner(tab.id);
+  sessionsRef.current.tab = sessionForTab();
+  listed.resolve(branches);
+  expect(await pending).toBe(true);
+  expect(sessionsRef.current.tab.historyExpanded).toEqual(sessionForTab().historyExpanded);
+  expect(saveHistory).not.toHaveBeenCalled();
 });

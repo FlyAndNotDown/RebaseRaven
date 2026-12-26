@@ -186,9 +186,14 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
       if (!ownsSession()) return true;
       resetHistory(tabId);
       await ensureBranches(true, tabId);
+      // A fetch can outlive the dialog, a tab switch, or newer folder choices.
+      if (ownsSession()) {
+        const expanded = sessionsRef.current[tabId]?.historyExpanded ?? DEFAULT_HISTORY_EXPANDED;
+        setHistoryExpanded([...expanded, "section:remotes", `remote:${name}`], tabId);
+      }
       return true;
     },
-    [activeTabIdRef, ensureBranches, operations, resetHistory, runMutation],
+    [activeTabIdRef, ensureBranches, operations, resetHistory, runMutation, sessionsRef, setHistoryExpanded],
   );
 
   const renameRemote = useCallback((name: string, newName: string) => changeRef(

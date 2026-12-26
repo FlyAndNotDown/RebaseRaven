@@ -354,8 +354,15 @@ pub(crate) async fn add_remote(
 }
 
 #[tauri::command]
-pub(crate) async fn probe_remote_url(repo_path: String, url: String) -> AppResult<RemoteProbe> {
-    with_repo_async(repo_path, move |repo| git::probe_remote_url(repo, &url)).await
+pub(crate) async fn probe_remote_url(
+    repo_path: String,
+    url: String,
+    activity_id: Option<String>,
+) -> AppResult<RemoteProbe> {
+    with_repo_async(repo_path, move |repo| {
+        activity::with_cancel(activity_id.as_deref(), || git::probe_remote_url(repo, &url))
+    })
+    .await
 }
 
 #[tauri::command]

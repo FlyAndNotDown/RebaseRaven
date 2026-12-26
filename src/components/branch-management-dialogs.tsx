@@ -9,29 +9,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { HoverTip } from "@/components/ui/tooltip";
 import { Label } from "@/components/ui/label";
 import { errorMessage, gitApi } from "@/lib/git";
-import { createExclusiveAction } from "@/lib/async-scope";
+import { useDialogSave } from "./use-dialog-save";
+import { RemoteProbeFeedback, useRemoteUrl } from "./remote-url";
 import type { BranchInfo, RemoteInfo, RemotePushSettings } from "@/types/git";
-
-function useDialogSave(onDone: () => void) {
-  const [mutation] = useState(createExclusiveAction);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  function save(action: () => Promise<boolean>) {
-    void mutation.run(async () => {
-      setBusy(true);
-      setFailed(false);
-      try {
-        if (await action()) onDone();
-        else setFailed(true);
-      } catch {
-        setFailed(true);
-      } finally {
-        setBusy(false);
-      }
-    });
-  }
-  return { mutation, busy, failed, setFailed, save };
-}
 
 export function RenameBranchDialog({branch,...props}: {
   branch:BranchInfo;
@@ -139,33 +119,14 @@ export function EditRemoteDialog({ remote, repoPath, onOpenChange, onSave }: {
   onSave: (name: string, url: string) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
-  const [url, setUrl] = useState(remote.url ?? "");
-  const { mutation, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false));
-  const [probeAction] = useState(createExclusiveAction);
-  const [testing, setTesting] = useState(false);
-  const [probe, setProbe] = useState<{ ok: boolean; message: string } | null>(null);
-  const next = url.trim();
-  async function test() {
-    if (!next || mutation.busy) return;
-    await probeAction.run(async () => {
-      setTesting(true);
-      setProbe(null);
-      try {
-        const result = await gitApi.probeRemoteUrl(repoPath, next);
-        setProbe({ ok: true, message: t("git.remote.reachable", { count: result.heads }) });
-      } catch (error) {
-        setProbe({ ok: false, message: errorMessage(error) });
-      } finally {
-        setTesting(false);
-      }
-    });
-  }
+  const { url, setUrl, next, busy, failed, save, testing, test, probe, canDismiss } =
+    useRemoteUrl(repoPath, remote.url ?? "", onOpenChange);
   return (
-    <Dialog open onOpenChange={(open) => { if (!mutation.busy) onOpenChange(open); }}>
+    <Dialog open onOpenChange={(open) => { if (canDismiss()) onOpenChange(open); }}>
       <DialogContent>
         <form onSubmit={(event) => {
           event.preventDefault();
-          if (!next || next === remote.url || busy || probeAction.busy) return;
+          if (!next || next === remote.url || busy || testing) return;
           save(() => onSave(remote.name, next));
         }}>
           <DialogHeader>
@@ -174,9 +135,9 @@ export function EditRemoteDialog({ remote, repoPath, onOpenChange, onSave }: {
           </DialogHeader>
           <div className="my-4 grid gap-2">
             <Label htmlFor="edit-remote-url">{t("git.remote.url")}</Label>
-            <Input id="edit-remote-url" autoFocus className="font-mono" value={url} disabled={busy || testing} onChange={(event) => { setUrl(event.target.value); setProbe(null); setFailed(false); }} />
+            <Input id="edit-remote-url" autoFocus className="font-mono" value={url} disabled={busy || testing} onChange={(event) => setUrl(event.target.value)} />
             {remote.pushUrl && remote.pushUrl !== remote.url ? <p className="break-all text-xs text-muted-foreground">{t("git.remote.explicitPushUrl", { url: remote.pushUrl })}</p> : null}
-            {probe ? <p role={probe.ok ? "status" : "alert"} className={probe.ok ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>{probe.message}</p> : null}
+            <RemoteProbeFeedback probe={probe} />
             {failed ? <p role="alert" className="text-xs text-destructive">{t("git.remote.saveFailed")}</p> : null}
           </div>
           <DialogFooter>
