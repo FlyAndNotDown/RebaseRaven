@@ -25,7 +25,7 @@ import {
 } from "@/components/ui/context-menu";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { FileTreeSkeleton } from "@/components/skeletons";
-import { foldRepoPath, normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
+import { foldRepoPath, normalizeRepoPath, pathsIgnoreCase, sameRepoPath } from "@/lib/format";
 import { notifyP4Error } from "@/lib/p4-output-notice";
 import { errorMessage, gitApi, isCancelled } from "@/lib/git";
 import { joinRoot, rootFolderName, trimRootSeparators, type SearchNode } from "@/lib/file-search";
@@ -194,7 +194,12 @@ export function P4Files() {
     function integrateDirectory() {
       if (!connection) return;
       if (mode === "depot") return p4.openIntegration({ source: path });
-      const clientPath = joinRoot(`//${connection.client}`, relativeToRoot(root, entry.path));
+      const relative = relativeToRoot(root, entry.path);
+      if (!relative && !sameRepoPath(root, entry.path)) {
+        toast.error(t("p4.thatPathIsNotInThisWorkspace"));
+        return;
+      }
+      const clientPath = joinRoot(`//${connection.client}`, relative);
       p4.openIntegration({ target: joinRoot(clientPath, "...") });
     }
     return (

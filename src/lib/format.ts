@@ -70,14 +70,13 @@ export function parentPath(path: string): string {
   return idx === -1 ? "" : path.slice(0, idx);
 }
 
+export function stripWindowsPrefix(path: string): string {
+  if (path.startsWith("\\\\?\\UNC\\")) return `\\\\${path.slice(8)}`;
+  return path.startsWith("\\\\?\\") ? path.slice(4) : path;
+}
+
 export function displayPath(path: string): string {
-  let text = path;
-  if (path.startsWith("\\\\?\\UNC\\")) {
-    text = `\\\\${path.slice(8)}`;
-  } else if (path.startsWith("\\\\?\\")) {
-    text = path.slice(4);
-  }
-  return text.normalize("NFC");
+  return stripWindowsPrefix(path).normalize("NFC");
 }
 
 function runtimePlatform(): string {
@@ -96,8 +95,7 @@ export function pathsIgnoreCase(): boolean {
 
 export function foldRepoPath(path: string, ignoreCase: boolean): string {
   if (ignoreCase) {
-    const plain = path.startsWith("\\\\?\\UNC\\") ? `\\\\${path.slice(8)}` : path.startsWith("\\\\?\\") ? path.slice(4) : path;
-    return plain.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+    return stripWindowsPrefix(path).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
   }
   return path === "/" ? path : path.replace(/\/+$/, "");
 }

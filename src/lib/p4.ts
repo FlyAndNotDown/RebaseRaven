@@ -50,7 +50,7 @@ import type {
 } from "@/types/p4";
 import type { FileDiff, ImagePair } from "@/types/diff";
 import { reportP4Availability, reportP4Error } from "./executable-availability";
-import { pathsIgnoreCase } from "@/lib/format";
+import { pathsIgnoreCase, stripWindowsPrefix } from "@/lib/format";
 import type { P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";
 import type { P4SpecKind, P4SpecEdit, P4Spec, P4SpecPage, P4LabelFiles, P4LabelTagRequest, P4LabelTagPreview } from "@/types/p4-specs";
 import type { P4StreamWork, P4StreamWorkRequest, P4StreamWorkPreview, P4StreamDiffRequest, P4StreamSetup, P4StreamSpec, P4StreamSpecEdit } from "@/types/p4-stream-specs";
@@ -324,7 +324,7 @@ export function workspaceFilePath(root: string, relative: string) {
 
 export function relativeToRoot(root: string, path: string, ignoreCase = pathsIgnoreCase()): string {
   if (!root) return "";
-  const parts = (value: string) => (ignoreCase ? value.replace(/\\/g, "/") : value).replace(/\/+$/, "").split("/");
+  const parts = (value: string) => (ignoreCase ? stripWindowsPrefix(value).replace(/\\/g, "/") : value).replace(/\/+$/, "").split("/");
   const rootParts = parts(root);
   const pathParts = parts(path);
   if (rootParts.includes("..") || pathParts.includes("..")) return "";

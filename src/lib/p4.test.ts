@@ -37,6 +37,16 @@ it("keeps case-sensitive workspace boundaries and rejects parent traversal", () 
   expect(relativeToRoot("C:\\work\\client", "c:/WORK/client/src/file.txt", true)).toBe("src/file.txt");
 });
 
+it("keeps original Windows child names across extended drive and UNC aliases", () => {
+  const child = "Art/Texture\u0301.txt ";
+  expect(relativeToRoot("D:\\Work", "\\\\?\\D:\\WORK\\Art\\Texture\u0301.txt ", true)).toBe(child);
+  expect(relativeToRoot("\\\\?\\D:\\WORK\\", "d:/work/" + child, true)).toBe(child);
+  expect(relativeToRoot("\\\\server\\share", "\\\\?\\UNC\\SERVER\\Share\\Art\\Texture\u0301.txt ", true)).toBe(child);
+  expect(relativeToRoot("\\\\?\\UNC\\server\\share", "//SERVER/SHARE/" + child, true)).toBe(child);
+  expect(relativeToRoot("D:\\Work", "\\\\?\\D:\\Work\\..\\outside", true)).toBe("");
+  expect(relativeToRoot("D:\\Work", "\\\\?\\D:\\Workshop\\file.txt", true)).toBe("");
+});
+
 it("routes depot search cancellation to the reserved request on the same connection", async () => {
   const connection = {
     root: "C:\\work\\client", port: "ssl:perforce.example.com:1666", user: "alice", client: "dev-pc",

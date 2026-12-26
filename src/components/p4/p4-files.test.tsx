@@ -219,6 +219,14 @@ it.each([
   expect(actions.fileAction).toHaveBeenCalledExactlyOnceWith("edit", [expected]);
 });
 
+it("does not widen a directory integration to the full client when its path cannot be mapped", async () => {
+  actions.listDir.mockResolvedValue([{ ...entry("other", true), path: "/workspace-other/other" }]);
+  await render();
+  await openMenu("/workspace-other/other");
+  await act(async () => item("Merge / Integrate").click());
+  expect(actions.openIntegration).not.toHaveBeenCalled();
+});
+
 it("uses separate client and depot scopes for directory integration", async () => {
   await render();
   await openMenu();
