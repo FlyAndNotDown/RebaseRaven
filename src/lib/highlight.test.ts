@@ -31,6 +31,25 @@ describe("INI highlighting", () => {
 });
 
 describe("highlightDiff", () => {
+  it("colors context on the new side and keeps deletions on the old side across consecutive hunks", () => {
+    const rows = [
+      { kind: "hunk", text: "@@ -1,2 +1,3 @@" },
+      { kind: "context", text: "const keep = 1;" },
+      { kind: "add", text: "/* note" },
+      { kind: "context", text: "const hidden = 2; */" },
+      { kind: "hunk", text: "@@ -8,2 +9,2 @@" },
+      { kind: "delete", text: "/* old" },
+      { kind: "add", text: "const fresh = 3;" },
+      { kind: "context", text: "const visible = 4;" },
+      { kind: "delete", text: "end */" },
+    ];
+    const ranges = highlightDiff(rows, "typescript")!;
+    expect(ranges.map(classesOf)).toEqual([
+      [], expect.arrayContaining(["keyword"]), ["comment"], ["comment"], [],
+      ["comment"], expect.arrayContaining(["keyword"]), expect.arrayContaining(["keyword"]), ["comment"],
+    ]);
+  });
+
   it("isolates oversized changes without interrupting the opposite side or the next hunk", () => {
     const ranges = highlightDiff([
       { kind: "context", text: "/* start" },
@@ -74,6 +93,18 @@ describe("highlightDiff", () => {
 });
 
 describe("highlightText", () => {
+  it("keeps offsets across blank lines, nested tokens, tabs and non-BMP strings", () => {
+    const lines = ['const icon = "🦅"; /* first', "", "\tlast */ const count = 42;", ""];
+    const ranges = highlightText(lines, "typescript")!;
+    const parts = ranges.map((row, index) => row.map(token => [token.cls, lines[index].slice(token.start, token.end)]));
+    expect(parts[0]).toContainEqual(["string", '"🦅"']);
+    expect(parts[0]).toContainEqual(["comment", "/* first"]);
+    expect(parts[1]).toEqual([]);
+    expect(parts[2]).toContainEqual(["comment", "\tlast */"]);
+    expect(parts[2]).toContainEqual(["number", "42"]);
+    expect(parts[3]).toEqual([]);
+  });
+
   it("keeps normal lines on either side of a minified line at their original indices", () => {
     const ranges = highlightText(["const first = 1;", "x".repeat(5000), "/* note", "end */"], "typescript");
     expect(classesOf(ranges?.[0])).toContain("keyword");

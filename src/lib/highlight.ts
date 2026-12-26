@@ -122,8 +122,6 @@ function highlightIni(lines: string[]): TokenRange[][] {
   });
 }
 
-type Flat = { text: string; cls: string | null };
-
 function tokenClass(token: Prism.Token): string | null {
   if (token.type === "title") return TOKEN_CLASS["class-name"];
   const direct = TOKEN_CLASS[token.type];
@@ -133,18 +131,6 @@ function tokenClass(token: Prism.Token): string | null {
     if (TOKEN_CLASS[alias]) return TOKEN_CLASS[alias];
   }
   return null;
-}
-
-function flatten(stream: Prism.TokenStream, inherited: string | null, out: Flat[]) {
-  if (typeof stream === "string") {
-    out.push({ text: stream, cls: inherited });
-    return;
-  }
-  if (Array.isArray(stream)) {
-    for (const item of stream) flatten(item, inherited, out);
-    return;
-  }
-  flatten(stream.content, tokenClass(stream) ?? inherited, out);
 }
 
 // Prism's greedy generic-function rule rescans even long comments in full.
@@ -163,28 +149,32 @@ function blockGrammar(text: string, grammar: Prism.Grammar) {
   return plain;
 }
 
-/** Tokenizes consecutive lines as one block and returns ranges per line. */
-function tokenizeBlock(texts: string[], grammar: Prism.Grammar): TokenRange[][] {
-  const out: TokenRange[][] = texts.map(() => []);
-  const flat: Flat[] = [];
-  const text = texts.join("\n");
-  flatten(Prism.tokenize(text, blockGrammar(text, grammar)), null, flat);
+/** Consume nested tokens in source order, writing directly to the visible rows. */
+function tokenizeBlock(text: string, grammar: Prism.Grammar, rows: (TokenRange[] | undefined)[]) {
   let line = 0;
   let column = 0;
-  for (const piece of flat) {
-    const parts = piece.text.split("\n");
-    parts.forEach((part, index) => {
-      if (index > 0) {
-        line += 1;
+  function visit(stream: Prism.TokenStream, cls: string | null) {
+    if (Array.isArray(stream)) {
+      for (const child of stream) visit(child, cls);
+    } else if (typeof stream !== "string") {
+      visit(stream.content, tokenClass(stream) ?? cls);
+    } else {
+      let start = 0;
+      for (;;) {
+        const newline = stream.indexOf("\n", start);
+        const end = column + (newline < 0 ? stream.length : newline) - start;
+        if (cls && end > column) rows[line]?.push({ start: column, end, cls });
+        if (newline < 0) {
+          column = end;
+          return;
+        }
+        line++;
         column = 0;
+        start = newline + 1;
       }
-      if (part && piece.cls && line < out.length) {
-        out[line].push({ start: column, end: column + part.length, cls: piece.cls });
-      }
-      column += part.length;
-    });
+    }
   }
-  return out;
+  visit(Prism.tokenize(text, blockGrammar(text, grammar)), null);
 }
 
 type DiffRow = { kind: string; text: string };
@@ -202,12 +192,13 @@ function highlightRows(texts: string[], language: string, diff?: DiffRow[]): Tok
   let remaining = MAX_TOTAL;
   const flush = (side: number[]) => {
     if (!side.length) return;
-    const ranges = tokenizeBlock(side.map(index => texts[index]), grammar);
-    side.forEach((index, position) => {
-      if (side === newSide || diff?.[index].kind === "delete") {
-        result[index] = ranges[position];
-      }
-    });
+    // Old context is needed to tokenize deletions but never supplies their
+    // neighboring context rows' colors. Skip that side for addition-only hunks.
+    const visible = (index: number) => side === newSide || diff?.[index].kind === "delete";
+    if (side === newSide || side.some(visible)) {
+      const text = side.map(index => texts[index]).join("\n");
+      tokenizeBlock(text, grammar, side.map(index => visible(index) ? result[index] : undefined));
+    }
     side.length = 0;
   };
 
