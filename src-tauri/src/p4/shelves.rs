@@ -1,7 +1,7 @@
 //! Server-wide shelf discovery and restoration into a workspace.
 
 mod restore;
-use super::parse::{indexed_groups, ztag_records};
+use super::parse::{indexed_groups, ztag_records, ZtagRecord};
 use super::review::{allow_empty, number, run};
 use super::workspace::{
     annotate_pending, change_from_record, files_from_groups, P4ChangePage, P4Changelist,
@@ -100,7 +100,10 @@ fn list_shelves_with(
                 continue;
             };
             rows += 1;
-            if before.is_some_and(|id| value.parse::<u64>().map_or(true, |change| change >= id)) {
+            let Ok(change) = value.parse::<i64>() else {
+                continue;
+            };
+            if change <= 0 || before.is_some_and(|id| change as u64 >= id) {
                 continue;
             }
             changes.push(change_from_record(&record, Vec::new(), true));
@@ -130,7 +133,7 @@ fn list_shelves_with(
 fn shelf_record(connection: &P4Connection, change: &str) -> AppResult<(String, P4Changelist)> {
     let id = number(change)?;
     let output = run(connection, &["-ztag", "describe", "-S", "-s", &id])?;
-    let record = ztag_records(&output).next().unwrap_or_default();
+    let record = shelf_metadata(&output, &id)?;
     let files = files_from_groups(connection, &indexed_groups(&record), true);
     // Never submit an entire shelf after a partial decode of its indexed fields.
     if record
@@ -150,6 +153,17 @@ fn shelf_record(connection: &P4Connection, change: &str) -> AppResult<(String, P
     Ok((output, change_from_record(&record, files, true)))
 }
 
+fn shelf_metadata(output: &str, id: &str) -> AppResult<ZtagRecord> {
+    // describe was given one id. A second record can also mean a repeated
+    // field split that shelf in two, hiding files from review.
+    let mut records = ztag_records(output);
+    let record = records.next().unwrap_or_default();
+    if record.get("change").map(String::as_str) != Some(id) || records.next().is_some() {
+        return Err(AppError::msg("Could not read the complete shelf."));
+    }
+    Ok(record)
+}
+
 pub fn shelf_detail(connection: &P4Connection, change: &str) -> AppResult<P4Changelist> {
     shelf_record(connection, change).map(|(_, detail)| detail)
 }
@@ -166,6 +180,31 @@ pub fn pending_shelf_detail(connection: &P4Connection, change: &str) -> AppResul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_incomplete_or_ambiguous_shelf_descriptions() {
+        let valid = "... change 42\n... depotFile0 //project/a\n... action0 edit\n";
+        assert_eq!(
+            shelf_metadata(valid, "42").unwrap()["depotFile0"],
+            "//project/a"
+        );
+        assert!(shelf_metadata(valid, "43").is_err());
+        assert!(shelf_metadata("... depotFile0 //project/a\n", "42").is_err());
+        assert!(shelf_metadata(&format!("{valid}... depotFile0 //project/b\n"), "42").is_err());
+        assert!(shelf_metadata(&format!("{valid}... change 43\n"), "42").is_err());
+        assert!(shelf_metadata("", "42").is_err());
+    }
+
+    #[test]
+    fn only_numbered_shelves_can_advance_the_page_cursor() {
+        let output = "... change invalid\n... change 42\n... change 0\n... change \n";
+        for before in [None, Some(80)] {
+            let page = list_shelves_with("", "", before, 0, &mut |_| Ok(output.into())).unwrap();
+            assert_eq!(page.changes.len(), 1);
+            assert_eq!(page.changes[0].id, "42");
+            assert_eq!(page.scanned_through, Some(42));
+        }
+    }
 
     #[test]
     fn pages_shelves_by_metadata_without_submitted_file_revision_ranges() {
