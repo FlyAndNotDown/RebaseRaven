@@ -1,4 +1,3 @@
-import { createExclusiveAction } from "@/lib/async-scope";
 import { joinRoot } from "@/lib/file-search";
 import { isComposingKey } from "@/lib/shortcuts";
 import { t, useTranslation } from "@/i18n";
@@ -6,14 +5,12 @@ import { useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 import {
   AppWindowIcon,
   ArchiveIcon,
-  ArrowUpFromLineIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   Columns2Icon,
   CopyIcon,
   FileIcon,
   FilePenIcon,
-  FilePenLineIcon,
   FileSearchIcon,
   FileXIcon,
   FilesIcon,
@@ -26,20 +23,12 @@ import {
   MinusIcon,
   PlusIcon,
   Trash2Icon,
-  Undo2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { HoverTip } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import {
   LazyContextMenu,
   ContextMenuContent,
@@ -59,7 +48,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import {
   buildChangeTree,
   changeRows,
@@ -77,8 +65,8 @@ import { cn } from "@/lib/utils";
 import { filesStillMatch, reviewFiles, stagingPaths } from "@/state/change-selection";
 import { useHeadScope, type HeadScope } from "@/state/use-head-scope";
 import { useGitPick } from "@/state/git-context";
-import { resolveCommitEditor } from "@/state/commit-editor";
-import type { FileStatus, ReviewedChanges, WorkspaceSnapshot } from "@/types/git";
+import type { FileStatus, ReviewedChanges } from "@/types/git";
+import { CommitForm } from "./commit-form";
 import { useDialogSave } from "./use-dialog-save";
 
 const ROW_HEIGHT = 28;
@@ -98,19 +86,6 @@ type FileReview = {
   expected: ReviewedChanges;
   includesUntracked: boolean;
 };
-
-const CONTINUE_LABEL: Record<string, string> = {
-  merge: "git.ui.continue_merge",
-  rebase: "git.ui.continue_rebase",
-  "cherry-pick": "git.ui.continue_cherry_pick",
-  revert: "git.ui.continue_revert",
-};
-
-function headCommitMessage(snapshot: WorkspaceSnapshot) {
-  const head = snapshot.headCommit;
-  if (!head) return "";
-  return head.body ? `${head.summary}\n\n${head.body}` : head.summary;
-}
 
 function plural(count: number, noun: string) {
   return t(noun === "file" ? "git.dynamic.fileCount" : "git.dynamic.changedFileCount", { count });
@@ -132,9 +107,6 @@ export function ChangesPane() {
     stage,
     unstage,
     discard,
-    commit,
-    commitAndPush,
-    operationContinue,
     stashSave,
     ignorePaths,
     showFile,
@@ -144,15 +116,9 @@ export function ChangesPane() {
     openDifftool,
     runMergetool,
     updatePrefs,
-    commitDraft,
-    commitEditor,
-    setCommitEditor,
     activeTabId,
   } = useGitPick([
     "snapshot",
-    "commitDraft",
-    "commitEditor",
-    "setCommitEditor",
     "activeTabId",
     "changeSelection",
     "prefs",
@@ -160,9 +126,6 @@ export function ChangesPane() {
     "stage",
     "unstage",
     "discard",
-    "commit",
-    "commitAndPush",
-    "operationContinue",
     "stashSave",
     "ignorePaths",
     "showFile",
@@ -173,14 +136,6 @@ export function ChangesPane() {
     "runMergetool",
     "updatePrefs",
   ]);
-  const operation = snapshot?.repo.operation ?? null;
-  const editor = resolveCommitEditor({ snapshot, commitDraft, commitEditor });
-  const { text: message, amend, preparedMessage } = editor;
-  function setMessage(text: string) {
-    setCommitEditor(activeTabId, { ...editor, text });
-  }
-  const [submission] = useState(createExclusiveAction);
-  const [committing, setCommitting] = useState(false);
   const owner = useHeadScope(activeTabId, snapshot);
   const [review, setReview] = useState<FileReview | null>(null);
   const [sectionOpen, setSectionOpen] = useState<Record<ChangeSection, boolean>>({
@@ -200,7 +155,7 @@ export function ChangesPane() {
     () => ({ unstaged: unstaged ?? [], staged: staged ?? [] }),
     [staged, unstaged],
   );
-  const { byPath, conflicted, changedCount } = useMemo(() => {
+  const { byPath, changedCount } = useMemo(() => {
     const unstaged = new Map(files.unstaged.map(file => [file.path, file]));
     const staged = new Map(files.staged.map(file => [file.path, file]));
     let changedCount = unstaged.size;
@@ -209,7 +164,6 @@ export function ChangesPane() {
     }
     return {
       byPath: { unstaged, staged },
-      conflicted: files.unstaged.some(file => file.kind === "conflicted"),
       changedCount,
     };
   }, [files]);
@@ -275,18 +229,6 @@ export function ChangesPane() {
     section === selection.section && selectedPaths.length > 1 && selection.paths.has(path)
       ? selectedPaths
       : [path];
-
-  const canAmend = Boolean(snapshot?.headCommit) && !operation;
-  const canCommit = (operation
-    ? !committing && !conflicted
-    : !committing && message.trim().length > 0 && (amend ? canAmend : files.staged.length > 0));
-  const canCommitAndPush = !operation && canCommit && Boolean(snapshot?.repo.currentBranch && snapshot.remotes.length);
-  const canOpenCommitMenu = !operation && !committing;
-  const primaryLabel = operation
-    ? t(CONTINUE_LABEL[operation.kind] ?? "git.ui.continue")
-    : amend
-      ? t("git.ui.amend")
-      : t("git.ui.commit");
 
   function focusFile(section: ChangeSection, path: string) {
     void selectChange(path, section === "staged");
@@ -399,29 +341,6 @@ export function ChangesPane() {
     } catch {
       toast.error(t("git.ui.could_not_copy_to_the_clipboard"));
     }
-  }
-
-  function submitCommit(push = false) {
-    if (push ? !canCommitAndPush : !canCommit) return;
-    void submission.run(async () => {
-      setCommitting(true);
-      try {
-        if (operation) {
-          const edited = message.trim() && message.trim() !== preparedMessage.trim() ? message : undefined;
-          await operationContinue(edited);
-        } else {
-          await (push ? commitAndPush : commit)(message, amend);
-        }
-      } finally {
-        setCommitting(false);
-      }
-    });
-  }
-
-  function toggleAmend(next: boolean) {
-    setCommitEditor(activeTabId, { ...editor, amend: next,
-      text: next && snapshot && !message.trim() ? headCommitMessage(snapshot) : message,
-    });
   }
 
   function fileMenu(section: ChangeSection, file: FileStatus) {
@@ -722,73 +641,7 @@ export function ChangesPane() {
         </div>
       </ScrollArea>
 
-      <form
-        className="shrink-0 border-t p-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          submitCommit();
-        }}
-      >
-        <Textarea
-          value={message}
-          onChange={(event) => setMessage(event.target.value)}
-          placeholder={t("git.ui.commit_message")}
-          className="min-h-20 resize-none"
-          onKeyDown={(event) => {
-            if (isComposingKey(event.nativeEvent)) return;
-            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-              event.preventDefault();
-              submitCommit();
-            }
-          }}
-        />
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={!files.unstaged.length}
-            onClick={() => confirmFiles("discard", files.unstaged.map((file) => file.path))}
-          >
-            <Undo2Icon data-icon="inline-start" />{t("git.ui.discard_all")}</Button>
-          <div className="inline-flex overflow-hidden rounded-lg">
-            <HoverTip label={operation && conflicted ? t("git.ui.resolve_every_conflict_first") : undefined}>
-              <span className="inline-flex">
-                <Button type="submit" disabled={!canCommit} className="rounded-none">
-                  {primaryLabel}
-                </Button>
-              </span>
-            </HoverTip>
-            {operation ? null : (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    disabled={!canOpenCommitMenu}
-                    aria-label={t("git.ui.commit_options")}
-                    className="rounded-none border-l border-primary-foreground/20 px-1.5"
-                  >
-                    <ChevronDownIcon />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-max">
-                  <DropdownMenuItem
-                    className="whitespace-nowrap"
-                    disabled={!canCommitAndPush}
-                    onClick={() => submitCommit(true)}
-                  ><ArrowUpFromLineIcon />{t(amend ? "git.ui.amend_and_push" : "git.ui.commit_and_push")}</DropdownMenuItem>
-                  <DropdownMenuCheckboxItem
-                    checked={amend}
-                    disabled={!canAmend}
-                    className="whitespace-nowrap"
-                    onCheckedChange={(checked) => toggleAmend(checked === true)}
-                  ><FilePenLineIcon />{t("git.ui.amend_last_commit")}</DropdownMenuCheckboxItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </div>
-        </div>
-      </form>
+      <CommitForm onDiscardAll={() => confirmFiles("discard", files.unstaged.map(file => file.path))} />
 
       <Dialog open={!!discardTarget} onOpenChange={(open) => !open && setReview(null)}>
         <DialogContent>
