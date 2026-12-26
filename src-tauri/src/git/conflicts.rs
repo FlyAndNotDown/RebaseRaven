@@ -12,51 +12,84 @@ pub struct ConflictView {
     pub text: String,
 }
 
+impl ConflictView {
+    fn non_text(path: String) -> Self {
+        Self {
+            path,
+            binary: true,
+            text: String::new(),
+        }
+    }
+
+    fn text(path: String, text: String) -> Self {
+        Self {
+            path,
+            binary: false,
+            text,
+        }
+    }
+}
+
 pub fn conflict_view(repo: &Repository, path: &str) -> AppResult<ConflictView> {
     let path = conflict_path(path)?;
-    if let Some(abs) = text_file(repo, &path)? {
-        if abs.is_file() {
-            let bytes = fs::read(&abs)?;
-            if bytes.contains(&0) {
-                return Ok(ConflictView {
-                    path,
-                    binary: true,
-                    text: String::new(),
-                });
-            }
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            if markers::has_start(&text) {
-                return Ok(ConflictView {
-                    path,
-                    binary: false,
-                    text,
-                });
-            }
+    let Some(file) = text_file(repo, &path)? else {
+        return Ok(ConflictView::non_text(path));
+    };
+    let stages = ensure_conflicted(repo, &path)?;
+    if stages.non_regular || (stages.ours.is_none() && stages.theirs.is_none()) {
+        return Ok(ConflictView::non_text(path));
+    }
+    if file.try_exists()? {
+        let Some(text) = worktree_text(&file)? else {
+            return Ok(ConflictView::non_text(path));
+        };
+        if markers::has_start(&text) {
+            return Ok(ConflictView::text(path, text));
         }
-    } else {
-        return Ok(ConflictView {
-            path,
-            binary: true,
-            text: String::new(),
-        });
     }
+
     let mut blobs = objects::BlobReader::new(repo.workdir());
-    let ours = stage_text(&mut blobs, &path, 2);
-    let theirs = stage_text(&mut blobs, &path, 3);
-    if ours.is_none() && theirs.is_none() {
-        return Ok(ConflictView {
-            path,
-            binary: true,
-            text: String::new(),
-        });
-    }
-    let ours = with_trailing_newline(ours.unwrap_or_default());
-    let theirs = with_trailing_newline(theirs.unwrap_or_default());
-    Ok(ConflictView {
+    let Some(ours) = stage_text(&mut blobs, stages.ours.as_deref()) else {
+        return Ok(ConflictView::non_text(path));
+    };
+    let Some(theirs) = stage_text(&mut blobs, stages.theirs.as_deref()) else {
+        return Ok(ConflictView::non_text(path));
+    };
+    Ok(ConflictView::text(
         path,
-        binary: false,
-        text: format!("<<<<<<< Current\n{ours}=======\n{theirs}>>>>>>> Incoming\n"),
-    })
+        format!("<<<<<<< Current\n{ours}=======\n{theirs}>>>>>>> Incoming\n"),
+    ))
+}
+
+// Saving lossy UTF-8 or a partial preview would overwrite real file contents.
+fn editable_text(bytes: Vec<u8>) -> Option<String> {
+    if bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn worktree_text(file: &Path) -> AppResult<Option<String>> {
+    if fs::metadata(file)?.len() > MAX_TEXT_BYTES {
+        return Ok(None);
+    }
+    let (bytes, truncated) = files::read_text_prefix(file)?;
+    if truncated {
+        return Ok(None);
+    }
+    Ok(editable_text(bytes))
+}
+
+fn stage_text(blobs: &mut objects::BlobReader<'_>, oid: Option<&str>) -> Option<String> {
+    // Only a truly absent stage indicates a deletion. Errors and non-text
+    // objects must leave both sides available to native Git and merge tools.
+    let Some(oid) = oid else {
+        return Some(String::new());
+    };
+    let objects::Blob::Bytes(bytes) = blobs.read(oid, MAX_TEXT_BYTES as usize)? else {
+        return None;
+    };
+    editable_text(bytes).map(with_trailing_newline)
 }
 
 pub(super) fn conflict_path(path: &str) -> AppResult<String> {
@@ -90,9 +123,44 @@ fn no_text_conflict() -> AppError {
     AppError::msg("This conflict has no text markers. Choose current or incoming.")
 }
 
+#[derive(Default)]
+pub(super) struct ConflictStages {
+    ours: Option<String>,
+    theirs: Option<String>,
+    non_regular: bool,
+}
+
+impl ConflictStages {
+    fn add(&mut self, header: &[u8]) -> AppResult<()> {
+        let invalid = || AppError::msg("Could not read unmerged Git index entries.");
+        let header = std::str::from_utf8(header).map_err(|_| invalid())?;
+        let (mode, rest) = header.split_once(' ').ok_or_else(invalid)?;
+        let (oid, stage) = rest.split_once(' ').ok_or_else(invalid)?;
+        if !is_full_oid(oid) {
+            return Err(invalid());
+        }
+        self.non_regular |= !matches!(mode, "100644" | "100755");
+        match stage {
+            "1" => {}
+            "2" => self.ours = Some(oid.to_owned()),
+            "3" => self.theirs = Some(oid.to_owned()),
+            _ => return Err(invalid()),
+        }
+        Ok(())
+    }
+
+    fn require_regular(&self) -> AppResult<()> {
+        if self.non_regular {
+            return Err(no_text_conflict());
+        }
+        Ok(())
+    }
+}
+
 /// A stash apply can leave conflicts without any merge or rebase in progress,
 /// so the index entry decides whether a path can be resolved.
-pub(super) fn ensure_conflicted(repo: &Repository, path: &str) -> AppResult<()> {
+pub(super) fn ensure_conflicted(repo: &Repository, path: &str) -> AppResult<ConflictStages> {
+    let mut stages = ConflictStages::default();
     let mut child = spawn_git_stdout(
         workdir(repo)?,
         &["--literal-pathspecs", "ls-files", "-u", "-z", "--", path],
@@ -103,15 +171,18 @@ pub(super) fn ensure_conflicted(repo: &Repository, path: &str) -> AppResult<()> 
     while read_git_field(&mut output, &mut entry)? {
         // Even literal pathspecs select descendants. Require every stage to
         // name the requested file, splitting only at the first tab.
-        if entry.splitn(2, |byte| *byte == b'\t').nth(1) != Some(path.as_bytes()) {
+        let mut fields = entry.splitn(2, |byte| *byte == b'\t');
+        let header = fields.next().unwrap_or_default();
+        if fields.next() != Some(path.as_bytes()) {
             child.finish_preview();
             return Err(AppError::msg("This file has no conflict to resolve"));
         }
+        stages.add(header)?;
         found = true;
     }
     child.wait_checked("Could not check for conflicts")?;
     if found {
-        return Ok(());
+        return Ok(stages);
     }
     Err(AppError::msg("This file has no conflict to resolve"))
 }
@@ -122,7 +193,7 @@ pub fn save_conflict(
     text: &str,
 ) -> AppResult<WorkspaceSnapshot> {
     let path = conflict_path(path)?;
-    ensure_conflicted(repo, &path)?;
+    ensure_conflicted(repo, &path)?.require_regular()?;
     if markers::has_unresolved_markers(text) {
         return Err(AppError::msg("Conflict markers are still in the file"));
     }
@@ -154,22 +225,11 @@ fn stage_resolution(repo: &mut Repository, path: &str) -> AppResult<WorkspaceSna
     snapshot(repo)
 }
 
-pub(super) fn with_trailing_newline(text: String) -> String {
-    if text.is_empty() || text.ends_with('\n') {
-        text
-    } else {
-        format!("{text}\n")
+fn with_trailing_newline(mut text: String) -> String {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
     }
-}
-
-fn stage_text(blobs: &mut objects::BlobReader<'_>, path: &str, stage: i32) -> Option<String> {
-    let objects::Blob::Bytes(bytes) = blobs.read(&format!(":{stage}:{path}"), usize::MAX)? else {
-        return None;
-    };
-    if bytes.contains(&0) {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    text
 }
 
 pub fn resolve_conflict(
@@ -178,7 +238,7 @@ pub fn resolve_conflict(
     side: &str,
 ) -> AppResult<WorkspaceSnapshot> {
     let path = conflict_path(path)?;
-    ensure_conflicted(repo, &path)?;
+    let stages = ensure_conflicted(repo, &path)?;
     match side.trim() {
         side @ ("ours" | "theirs") => {
             let flag = if side == "ours" { "--ours" } else { "--theirs" };
@@ -188,8 +248,9 @@ pub fn resolve_conflict(
             )?;
         }
         "both" => {
+            stages.require_regular()?;
             let file = text_file(repo, &path)?.ok_or_else(no_text_conflict)?;
-            let text = fs::read_to_string(file).map_err(|_| no_text_conflict())?;
+            let text = worktree_text(&file)?.ok_or_else(no_text_conflict)?;
             let resolved = markers::take_both_sides(&text).ok_or_else(no_text_conflict)?;
             write_resolution(repo, &path, &resolved)?;
         }

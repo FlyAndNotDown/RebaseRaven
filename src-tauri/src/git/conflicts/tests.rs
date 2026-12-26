@@ -1,16 +1,23 @@
 use super::*;
 
 fn fixture(paths: &[&str]) -> (tempfile::TempDir, Repository) {
+    staged_fixture(
+        paths,
+        &[(2, "100644", b"current\n"), (3, "100644", b"incoming\n")],
+    )
+}
+
+fn staged_fixture(paths: &[&str], stages: &[(u8, &str, &[u8])]) -> (tempfile::TempDir, Repository) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     run_git_stdout(root, &["init", "-q"]).unwrap();
     run_git_stdout(root, &["config", "core.autocrlf", "false"]).unwrap();
     let mut entries = String::new();
-    for (stage, text) in [(2, "current\n"), (3, "incoming\n")] {
-        let oid = run_git_input(root, &["hash-object", "-w", "--stdin"], text.as_bytes()).unwrap();
+    for &(stage, mode, bytes) in stages {
+        let oid = run_git_input(root, &["hash-object", "-w", "--stdin"], bytes).unwrap();
         let oid = std::str::from_utf8(&oid).unwrap().trim();
         for path in paths {
-            entries.push_str(&format!("100644 {oid} {stage}\t{path}\0"));
+            entries.push_str(&format!("{mode} {oid} {stage}\t{path}\0"));
         }
     }
     run_git_input(
@@ -21,6 +28,89 @@ fn fixture(paths: &[&str]) -> (tempfile::TempDir, Repository) {
     .unwrap();
     let repo = open_at(root).unwrap();
     (temp, repo)
+}
+
+#[test]
+fn conflict_previews_never_turn_invalid_or_binary_data_into_editable_text() {
+    let (root, repo) = fixture(&["file"]);
+    for bytes in [
+        b"<<<<<<< HEAD\nbad \xff\n=======\nright\n>>>>>>> topic\n".as_slice(),
+        b"<<<<<<< HEAD\nbad \0\n=======\nright\n>>>>>>> topic\n",
+        b"\x80",
+    ] {
+        fs::write(root.path().join("file"), bytes).unwrap();
+        let view = conflict_view(&repo, "file").unwrap();
+        assert!(view.binary && view.text.is_empty());
+    }
+}
+
+#[test]
+fn a_non_text_stage_is_not_mistaken_for_a_deletion() {
+    let oversized = vec![b'x'; MAX_TEXT_BYTES as usize + 1];
+    for (mode, bytes) in [
+        ("100644", b"bad\0bytes".as_slice()),
+        ("100644", b"bad\xffbytes"),
+        ("100644", oversized.as_slice()),
+        ("120000", b"link-target"),
+    ] {
+        let (_root, repo) =
+            staged_fixture(&["file"], &[(2, "100644", b"current\n"), (3, mode, bytes)]);
+        let view = conflict_view(&repo, "file").unwrap();
+        assert!(view.binary && view.text.is_empty());
+    }
+}
+
+#[test]
+fn a_deleted_side_still_has_an_editable_empty_section() {
+    let (_root, repo) = staged_fixture(&["file"], &[(3, "100644", b"only incoming")]);
+    let view = conflict_view(&repo, "file").unwrap();
+    assert!(!view.binary);
+    assert_eq!(
+        view.text,
+        "<<<<<<< Current\n=======\nonly incoming\n>>>>>>> Incoming\n"
+    );
+}
+
+#[test]
+fn an_index_link_stays_non_editable_even_with_a_regular_worktree_copy() {
+    let (root, mut repo) = staged_fixture(
+        &["file"],
+        &[(2, "120000", b"target"), (3, "120000", b"other")],
+    );
+    let text = "<<<<<<< HEAD\ntarget\n=======\nother\n>>>>>>> topic\n";
+    let path = root.path().join("file");
+    fs::write(&path, text).unwrap();
+    assert!(conflict_view(&repo, "file").unwrap().binary);
+    assert!(save_conflict(&mut repo, "file", "ambiguous").is_err());
+    assert!(resolve_conflict(&mut repo, "file", "both").is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+}
+
+#[test]
+fn both_sides_of_a_missing_worktree_copy_come_from_the_selected_index_entries() {
+    let (_root, repo) = fixture(&["entry"]);
+    let view = conflict_view(&repo, "entry").unwrap();
+    assert_eq!(
+        view.text,
+        "<<<<<<< Current\ncurrent\n=======\nincoming\n>>>>>>> Incoming\n"
+    );
+    assert!(!view.binary);
+}
+
+#[test]
+fn oversized_worktree_conflicts_never_offer_truncated_text() {
+    let (root, repo) = fixture(&["file"]);
+    let path = root.path().join("file");
+    fs::write(&path, "<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> side\n").unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.resize(MAX_TEXT_BYTES as usize, b'x');
+    fs::write(&path, &bytes).unwrap();
+    let view = conflict_view(&repo, "file").unwrap();
+    assert_eq!(view.text.as_bytes(), bytes);
+    bytes.push(b'!');
+    fs::write(&path, bytes).unwrap();
+    let view = conflict_view(&repo, "file").unwrap();
+    assert!(view.binary && view.text.is_empty());
 }
 
 #[test]
