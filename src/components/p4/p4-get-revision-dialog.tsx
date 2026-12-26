@@ -2,7 +2,8 @@ import { ActivityProgress } from "@/components/activity-progress";
 import { PathLabel } from "@/components/path-label";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { t, useTranslation } from "@/i18n";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { useDialogAction } from "@/components/use-dialog-action";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FileIcon, FolderIcon, Loader2Icon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
@@ -23,7 +24,27 @@ import type { P4RevisionMode, P4RevisionPath } from "@/types/p4";
 type RevisionKind = Exclude<P4RevisionMode, "latest" | "beforeChangelist">;
 export type P4RevisionTarget = { path: string; recursive: boolean; label?: string; revision?: string } | { changeId: string; revision?: string };
 
-export function P4GetRevisionDialog({ target, onClose }: { target: P4RevisionTarget; onClose: () => void }) {
+type RevisionDialogProps = { target: P4RevisionTarget; onClose: () => void };
+
+export function P4GetRevisionDialog(props: RevisionDialogProps) {
+  return <RevisionForm key={JSON.stringify(props.target)} {...props} />;
+}
+
+function appendTargets(current: P4RevisionPath[], paths: string[], recursive: boolean) {
+  const seen = new Set<string>();
+  for (const target of current) {
+    if (target.recursive === recursive) seen.add(target.path);
+  }
+  const added: P4RevisionPath[] = [];
+  for (const path of paths) {
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    added.push({ path, recursive });
+  }
+  return added.length ? current.concat(added) : current;
+}
+
+function RevisionForm({ target, onClose }: RevisionDialogProps) {
   useTranslation();
   const group = useId();
   const { connection, getRevision, busy: workspaceBusy } = useP4Pick(["connection", "getRevision", "busy"]);
@@ -45,14 +66,16 @@ export function P4GetRevisionDialog({ target, onClose }: { target: P4RevisionTar
   const [filesOnly, setFilesOnly] = useState(false);
   const [removeMissing, setRemoveMissing] = useState(true);
   const [preview, setPreview] = useState("");
-  const [busy, setBusy] = useState<"preview" | "sync" | null>(null);
+  const { busy: action, blocked, run: runAction } = useDialogAction<"paths" | "preview" | "sync">(
+    JSON.stringify(connection), workspaceBusy || scopeLoading,
+  );
+  const busy = action === "paths" ? null : action;
   const [activityId, setActivityId] = useState<string | null>(null);
   const activity = useActivities().find(item => item.id === activityId && item.cancellable);
   const [adding, setAdding] = useState(false);
   const [newPath, setNewPath] = useState("");
   const [folder, setFolder] = useState(false);
   const [browsing, setBrowsing] = useState(false);
-  const running = useRef(false);
   const kinds: {id:RevisionKind; label:string; placeholder:string}[] = [
     {id:"revision",label:t("p4.revision"),placeholder:t("p4.enterRevisionNumber")},
     {id:"changelist",label:t("p4.changelist"),placeholder:t("p4.enterChangelistNumber")},
@@ -64,36 +87,60 @@ export function P4GetRevisionDialog({ target, onClose }: { target: P4RevisionTar
     if (!changeId || !connection) return;
     let live = true;
     void p4Api.revisionTargets(connection, changeId).then(paths => {
-      if (live) {setTargets(paths.map(path => ({path,recursive:false})));setScopeError(null);}
+      if (live) {setTargets(appendTargets([], paths, false));setScopeError(null);}
     }).catch(caught => {if (live) setScopeError(errorMessage(caught));}).finally(() => {if (live) setScopeLoading(false);});
     return () => {live = false;};
   }, [changeId, connection, scopeAttempt]);
-  const blocked = busy !== null || workspaceBusy || scopeLoading;
   const invalid = !targets.length || (!latest && (!value.trim() || (["revision","changelist"].includes(kind) && !/^[1-9]\d*$/.test(value.trim()))));
   const canBrowse = kind === "changelist" || kind === "label" || kind === "workspace";
   function invalidate() {setPreview("");}
-  function addPaths(paths:string[]) {
-    const entries = paths.map(path => ({path:path.trim(), recursive:folder})).filter(item => item.path);
-    setTargets(current => [...current,...entries.filter(item => !current.some(old => old.path === item.path && old.recursive === item.recursive))]);
-    setNewPath("");invalidate();
+  function addPaths(paths: string[]) {
+    setTargets(current => appendTargets(current, paths, folder));
+    setNewPath("");
+    invalidate();
   }
-  async function browsePaths() {
-    try {
-      const selected = await open({multiple:true,directory:folder,defaultPath:connection?.root,title:t("p4.addRevisionTarget")});
-      if (selected) addPaths(Array.isArray(selected) ? selected : [selected]);
-    } catch (caught) {toast.error(errorMessage(caught));}
+
+  function browsePaths() {
+    return runAction(
+      "paths",
+      () => open({ multiple: true, directory: folder, defaultPath: connection?.root, title: t("p4.addRevisionTarget") }),
+      selected => {
+        if (selected) addPaths(Array.isArray(selected) ? selected : [selected]);
+      },
+      error => toast.error(errorMessage(error)),
+    );
   }
-  async function run(previewing:boolean) {
-    if (running.current || blocked || invalid) return;
-    running.current = true;setBusy(previewing ? "preview" : "sync");invalidate();
-    try {
-      const output = await getRevision({paths:[],targets,mode:latest ? "latest" : kind === "changelist" && before ? "beforeChangelist" : kind,value:latest ? "" : value.trim(),force,safe,changelistFilesOnly:!latest && kind === "changelist" && !before && filesOnly,removeNotInLabel:latest || kind !== "label" || removeMissing,preview:previewing}, setActivityId);
-      if (output === null) return;
-      if (previewing) setPreview(output.trim() || t("p4.upToDate"));else onClose();
-    } catch { /* The operation reports errors. */ }
-    finally {running.current=false;setBusy(null);setActivityId(null);}
+
+  function run(previewing: boolean) {
+    if (invalid) return;
+    return runAction(
+      previewing ? "preview" : "sync",
+      isCurrent => {
+        invalidate();
+        return getRevision({
+          paths: [],
+          targets,
+          mode: latest ? "latest" : kind === "changelist" && before ? "beforeChangelist" : kind,
+          value: latest ? "" : value.trim(),
+          force,
+          safe,
+          changelistFilesOnly: !latest && kind === "changelist" && !before && filesOnly,
+          removeNotInLabel: latest || kind !== "label" || removeMissing,
+          preview: previewing,
+        }, id => { if (isCurrent()) setActivityId(id); });
+      },
+      output => {
+        setActivityId(null);
+        if (output === null) return;
+        if (previewing) setPreview(output.trim() || t("p4.upToDate"));
+        else onClose();
+      },
+      // The revision operation reports its own errors.
+      () => setActivityId(null),
+    );
   }
-  return <Dialog open onOpenChange={open => {if (!open && !running.current) onClose();}}>
+
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
     <DialogContent className="max-h-[90vh] overflow-auto sm:max-w-2xl" showCloseButton={!busy}>
       <DialogHeader><DialogTitle>{t("p4.getRevision")}</DialogTitle><DialogDescription className="sr-only">{t("p4.revisionTargets")}</DialogDescription></DialogHeader>
       <div className="grid gap-4">
@@ -124,13 +171,13 @@ export function P4GetRevisionDialog({ target, onClose }: { target: P4RevisionTar
                 onKeyDown={event => {
                   if (event.key !== "Enter" || isComposingKey(event.nativeEvent)) return;
                   event.preventDefault();
-                  addPaths([newPath]);
+                  addPaths([newPath.trim()]);
                 }}
               />
               <Button size="sm" variant="outline" disabled={blocked} onClick={() => void browsePaths()}>
                 {t("p4.browse")}
               </Button>
-              <Button size="sm" disabled={blocked || !newPath.trim()} onClick={() => addPaths([newPath])}>
+              <Button size="sm" disabled={blocked || !newPath.trim()} onClick={() => addPaths([newPath.trim()])}>
                 {t("common.add")}
               </Button>
             </div>

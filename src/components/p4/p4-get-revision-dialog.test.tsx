@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { chooseChoice } from "@/test/choose-choice";
 import { fillText, pressKey } from "@/test/input";
+import { deferred } from "@/test/deferred";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,10 +11,11 @@ import { setLanguagePreference } from "@/i18n";
 import type { Activity } from "@/types/git";
 
 const actions = vi.hoisted(() => ({
-  getRevision: vi.fn(), revisionTargets: vi.fn(), cancelActivity: vi.fn(), closed: vi.fn(),
+  getRevision: vi.fn(), revisionTargets: vi.fn(), open: vi.fn(), cancelActivity: vi.fn(), closed: vi.fn(),
   connection: { root: "/workspace" }, activities: [] as Activity[],
 }));
 vi.mock("@/state/p4-context", () => ({useP4Pick:() => ({connection:actions.connection,busy:false,getRevision:actions.getRevision})}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: actions.open }));
 vi.mock("@/state/activity-context", () => ({useActivityActions:() => ({cancelActivity:actions.cancelActivity}),useActivities:() => actions.activities}));
 vi.mock("@/lib/p4", () => ({p4Api:{revisionTargets:actions.revisionTargets},relativeToRoot:(_root:string,path:string) => path}));
 vi.mock("@/components/p4/p4-revision-picker", () => ({P4RevisionPicker:() => null}));
@@ -46,6 +48,59 @@ it("adds a typed target only on a confirmed Enter outside composition", async ()
   expect(path.value).toBe("");
   expect(document.querySelectorAll('button[aria-label="Remove"]')).toHaveLength(2);
   expect(actions.getRevision).not.toHaveBeenCalled();
+});
+
+it("keeps exact picker paths, removing only repeated files of the same type", async () => {
+  const file = "/workspace/notes.txt";
+  actions.open.mockResolvedValueOnce([file + " ", file, file + " ", file, ""]).mockResolvedValueOnce([file, file]);
+  await render({ path: file, recursive: false });
+  await click("Add");
+  await click("Browse");
+  await change("File or folder path", "folder", true);
+  await click("Browse");
+  await click("Preview");
+  expect(actions.getRevision.mock.lastCall?.[0].targets).toEqual([
+    { path: file, recursive: false },
+    { path: file + " ", recursive: false },
+    { path: file, recursive: true },
+  ]);
+});
+
+it("allows only one picker or revision action at a time and releases the dialog after dismissal", async () => {
+  const picker = deferred<string[] | null>();
+  actions.open.mockReturnValue(picker.promise);
+  await render({ path: "//depot/a.txt", recursive: false });
+  await click("Add");
+  await act(async () => {
+    button("Browse").click();
+    button("Browse").click();
+    button("Get revision").click();
+  });
+  expect(actions.open).toHaveBeenCalledOnce();
+  expect(actions.getRevision).not.toHaveBeenCalled();
+  expect(button("Preview").disabled).toBe(true);
+  expect(button("Get revision").disabled).toBe(true);
+  await act(async () => picker.resolve(null));
+  expect(button("Preview").disabled).toBe(false);
+  await click("Preview");
+  expect(actions.getRevision).toHaveBeenCalledOnce();
+});
+
+it("deduplicates changelist targets and discards picker results after switching the request", async () => {
+  const picker = deferred<string[]>();
+  actions.open.mockReturnValue(picker.promise);
+  await render({ path: "//depot/old", recursive: false });
+  await click("Add");
+  await click("Browse");
+  actions.revisionTargets.mockResolvedValue(["//depot/b", "//depot/a", "//depot/b"]);
+  await render({ changeId: "42" });
+  await act(async () => picker.resolve(["/workspace/old.txt"]));
+  await click("Preview");
+  expect(actions.getRevision.mock.lastCall?.[0]).toMatchObject({
+    mode: "changelist", value: "42", targets: [
+      { path: "//depot/b", recursive: false }, { path: "//depot/a", recursive: false },
+    ],
+  });
 });
 
 it("preselects a changelist and previews mixed file and folder targets before syncing", async () => {
