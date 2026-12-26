@@ -3190,6 +3190,45 @@ fn unstaging_and_discarding_selected_lines_touch_only_those_lines() {
 }
 
 #[test]
+fn untracked_preview_matches_status_when_git_hides_new_files() {
+    let (root, repo) = temp_repo();
+    config_set_local(&repo, "status.showUntrackedFiles", "no").unwrap();
+    fs::write(root.join(".gitignore"), "*.ignored\n").unwrap();
+    fs::write(root.join("local.ignored"), "ignored\n").unwrap();
+    let path = "note[1].txt";
+    fs::write(root.join(path), "visible\n").unwrap();
+    let status = status_snapshot(&repo).unwrap();
+    let preview = |path| {
+        workdir_diff(&repo, path, false, false, &ReadProcesses::default())
+            .unwrap()
+            .diff
+    };
+    let visible = preview(path);
+    let ignored = preview("local.ignored");
+    fs::remove_dir_all(root).unwrap();
+    assert!(status
+        .unstaged
+        .iter()
+        .any(|file| file.path == path && file.kind == "untracked"));
+    assert!(visible.lines.iter().any(|line| line.content == "visible"));
+    assert!(ignored.lines.is_empty());
+}
+
+#[test]
+fn untracked_preview_supports_partial_staging_after_a_staged_removal() {
+    let (root, mut repo) = temp_repo();
+    let path = "recreated.txt";
+    commit_file(&repo, &root, path, "original\n", "base");
+    run_git_stdout(&root, &["rm", "--", path]).unwrap();
+    fs::write(root.join(path), "one\ntwo\n").unwrap();
+    let (picked, fingerprint) = pick_lines(&repo, path, false, |text| text == "two");
+    let result = apply_lines(&mut repo, path, false, "stage", &picked, &fingerprint);
+    let staged = result.map(|_| blob_text(&repo, ":recreated.txt"));
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(staged.unwrap(), "two\n");
+}
+
+#[test]
 fn part_of_a_new_file_can_be_staged() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "base.txt", "base\n", "base");

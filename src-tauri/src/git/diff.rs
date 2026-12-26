@@ -60,7 +60,7 @@ pub(super) fn workdir_diff(
         && !preview.diff.truncated
         && !preview.diff.binary
         && preview.diff.lines.is_empty()
-        && is_untracked(repo, &rel)
+        && is_untracked(repo, &rel, processes)?
     {
         let (bytes, truncated) = untracked_diff_bytes(repo, &rel, ignore_whitespace, processes)?;
         let mut diff = file_diff_from_parsed(&parse_unified_diff(&bytes, &rel), &rel);

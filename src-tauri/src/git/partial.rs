@@ -249,9 +249,10 @@ pub fn apply_lines(
         _ => return Err(AppError::msg("That action does not apply to this diff")),
     };
     let root = workdir_owned(repo)?;
-    let new_file = action == "stage" && is_untracked(repo, &rel);
+    let processes = ReadProcesses::default();
+    let new_file = action == "stage" && is_untracked(repo, &rel, &processes)?;
     let bytes = if new_file {
-        untracked_diff_bytes(repo, &rel, false, &ReadProcesses::default())?.0
+        untracked_diff_bytes(repo, &rel, false, &processes)?.0
     } else {
         git_diff_bytes(repo, &[], staged, false, &rel)?
     };

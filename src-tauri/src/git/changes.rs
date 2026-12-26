@@ -29,22 +29,39 @@ pub fn unstage_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
     Ok(())
 }
 
-pub(super) fn is_untracked(repo: &Repository, rel: &str) -> bool {
-    let Ok(output) = run_git(
+/// Query the index directly. A staged removal can precede the untracked entry
+/// in porcelain status, and status.showUntrackedFiles can hide it entirely.
+pub(super) fn is_untracked(
+    repo: &Repository,
+    rel: &str,
+    processes: &ReadProcesses,
+) -> AppResult<bool> {
+    processes.active()?;
+    let mut child = spawn_git_stdout(
         repo.workdir(),
         &[
             "--literal-pathspecs",
-            "status",
-            "--porcelain=v1",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
             "-z",
-            "--ignored=no",
             "--",
             rel,
         ],
-    ) else {
-        return false;
-    };
-    output.status.success() && output.stdout.starts_with(b"??")
+    )?;
+    let reader = child.stdout.take().expect("piped Git output");
+    let child = processes.track(child)?;
+    // A directory pathspec can match arbitrarily many descendants.
+    let mut entry = Vec::new();
+    reader.take(rel.len() as u64 + 2).read_to_end(&mut entry)?;
+    processes.active()?;
+    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
+    if entry.len() > rel.len() + 1 {
+        child.finish_preview();
+        return Ok(false);
+    }
+    child.wait_checked("Could not check the file's Git status")?;
+    Ok(entry.strip_suffix(&[0]) == Some(rel.as_bytes()))
 }
 
 /// Resolve parent directories for containment, but preserve the final entry so
