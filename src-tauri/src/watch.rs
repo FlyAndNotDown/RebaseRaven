@@ -97,22 +97,27 @@ fn skip_watch_dir(name: &str) -> bool {
     )
 }
 
-fn ignored(path: &Path) -> bool {
-    let mut under_git = false;
-    for component in path.components() {
-        let Some(name) = component.as_os_str().to_str() else {
-            continue;
-        };
-        if under_git && name == "objects" {
+fn ignored(root: &Path, path: &Path) -> bool {
+    // Linked worktrees also watch Git metadata outside the worktree root.
+    // Worktree lockfiles such as Cargo.lock must pass through to check-ignore.
+    let git_scratch = || {
+        path.extension()
+            .is_some_and(|ext| ext == "lock" || ext == "tmp")
+    };
+    let Ok(relative) = path.strip_prefix(root) else {
+        return git_scratch();
+    };
+    let mut parts = relative.iter();
+    while let Some(name) = parts.next() {
+        if name == ".git" {
+            // A branch name can contain any of the directory names below.
+            return parts.next().is_some_and(|part| part == "objects") || git_scratch();
+        }
+        if name.to_str().is_some_and(skip_watch_dir) {
             return true;
         }
-        if skip_watch_dir(name) {
-            return true;
-        }
-        under_git = name == ".git";
     }
-    let text = path.to_string_lossy();
-    text.ends_with(".lock") || text.ends_with(".tmp")
+    false
 }
 
 /// The fixed list above plus the repository's own ignore rules (`.gitignore`
@@ -305,7 +310,7 @@ fn watch_tree(
                         .map(|entry| entry.path())
                         .filter(|path| {
                             path.file_name().is_some_and(|name| name != ".git")
-                                && !ignored(path)
+                                && !ignored(&rules.root, path)
                                 && path.is_dir()
                         }),
                 );
@@ -415,7 +420,7 @@ fn event_handler(
         ) {
             return;
         }
-        event.paths.retain(|path| !ignored(path));
+        event.paths.retain(|path| !ignored(&rules.root, path));
         if event.paths.is_empty() {
             return;
         }
@@ -631,7 +636,45 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn event_filter_keeps_worktree_lockfiles_and_refs_named_like_build_folders() {
+        use notify::{event::ModifyKind, Event, EventKind};
+        use std::sync::{mpsc, Arc, Mutex};
+
+        for root in ["repo", "Build/repo", "work/target/repo"] {
+            let pending = Arc::new(Mutex::new(std::collections::HashMap::new()));
+            let (attach, _receiver) = mpsc::channel();
+            let rules = Arc::new(IgnoreRules {
+                root: root.into(),
+                ..IgnoreRules::fixed_only()
+            });
+            let handler = super::event_handler(root.into(), pending.clone(), attach, rules);
+            let keep = [
+                "Cargo.lock",
+                "src/yarn.lock",
+                ".git/refs/heads/target",
+                "src/lib.rs",
+            ];
+            let skip = [
+                ".git/index.lock",
+                ".git/objects/ab/cd",
+                "module/target/debug/app",
+            ];
+            let paths = keep
+                .into_iter()
+                .chain(skip)
+                .map(|name| Path::new(root).join(name));
+            let mut event = Event::new(EventKind::Modify(ModifyKind::Any));
+            event.paths.extend(paths);
+            handler(Ok(event));
+            let expected =
+                keep.map(|name| Path::new(root).join(name).to_string_lossy().into_owned());
+            assert_eq!(pending.lock().unwrap()[root].paths, expected);
+        }
+    }
+
+    #[test]
     fn skips_nested_build_output_and_git_objects() {
+        let ignored = |path: &Path| ignored(Path::new("repo"), path);
         assert!(ignored(Path::new(
             "repo/module/Intermediate/Build/cache.obj"
         )));
