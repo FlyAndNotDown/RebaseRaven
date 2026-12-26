@@ -1,6 +1,20 @@
 import { expect, it } from "vitest";
 import { buildBranchTree, indexBranchTree, markTagNodes } from "./branch-tree";
 
+it("preserves nested folder ids and leaf order without changing the source list", () => {
+  const names = ["team/z", "team/review/x/second", "team/a", "team/review/x/first"];
+  const branches = names.map(name => ({ name, fullRef: `refs/heads/${name}`, isHead: false, isRemote: false, upstream: null }));
+  const tree = buildBranchTree(branches, item => item.name.split("/"), "local");
+  const { rows, visibleRefs } = indexBranchTree(tree, new Set(), true);
+  expect(rows.map(({ node }) => node.id)).toEqual([
+    "local/team", "local/team/review", "local/team/review/x",
+    "local/team/review/x:team/review/x/first", "local/team/review/x:team/review/x/second",
+    "local/team:team/a", "local/team:team/z",
+  ]);
+  expect(visibleRefs).toEqual([3, 1, 2, 0].map(index => branches[index].fullRef));
+  expect(branches.map(item => item.name)).toEqual(names);
+});
+
 it("follows display order for ranges and keeps same-name branches independent across collapsed folders", () => {
   const local = { name: "origin/main", fullRef: "refs/heads/origin/main", isHead: false, isRemote: false, upstream: null };
   const remote = { ...local, fullRef: "refs/remotes/origin/main", isRemote: true };

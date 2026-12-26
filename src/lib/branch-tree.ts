@@ -1,4 +1,5 @@
 import type { BranchInfo } from "@/types/git";
+import { branchBaseName } from "./branches";
 
 export type BranchTreeNode = {
   id: string;
@@ -49,7 +50,17 @@ export function buildBranchTree(
   for (const branch of branches) {
     const segments = segmentsOf(branch).filter(Boolean);
     if (segments.length === 0) continue;
-    insertFolder(root, segments, branch);
+    let folder = root;
+    for (let index = 0; index < segments.length - 1; index++) {
+      const name = segments[index];
+      let child = folder.folders.get(name);
+      if (!child) {
+        child = { folders: new Map(), branches: [] };
+        folder.folders.set(name, child);
+      }
+      folder = child;
+    }
+    folder.branches.push(branch);
   }
   return folderToNodes(root, prefix);
 }
@@ -58,20 +69,6 @@ type Folder = {
   folders: Map<string, Folder>;
   branches: BranchInfo[];
 };
-
-function insertFolder(node: Folder, segments: string[], branch: BranchInfo) {
-  if (segments.length === 1) {
-    node.branches.push(branch);
-    return;
-  }
-  const [head, ...rest] = segments;
-  let child = node.folders.get(head);
-  if (!child) {
-    child = { folders: new Map(), branches: [] };
-    node.folders.set(head, child);
-  }
-  insertFolder(child, rest, branch);
-}
 
 function folderToNodes(folder: Folder, prefix: string): BranchTreeNode[] {
   const nodes: BranchTreeNode[] = [];
@@ -84,12 +81,11 @@ function folderToNodes(folder: Folder, prefix: string): BranchTreeNode[] {
       children: folderToNodes(folder.folders.get(name)!, id),
     });
   }
-  const leaves = [...folder.branches].sort((left, right) => left.name.localeCompare(right.name));
-  for (const branch of leaves) {
-    const label = branch.name.split("/").pop() ?? branch.name;
+  folder.branches.sort((left, right) => left.name.localeCompare(right.name));
+  for (const branch of folder.branches) {
     nodes.push({
       id: `${prefix}:${branch.name}`,
-      label,
+      label: branchBaseName(branch.name),
       branch,
       children: [],
     });
