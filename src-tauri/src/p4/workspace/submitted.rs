@@ -12,6 +12,9 @@ pub fn submitted(
     let limit = limit.clamp(1, 200);
     let user = optional_name(user)?;
     let client = optional_name(client)?;
+    if before.is_some_and(|number| number <= 1) {
+        return Ok(change_page("", limit));
+    }
     let mut args = vec![
         "-ztag".to_string(),
         "changes".into(),
@@ -40,14 +43,19 @@ pub fn submitted(
 
 fn change_page(stdout: &str, limit: usize) -> P4ChangePage {
     let mut changes = Vec::new();
+    let mut scanned_through = None;
     for record in ztag_records(stdout) {
+        let Some(number) = record
+            .get("change")
+            .and_then(|id| id.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+        else {
+            continue;
+        };
+        scanned_through = Some(number);
         changes.push(change_from_record(&record, Vec::new(), false));
     }
-    let has_more = changes.len() >= limit;
-    let scanned_through = changes
-        .iter()
-        .rev()
-        .find_map(|change| change.id.parse::<i64>().ok());
+    let has_more = changes.len() >= limit && scanned_through.is_some_and(|id| id > 1);
     P4ChangePage {
         changes,
         has_more,
@@ -186,29 +194,29 @@ fn scan_submitted(
     let mut cursor = before;
     let mut scanned = 0usize;
     let mut has_more = false;
-    'pages: loop {
-        if matches.len() >= match_limit || scanned >= scan_limit {
-            has_more = true;
-            break;
-        }
-        let batch = load(80, cursor)?;
-        if batch.changes.is_empty() {
-            break;
-        }
-        for (index, change) in batch.changes.iter().enumerate() {
-            if let Ok(number) = change.id.parse::<i64>() {
-                cursor = Some(number);
+    'pages: while matches.len() < match_limit && cursor.is_none_or(|id| id > 1) {
+        let start = cursor;
+        let batch = load((scan_limit - scanned).min(80), cursor)?;
+        let count = batch.changes.len();
+        for (index, change) in batch.changes.into_iter().enumerate() {
+            let Ok(number) = change.id.parse::<i64>() else {
+                continue;
+            };
+            if number <= 0 || start.is_some_and(|id| number >= id) {
+                continue;
             }
+            cursor = Some(number);
             scanned += 1;
-            if change_matches(change, &needle) && !matches.iter().any(|item| item.id == change.id) {
-                matches.push(change.clone());
+            if change_matches(&change, &needle) && !matches.iter().any(|item| item.id == change.id)
+            {
+                matches.push(change);
             }
             if matches.len() >= match_limit || scanned >= scan_limit {
-                has_more = index + 1 < batch.changes.len() || batch.has_more;
+                has_more = number > 1 && (index + 1 < count || batch.has_more);
                 break 'pages;
             }
         }
-        if !batch.has_more {
+        if !batch.has_more || cursor == start {
             break;
         }
     }
@@ -426,6 +434,87 @@ fn push_history_range(args: &mut Vec<String>, before: Option<i64>) {
 mod tests {
     use super::*;
     use crate::p4::workspace::tests::mutation_connection;
+
+    #[test]
+    fn submitted_history_stops_at_the_first_changelist() {
+        let page = change_page("... change 2\n... change 1\n", 2);
+        assert_eq!(page.scanned_through, Some(1));
+        assert!(!page.has_more);
+        let page = scan_submitted("text", Some(1), 20, 200, Vec::new(), |_, _| {
+            panic!("no older changelist can exist")
+        })
+        .unwrap();
+        assert!(page.changes.is_empty());
+        assert!(!page.has_more);
+    }
+
+    #[test]
+    fn submitted_history_ignores_records_without_a_usable_change_number() {
+        let page = change_page(
+            "... change 30\n... change 0\n... change missing\n... change -7\n",
+            2,
+        );
+        assert_eq!(page.changes.len(), 1);
+        assert_eq!(page.changes[0].id, "30");
+        assert_eq!(page.scanned_through, Some(30));
+        assert!(!page.has_more);
+    }
+
+    #[test]
+    fn exact_submitted_match_does_not_advance_the_history_cursor_or_repeat() {
+        let exact = change_page("... change 42\n", 1).changes;
+        let page = scan_submitted("42", None, 2, 80, exact, |_, before| {
+            assert_eq!(before, None);
+            Ok(change_page(
+                "... change 43\n... change 42\n... change 41\n... desc Fix 42\n... change 40\n",
+                80,
+            ))
+        })
+        .unwrap();
+        assert_eq!(
+            page.changes
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["42", "41"]
+        );
+        assert_eq!(page.scanned_through, Some(41));
+        assert!(page.has_more);
+    }
+
+    #[test]
+    fn submitted_search_does_not_request_more_than_the_remaining_scan_budget() {
+        let mut loads = Vec::new();
+        let page = scan_submitted("missing", None, 40, 83, Vec::new(), |limit, before| {
+            loads.push((limit, before));
+            let end = before.unwrap_or(200);
+            let text = (1..=limit as i64)
+                .map(|offset| format!("... change {}\n", end - offset))
+                .collect::<String>();
+            Ok(change_page(&text, limit))
+        })
+        .unwrap();
+        assert_eq!(page.scanned_through, Some(117));
+        assert!(page.has_more);
+        assert_eq!(loads, [(80, None), (3, Some(120))]);
+    }
+
+    #[test]
+    fn submitted_search_stops_when_the_server_repeats_the_same_page() {
+        let mut loads = 0;
+        let page = scan_submitted("fix", None, 40, 500, Vec::new(), |_, _| {
+            loads += 1;
+            Ok(change_page(
+                "... change 50\n... desc Fix\n... change 49\n... desc Fix\n",
+                2,
+            ))
+        })
+        .unwrap();
+        assert_eq!(page.changes.len(), 2);
+        assert_eq!(loads, 2);
+        assert!(!page.has_more);
+        assert_eq!(page.scanned_through, Some(49));
+    }
 
     #[test]
     fn directory_history_scopes_pages_and_search_to_the_selected_subtree() {
