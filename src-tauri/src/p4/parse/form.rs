@@ -77,11 +77,14 @@ pub fn normalize_description<'a>(lines: impl Iterator<Item = &'a str>) -> String
 }
 
 pub fn spec_field(spec: &str, field: &str) -> String {
+    spec_field_text(spec, field).to_owned()
+}
+
+pub fn spec_field_text<'a>(spec: &'a str, field: &str) -> &'a str {
     spec.lines()
         .find_map(|line| field_value(line, field))
         .unwrap_or_default()
         .trim()
-        .to_owned()
 }
 
 pub enum FormEdit<'a> {

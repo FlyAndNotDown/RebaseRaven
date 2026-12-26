@@ -5,8 +5,8 @@ use std::hash::{Hash, Hasher};
 use serde::{Deserialize, Serialize};
 
 use super::parse::{
-    block, block_lines, parse_ztag, read_description, spec_field, stable_spec, update_form,
-    FormEdit,
+    block, block_lines, read_description, spec_field, spec_field_text, stable_spec, update_form,
+    ztag_records, FormEdit,
 };
 use super::review::run;
 use super::workspace::{env_for, P4Connection};
@@ -161,24 +161,17 @@ pub(super) fn parsed(connection: &P4Connection, spec: &str) -> P4StreamSpec {
     }
 }
 
-fn exists(connection: &P4Connection, path: &str) -> AppResult<bool> {
+fn exists(path: &str, read: impl FnOnce(&[&str]) -> AppResult<String>) -> AppResult<bool> {
     stream_path(path)?;
-    let output = run(connection, &["-ztag", "streams", "-m", "1", path])?;
-    Ok(parse_ztag(&output)
-        .iter()
-        .any(|row| row.contains_key("Stream")))
+    let output = read(&["-ztag", "streams", "-m", "1", path])?;
+    let found = ztag_records(&output).any(|row| row.contains_key("Stream"));
+    Ok(found)
 }
 
-fn existing(connection: &P4Connection, path: &str) -> AppResult<String> {
-    if !exists(connection, path)? {
-        return Err(AppError::msg(
-            "The selected Perforce object no longer exists.",
-        ));
-    }
-    run(connection, &["stream", "-o", path])
-}
-
-fn template(connection: &P4Connection, setup: &P4StreamSetup) -> AppResult<String> {
+fn template(
+    setup: &P4StreamSetup,
+    read: impl FnOnce(&[&str]) -> AppResult<String>,
+) -> AppResult<String> {
     validate_setup(setup)?;
     let mut args = vec!["stream", "-o", "-t", &setup.kind];
     if setup.kind != "mainline" {
@@ -188,7 +181,7 @@ fn template(connection: &P4Connection, setup: &P4StreamSetup) -> AppResult<Strin
         args.extend(["--parentview", view]);
     }
     args.push(&setup.path);
-    run(connection, &args)
+    read(&args)
 }
 
 pub fn new_stream_spec(
@@ -196,22 +189,36 @@ pub fn new_stream_spec(
     setup: &P4StreamSetup,
 ) -> AppResult<P4StreamSpec> {
     validate_setup(setup)?;
-    if exists(connection, &setup.path)? {
+    let read = |args: &[&str]| run(connection, args);
+    if exists(&setup.path, read)? {
         return Err(AppError::msg(EXISTS));
     }
-    Ok(parsed(connection, &template(connection, setup)?))
+    Ok(parsed(connection, &template(setup, read)?))
 }
 
 pub(super) fn loaded(connection: &P4Connection, path: &str) -> AppResult<(String, P4StreamSpec)> {
-    let spec = existing(connection, path)?;
+    let read = |args: &[&str]| run(connection, args);
+    if !exists(path, read)? {
+        return Err(AppError::msg(
+            "The selected Perforce object no longer exists.",
+        ));
+    }
+    load_present(connection, path, read)
+}
+
+// Both regular reads and saves check existence first: stream -o alone would
+// return a new template for a stream that has been deleted.
+fn load_present(
+    connection: &P4Connection,
+    path: &str,
+    mut read: impl FnMut(&[&str]) -> AppResult<String>,
+) -> AppResult<(String, P4StreamSpec)> {
+    let spec = read(&["stream", "-o", path])?;
     let mut result = parsed(connection, &spec);
     if connection.stream.as_deref() == Some(path) {
-        let opened = run(connection, &["-ztag", "opened", "-So"])?;
-        if parse_ztag(&opened)
-            .iter()
-            .any(|row| row.get("stream").is_some_and(|value| value == path))
-        {
-            let schema = run(connection, &["spec", "-o", "stream"])?;
+        let opened = read(&["-ztag", "opened", "-So"])?;
+        if ztag_records(&opened).any(|row| row.get("stream").is_some_and(|value| value == path)) {
+            let schema = read(&["spec", "-o", "stream"])?;
             result.opened = true;
             result.editable_fields = block(&schema, "Openable")
                 .iter()
@@ -230,13 +237,19 @@ pub fn read_stream_spec(connection: &P4Connection, path: &str) -> AppResult<P4St
     loaded(connection, path).map(|(_, spec)| spec)
 }
 
+impl P4StreamSpecEdit {
+    fn setup(&self) -> P4StreamSetup {
+        P4StreamSetup {
+            path: self.path.clone(),
+            kind: self.kind.clone(),
+            parent: self.parent.clone(),
+            parent_view: (!self.parent_view.is_empty()).then(|| self.parent_view.clone()),
+        }
+    }
+}
+
 fn edited_spec(spec: &str, edit: &P4StreamSpecEdit) -> AppResult<String> {
-    validate_setup(&P4StreamSetup {
-        path: edit.path.clone(),
-        kind: edit.kind.clone(),
-        parent: edit.parent.clone(),
-        parent_view: (!edit.parent_view.is_empty()).then(|| edit.parent_view.clone()),
-    })?;
+    validate_setup(&edit.setup())?;
     if edit.path != spec_field(spec, "Stream") {
         return Err(AppError::msg(STALE));
     }
@@ -327,16 +340,26 @@ pub fn save_stream_spec(
     edit: &P4StreamSpecEdit,
     expected: Option<&str>,
 ) -> AppResult<P4StreamSpec> {
-    stream_path(&edit.path)?;
-    if exists(connection, &edit.path)? != expected.is_some() {
+    let updated = prepare_save(connection, edit, expected, |args| run(connection, args))?;
+    super::cli::run_p4_ok(&env_for(connection), &["stream", "-i"], Some(&updated))?;
+    read_stream_spec(connection, &edit.path)
+}
+
+fn prepare_save(
+    connection: &P4Connection,
+    edit: &P4StreamSpecEdit,
+    expected: Option<&str>,
+    mut read: impl FnMut(&[&str]) -> AppResult<String>,
+) -> AppResult<String> {
+    if exists(&edit.path, &mut read)? != expected.is_some() {
         return Err(AppError::msg(if expected.is_some() {
             STALE
         } else {
             EXISTS
         }));
     }
-    let updated = if let Some(expected) = expected {
-        let (original, current) = loaded(connection, &edit.path)?;
+    if let Some(expected) = expected {
+        let (original, current) = load_present(connection, &edit.path, read)?;
         if current.fingerprint != expected {
             return Err(AppError::msg(STALE));
         }
@@ -344,21 +367,11 @@ pub fn save_stream_spec(
         if current.opened {
             validate_private_fields(&original, &updated, &current.editable_fields)?;
         }
-        updated
+        Ok(updated)
     } else {
-        let original = template(
-            connection,
-            &P4StreamSetup {
-                path: edit.path.clone(),
-                kind: edit.kind.clone(),
-                parent: edit.parent.clone(),
-                parent_view: (!edit.parent_view.is_empty()).then(|| edit.parent_view.clone()),
-            },
-        )?;
-        edited_spec(&original, edit)?
-    };
-    super::cli::run_p4_ok(&env_for(connection), &["stream", "-i"], Some(&updated))?;
-    read_stream_spec(connection, &edit.path)
+        let original = template(&edit.setup(), read)?;
+        edited_spec(&original, edit)
+    }
 }
 
 pub fn delete_stream_spec(connection: &P4Connection, path: &str, expected: &str) -> AppResult<()> {
@@ -376,6 +389,14 @@ pub fn delete_stream_spec(connection: &P4Connection, path: &str, expected: &str)
     Ok(())
 }
 
+fn sorted_options(spec: &str) -> Vec<&str> {
+    let mut values: Vec<_> = spec_field_text(spec, "Options")
+        .split_whitespace()
+        .collect();
+    values.sort_unstable();
+    values
+}
+
 fn validate_private_fields(before: &str, after: &str, editable: &[String]) -> AppResult<()> {
     for field in [
         "Owner",
@@ -388,18 +409,18 @@ fn validate_private_fields(before: &str, after: &str, editable: &[String]) -> Ap
         "Remapped",
         "Ignored",
     ] {
-        let get = |spec: &str| match field {
-            "Description" => read_description(spec),
-            "Paths" | "Remapped" | "Ignored" => mapping(spec, field).join("\n"),
-            "Options" => {
-                let value = spec_field(spec, field);
-                let mut values: Vec<_> = value.split_whitespace().collect();
-                values.sort_unstable();
-                values.join(" ")
+        if editable.iter().any(|value| value == field) {
+            continue;
+        }
+        let unchanged = match field {
+            "Description" => read_description(before) == read_description(after),
+            "Paths" | "Remapped" | "Ignored" => {
+                block_lines(before, field).eq(block_lines(after, field))
             }
-            _ => spec_field(spec, field),
+            "Options" => sorted_options(before) == sorted_options(after),
+            _ => spec_field_text(before, field) == spec_field_text(after, field),
         };
-        if get(before) != get(after) && !editable.iter().any(|value| value == field) {
+        if !unchanged {
             return Err(AppError::msg("This field is not isolated by the server's stream definition. Submit or revert the private edit first."));
         }
     }
@@ -514,6 +535,94 @@ mod tests {
         other.port = "other:1666".into();
         assert_ne!(fingerprint(&connection, SPEC), fingerprint(&other, SPEC));
     }
+    #[test]
+    fn preparing_an_existing_stream_checks_presence_once_and_reviews_private_fields() {
+        let connection = connection();
+        let opened = "... stream //project/dev\n";
+        let schema = "Openable:\n\tPaths isolate\n\tOwner shared\n";
+        let expected = fingerprint(&connection, &format!("{SPEC}\n{opened}\n{schema}"));
+        let mut edit = parsed(&connection, SPEC).edit;
+        edit.paths.push("exclude output/...".into());
+        let mut calls = Vec::new();
+        let mut read = |args: &[&str]| {
+            calls.push(args.join(" "));
+            Ok(match args {
+                ["-ztag", "streams", "-m", "1", "//project/dev"] => "... Stream //project/dev\n",
+                ["stream", "-o", "//project/dev"] => SPEC,
+                ["-ztag", "opened", "-So"] => opened,
+                ["spec", "-o", "stream"] => schema,
+                _ => panic!("Unexpected arguments: {args:?}"),
+            }
+            .into())
+        };
+        let saved = prepare_save(&connection, &edit, Some(&expected), &mut read).unwrap();
+        assert_eq!(mapping(&saved, "Paths"), edit.paths);
+        edit.owner = "another".into();
+        assert!(prepare_save(&connection, &edit, Some(&expected), read).is_err());
+        let expected_calls = [
+            "-ztag streams -m 1 //project/dev",
+            "stream -o //project/dev",
+            "-ztag opened -So",
+            "spec -o stream",
+        ];
+        assert_eq!(calls, expected_calls.repeat(2));
+    }
+
+    #[test]
+    fn rejected_stream_saves_skip_templates_and_detect_changed_fingerprints() {
+        let mut connection = connection();
+        connection.stream = None;
+        let stream = parsed(&connection, SPEC);
+        let present = "... Stream //project/dev\n";
+        for (expected, listing, message) in [
+            (Some(stream.fingerprint.as_str()), "", STALE),
+            (None, present, EXISTS),
+        ] {
+            let error = prepare_save(&connection, &stream.edit, expected, |args| {
+                assert_eq!(args, ["-ztag", "streams", "-m", "1", "//project/dev"]);
+                Ok(listing.into())
+            })
+            .unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
+        let error = prepare_save(
+            &connection,
+            &stream.edit,
+            Some(&stream.fingerprint),
+            |args| match args {
+                ["-ztag", "streams", ..] => Ok(present.into()),
+                ["stream", "-o", "//project/dev"] => Ok(SPEC.replace("Development", "Renamed")),
+                _ => panic!("Unexpected arguments: {args:?}"),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), STALE);
+    }
+
+    #[test]
+    fn new_stream_saves_request_a_template_only_after_confirming_absence() {
+        let connection = connection();
+        let edit = parsed(&connection, SPEC).edit;
+        let mut calls = Vec::new();
+        let updated = prepare_save(&connection, &edit, None, |args| {
+            calls.push(args.join(" "));
+            Ok(if args[0] == "stream" {
+                SPEC.into()
+            } else {
+                String::new()
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            calls,
+            [
+                "-ztag streams -m 1 //project/dev",
+                "stream -o -t development -P //project/main --parentview inherit //project/dev"
+            ]
+        );
+        assert_eq!(spec_field(&updated, "Stream"), edit.path);
+    }
+
     #[test]
     fn private_edits_cannot_change_fields_excluded_from_server_isolation() {
         let mut edit = parsed(&connection(), SPEC).edit;
