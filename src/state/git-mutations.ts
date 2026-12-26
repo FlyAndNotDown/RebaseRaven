@@ -85,15 +85,12 @@ export function useGitReplay(
   active: RefObject<string>,
   sessions: RefObject<Record<string, RepoSession>>,
   run: GitMutation,
-  refresh: (tabId: string) => Promise<void>,
+  runWithRecovery: GitMutation,
   clearEditor: (tabId: string, submission: ReturnType<typeof commitEditorSubmission>) => void,
 ) {
   return useMemo<Replay>(() => {
-    // A failed replay may leave conflicts. Refresh the original tab even if focus moved.
-    async function replay(label: string, action: Parameters<GitMutation>[1], success: string, tabId = active.current) {
-      const ok = await run(label, action, success, { tabId });
-      if (!ok) await refresh(tabId);
-      return ok;
+    function replay(label: string, action: Parameters<GitMutation>[1], success: string, tabId = active.current) {
+      return runWithRecovery(label, action, success, { tabId });
     }
 
     async function resume(rebase: boolean, message?: string) {
@@ -126,7 +123,7 @@ export function useGitReplay(
       rebaseAbort: () => run(t("operations.aborting_rebase"), repo => gitApi.rebaseAbort(repo), t("operations.rebase_aborted")),
       operationAbort: () => run(t("operations.aborting"), repo => gitApi.operationAbort(repo), t("operations.aborted")),
     };
-  }, [active, sessions, run, refresh, clearEditor]);
+  }, [active, sessions, run, runWithRecovery, clearEditor]);
 }
 
 export function createGitFileActions(activeRepoPath: () => string | null): Pick<GitActions,

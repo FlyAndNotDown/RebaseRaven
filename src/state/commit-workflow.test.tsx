@@ -124,6 +124,8 @@ function useModel() {
     "refreshRepository",
     "operationContinue",
     "rebaseOnto",
+    "updateSubmodules",
+    "changeSubmodule",
     "applyPatch",
     "createPatch",
     "retargetRepoTab",
@@ -424,6 +426,27 @@ it("refreshes the original repository after a failed rebase finishes in the back
   });
   expect(gitApi.refreshWorkspace).toHaveBeenCalledExactlyOnceWith(A);
   expect(model.activeTabId).toBe("repo:" + B);
+});
+
+it.each([
+  ["rebaseOnto", () => model.rebaseOnto("refs/heads/target", "target")],
+  ["updateSubmodules", () => model.updateSubmodules(["library"])],
+  ["syncSubmodules", () => model.changeSubmodule({ kind: "sync", paths: ["library"], recursive: true })],
+] as const)("does not refresh a new session when %s fails in the old one", async (method, run) => {
+  let fail!: (error: Error) => void;
+  vi.spyOn(gitApi, method).mockImplementation(() => new Promise<WorkspaceSnapshot>((_, reject) => { fail = reject; }));
+  let result!: Promise<boolean>;
+  await act(async () => { result = run(); });
+  await act(async () => { model.closeTab(model.activeTabId); });
+  await open(A);
+  await act(async () => { model.setView("history"); });
+  vi.mocked(gitApi.refreshWorkspace).mockClear();
+  await act(async () => {
+    fail(new Error("Conflict"));
+    expect(await result).toBe(false);
+  });
+  expect(gitApi.refreshWorkspace).not.toHaveBeenCalled();
+  expect(model.view).toBe("history");
 });
 
 it("coalesces watcher events until the rebase has finished", async () => {

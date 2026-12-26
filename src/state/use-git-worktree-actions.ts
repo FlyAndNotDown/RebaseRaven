@@ -1,6 +1,5 @@
 import { useWorkspacePick } from "./workspace-context";
 import type { useGitWorkspace } from "./use-git-workspace";
-import type { useGitRefresh } from "./use-git-refresh";
 import { type GitMutation } from "./git-mutations";
 import { useCallback } from "react";
 import { t } from "@/i18n";
@@ -12,17 +11,16 @@ import { findRepoTab, repoNameFromPath } from "@/state/session";
 import type { SubmoduleChange, WorktreeRequest, WorktreePreview, WorktreeChange } from "@/types/git";
 
 interface WorktreeOptions {
-  runMutation: GitMutation;
-  refreshAfterReplay: ReturnType<typeof useGitRefresh>["refreshAfterReplay"];
+  runWithRecovery: GitMutation;
   retargetRepoTab: ReturnType<typeof useGitWorkspace>["retargetRepoTab"];
 }
 
-export function useGitWorktreeActions({ runMutation, refreshAfterReplay, retargetRepoTab }: WorktreeOptions) {
+export function useGitWorktreeActions({ runWithRecovery, retargetRepoTab }: WorktreeOptions) {
   const { activeTabIdRef, tabsRef, refreshRecents } = useWorkspacePick(["activeTabIdRef", "tabsRef", "refreshRecents"]);
   const changeWorktree = useCallback(async (request: WorktreeRequest, preview: WorktreePreview) => {
     const tabId = activeTabIdRef.current;
     const received: { value?: WorktreeChange } = {};
-    const ok = await runMutation(t(`git.worktree.${request.kind}Activity`), async repoPath => {
+    const ok = await runWithRecovery(t(`git.worktree.${request.kind}Activity`), async repoPath => {
       if (preview.tree && preview.destination && !sameRepoPath(preview.tree.path, preview.destination)) {
         const source = findRepoTab(tabsRef.current, preview.tree.path, "git");
         const destination = findRepoTab(tabsRef.current, preview.destination, "git");
@@ -40,13 +38,12 @@ export function useGitWorktreeActions({ runMutation, refreshAfterReplay, retarge
       }
       await refreshRecents();
     }
-    if (!ok) await refreshAfterReplay(tabId);
     return ok;
-  }, [activeTabIdRef, refreshAfterReplay, refreshRecents, retargetRepoTab, runMutation, tabsRef]);
+  }, [activeTabIdRef, refreshRecents, retargetRepoTab, runWithRecovery, tabsRef]);
 
-  const changeSubmodule = useCallback(async (change: SubmoduleChange) => {
+  const changeSubmodule = useCallback((change: SubmoduleChange) => {
     const tabId = activeTabIdRef.current;
-    const ok = await runMutation(t(`git.submodule.${change.kind}Activity`), (repoPath, activityId) => {
+    return runWithRecovery(t(`git.submodule.${change.kind}Activity`), (repoPath, activityId) => {
       switch (change.kind) {
         case "add": return gitApi.addSubmodule(repoPath, change.request, change.fingerprint, activityId);
         case "edit": return gitApi.editSubmodule(repoPath, change.path, change.url, change.branch, change.fingerprint);
@@ -54,33 +51,29 @@ export function useGitWorktreeActions({ runMutation, refreshAfterReplay, retarge
         case "remove": return gitApi.removeSubmodule(repoPath, change.path, change.mode, change.force, change.fingerprint);
       }
     }, undefined, { tabId, cancellable: change.kind === "add" });
-    if (!ok) await refreshAfterReplay(tabId);
-    return ok;
-  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
+  }, [activeTabIdRef, runWithRecovery]);
 
   const changeSparseCheckout = useCallback(async (expectedPath: string, request: SparseCheckoutRequest, fingerprint: string, allowIgnoredRemoval: boolean, onActivity?: (id: string) => void): Promise<SparseCheckoutUpdate | null> => {
     const tabId = activeTabIdRef.current;
     const received: {value: SparseCheckoutOutcome | null} = {value:null};
-    const ok = await runMutation(t("git.sparse.activity"), async (repoPath, activityId) => {
+    const ok = await runWithRecovery(t("git.sparse.activity"), async (repoPath, activityId) => {
       if (!sameRepoPath(expectedPath, repoPath)) throw new Error(t("git.sparse.ownerChanged"));
       received.value = await gitApi.applySparseCheckout(repoPath, request, fingerprint, allowIgnoredRemoval, activityId);
       return received.value.snapshot;
     }, undefined, { tabId, cancellable: true, onActivity });
-    if (!ok) await refreshAfterReplay(tabId);
     return ok && received.value ? {state:received.value.state, report:received.value.report} : null;
-  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
+  }, [activeTabIdRef, runWithRecovery]);
 
   const changeLfs = useCallback(async (expectedPath: string, action: LfsAction, fingerprint: string, onActivity?: (id: string) => void): Promise<LfsUpdate | null> => {
     const tabId = activeTabIdRef.current;
     const received: {value:LfsOutcome | null} = {value:null};
-    const ok = await runMutation(t("git.lfs.activity"), async (repoPath, activityId) => {
+    const ok = await runWithRecovery(t("git.lfs.activity"), async (repoPath, activityId) => {
       if (!sameRepoPath(expectedPath, repoPath)) throw new Error(t("git.lfs.ownerChanged"));
       received.value = await gitApi.lfsAction(repoPath, action, fingerprint, activityId);
       return received.value.snapshot;
     }, undefined, { tabId, cancellable: action.kind !== "untrack", onActivity });
-    if (!ok) await refreshAfterReplay(tabId);
     return ok && received.value ? {state:received.value.state, report:received.value.report, locks:received.value.locks} : null;
-  }, [activeTabIdRef, refreshAfterReplay, runMutation]);
+  }, [activeTabIdRef, runWithRecovery]);
 
   return { changeWorktree, changeSubmodule, changeSparseCheckout, changeLfs };
 }

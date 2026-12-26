@@ -432,20 +432,32 @@ export function GitProvider({children}: {children: ReactNode}) {
     [activeTabIdRef, clearSubmittedEditor, operations, runMutation, sessionsRef, undoLastCommit],
   );
 
+  // A failed command can leave conflicts. Refresh its original session even
+  // if focus moved, but never a newer session that reused the same tab ID.
+  const runWithRecovery = useCallback<GitMutation>(
+    async (label, action, success, options) => {
+      const tabId = options?.tabId ?? activeTabIdRef.current;
+      const ownsSession = operations.owner(tabId);
+      const ok = await runMutation(label, action, success, options);
+      if (!ownsSession()) return false;
+      if (!ok) await refreshAfterReplay(tabId);
+      return ok;
+    },
+    [activeTabIdRef, operations, refreshAfterReplay, runMutation],
+  );
+
   const updateSubmodules = useCallback(
-    async (paths: string[], options?: SubmoduleUpdateOptions) => {
+    (paths: string[], options?: SubmoduleUpdateOptions) => {
       const tabId = activeTabIdRef.current;
       const label = paths.length === 1 ? t("operations.updating_submodule", { value: paths[0] }) : t("operations.updating_submodules");
-      const ok = await runMutation(
+      return runWithRecovery(
         label,
         (repoPath, activityId) => gitApi.updateSubmodules(repoPath, paths, activityId, options),
         paths.length === 1 ? t("operations.updated", { value: paths[0] }) : t("operations.updated_submodules"),
         { cancellable: true, tabId },
       );
-      if (!ok) await refreshAfterReplay(tabId);
-      return ok;
     },
-    [activeTabIdRef, refreshAfterReplay, runMutation],
+    [activeTabIdRef, runWithRecovery],
   );
 
   const refs = useGitRefs({ operations, sessionsRef, patchSession, runMutation, history, loadComparison });
@@ -486,9 +498,9 @@ export function GitProvider({children}: {children: ReactNode}) {
     await pushRemote({ remote: prompt.remote, setUpstream: true, expectedBranch: prompt.branch }, prompt.tabId);
   }, [pushRemote, setPublishPrompt]);
 
-  const replay = useGitReplay(activeTabIdRef, sessionsRef, runMutation, refreshAfterReplay, clearSubmittedEditor);
+  const replay = useGitReplay(activeTabIdRef, sessionsRef, runMutation, runWithRecovery, clearSubmittedEditor);
 
-  const worktrees = useGitWorktreeActions({ runMutation, refreshAfterReplay, retargetRepoTab });
+  const worktrees = useGitWorktreeActions({ runWithRecovery, retargetRepoTab });
 
   const resetCommit = useCallback(
     async (oid: string, mode: ResetMode) => {
@@ -539,14 +551,13 @@ export function GitProvider({children}: {children: ReactNode}) {
       filters: [{ name: t("operations.patch"), extensions: ["patch", "diff"] }],
     });
     if (typeof selected !== "string" || !selected || !ownsSession()) return;
-    const ok = await runMutation(
+    await runWithRecovery(
       t("operations.applying_patch"),
       (repoPath) => gitApi.applyPatch(repoPath, selected),
       t("operations.applied_patch"),
       { tabId },
     );
-    if (!ok && ownsSession()) await refreshAfterReplay(tabId);
-  }, [activeTabIdRef, operations, refreshAfterReplay, runMutation]);
+  }, [activeTabIdRef, operations, runWithRecovery]);
 
   const fileFocusNonce = useRef(0);
   const showFile = useCallback(
