@@ -3,7 +3,7 @@ import type { GitSessionAccess } from "./repository-operations";
 import { reportError } from "./repository-error";
 import { useActivityActions } from "./activity-context";
 import { startTransition, useCallback, useEffect, useMemo, useRef } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { subscribeRepoChanges } from "./use-repo-changed";
 import { t } from "@/i18n";
 import { errorMessage, gitApi } from "@/lib/git";
 import { findRepoTab, type ChangeSelection, type RepoSession } from "@/state/session";
@@ -183,37 +183,18 @@ export function useGitRefresh({
       Object.values(sessions)
         .filter((item) => item.snapshot)
         .map((item) => item.path)
-        .sort((left, right) => left.localeCompare(right))
-        .join("\n"),
+        .sort()
+        .join("\0"),
     [sessions],
   );
 
   useEffect(() => {
-    void gitApi.syncWatches(watchedKey ? watchedKey.split("\n") : []).catch(() => undefined);
+    void gitApi.syncWatches(watchedKey ? watchedKey.split("\0") : []).catch(() => undefined);
   }, [watchedKey]);
 
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen<{ path: string; paths?: string[]; overflow?: boolean } | string>("repo-changed", (event) => {
-      const payload = event.payload;
-      if (typeof payload === "string") {
-        refreshRepo(payload, { paths: [], overflow: true });
-        return;
-      }
-      refreshRepo(payload.path, {
-        paths: payload.paths ?? [],
-        overflow: payload.overflow ?? true,
-      });
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [refreshRepo]);
+  useEffect(() => subscribeRepoChanges(({ path, paths, overflow }) => {
+    void refreshRepo(path, { paths: paths ?? [], overflow: overflow ?? true });
+  }), [refreshRepo]);
 
   const refreshAfterReplay = useCallback(async (tabId = activeTabIdRef.current) => {
     const tab = tabsRef.current.find((item) => item.id === tabId);

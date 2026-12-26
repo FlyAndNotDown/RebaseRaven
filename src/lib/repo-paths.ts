@@ -1,7 +1,5 @@
 import { foldRepoPath, pathsIgnoreCase } from "@/lib/format";
 
-export type RepoChangedPayload = { path: string; paths?: string[]; overflow?: boolean };
-
 /** Normalize the root once for a batch of absolute watcher paths. */
 export function relativeToRepo(repoPath: string, ignoreCase = pathsIgnoreCase()) {
   const root = foldRepoPath(repoPath, ignoreCase);

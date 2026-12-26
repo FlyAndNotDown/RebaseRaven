@@ -22,6 +22,30 @@ vi.mock("./workspace-context", () => ({ useWorkspacePick: () => ({
 }) }));
 afterEach(() => { vi.restoreAllMocks(); });
 
+it("preserves newlines in watched paths and ignores events after cleanup", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const sync = vi.spyOn(gitApi, "syncWatches").mockResolvedValue(undefined);
+  const full = vi.spyOn(gitApi, "refreshWorkspace").mockResolvedValue(snapshot());
+  const path = "/work/one\ntwo";
+  const sessions = {
+    repo: { ...emptySession(tab.path), snapshot: snapshot() },
+    other: { ...emptySession(path), snapshot: snapshot() },
+  };
+  function Probe() {
+    useGitRefresh({
+      operations: new RepositoryOperations(), sessions, sessionsRef: { current: sessions },
+      patchSession: vi.fn(), invalidateHistory: vi.fn(), refetchStaleHistory: vi.fn(),
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+  await act(async () => root.unmount());
+  changed({ payload: { path: tab.path, paths: [], overflow: true } });
+  expect(sync).toHaveBeenCalledExactlyOnceWith([tab.path, path]);
+  expect(full).not.toHaveBeenCalled();
+});
+
 it("keeps unrelated diffs, follows staging changes and invalidates history only when HEAD moves", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.spyOn(gitApi, "syncWatches").mockResolvedValue(undefined);
