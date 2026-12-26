@@ -1,5 +1,6 @@
 import { useP4FileActions } from "./use-p4-file-actions";
 import { useP4Resolve } from "./use-p4-resolve";
+import { useScopedDialog } from "./use-scoped-dialog";
 import { useP4Workspace } from "./use-p4-workspace";
 import { useP4Changelists } from "./use-p4-changelists";
 import { useP4Sync } from "./use-p4-sync";
@@ -188,15 +189,18 @@ export function P4Provider({ children }: { children: ReactNode }) {
     selectedFile, selectedShelved, selectedChange, connection, diffKey, diffLoading, retryDiff, requestDiff,
     refresh, reloadPending, refreshFiles, loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, submittedDescribing,
   } = workspace;
-  const [connectionOpen, setConnectionOpen] = useState(false);
-  const [integrationInitial, setIntegrationInitial] = useState<P4IntegrationInitial|null>(null);
-  const openIntegration = useCallback((initial: P4IntegrationInitial = {}) => setIntegrationInitial(initial), []);
-  const [streamOpen, setStreamOpen] = useState(false);
-  const [scanTarget, setScanTarget] = useState<{ operation: "clean" | "reconcile"; connection: P4Connection; scope?: string; tabId: string } | null>(null);
-  const [switchTarget, setSwitchTarget] = useState<string | null>(null);
+  const [connectionOpen, setConnectionOpen] = useScopedDialog(connection, false);
+  const [workspaceOpen, setWorkspaceOpen] = useScopedDialog(connection, false);
+  const [streamOpen, setStreamOpen, closeStream] = useScopedDialog(connection, false);
+  const [integrationInitial, setIntegrationInitial, closeIntegration] =
+    useScopedDialog<P4IntegrationInitial | null>(connection, null);
+  const [scanTarget, setScanTarget, closeScan] =
+    useScopedDialog<{ operation: "clean" | "reconcile"; scope?: string } | null>(connection, null);
+  const [switchTarget, setSwitchTarget, closeSwitch] = useScopedDialog<string | null>(connection, null);
   const [switchOutcome, setSwitchOutcome] = useState<{ tabId: string; connection: P4Connection } | null>(null);
-  const switchStream = useCallback((target = "") => setSwitchTarget(target), []);
-  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const openIntegration = useCallback((initial: P4IntegrationInitial = {}) =>
+    setIntegrationInitial(initial), [setIntegrationInitial]);
+  const switchStream = useCallback((target = "") => setSwitchTarget(target), [setSwitchTarget]);
   const selectChange = useCallback((id: string) => {
     const current = sessionRef.current;
     if (!current || current.selectedChange === id) return;
@@ -252,14 +256,13 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const { sync, getRevision } = useP4Sync(workspace, prefs.p4AutoResolveAfterSync);
 
   const reconcile = useCallback(async (scope?: string) => {
-    const current = sessionRef.current;
-    if (current) setScanTarget({ operation: "reconcile", connection: current.connection, scope, tabId: current.tabId });
-  }, [sessionRef]);
+    setScanTarget({ operation: "reconcile", scope });
+  }, [setScanTarget]);
 
   const openClean = useCallback((scope?: string) => {
-    const current = sessionRef.current;
-    if (current) setScanTarget({ operation: "clean", connection: current.connection, scope, tabId: current.tabId });
-  },[sessionRef]);
+    setScanTarget({ operation: "clean", scope });
+  }, [setScanTarget]);
+
   const scanWorkspace = useCallback(async <T,>(signal: AbortSignal, read: (connection: P4Connection, id: string) => Promise<T>) => {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
@@ -323,10 +326,12 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
     return mutate(current, t("p4.switchStream.running"), request.target, async () => {
       const next = await guard(current.connection, () => p4Api.applySwitch(current.connection, request));
-      setSwitchTarget(null); setSwitchOutcome({ tabId: current.tabId, connection: next });
+      if (cache.current.get(current.tabId)?.connection !== current.connection) return;
+      closeSwitch();
+      setSwitchOutcome({ tabId: current.tabId, connection: next });
       invalidateP4Session(cache.current, current.tabId, activeTabRef.current.id, reconnect);
     });
-  }, [activeTabRef, cache, guard, mutate, reconnect, sessionRef]);
+  }, [activeTabRef, cache, closeSwitch, guard, mutate, reconnect, sessionRef]);
 
   const saveClient = useCallback(async (
     label: string,
@@ -466,13 +471,10 @@ export function P4Provider({ children }: { children: ReactNode }) {
   });
 
   const dialogs = useMemo<P4Dialogs>(() => ({
-    integration: integrationInitial && connection ? {initial: integrationInitial, close: () => setIntegrationInitial(null)} : null,
-    stream: streamOpen && connection ? {close: () => setStreamOpen(false)} : null,
-    scan: scanTarget && activePerforceId === scanTarget.tabId && connection && sameP4Connection(scanTarget.connection, connection) ? {
-      key: JSON.stringify(scanTarget), operation: scanTarget.operation, scope: scanTarget.scope,
-      close: () => setScanTarget(current => current === scanTarget ? null : current),
-    } : null,
-    switchStream: switchTarget !== null && connection ? {target: switchTarget, close: () => setSwitchTarget(null)} : null,
+    integration: integrationInitial && { initial: integrationInitial, close: closeIntegration },
+    stream: streamOpen ? { close: closeStream } : null,
+    scan: scanTarget && { ...scanTarget, key: JSON.stringify(scanTarget), close: closeScan },
+    switchStream: switchTarget !== null ? { target: switchTarget, close: closeSwitch } : null,
     update: switchOutcome && activePerforceId === switchOutcome.tabId ? {
       stream: switchOutcome.connection.stream ?? "",
       disabled: loading || busyTabs.has(activePerforceId) || !connection || !sameP4Connection(connection, switchOutcome.connection),
@@ -486,7 +488,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       },
     } : null,
     login: {open: loginOpen, ...loginTarget, finish: finishLogin},
-  }), [integrationInitial, connection, streamOpen, scanTarget, activePerforceId, switchTarget, switchOutcome, loading, busyTabs, loginOpen, loginTarget, finishLogin, sessionRef, setView, sync]);
+  }), [integrationInitial, closeIntegration, streamOpen, closeStream, scanTarget, closeScan, activePerforceId, switchTarget, closeSwitch, switchOutcome, connection, loading, busyTabs, loginOpen, loginTarget, finishLogin, sessionRef, setView, sync]);
 
   return <P4Context.Provider value={store}>
     <P4DialogContext.Provider value={dialogs}>{children}</P4DialogContext.Provider>

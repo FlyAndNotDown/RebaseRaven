@@ -31,10 +31,11 @@ function HistorySubscriber() {
   useLayoutEffect(() => { historyRender(); });
   return null;
 }
+let activeDialogs: P4Dialogs;
 let loginDialog: P4Dialogs["login"];
 function Capture() {
   const dialogs = useContext(P4DialogContext)!;
-  useLayoutEffect(() => { loginDialog = dialogs.login; });
+  useLayoutEffect(() => { activeDialogs = dialogs; loginDialog = dialogs.login; });
   const value = useP4();
   useLayoutEffect(() => { state = value; });
   return null;
@@ -97,6 +98,41 @@ it("keeps the saved tab ID when the server returns an equivalent workspace root"
   expect(p4Api.open).toHaveBeenCalledTimes(2);
   await act(async () => state.sync());
   expect(model.runActivity).toHaveBeenCalledWith("Getting latest", "example", expect.any(Function), true, saved.id);
+});
+
+it("retires open dialogs when the workspace is reopened with identical connection details", async () => {
+  await act(async () => {
+    state.setConnectionOpen(true);
+    state.setWorkspaceOpen(true);
+    state.openIntegration();
+    state.setStreamOpen(true);
+    state.switchStream("//depot/target");
+    state.openClean("//depot/path/...");
+  });
+  expect(state.connectionOpen && state.workspaceOpen).toBe(true);
+  expect(activeDialogs.switchStream?.target).toBe("//depot/target");
+  expect(activeDialogs.integration).not.toBeNull();
+  expect(activeDialogs.stream).not.toBeNull();
+  expect(activeDialogs.scan?.scope).toBe("//depot/path/...");
+  await reopenWorkspace();
+  expect({ connection: state.connectionOpen, workspace: state.workspaceOpen }).toEqual({
+    connection: false, workspace: false,
+  });
+  expect(activeDialogs).toMatchObject({ switchStream: null, integration: null, stream: null, scan: null });
+});
+
+it("keeps an old switch completion from closing or reconnecting a reopened session", async () => {
+  const next = { ...state.connection!, stream: "//depot/dev" };
+  const switched = deferred<typeof next>();
+  vi.spyOn(p4Api, "applySwitch").mockReturnValueOnce(switched.promise);
+  let save!: Promise<void>;
+  await act(async () => { save = state.applySwitch({ target: next.stream }); });
+  await reopenWorkspace();
+  await act(async () => state.switchStream("//depot/other"));
+  await act(async () => { switched.resolve(next); await save; });
+  expect(activeDialogs.switchStream?.target).toBe("//depot/other");
+  expect(activeDialogs.update).toBeNull();
+  expect(p4Api.open).toHaveBeenCalledTimes(2);
 });
 
 const nextClient = { port: "perforce.example.com:1666", user: "alice", password: "", charset: "", client: "next" };

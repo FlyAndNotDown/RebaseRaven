@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState } from "react";
+import { useMemo } from "react";
+import { useScopedDialog } from "./use-scoped-dialog";
 import type { ReviewedCheckout, ReviewedHead, WorkspaceSnapshot } from "@/types/git";
 import { checkedOutBranch } from "./session";
 
@@ -20,15 +21,8 @@ export function useHeadScope(tabId: string, snapshot: WorkspaceSnapshot | null):
   return useMemo(() => ({ tabId, repoPath, branch, headId }), [tabId, repoPath, branch, headId]);
 }
 
-/** Once a checkout changes, returning to the same ref must not reopen a dialog. */
 export function useHeadConfirmation<T>(scope: HeadScope | null) {
-  const [pending, setPending] = useState<{ scope: HeadScope; target: T } | null>(null);
-  const current = pending?.scope === scope ? pending : null;
-  if (pending && !current) setPending(null);
-  const setTarget = useCallback((target: T | null) => {
-    setPending(scope && target !== null ? { scope, target } : null);
-  }, [scope]);
-  return [current?.target ?? null, setTarget] as const;
+  return useScopedDialog<T | null>(scope, null);
 }
 
 export function reviewedCheckout(
