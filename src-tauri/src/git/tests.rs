@@ -4075,12 +4075,58 @@ fn reusable_message_keeps_multiline_subjects_indentation_trailers_and_utf8() {
     .unwrap();
     config_set_local(&repo, "log.showSignature", "true").unwrap();
     assert_eq!(commit_message(&repo, &oid).unwrap(), message);
+    run_git_stdout(&root, &["tag", "-a", "release", "-m", "Tag annotation"]).unwrap();
+    let tag = run_git_stdout(&root, &["rev-parse", "refs/tags/release"]).unwrap();
+    assert_eq!(
+        commit_message(&repo, String::from_utf8_lossy(&tag).trim()).unwrap(),
+        message
+    );
     assert_eq!(head_id(&repo), oid);
     assert_eq!(run_git_stdout(&root, &["write-tree"]).unwrap(), index);
     assert!(run_git_stdout(&root, &["status", "--porcelain"])
         .unwrap()
         .is_empty());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn bounded_git_reads_distinguish_complete_oversized_failed_and_cancelled_output() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "sample.txt", "12345", "base");
+    let reader = ReadProcesses::default();
+    let read = |name: &str, size| {
+        reader.read_bounded(
+            &root,
+            &["cat-file", "blob", name],
+            size,
+            "Could not read blob",
+        )
+    };
+    let exact = read("HEAD:sample.txt", 5).unwrap();
+    let oversized = read("HEAD:sample.txt", 4).unwrap();
+    let missing = read("HEAD:missing", 5);
+    reader.close();
+    let cancelled = read("HEAD:sample.txt", 5);
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(exact.as_deref(), Some(b"12345".as_slice()));
+    assert!(oversized.is_none());
+    assert!(missing.is_err());
+    assert!(cancelled.unwrap_err().is_cancelled());
+}
+
+#[test]
+fn reusable_message_rejects_oversized_commits_without_returning_a_prefix() {
+    let (root, repo) = temp_repo();
+    let message = vec![b'x'; MAX_TEXT_BYTES as usize + 1];
+    run_git_input(
+        &root,
+        &["commit", "--allow-empty", "--cleanup=verbatim", "--file=-"],
+        &message,
+    )
+    .unwrap();
+    let error = commit_message(&repo, &head_id(&repo)).unwrap_err();
+    fs::remove_dir_all(root).unwrap();
+    assert!(error.to_string().contains("too large"));
 }
 
 #[test]

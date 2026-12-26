@@ -77,6 +77,33 @@ impl ReadProcesses {
         Ok(child)
     }
 
+    /// Read a complete result or return None once it exceeds the byte limit.
+    /// Keep stdout outside the child lock so a closed view can interrupt a read.
+    pub(super) fn read_bounded(
+        &self,
+        root: &Path,
+        args: &[&str],
+        limit: u64,
+        failure: &str,
+    ) -> AppResult<Option<Vec<u8>>> {
+        self.active()?;
+        let mut child = spawn_git_stdout(root, args)?;
+        let reader = child.stdout.take().expect("piped Git output");
+        let child = self.track(child)?;
+        let mut bytes = Vec::new();
+        reader
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        self.active()?;
+        let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
+        if bytes.len() as u64 > limit {
+            child.finish_preview();
+            return Ok(None);
+        }
+        child.wait_checked(failure)?;
+        Ok(Some(bytes))
+    }
+
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::Release);
         let children =

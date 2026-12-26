@@ -36,8 +36,8 @@ pub(super) fn is_untracked(
     rel: &str,
     processes: &ReadProcesses,
 ) -> AppResult<bool> {
-    processes.active()?;
-    let mut child = spawn_git_stdout(
+    // A directory pathspec can match arbitrarily many descendants.
+    let entry = processes.read_bounded(
         repo.workdir(),
         &[
             "--literal-pathspecs",
@@ -48,20 +48,10 @@ pub(super) fn is_untracked(
             "--",
             rel,
         ],
+        rel.len() as u64 + 1,
+        "Could not check the file's Git status",
     )?;
-    let reader = child.stdout.take().expect("piped Git output");
-    let child = processes.track(child)?;
-    // A directory pathspec can match arbitrarily many descendants.
-    let mut entry = Vec::new();
-    reader.take(rel.len() as u64 + 2).read_to_end(&mut entry)?;
-    processes.active()?;
-    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
-    if entry.len() > rel.len() + 1 {
-        child.finish_preview();
-        return Ok(false);
-    }
-    child.wait_checked("Could not check the file's Git status")?;
-    Ok(entry.strip_suffix(&[0]) == Some(rel.as_bytes()))
+    Ok(entry.as_deref().and_then(|bytes| bytes.strip_suffix(&[0])) == Some(rel.as_bytes()))
 }
 
 /// Resolve parent directories for containment, but preserve the final entry so

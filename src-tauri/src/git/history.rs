@@ -5,37 +5,28 @@ pub fn commit_message(repo: &Repository, oid: &str) -> AppResult<String> {
     if !is_full_oid(oid) {
         return Err(AppError::msg("Choose one commit from history."));
     }
-    let resolved = run_git_stdout(
-        workdir(repo)?,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{oid}^{{commit}}"),
-        ],
-    )?;
-    let resolved = String::from_utf8_lossy(&resolved);
-    let text = run_git_stdout(
-        workdir(repo)?,
-        &[
-            "-c",
-            "i18n.logOutputEncoding=utf-8",
-            "-c",
-            "log.showSignature=false",
-            "show",
-            "--no-patch",
-            "--no-notes",
-            "--format=format:%B",
-            resolved.trim(),
-            "--",
-        ],
-    )?;
-    if text.len() as u64 > MAX_TEXT_BYTES {
-        return Err(AppError::msg(
-            "The commit message is too large to load into the editor.",
-        ));
-    }
-    Ok(String::from_utf8_lossy(&text).into_owned())
+    let text = ReadProcesses::default()
+        .read_bounded(
+            workdir(repo)?,
+            &[
+                "-c",
+                "i18n.logOutputEncoding=utf-8",
+                "-c",
+                "log.showSignature=false",
+                "show",
+                "--no-patch",
+                "--no-notes",
+                "--format=format:%B",
+                "--end-of-options",
+                &format!("{oid}^{{commit}}"),
+                "--",
+            ],
+            MAX_TEXT_BYTES,
+            "Could not read the commit message.",
+        )?
+        .ok_or_else(|| AppError::msg("The commit message is too large to load into the editor."))?;
+    Ok(String::from_utf8(text)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
 pub(super) fn summarize_oid(repo: &Repository, oid: &str) -> AppResult<CommitSummary> {
