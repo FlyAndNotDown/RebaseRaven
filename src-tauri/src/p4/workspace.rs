@@ -115,6 +115,10 @@ pub struct P4File {
     pub local_path: String,
     pub action: String,
     pub rev: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub digest: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file_size: String,
     pub shelved: bool,
     pub binary: bool,
     /// Workspace icon state: current, stale, conflict, edit, clean, add, delete, integrate, other, local.
@@ -932,6 +936,8 @@ pub(super) fn files_from_groups(
                 depot_path,
                 action: field(group, "action"),
                 rev: field(group, "rev"),
+                digest: field(group, "digest"),
+                file_size: field(group, "fileSize"),
                 shelved,
                 binary: file_type_is_binary(&field(group, "type")),
                 status: String::new(),

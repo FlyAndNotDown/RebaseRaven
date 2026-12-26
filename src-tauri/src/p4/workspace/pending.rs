@@ -348,6 +348,8 @@ fn file_from_opened(connection: &P4Connection, record: &ZtagRecord) -> P4File {
         ),
         action: field(record, "action"),
         rev: field(record, "rev"),
+        digest: String::new(),
+        file_size: String::new(),
         shelved: false,
         binary: file_type_is_binary(&field(record, "type")),
         status: String::new(),

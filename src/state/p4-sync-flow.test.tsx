@@ -56,7 +56,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 
-const selection = { paths: ["//depot/main/scene"], total: 2, stream: false };
+const selection = { files: [{ depotPath: "//depot/main/scene", action: "edit", rev: "1" }], total: 2, stream: false };
 
 it.each([
   ["submitChange", "submit"],
@@ -364,7 +364,7 @@ it.each(["submitChange", "submitShelf", "revertPaths", "revertUnchanged"] as con
     vi.spyOn(p4Api, "revert").mockResolvedValue(undefined);
     vi.spyOn(p4Api, "revertUnchanged").mockResolvedValue(undefined);
     await act(async () => {
-      if (action === "revertPaths") await state.revertPaths(selection.paths);
+      if (action === "revertPaths") await state.revertPaths(selection.files.map(file => file.depotPath));
       else if (action === "revertUnchanged") await state.revertUnchanged();
       else await state[action]("42", "Update", selection);
     });

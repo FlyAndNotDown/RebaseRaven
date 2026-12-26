@@ -17,6 +17,8 @@ export interface P4File {
   localPath: string;
   action: string;
   rev: string;
+  digest?: string;
+  fileSize?: string;
   shelved: boolean;
   binary: boolean;
   status: string;
@@ -24,7 +26,7 @@ export interface P4File {
 }
 
 export interface P4SubmitSelection {
-  paths: string[];
+  files: Pick<P4File, "depotPath" | "action" | "rev" | "digest" | "fileSize">[];
   total: number;
   stream: boolean;
 }

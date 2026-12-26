@@ -61,6 +61,8 @@ fn shelf_submission_rejects_opened_or_foreign_changes() {
         local_path: String::new(),
         action: "edit".into(),
         rev: "1".into(),
+        digest: String::new(),
+        file_size: String::new(),
         shelved: true,
         binary: false,
         status: String::new(),

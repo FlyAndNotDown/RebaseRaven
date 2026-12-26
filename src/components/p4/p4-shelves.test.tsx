@@ -24,7 +24,7 @@ vi.mock("@/components/ui/resizable", () => ({ResizablePanelGroup:({children}:{ch
 vi.mock("@/components/p4/p4-filter-menu", () => ({withCurrent:(options:string[],current:string) => [...new Set([...options,current])],P4FilterMenu:({label,value,onChange}:{label:string;value:string;onChange:(value:string)=>void}) => <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}><option value="">All</option><option value="alice">alice</option><option value="main">main</option></select>}));
 vi.mock("@/components/p4/p4-change-select", () => ({P4ChangeSelect:({value,onChange,disabled}:{value:string;onChange:(value:string)=>void;disabled:boolean}) => <select aria-label="Pending changelist" value={value} disabled={disabled} onChange={event => onChange(event.target.value)}><option value="default">default</option><option value="121">121</option></select>}));
 
-const shelf: P4Changelist = {status:"pending",shelved:true,id:"120",description:"Improve settings\n\nKeep configuration together.",user:"alice",client:"main",time:0,files:["//depot/app.ts","//depot/theme.ts"].map(depotPath => ({depotPath,localPath:"",action:"edit",rev:"1",shelved:true,binary:false,status:"edit",detail:""}))};
+const shelf: P4Changelist = {status:"pending",shelved:true,id:"120",description:"Improve settings\n\nKeep configuration together.",user:"alice",client:"main",time:0,files:["//depot/app.ts","//depot/theme.ts"].map(depotPath => ({depotPath,localPath:"",action:"edit",rev:"1",digest:"abc",fileSize:"42",shelved:true,binary:false,status:"edit",detail:""}))};
 const preview = {fingerprint:"reviewed",output:"2 files to unshelve",target:"/workspace"};
 let root:Root, container:HTMLDivElement;
 async function render(modal=false) { await act(async () => root.render(<TooltipProvider>{modal ? <RestoreShelfDialog detail={shelf} onClose={calls.closed} /> : <P4Shelves />}</TooltipProvider>)); }
@@ -222,14 +222,14 @@ it.each(["submit", "submitShelf"] as const)("reviews all files by default and se
   if (shelved) expect(document.body.textContent).toContain("keep the original shelf intact");
   await click(label);
   expect(submit).toHaveBeenCalledExactlyOnceWith(shelf.description, {
-    paths: ["//depot/theme.ts"], total: 2, stream: false,
+    files: [{ depotPath: "//depot/theme.ts", action: "edit", rev: "1", digest: "abc", fileSize: "42" }], total: 2, stream: false,
   });
   expect(calls.closed).not.toHaveBeenCalled();
   expect(all.getAttribute("aria-checked")).toBe("mixed");
   await act(async () => all.click());
   await click(label);
   expect(submit).toHaveBeenLastCalledWith(shelf.description, {
-    paths: ["//depot/app.ts", "//depot/theme.ts"], total: 2, stream: false,
+    files: ["//depot/app.ts", "//depot/theme.ts"].map(depotPath => ({ depotPath, action: "edit", rev: "1", digest: "abc", fileSize: "42" })), total: 2, stream: false,
   });
 });
 

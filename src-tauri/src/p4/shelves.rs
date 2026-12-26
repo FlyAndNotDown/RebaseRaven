@@ -105,6 +105,18 @@ fn shelf_record(connection: &P4Connection, change: &str) -> AppResult<(String, P
     let output = run(connection, &["-ztag", "describe", "-S", "-s", &id])?;
     let record = parse_ztag(&output).into_iter().next().unwrap_or_default();
     let files = files_from_groups(connection, &indexed_groups(&record), true);
+    // Never submit an entire shelf after a partial decode of its indexed fields.
+    if record
+        .keys()
+        .filter(|key| {
+            key.strip_prefix("depotFile")
+                .is_some_and(|suffix| suffix.bytes().all(|c| c.is_ascii_digit()))
+        })
+        .count()
+        != files.len()
+    {
+        return Err(AppError::msg("Could not read the complete shelf."));
+    }
     if files.is_empty() && !record.contains_key("stream") {
         return Err(AppError::msg("This changelist has no shelved files."));
     }
