@@ -320,34 +320,44 @@ pub(super) fn head_oid(repo: &Repository) -> Option<String> {
 }
 
 pub(super) fn rev_parse(repo: &Repository, spec: &str) -> Option<String> {
-    let output = run_git(repo.workdir(), &["rev-parse", "--verify", "--quiet", spec]).ok()?;
-    if !output.status.success() {
-        return None;
+    checked_revision(repo, spec).ok().flatten()
+}
+
+// A detached HEAD or an unborn branch is a valid state. A failed lookup
+// must not be mistaken for either when verifying a pending write.
+fn optional_ref(repo: &Repository, args: &[&str]) -> AppResult<Option<String>> {
+    let output = run_git(repo.workdir(), args)?;
+    match output.status.code() {
+        Some(0) => {
+            let value = std::str::from_utf8(&output.stdout)
+                .map_err(|_| AppError::msg("Invalid Git reference"))?
+                .trim_end_matches(['\r', '\n']);
+            if value.is_empty() {
+                return Err(AppError::msg("Missing Git reference"));
+            }
+            Ok(Some(value.to_owned()))
+        }
+        Some(1) if output.stderr.is_empty() => Ok(None),
+        _ => Err(git_output_error(output)),
     }
-    let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if id.len() < 7 {
-        None
-    } else {
-        Some(id)
+}
+
+pub(super) fn checked_revision(repo: &Repository, spec: &str) -> AppResult<Option<String>> {
+    let id = optional_ref(repo, &["rev-parse", "--verify", "--quiet", spec])?;
+    if id.as_deref().is_some_and(|id| !super::is_full_oid(id)) {
+        return Err(AppError::msg("Invalid Git object ID"));
     }
+    Ok(id)
 }
 
 /// Short branch name when HEAD is a branch, including an unborn branch.
 pub(super) fn symbolic_branch(repo: &Repository) -> Option<String> {
-    let output = run_git(repo.workdir(), &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let short = name
-        .strip_prefix("refs/heads/")
-        .unwrap_or(name.as_str())
-        .trim();
-    if short.is_empty() {
-        None
-    } else {
-        Some(short.to_string())
-    }
+    checked_branch(repo).ok().flatten()
+}
+
+pub(super) fn checked_branch(repo: &Repository) -> AppResult<Option<String>> {
+    Ok(optional_ref(repo, &["symbolic-ref", "--quiet", "HEAD"])?
+        .map(|name| name.strip_prefix("refs/heads/").unwrap_or(&name).to_owned()))
 }
 
 pub(super) fn ref_exists(repo: &Repository, name: &str) -> bool {

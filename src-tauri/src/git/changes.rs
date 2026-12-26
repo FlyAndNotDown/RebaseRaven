@@ -17,8 +17,8 @@ pub fn unstage_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
         return Ok(());
     }
     let root = workdir(repo)?;
-    if head_oid(repo).is_some() {
-        run_git_pathspecs(root, &["reset", "-q", "HEAD"], &specs)?;
+    if let Some(head) = repo::checked_revision(repo, "HEAD")? {
+        run_git_pathspecs(root, &["reset", "-q", &head], &specs)?;
     } else {
         run_git_pathspecs(
             root,
@@ -189,12 +189,7 @@ pub fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
         .iter()
         .map(|rel| discard_entry_path(&canonical_root, rel))
         .collect::<AppResult<Vec<_>>>()?;
-    let output = run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
-    let head = match output.status.code() {
-        Some(0) => Some(String::from_utf8_lossy(&output.stdout).trim().to_owned()),
-        Some(1) if output.stderr.is_empty() => None,
-        _ => return Err(git_output_error(output)),
-    };
+    let head = repo::checked_revision(repo, "HEAD")?;
 
     // ls-tree includes tree entries (-t), so selecting a tracked directory
     // restores its tracked contents even if it also contains untracked files.

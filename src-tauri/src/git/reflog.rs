@@ -40,11 +40,7 @@ pub fn head_reflog(repo: &Repository, limit: usize) -> AppResult<Vec<ReflogEntry
     if !output.status.success() {
         // Git rejects HEAD before the first commit. Check the ref rather than
         // matching a localized diagnostic or masking a failed log read.
-        let head = run_git(
-            workdir(repo)?,
-            &["rev-parse", "--verify", "--quiet", "HEAD"],
-        )?;
-        if head.status.code() == Some(1) {
+        if repo::checked_revision(repo, "HEAD")?.is_none() {
             return Ok(Vec::new());
         }
         return Err(git_output_error(output));

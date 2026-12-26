@@ -1097,6 +1097,27 @@ fn commit_details_preserve_wrapped_subjects_and_message_paragraphs() {
 }
 
 #[test]
+fn checked_refs_distinguish_unborn_and_detached_heads_from_failed_reads() {
+    let (root, repo) = temp_repo();
+    assert_eq!(repo::checked_revision(&repo, "HEAD").unwrap(), None);
+    assert!(repo::checked_branch(&repo).unwrap().is_some());
+    fs::write(root.join("note"), "keep").unwrap();
+    stage_paths(&repo, &["note".into()]).unwrap();
+    unstage_paths(&repo, &["note".into()]).unwrap();
+    assert!(status_snapshot(&repo).unwrap().staged.is_empty());
+    assert_eq!(fs::read(root.join("note")).unwrap(), b"keep");
+
+    initial_commit(&root);
+    let id = head_id(&repo);
+    run_git_stdout(&root, &["checkout", "--detach", "--quiet", &id]).unwrap();
+    assert_eq!(repo::checked_revision(&repo, "HEAD").unwrap(), Some(id));
+    assert_eq!(repo::checked_branch(&repo).unwrap(), None);
+    fs::remove_dir_all(root).unwrap();
+    assert!(repo::checked_revision(&repo, "HEAD").is_err());
+    assert!(repo::checked_branch(&repo).is_err());
+}
+
+#[test]
 fn discard_restores_tracked_and_removes_new_files() {
     let (root, repo) = temp_repo();
     commit_file(&repo, &root, "tracked.txt", "base\n", "base");
