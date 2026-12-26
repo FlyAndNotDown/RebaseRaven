@@ -48,7 +48,14 @@ pub(super) fn parse_worktree_list(text: &str) -> Vec<WorktreeInfo> {
             match key {
                 "worktree" => item.path = value.to_string(),
                 "HEAD" => item.head = Some(value.to_string()),
-                "branch" => item.branch = Some(value.trim_start_matches("refs/heads/").to_string()),
+                "branch" => {
+                    item.branch = Some(
+                        value
+                            .strip_prefix("refs/heads/")
+                            .unwrap_or(value)
+                            .to_owned(),
+                    )
+                }
                 "detached" => item.detached = true,
                 "bare" => item.bare = true,
                 "locked" => {
@@ -186,6 +193,18 @@ mod structure_tests {
         run_git_stdout(path, &["add", "file.txt"]).unwrap();
         run_git_stdout(path, &["-c", "core.hooksPath=", "commit", "-qm", "base"]).unwrap();
         open_at(path).unwrap()
+    }
+
+    #[test]
+    fn worktree_branch_names_keep_a_literal_refs_heads_prefix() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(&temp.path().join("main"));
+        let name = "refs/heads/topic";
+        let created = add_worktree(&repo, "linked", None, Some(name), None).unwrap();
+        let linked = open_at(Path::new(&created)).unwrap();
+        assert_eq!(symbolic_branch(&linked).as_deref(), Some(name));
+        let trees = list_worktrees(&repo).unwrap();
+        assert_eq!(trees[1].branch.as_deref(), Some(name));
     }
 
     #[test]
