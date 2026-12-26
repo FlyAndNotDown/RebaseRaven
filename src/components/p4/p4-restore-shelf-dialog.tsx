@@ -2,7 +2,7 @@ import { useDialogAction } from "../use-dialog-action";
 import { useEffect, useState } from "react";
 import { ArchiveRestoreIcon, ChevronRightIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
-import { P4ChangeSelect } from "@/components/p4/p4-change-select";
+import { P4ChangeSelect, useP4ChangeTarget } from "@/components/p4/p4-change-select";
 import { P4FilePicker } from "@/components/p4/p4-file-picker";
 import { PathLabel } from "@/components/path-label";
 import { Button } from "@/components/ui/button";
@@ -44,12 +44,12 @@ export function PendingRestoreShelfDialog({ id, cached, ...destination }: Restor
 
 export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClose }: RestoreDestination & { detail: P4Changelist }) {
   const { t } = useTranslation();
-  const { connection, selectedChange, previewUnshelve, restoreShelf, busy: workspaceBusy } = useP4Pick(["connection", "selectedChange", "previewUnshelve", "restoreShelf", "busy"]);
+  const { connection, previewUnshelve, restoreShelf, busy: workspaceBusy } = useP4Pick(["connection", "previewUnshelve", "restoreShelf", "busy"]);
   const [picked, setPicked] = useState(() => {
     const initial = initialFiles && new Set(initialFiles);
     return new Set(detail.files.map(entry => entry.depotPath).filter(path => !initial || initial.has(path)));
   });
-  const [target, setTarget] = useState(initialTarget ?? selectedChange);
+  const { changeId: target, setChangeId: setTarget, availableChange } = useP4ChangeTarget(initialTarget);
   const [stream, setStream] = useState("");
   const { busy, blocked, run } = useDialogAction<"preview" | "restore">(JSON.stringify([connection, detail.id]), workspaceBusy);
   const [error, setError] = useState<string | null>(null);
@@ -57,8 +57,9 @@ export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClos
   const override = stream.trim();
   function edit(update: () => void) { setPreview(null); setError(null); update(); }
 
+  const canSubmit = !blocked && availableChange && picked.size > 0;
   function submit(action: "preview" | "restore") {
-    if (!picked.size || blocked) return;
+    if (!canSubmit) return;
     setError(null);
     const request: P4UnshelveRequest = { changeId: detail.id, target, files: [...picked], stream: override };
     const fail = (caught: unknown) => setError(p4DisplayError(caught));
@@ -82,6 +83,7 @@ export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClos
           <P4ChangeSelect value={target} onChange={value => edit(() => setTarget(value))} disabled={blocked} />
         </div>
       </div>
+      {!availableChange && <p role="alert" className="text-xs text-destructive">{t("p4-operations.changeUnavailable")}</p>}
       <details className="group min-w-0 text-xs">
         <summary className="flex w-fit max-w-full cursor-pointer items-center gap-1.5 text-muted-foreground [&::-webkit-details-marker]:hidden">
           <ChevronRightIcon className="size-3 shrink-0 group-open:rotate-90" />
@@ -97,15 +99,15 @@ export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClos
       </details>
       <P4FilePicker files={detail.files} picked={picked} disabled={blocked || !!override}
         onChange={paths => edit(() => setPicked(paths))} />
-      {preview && !error ? <pre className="max-h-[20vh] overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/20 p-2 font-mono text-[11px]">{preview.output}</pre> : null}
+      {preview && availableChange && !error ? <pre className="max-h-[20vh] overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/20 p-2 font-mono text-[11px]">{preview.output}</pre> : null}
     </div>
     {error ? <p role="alert" className="max-h-24 overflow-auto whitespace-pre-wrap text-xs text-destructive">{error}</p> : null}
     <DialogFooter>
-      <Button variant="ghost" className="sm:mr-auto" disabled={blocked || !picked.size} onClick={() => void submit("preview")}>
+      <Button variant="ghost" className="sm:mr-auto" disabled={!canSubmit} onClick={() => void submit("preview")}>
         {busy === "preview" && <LoaderCircleIcon className="animate-spin" />}{t("p4-operations.preview")}
       </Button>
       <Button variant="outline" disabled={Boolean(busy)} onClick={onClose}>{t("common.cancel")}</Button>
-      <Button disabled={blocked || !picked.size} onClick={() => void submit("restore")}>
+      <Button disabled={!canSubmit} onClick={() => void submit("restore")}>
         {busy === "restore" ? <LoaderCircleIcon className="animate-spin" /> : <ArchiveRestoreIcon />}{t("p4.shelves.restore", { count: picked.size })}
       </Button>
     </DialogFooter>

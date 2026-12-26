@@ -6,9 +6,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { ownsChange } from "@/lib/p4";
 import { useP4Pick } from "@/state/p4-context";
 
-export function useP4ChangeTarget() {
+export function useP4ChangeTarget(initialTarget?: string) {
   const { selectedChange, pending, connection } = useP4Pick(["selectedChange", "pending", "connection"]);
-  const [changeId, setChangeId] = useState(selectedChange);
+  const [changeId, setChangeId] = useState(initialTarget ?? selectedChange);
   const availableChange = useMemo(() => !!connection && (changeId === "default" ||
     pending.some(change => change.id === changeId && ownsChange(change, connection))), [changeId, connection, pending]);
   return { changeId, setChangeId, availableChange };

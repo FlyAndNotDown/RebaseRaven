@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { stubResizeObserver } from "@/test/resize-observer";
+import { pressKey } from "@/test/input";
 import { button as dialogButton, dialog } from "@/test/dialog";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -20,7 +21,6 @@ vi.mock("@/components/p4/p4-stream-work", () => ({P4StreamDiffDialog:() => null}
 vi.mock("@/components/revision-meta", () => ({AuthorName:({name}:{name:string}) => <span>{name}</span>}));
 vi.mock("@/components/ui/resizable", () => ({ResizablePanelGroup:({children}:{children:ReactNode}) => <div>{children}</div>,ResizablePanel:({children}:{children:ReactNode}) => <div>{children}</div>,ResizableHandle:() => null}));
 vi.mock("@/components/p4/p4-filter-menu", () => ({withCurrent:(options:string[],current:string) => [...new Set([...options,current])],P4FilterMenu:({label,value,onChange}:{label:string;value:string;onChange:(value:string)=>void}) => <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}><option value="">All</option><option value="alice">alice</option><option value="main">main</option></select>}));
-vi.mock("@/components/p4/p4-change-select", () => ({P4ChangeSelect:({value,onChange,disabled}:{value:string;onChange:(value:string)=>void;disabled:boolean}) => <select aria-label="Pending changelist" value={value} disabled={disabled} onChange={event => onChange(event.target.value)}><option value="default">default</option><option value="121">121</option></select>}));
 
 const shelf: P4Changelist = {status:"pending",shelved:true,id:"120",description:"Improve settings\n\nKeep configuration together.",user:"alice",client:"main",time:0,files:["//depot/app.ts","//depot/theme.ts"].map(depotPath => ({depotPath,localPath:"",action:"edit",rev:"1",digest:"abc",fileSize:"42",shelved:true,binary:false,status:"edit",detail:""}))};
 const preview = {fingerprint:"reviewed",output:"2 files to unshelve",target:"/workspace"};
@@ -43,6 +43,11 @@ async function click(label:string) {await act(async () => button(label).click())
 async function field(selector:string,value:string,select=false) {
   const node=document.querySelector(selector)!;
   await act(async () => {Object.getOwnPropertyDescriptor(select ? HTMLSelectElement.prototype : HTMLInputElement.prototype,"value")!.set!.call(node,value);node.dispatchEvent(new Event(select ? "change" : "input",{bubbles:true}));});
+}
+async function selectTarget(label: string) {
+  await pressKey(dialogButton("Open changes in pending changelist"), "Enter");
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === label)!;
+  await act(async () => item.click());
 }
 async function toggle(path:string) {await act(async () => (document.querySelector(`[role="checkbox"][aria-label="${path}"]`) as HTMLButtonElement).click());}
 beforeEach(() => {
@@ -205,15 +210,36 @@ it("ignores an earlier shelf response after the filters change", async () => {
 });
 
 it("restores the selected files to their destination without requiring a preview", async () => {
+  model.pending.push({ ...shelf, id: "121", shelved: false, files: [] });
   await render(true);
   await toggle("//depot/theme.ts");
-  await field('select[aria-label="Pending changelist"]', "121", true);
+  await selectTarget("121");
   await click("Restore 1 file");
   expect(calls.restoreShelf).toHaveBeenCalledExactlyOnceWith({
     changeId: "120", target: "121", files: ["//depot/app.ts"], stream: "",
   }, undefined);
   expect(calls.previewUnshelve).not.toHaveBeenCalled();
   expect(calls.closed).toHaveBeenCalledOnce();
+});
+
+it("blocks restore after losing a destination and keeps picked files for a different target", async () => {
+  model.selectedChange = shelf.id;
+  await render(true);
+  await toggle("//depot/theme.ts");
+  await click("Preview");
+  model.pending = [{ ...shelf, user: "another" }];
+  await render(true);
+  expect(button("Preview").disabled).toBe(true);
+  expect(button("Restore 1 file").disabled).toBe(true);
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain("no longer available");
+  await click("Restore 1 file");
+  expect(calls.restoreShelf).not.toHaveBeenCalled();
+  await selectTarget("Default changelist");
+  expect(document.querySelector("pre")).toBeNull();
+  await click("Restore 1 file");
+  expect(calls.restoreShelf).toHaveBeenCalledExactlyOnceWith({
+    changeId: shelf.id, target: "default", files: ["//depot/app.ts"], stream: "",
+  }, undefined);
 });
 
 it("shows the shared shelf directory once and disambiguates matching filenames", async () => {
@@ -249,6 +275,7 @@ it("disables restore for an empty selection and while a restore is running", asy
 });
 
 it("invalidates the preview when the selection, mapping or destination changes", async () => {
+  model.pending.push({ ...shelf, id: "121", shelved: false, files: [] });
   await render(true);
   await click("Preview");
   expect(document.querySelector("pre")?.textContent).toBe(preview.output);
@@ -259,7 +286,7 @@ it("invalidates the preview when the selection, mapping or destination changes",
   expect(document.querySelector("pre")).toBeNull();
   expect([...document.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')].every(node => node.disabled)).toBe(true);
   await click("Preview");
-  await field('select[aria-label="Pending changelist"]', "121", true);
+  await selectTarget("121");
   expect(document.querySelector("pre")).toBeNull();
   await click("Restore 2 files");
   expect(calls.restoreShelf).toHaveBeenCalledWith({

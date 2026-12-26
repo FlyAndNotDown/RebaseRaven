@@ -11,9 +11,12 @@ const api = vi.hoisted(() => ({
   open: vi.fn(), close: vi.fn(),
 }));
 let busy = false;
+let selectedChange = "default";
+const destination = { id: "123", user: "alice", client: "example" };
+let pending: typeof destination[] = [];
 vi.mock("@tauri-apps/plugin-dialog", () => ({open: api.open}));
 vi.mock("@/state/p4-context", () => ({useP4Pick: () => ({
-  ...api, busy, pending: [], selectedChange: "default", connection: { root: "/work", client: "example" },
+  ...api, busy, pending, selectedChange, connection: { root: "/work", client: "example", user: "alice" },
 })}));
 const clean = {scopes: ["/work/art"], restoreModified: true, restoreMissing: true, removeUntracked: true, includeIgnored: false};
 const changed = {fingerprint: "original", path: "/work/art/material", action: "restoreModified", revision: "2"};
@@ -28,6 +31,8 @@ beforeEach(() => {
   setLanguagePreference("en");
   vi.resetAllMocks();
   busy = false;
+  pending = [];
+  selectedChange = "default";
   api.previewClean.mockResolvedValue(result);
   api.previewReconcile.mockResolvedValue({...result, files: [changed,local].map(file => ({...file, action: "edit"}))});
   container = document.createElement("div");
@@ -82,6 +87,36 @@ it("reconciles only the picked changes in the right-clicked folder", async () =>
   await click("Reconcile 1 file");
   expect(api.applyReconcile).toHaveBeenCalledExactlyOnceWith([{path:changed.path, fingerprint:changed.fingerprint}], "default", "reviewed", ["/work/art"]);
   expect(api.close).toHaveBeenCalledOnce();
+});
+
+it("allows reviewing a scan but blocks reconciliation to an unavailable destination", async () => {
+  pending = [destination];
+  selectedChange = destination.id;
+  await render("reconcile", "/work/art");
+  await click("Scan");
+  await check("art/temporary");
+  expect(button("Reconcile 1 file").disabled).toBe(false);
+  pending = [{ ...destination, client: "other" }];
+  await render("reconcile", "/work/art");
+  expect(button("Reconcile 1 file").disabled).toBe(true);
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("no longer available");
+  await click("Reconcile 1 file");
+  expect(api.applyReconcile).not.toHaveBeenCalled();
+  pending = [destination];
+  await render("reconcile", "/work/art");
+  await click("Reconcile 1 file");
+  expect(api.applyReconcile).toHaveBeenCalledExactlyOnceWith(
+    [{ path: changed.path, fingerprint: changed.fingerprint }], destination.id, "reviewed", ["/work/art"],
+  );
+});
+
+it("does not require a destination for cleanup", async () => {
+  selectedChange = destination.id;
+  await render("clean", "/work/art");
+  await click("Scan");
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await click("Clean 2 files");
+  expect(api.applyClean).toHaveBeenCalledOnce();
 });
 
 it("reviews clean actions and their revisions, then applies the confirmed subset once", async () => {

@@ -4,7 +4,7 @@ import { BrushCleaningIcon, FolderIcon, ListChecksIcon, LoaderCircleIcon, PlusIc
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { P4ChangeSelect } from "@/components/p4/p4-change-select";
+import { P4ChangeSelect, useP4ChangeTarget } from "@/components/p4/p4-change-select";
 import { useTranslation } from "@/i18n";
 import { sameRepoPath } from "@/lib/format";
 import { errorMessage, isCancelled } from "@/lib/git";
@@ -59,7 +59,7 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
   operation: Operation; scope?: string; onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const p4 = useP4Pick(["connection", "selectedChange", "busy", "previewClean", "previewReconcile", "applyClean", "applyReconcile"]);
+  const p4 = useP4Pick(["connection", "busy", "previewClean", "previewReconcile", "applyClean", "applyReconcile"]);
   const root = p4.connection?.root ?? "";
   const clean = operation === "clean";
   const [request, setRequest] = useState<P4CleanRequest>(() => ({
@@ -68,7 +68,7 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
   }));
   const [review, setReview] = useState<ScanResult | null>(null);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
-  const [change, setChange] = useState(p4.selectedChange);
+  const { changeId, setChangeId, availableChange } = useP4ChangeTarget();
   const [error, setError] = useState("");
   const [choosing, setChoosing] = useState(false);
   const [activeFolder, setActiveFolder] = useState("");
@@ -125,15 +125,16 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
     }
   }
 
+  const canApply = !blocked && picked.size > 0 && (clean || availableChange);
   async function apply() {
-    if (!review || blocked || applyingRef.current || !picked.size) return;
+    if (!review || !canApply || applyingRef.current) return;
     applyingRef.current = true;
     setApplying(true);
     setError("");
     try {
       const files = review.files.filter(file => picked.has(file.path)).map(({path, fingerprint}) => ({path, fingerprint}));
       if (clean) await p4.applyClean(request, files, review.fingerprint);
-      else await p4.applyReconcile(files, change, review.fingerprint, request.scopes);
+      else await p4.applyReconcile(files, changeId, review.fingerprint, request.scopes);
       if (mounted.current) onClose();
     } catch (caught) {
       if (mounted.current) {
@@ -166,8 +167,9 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
           <p>{t("p4.clean.summary", {restore: picked.size - removed, remove: removed})}</p>
           <p className="text-muted-foreground">{t("p4.clean.confirmHint")}</p>
         </div> : <div className="flex items-center justify-between gap-3 text-sm">
-          {t("p4-operations.pendingChange")}<P4ChangeSelect value={change} onChange={setChange} disabled={blocked} />
+          {t("p4-operations.pendingChange")}<P4ChangeSelect value={changeId} onChange={setChangeId} disabled={blocked} />
         </div>)}
+        {!clean && !availableChange && review.files.length > 0 && <p role="alert" className="text-xs text-destructive">{t("p4-operations.changeUnavailable")}</p>}
         {!clean && review.files.length > 0 && <p className="text-xs text-muted-foreground">{t("p4.reconcileReview.hint")}</p>}
       </> : <>
         <section className="grid min-h-0 gap-2">
@@ -195,7 +197,7 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
       <DialogFooter>
         {review && <Button variant="ghost" className="mr-auto" disabled={blocked} onClick={() => {setReview(null); setPicked(new Set());}}>{t("p4.clean.back")}</Button>}
         <Button variant="outline" disabled={applying} onClick={close}>{t("common.cancel")}</Button>
-        {review ? <Button disabled={blocked || !picked.size} variant={clean ? "destructive" : "default"} onClick={() => void apply()}>
+        {review ? <Button disabled={!canApply} variant={clean ? "destructive" : "default"} onClick={() => void apply()}>
           {applying ? <LoaderCircleIcon className="animate-spin" /> : clean ? <BrushCleaningIcon /> : <ListChecksIcon />}
           {t(clean ? "p4.clean.apply" : "p4.reconcileReview.apply", {count: picked.size})}
         </Button> : <Button disabled={blocked || !request.scopes.length || !hasActions} onClick={() => void scan()}>
