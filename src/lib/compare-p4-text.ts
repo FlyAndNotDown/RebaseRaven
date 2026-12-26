@@ -7,6 +7,7 @@ export interface ComparisonJob {
 }
 
 export async function compareP4Text(source: P4Comparison, ignoreWhitespace: boolean, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (source.kind === "diff") return source.diff;
   if (source.before.length + source.after.length < 2048) return p4ComparisonDiff(source, ignoreWhitespace);
   return runWorkerTask(
