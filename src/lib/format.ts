@@ -1,7 +1,11 @@
 import { formatDate, t } from "@/i18n";
 
 function formatCalendarDate(date: Date, withYear: boolean): string {
-  return formatDate(date, { month: "short", day: "numeric", ...(withYear ? { year: "numeric" } as const : {}) });
+  // Read the local calendar day first, then reuse the same formatter even
+  // if the system time zone changes while the app is running.
+  const day = new Date(0);
+  day.setUTCFullYear(date.getFullYear(), date.getMonth(), date.getDate());
+  return formatDate(day, { timeZone: "UTC", month: "short", day: "numeric", ...(withYear ? { year: "numeric" } as const : {}) });
 }
 
 export function formatRelativeTime(timestamp: number): string {
@@ -11,8 +15,6 @@ export function formatRelativeTime(timestamp: number): string {
   const minute = 60_000;
   const hour = 60 * minute;
   const day = 24 * hour;
-  const date = new Date(then);
-
   if (delta < minute) return t("time.now");
   if (delta < hour) {
     const value = Math.floor(delta / minute);
@@ -26,33 +28,37 @@ export function formatRelativeTime(timestamp: number): string {
     const value = Math.floor(delta / day);
     return t("time.days", { count: value });
   }
-  return formatCalendarDate(date, date.getFullYear() !== new Date().getFullYear());
+  const date = new Date(then);
+  return formatCalendarDate(date, date.getFullYear() !== new Date(now).getFullYear());
 }
 
-/** Calendar date for the blame gutter, zero-padded so columns line up: 2014-03-16. */
-export function formatBlameWhen(timestamp: number): string {
-  const date = new Date(timestamp * 1000);
+function localDate(date: Date): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
 
-export function formatAbsoluteTime(timestamp: number): string {
-  const date = new Date(timestamp * 1000);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
+function localMinute(date: Date): string {
   const hours = String(date.getHours()).padStart(2, "0");
   const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${year}-${month}-${day} ${hours}:${minutes}`;
+  return `${localDate(date)} ${hours}:${minutes}`;
+}
+
+/** Calendar date for the blame gutter, zero-padded so columns line up: 2014-03-16. */
+export function formatBlameWhen(timestamp: number): string {
+  return localDate(new Date(timestamp * 1000));
+}
+
+export function formatAbsoluteTime(timestamp: number): string {
+  return localMinute(new Date(timestamp * 1000));
 }
 
 /** Absolute time with seconds, for a tooltip beside the minute-precision label. */
 export function formatExactTime(timestamp: number): string {
   const date = new Date(timestamp * 1000);
   const seconds = String(date.getSeconds()).padStart(2, "0");
-  return `${formatAbsoluteTime(timestamp)}:${seconds}`;
+  return `${localMinute(date)}:${seconds}`;
 }
 
 export function fileName(path: string): string {

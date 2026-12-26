@@ -41,6 +41,17 @@ describe("formatRelativeTime", () => {
     expect(formatRelativeTime(ago(7 * 24 * 60 * 60_000))).toBe("Oct 2");
     expect(formatRelativeTime(Math.floor(new Date(2025, 11, 1, 12).getTime() / 1000))).toBe("Dec 1, 2025");
   });
+
+  it("preserves the local calendar day on both sides of midnight", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const before = new Date(2024, 1, 29, 23, 59, 59).getTime() / 1000;
+    expect(formatRelativeTime(before)).toBe("Feb 29, 2024");
+    expect(formatRelativeTime(before + 1)).toBe("Mar 1, 2024");
+    const thisYear = new Date(2026, 0, 1).getTime() / 1000;
+    expect(formatRelativeTime(thisYear - 1)).toBe("Dec 31, 2025");
+    expect(formatRelativeTime(thisYear)).toBe("Jan 1");
+  });
 });
 
 describe("formatBlameWhen", () => {

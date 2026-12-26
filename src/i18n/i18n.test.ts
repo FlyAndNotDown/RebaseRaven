@@ -57,4 +57,21 @@ describe("application language", () => {
     expect(t("common.everyMinutes", { count: 5 })).not.toContain("minute");
     expect(t("common.closeNamed", { name: "topic/42" })).toContain("topic/42");
   });
+
+  it("keeps date, time zone and precision options separate across language changes", () => {
+    const date = Date.UTC(2026, 0, 1, 2, 15);
+    const options: Intl.DateTimeFormatOptions = { timeZone: "UTC", month: "long", day: "numeric" };
+    for (const locale of ["en", "zh-CN", "en"] as const) {
+      setLanguagePreference(locale);
+      for (const zone of ["UTC", "America/Los_Angeles", "UTC"]) {
+        options.timeZone = zone;
+        expect(formatDate(date, options)).toBe(new Intl.DateTimeFormat(locale, options).format(date));
+      }
+      for (let precision = 0; precision < 20; precision++) {
+        const style = { minimumFractionDigits: precision };
+        expect(formatNumber(1234.5, style)).toBe(new Intl.NumberFormat(locale, style).format(1234.5));
+      }
+      expect(formatNumber(1234.5)).toBe(new Intl.NumberFormat(locale).format(1234.5));
+    }
+  });
 });
