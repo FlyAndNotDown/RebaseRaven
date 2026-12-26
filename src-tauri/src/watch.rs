@@ -18,6 +18,7 @@ use crate::git::strip_verbatim_prefix;
 const DEBOUNCE: Duration = Duration::from_millis(600);
 const MAX_CHANGED_PATHS: usize = 48;
 const IGNORE_BATCH: usize = 256;
+const MAX_IGNORE_CACHE: usize = 16 * IGNORE_BATCH;
 /// Walk this many levels so output folders are never part of a recursive watch.
 /// Deeper folders get one recursive watch, and new directories above this depth
 /// are attached when they are created.
@@ -156,40 +157,45 @@ impl IgnoreRules {
     }
 
     /// One native ignore query for a batch of paths. A failure delivers events.
-    fn ignored_set(&self, queries: &[String]) -> HashSet<String> {
+    fn ignored_set(&self, queries: &[Option<String>]) -> HashSet<String> {
         let Some(repo) = &self.repo else {
             return HashSet::new();
         };
         let mut ignored = HashSet::new();
         let mut missing = Vec::new();
+        let mut stamps = Vec::new();
+        // Finish the filesystem reads before taking the shared cache lock.
+        let batch = ignore_stamps(repo, queries);
         {
-            let guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
-            for query in queries {
-                let stamp = ignore_stamp(repo, query);
-                if let Some((cached_stamp, value)) = guard.get(query) {
-                    if *cached_stamp == stamp {
-                        if *value {
-                            ignored.insert(query.clone());
+            let cache = self.cache.lock().unwrap_or_else(|err| err.into_inner());
+            for (query, stamp) in batch {
+                if let Some(&(cached_stamp, value)) = cache.get(query) {
+                    if cached_stamp == stamp {
+                        if value {
+                            ignored.insert(query.to_owned());
                         }
                         continue;
                     }
                 }
-                missing.push((query.clone(), stamp));
+                missing.push(query.to_owned());
+                stamps.push(stamp);
             }
         }
         if missing.is_empty() {
             return ignored;
         }
-        let asked: Vec<String> = missing.iter().map(|(query, _)| query.clone()).collect();
-        let found = crate::git::ignored_queries(repo, &asked).unwrap_or_default();
-        let mut guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
-        for (query, stamp) in missing {
-            let value = found.contains(&query);
-            if value {
-                ignored.insert(query.clone());
-            }
-            guard.insert(query, (stamp, value));
+        let Ok(found) = crate::git::ignored_queries(repo, &missing) else {
+            return ignored;
+        };
+        let mut cache = self.cache.lock().unwrap_or_else(|err| err.into_inner());
+        if cache.len() + missing.len() > MAX_IGNORE_CACHE {
+            cache.clear();
         }
+        for (query, stamp) in missing.into_iter().zip(stamps) {
+            let value = found.contains(&query);
+            cache.insert(query, (stamp, value));
+        }
+        ignored.extend(found);
         ignored
     }
 
@@ -205,7 +211,7 @@ impl IgnoreRules {
                 .iter()
                 .map(|path| self.query_path(path.as_ref(), dir))
                 .collect();
-            let ignored = self.ignored_set(&queries.iter().flatten().cloned().collect::<Vec<_>>());
+            let ignored = self.ignored_set(&queries);
             visible.extend(batch.into_iter().zip(queries).filter_map(|(path, query)| {
                 (!query.is_some_and(|query| ignored.contains(&query))).then_some(path)
             }));
@@ -214,7 +220,12 @@ impl IgnoreRules {
     }
 }
 
-fn ignore_stamp(repo: &crate::git::Repository, query: &str) -> u128 {
+/// The index and excludes apply to the whole batch. Sibling files also
+/// share the same chain of ancestor .gitignore files.
+fn ignore_stamps<'a>(
+    repo: &crate::git::Repository,
+    queries: &'a [Option<String>],
+) -> Vec<(&'a str, u128)> {
     fn mtime(path: &Path) -> u128 {
         fs::metadata(path)
             .and_then(|meta| meta.modified())
@@ -223,41 +234,51 @@ fn ignore_stamp(repo: &crate::git::Repository, query: &str) -> u128 {
             .map(|duration| duration.as_nanos())
             .unwrap_or(0)
     }
-    let mut stamp = mtime(&repo.path().join("index"));
-    stamp = stamp.wrapping_add(mtime(&repo.path().join("info").join("exclude")));
-    stamp = stamp.wrapping_add(mtime(&repo.commondir().join("info").join("exclude")));
-    stamp = stamp.wrapping_add(mtime(&repo.workdir().join(".gitignore")));
-    let mut dir = Path::new(query.trim_end_matches('/'));
-    while let Some(parent) = dir.parent() {
-        stamp = stamp.wrapping_add(mtime(&repo.workdir().join(parent).join(".gitignore")));
-        if parent.as_os_str().is_empty() {
-            break;
-        }
-        dir = parent;
+    let mut queries = queries.iter().flatten().peekable();
+    if queries.peek().is_none() {
+        return Vec::new();
     }
-    stamp
+    let mut base = mtime(&repo.path().join("index"))
+        .wrapping_add(mtime(&repo.commondir().join("info/exclude")));
+    if repo.commondir() != repo.path() {
+        base = base.wrapping_add(mtime(&repo.path().join("info/exclude")));
+    }
+    let mut directories = HashMap::new();
+    queries
+        .map(|query| {
+            let mut stamp = base;
+            for parent in Path::new(query).ancestors().skip(1) {
+                let modified = directories
+                    .entry(parent)
+                    .or_insert_with(|| mtime(&repo.workdir().join(parent).join(".gitignore")));
+                stamp = stamp.wrapping_add(*modified);
+            }
+            (query.as_str(), stamp)
+        })
+        .collect()
 }
 
 /// `path` relative to `root` with forward slashes; None for the root itself or outside it.
 fn relative_path(root: &Path, path: &Path) -> Option<String> {
-    let root = strip_verbatim_prefix(&root.to_string_lossy());
-    let path = strip_verbatim_prefix(&path.to_string_lossy());
-    let rel = Path::new(&path).strip_prefix(Path::new(&root)).ok()?;
-    let parts: Vec<_> = rel
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy())
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("/"))
+    #[cfg(windows)]
+    let (root, path) = (
+        PathBuf::from(strip_verbatim_prefix(&root.to_string_lossy())),
+        PathBuf::from(strip_verbatim_prefix(&path.to_string_lossy())),
+    );
+    let rel = path.strip_prefix(root).ok()?;
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    let name = rel.to_string_lossy();
+    Some(if cfg!(windows) {
+        name.replace('\\', "/")
+    } else {
+        name.into_owned()
+    })
 }
 
 fn relative_depth(root: &str, path: &Path) -> Option<usize> {
-    let root_text = strip_verbatim_prefix(root);
-    let path_text = strip_verbatim_prefix(&path.to_string_lossy());
-    Path::new(&path_text)
-        .strip_prefix(Path::new(&root_text))
-        .ok()
-        .map(|rel| rel.components().count())
-        .filter(|depth| *depth > 0)
+    relative_path(Path::new(root), path).map(|rel| rel.split('/').count())
 }
 
 fn should_attach(root: &str, path: &Path) -> bool {
@@ -691,28 +712,89 @@ mod tests {
         );
     }
 
+    fn git(root: &Path, args: &[&str]) {
+        let mut command = crate::locate::command("git");
+        command.arg("-C").arg(root).args(args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        assert!(command.status().unwrap().success(), "{args:?}");
+    }
+
+    #[test]
+    #[ignore = "checks a warm batch of 256 filesystem events 100 times"]
+    fn bench_watch_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        let rules = IgnoreRules::open(root);
+        let paths: Vec<_> = (0..super::IGNORE_BATCH)
+            .map(|i| root.join(format!("src/modules/shared/item-{i}.txt")))
+            .collect();
+        assert_eq!(rules.visible_paths(paths.clone(), false), paths);
+        assert!(!rules.cache.lock().unwrap().is_empty());
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            assert_eq!(rules.visible_paths(paths.clone(), false), paths);
+        }
+        println!("100 warm watch batches: {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn cached_paths_follow_nested_ignore_files_and_index_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        let nested = root.join("src");
+        fs::create_dir(&nested).unwrap();
+        let paths = vec![nested.join("app.lock"), root.join("app.lock")];
+        for path in &paths {
+            fs::write(path, "tracked later").unwrap();
+        }
+        let rules = IgnoreRules::open(root);
+        let visible = || rules.visible_paths(paths.clone(), false);
+        assert_eq!(visible(), paths);
+        fs::write(nested.join(".gitignore"), "*.lock\n").unwrap();
+        assert_eq!(visible(), paths[1..]);
+        fs::write(root.join(".gitignore"), "*.lock\n").unwrap();
+        assert!(visible().is_empty());
+        git(root, &["add", "-f", "--", "src/app.lock"]);
+        assert_eq!(visible(), paths[..1]);
+        fs::remove_file(root.join(".gitignore")).unwrap();
+        assert_eq!(visible(), paths);
+    }
+
+    #[test]
+    fn watch_cache_stays_bounded_across_many_distinct_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        fs::write(root.join(".gitignore"), "*.generated\n").unwrap();
+        let rules = IgnoreRules::open(root);
+        let paths = (0..=super::MAX_IGNORE_CACHE)
+            .map(|i| root.join(format!("item-{i}.generated")))
+            .collect();
+        assert!(rules.visible_paths(paths, false).is_empty());
+        assert!(rules.cache.lock().unwrap().len() <= super::MAX_IGNORE_CACHE);
+        assert!(rules
+            .visible_paths(vec![root.join("item-0.generated")], false)
+            .is_empty());
+    }
+
     #[test]
     fn follows_the_repository_gitignore_except_for_tracked_files() {
-        let root = std::env::temp_dir().join(format!("rebaseraven-watch-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         fs::create_dir_all(root.join("out")).unwrap();
         fs::create_dir_all(root.join("src")).unwrap();
-        let git = |args: &[&str]| {
-            let mut command = crate::locate::command("git");
-            command.arg("-C").arg(&root).args(args);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x0800_0000);
-            }
-            assert!(command.status().unwrap().success(), "{args:?}");
-        };
-        git(&["init"]);
+        git(root, &["init", "-q"]);
         fs::write(root.join(".gitignore"), "out/\n*.log\n").unwrap();
         fs::write(root.join("kept.log"), "tracked anyway\n").unwrap();
-        git(&["add", "-f", "--", "kept.log"]);
+        git(root, &["add", "-f", "--", "kept.log"]);
 
-        let rules = IgnoreRules::open(&root);
+        let rules = IgnoreRules::open(root);
         assert_eq!(
             rules.visible_paths(vec![root.join("src"), root.join("out")], true),
             vec![root.join("src")]
@@ -725,6 +807,5 @@ mod tests {
         let mut candidates = visible.clone();
         candidates.extend([root.join("out/app.o"), root.join("debug.log")]);
         assert_eq!(rules.visible_paths(candidates, false), visible);
-        let _ = fs::remove_dir_all(&root);
     }
 }
