@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import { t, useTranslation } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { matchingNames } from "@/lib/p4-options";
 
 export function withCurrent(options: string[], current: string) {
   if (!current || options.includes(current)) return options;
@@ -30,11 +31,12 @@ export function P4FilterMenu({
 }) {
   useTranslation();
   const [query, setQuery] = useState("");
-  const needle = query.trim().toLowerCase();
-  const listed = pinned ? options.filter((option) => option !== pinned.value) : options;
-  const shown = (needle ? listed.filter((option) => option.toLowerCase().includes(needle)) : listed).slice(0, 80);
   const typed = query.trim();
-  const canUseTyped = typed.length > 0 && !options.some((option) => option.toLowerCase() === typed.toLowerCase());
+  const needle = typed.toLowerCase();
+  const pinnedValue = pinned?.value;
+  const { shown, canUseTyped } = useMemo(
+    () => matchingNames(options, query, pinnedValue), [options, query, pinnedValue],
+  );
   const showPinned =
     pinned != null &&
     pinned.value.length > 0 &&

@@ -17,6 +17,7 @@ import { Label } from "@/components/ui/label";
 import { errorMessage } from "@/lib/git";
 import { createLatestRequest } from "@/lib/async-scope";
 import { p4Api } from "@/lib/p4";
+import { matchingStreams } from "@/lib/p4-options";
 import type { P4Auth, P4CreateRequest, P4DepotEntry, P4StreamOption } from "@/types/p4";
 import { PathLabel } from "@/components/path-label";
 import { useActivities } from "@/state/git-context";
@@ -64,15 +65,7 @@ function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }:
   const streams = currentStreams?.streams ?? null;
   const target = mapping === "stream" ? stream.trim() : depotPath.trim();
   const canCreate = isClientName(client) && isDepotPath(target) && isAbsolutePath(root) && !cloning;
-  const query = streamQuery.trim().toLowerCase();
-  const visibleStreams = useMemo(() => {
-    const matches: P4StreamOption[] = [];
-    for (const item of streams ?? []) {
-      if (!query || item.path.toLowerCase().includes(query)) matches.push(item);
-      if (matches.length === 80) break;
-    }
-    return matches;
-  }, [streams, query]);
+  const visibleStreams = useMemo(() => matchingStreams(streams, streamQuery, 80), [streams, streamQuery]);
 
   async function browse() {
     const selected = await pickPath("folder", { title: t("desktop.cloneRepositoryDialog.choose_workspace_root") });
