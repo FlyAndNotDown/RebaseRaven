@@ -5,7 +5,7 @@ import { useActivityActions } from "@/state/activity-context";
 import { activityApi } from "@/lib/activity";
 import { t, useTranslation } from "@/i18n";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { usePathPicker } from "@/state/use-path-picker";
+import { useFolderPicker } from "@/state/use-path-picker";
 import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { ActivityBar } from "@/components/activity-progress";
@@ -50,7 +50,7 @@ export function GitCloneForm({ cloning, setCloning, onOpenChange }: CloneFormPro
   useTranslation();
   const { openPath } = useWorkspaceNavigation();
   const { runActivity } = useActivityActions();
-  const pickPath = usePathPicker();
+  const { pickFolder, picking, isPicking } = useFolderPicker();
   const [url, setUrl] = useState("");
   const [parent, setParent] = useState("");
   const [folder, setFolder] = useState("");
@@ -62,7 +62,7 @@ export function GitCloneForm({ cloning, setCloning, onOpenChange }: CloneFormPro
   const folderOk = isFolderName(folder);
   const source = url.trim();
   const destination = parent && folderOk ? joinRoot(parent, folder.trim()) : "";
-  const canClone = Boolean(source && destination) && !cloning;
+  const canClone = Boolean(source && destination) && !cloning && !picking;
 
   function onUrlChange(next: string) {
     setUrl(next);
@@ -70,12 +70,13 @@ export function GitCloneForm({ cloning, setCloning, onOpenChange }: CloneFormPro
   }
 
   async function browse() {
-    const selected = await pickPath("folder", { title: t("desktop.cloneRepositoryDialog.choose_clone_location") });
+    if (mutation.busy) return;
+    const selected = await pickFolder({ title: t("desktop.cloneRepositoryDialog.choose_clone_location") });
     if (selected) setParent(selected);
   }
 
   async function submit() {
-    if (!canClone) return;
+    if (!canClone || isPicking()) return;
     await mutation.run(async () => {
       setActivityId(null);
       setIncomplete(false);
@@ -161,7 +162,7 @@ export function GitCloneForm({ cloning, setCloning, onOpenChange }: CloneFormPro
             <Button
               type="button"
               variant="outline"
-              disabled={cloning}
+              disabled={cloning || picking}
               onClick={() => void browse()}
             >
               <FolderOpenIcon data-icon="inline-start" />

@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLanguagePreference } from "@/i18n";
 import { deferred } from "@/test/deferred";
-import { button, click, dialog } from "@/test/dialog";
+import { button, click, dialog, field } from "@/test/dialog";
 import { snapshot as workspace } from "@/state/snapshot-fixture";
 import type { StatusSnapshot, SubmoduleInfo, WorkspaceSnapshot, WorktreeInfo } from "@/types/git";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -15,8 +15,9 @@ const { api, actions } = vi.hoisted(() => ({
   api: {
     addWorktree: vi.fn(), removeWorktree: vi.fn(), pruneWorktrees: vi.fn(), listWorktrees: vi.fn(), listSubmodules: vi.fn(),
   },
-  actions: { beginActivity: vi.fn(), endActivity: vi.fn(), openPath: vi.fn(), updateSubmodules: vi.fn(), changeSubmodule: vi.fn() },
+  actions: { browse: vi.fn(), beginActivity: vi.fn(), endActivity: vi.fn(), openPath: vi.fn(), updateSubmodules: vi.fn(), changeSubmodule: vi.fn() },
 }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: actions.browse }));
 vi.mock("@/state/workspace-navigation", () => ({ useWorkspaceNavigation: () => actions }));
 vi.mock("@/state/git-context", () => ({ useGitPick: () => ({ snapshot, ...actions }) }));
 vi.mock("@/lib/git", async original => ({
@@ -89,6 +90,25 @@ async function confirmRemoval(branch: string) {
   await act(async () => item("Remove…").click());
   return dialog().querySelector<HTMLButtonElement>('[role="checkbox"]')!;
 }
+
+it("waits for the folder picker before creating a worktree", async () => {
+  const choice = deferred<string>();
+  actions.browse.mockReturnValue(choice.promise);
+  api.addWorktree.mockResolvedValue("/sample/selected");
+  await render();
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="New worktree"]')!.click());
+  const form = dialog().querySelector("form")!;
+  await act(async () => {
+    button("Browse").click();
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(api.addWorktree).not.toHaveBeenCalled();
+  expect(button("Create").disabled).toBe(true);
+  await act(async () => choice.resolve("/sample/selected"));
+  expect(field("worktree-folder").value).toBe("/sample/selected");
+  await click("Create");
+  expect(api.addWorktree).toHaveBeenCalledExactlyOnceWith("/sample", "/sample/selected", { branch: "feature", newBranch: undefined });
+});
 
 it("requires a new branch choice if the worktree target disappears while the dialog is open", async () => {
   await render();

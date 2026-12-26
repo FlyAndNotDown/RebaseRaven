@@ -1,6 +1,6 @@
 import { t, useTranslation } from "@/i18n";
 import { useEffect, useMemo, useState } from "react";
-import { usePathPicker } from "@/state/use-path-picker";
+import { useFolderPicker } from "@/state/use-path-picker";
 import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { ActivityProgress } from "@/components/activity-progress";
 import { Button } from "@/components/ui/button";
@@ -42,7 +42,7 @@ export function CreateClientDialog(props: CreateClientDialogProps) {
 
 function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }: CreateClientDialogProps) {
   const activity = useActivities().find(item => item.id === activityId);
-  const pickPath = usePathPicker();
+  const { pickFolder, picking, isPicking } = useFolderPicker();
   useTranslation();
   const [client, setClient] = useState("");
   const [mapping, setMapping] = useState<"stream" | "depot">("stream");
@@ -64,11 +64,11 @@ function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }:
   const currentStreams = streamResult?.scope === scope ? streamResult : null;
   const streams = currentStreams?.streams ?? null;
   const target = mapping === "stream" ? stream.trim() : depotPath.trim();
-  const canCreate = isClientName(client) && isDepotPath(target) && isAbsolutePath(root) && !cloning;
+  const canCreate = isClientName(client) && isDepotPath(target) && isAbsolutePath(root) && !cloning && !picking;
   const visibleStreams = useMemo(() => matchingStreams(streams, streamQuery, 80), [streams, streamQuery]);
 
   async function browse() {
-    const selected = await pickPath("folder", { title: t("desktop.cloneRepositoryDialog.choose_workspace_root") });
+    const selected = await pickFolder({ title: t("desktop.cloneRepositoryDialog.choose_workspace_root") });
     if (selected) setRoot(selected);
   }
 
@@ -143,12 +143,12 @@ function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }:
               <Input
                 id="new-p4-root"
                 className="min-w-0 font-mono"
-                disabled={cloning}
+                disabled={cloning || picking}
                 value={root}
                 onChange={(event) => setRoot(event.target.value)}
                 placeholder="C:\work\client"
               />
-              <Button type="button" variant="outline" disabled={cloning} onClick={() => void browse()}>
+              <Button type="button" variant="outline" disabled={cloning || picking} onClick={() => void browse()}>
                 <FolderOpenIcon data-icon="inline-start" />
                 {t("desktop.cloneRepositoryDialog.browse")}</Button>
             </div>
@@ -161,15 +161,16 @@ function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }:
           <Button
             type="button"
             disabled={!canCreate}
-            onClick={() =>
+            onClick={() => {
+              if (!canCreate || isPicking()) return;
               void onCreate({
                 ...auth,
                 client: client.trim(),
                 root: root.trim(),
                 stream: mapping === "stream" ? stream.trim() : "",
                 depotPath: mapping === "depot" ? depotPath.trim() : "",
-              })
-            }
+              });
+            }}
           >
             {cloning ? <Loader2Icon className="animate-spin" /> : null}
             {t("common.create")}</Button>

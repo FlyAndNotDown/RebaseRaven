@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { usePathPicker } from "@/state/use-path-picker";
+import { useFolderPicker } from "@/state/use-path-picker";
 import { ArrowRightLeftIcon, ChevronDownIcon, GitBranchIcon, InfoIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { Button } from "@/components/ui/button";
@@ -24,7 +24,7 @@ export function P4WorkspaceDialog() {
   const { t } = useTranslation();
   const p4 = useP4Pick(["workspaceSettings", "saveWorkspace", "busy", "setWorkspaceOpen", "connection", "switchStream"]);
   const { workspaceSettings, saveWorkspace } = p4;
-  const pickPath = usePathPicker();
+  const { pickFolder, picking, isPicking } = useFolderPicker();
   const [loaded, setLoaded] = useState<P4WorkspaceSettings | null>(null);
   const [edit, setEdit] = useState<P4WorkspaceEdit | null>(null);
   const [tab, setTab] = useState<"general" | "mapping">("general");
@@ -40,15 +40,16 @@ export function P4WorkspaceDialog() {
     void workspaceSettings().then((value) => { if (active) { setLoaded(value); setEdit(draft(value)); setStale(false); setError(null); } }).catch((caught: unknown) => { if (active) setError(p4DisplayError(caught)); });
     return () => { active = false; };
   }, [workspaceSettings, attempt]);
-  const blocked = saving || p4.busy;
+  const blocked = saving || p4.busy || picking;
   const dirty = loaded && edit && JSON.stringify(edit) !== JSON.stringify(draft(loaded));
   function change<K extends keyof P4WorkspaceEdit>(key: K, value: P4WorkspaceEdit[K]) { setEdit((current) => current ? {...current, [key]:value} : current); if (!stale) setError(null); }
   async function browse() {
-    const picked = await pickPath("folder", { title: t("p4.workspaceFolder"), defaultPath: edit?.root || undefined });
+    if (running.current) return;
+    const picked = await pickFolder({ title: t("p4.workspaceFolder"), defaultPath: edit?.root || undefined });
     if (picked) change("root", picked);
   }
   async function save() {
-    if (!edit || !loaded || blocked || stale || running.current) return;
+    if (!edit || !loaded || blocked || stale || isPicking() || running.current) return;
     running.current = true; setSaving(true); setError(null);
     const clean = (lines: string[]) => lines.filter(line => line.trim());
     try {

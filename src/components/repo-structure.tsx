@@ -3,7 +3,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { t, useTranslation } from "@/i18n";
 import { memo, useState, type ReactNode } from "react";
-import { usePathPicker } from "@/state/use-path-picker";
+import { useFolderPicker } from "@/state/use-path-picker";
 import {
   AppWindowIcon,
   BoxIcon,
@@ -415,7 +415,7 @@ function AddWorktreeDialog({
 function AddWorktreeForm({ mutation, onClose, onCreated }: { mutation: ReturnType<typeof createExclusiveAction>; onClose: () => void; onCreated: (path: string) => void }) {
   useTranslation();
   const { snapshot } = useGitPick(["snapshot"]);
-  const pickPath = usePathPicker();
+  const { pickFolder, picking, isPicking } = useFolderPicker();
   const repoPath = snapshot?.repo.path ?? "";
   const branches = (snapshot?.branches.local ?? []).filter((branch) => !branch.isHead);
   const [folder, setFolder] = useState(() => `${trimRootSeparators(repoPath)}-worktree`);
@@ -428,15 +428,16 @@ function AddWorktreeForm({ mutation, onClose, onCreated }: { mutation: ReturnTyp
   const validBranch = mode === "existing"
     ? branches.some(item => item.name === branch)
     : hasHead && Boolean(newBranch.trim());
-  const canSave = Boolean(folder.trim()) && validBranch && !saving;
+  const canSave = Boolean(folder.trim()) && validBranch && !saving && !picking;
 
   async function browse() {
-    const picked = await pickPath("folder", { defaultPath: repoPath, title: t("git.ui.folder_for_the_new_worktree") });
+    if (mutation.busy) return;
+    const picked = await pickFolder({ defaultPath: repoPath, title: t("git.ui.folder_for_the_new_worktree") });
     if (picked) setFolder(picked);
   }
 
   async function submit() {
-    if (!canSave) return;
+    if (!canSave || isPicking()) return;
     await mutation.run(async () => {
       setSaving(true);
       setError(null);
@@ -474,12 +475,12 @@ function AddWorktreeForm({ mutation, onClose, onCreated }: { mutation: ReturnTyp
           <div className="flex gap-2">
             <Input
               id="worktree-folder"
-              disabled={saving}
+              disabled={saving || picking}
               className="font-mono"
               value={folder}
               onChange={(event) => setFolder(event.target.value)}
             />
-            <Button type="button" variant="outline" disabled={saving} onClick={() => void browse()}>{t("git.ui.browse")}</Button>
+            <Button type="button" variant="outline" disabled={saving || picking} onClick={() => void browse()}>{t("git.ui.browse")}</Button>
           </div>
         </div>
         <div className="grid gap-2">

@@ -66,6 +66,22 @@ afterEach(async () => {
 });
 
 describe("Git clone", () => {
+  it("holds clone submission until the replacement folder is chosen", async () => {
+    await input("clone-url", source);
+    await click("Browse");
+    const choice = deferred<string>();
+    browse.mockReturnValueOnce(choice.promise);
+    await act(async () => {
+      button("Browse").click();
+      button("Clone").click();
+    });
+    expect(gitApi.cloneRepository).not.toHaveBeenCalled();
+    expect(button("Clone").disabled).toBe(true);
+    await act(async () => choice.resolve("/sample/selected"));
+    await click("Clone");
+    expect(gitApi.cloneRepository).toHaveBeenCalledExactlyOnceWith(source, "/sample/selected/project", expect.any(String));
+  });
+
   it("reports picker failures, allows retry and ignores a picker closed with its form", async () => {
     browse.mockRejectedValueOnce(new Error("Folder picker unavailable"));
     await click("Browse");
@@ -272,6 +288,23 @@ describe("Perforce workspaces", () => {
     expect(openPath).toHaveBeenCalledExactlyOnceWith("/sample/project", "perforce");
     expect(workspace.endActivity).toHaveBeenCalledExactlyOnceWith("opening");
     expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("waits for the folder picker before creating a client and keeps the draft on cancellation", async () => {
+    const choice = deferred<null>();
+    browse.mockReturnValueOnce(choice.promise);
+    const create = vi.spyOn(p4Api, "createWorkspace").mockRejectedValue(new Error("Unavailable"));
+    await chooseClient("Create");
+    await input("new-p4-root", "/sample/project");
+    await input("new-p4-client", "workspace");
+    await act(async () => dialog().querySelector('[title="//sample/main"]')!.closest("button")!.click());
+    expect(button("Create").disabled).toBe(false);
+    await act(async () => { button("Browse").click(); button("Create").click(); });
+    expect(create).not.toHaveBeenCalled();
+    expect(button("Create").disabled).toBe(true);
+    await act(async () => choice.resolve(null));
+    expect(field("new-p4-root").value).toBe("/sample/project");
+    expect(button("Create").disabled).toBe(false);
   });
 
   it("rejects names that the workspace command cannot accept", async () => {

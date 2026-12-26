@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { fillText } from "@/test/input";
+import { deferred } from "@/test/deferred";
+import { open } from "@tauri-apps/plugin-dialog";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
@@ -22,6 +24,20 @@ async function enter(label: string, value: string) {
 async function show(value=settings()) {api.workspaceSettings.mockResolvedValue(value);await act(async () => root.render(<TooltipProvider><P4WorkspaceDialog /></TooltipProvider>));}
 beforeEach(() => {Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();host=document.createElement("div");document.body.append(host);root=createRoot(host);});
 afterEach(async () => {await act(async () => root.unmount());host.remove();});
+
+it("blocks saving a stale root while the folder picker is open", async () => {
+  const choice = deferred<string>();
+  vi.mocked(open).mockReturnValueOnce(choice.promise);
+  await show();
+  await fillText(document.querySelector<HTMLInputElement>("#edit-p4-root")!, "/sample/old");
+  expect(button("Save").disabled).toBe(false);
+  await act(async () => { button("Browse").click(); button("Save").click(); });
+  expect(api.saveWorkspace).not.toHaveBeenCalled();
+  expect(button("Save").disabled).toBe(true);
+  await act(async () => choice.resolve("/sample/selected"));
+  await click("Save");
+  expect(api.saveWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ root: "/sample/selected" }), "reviewed");
+});
 
 it("removes the five workspace flags and edits classic source and destination mappings", async () => {
   await show();
