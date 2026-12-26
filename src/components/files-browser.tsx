@@ -25,7 +25,7 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { textColumns, type TokenRange } from "@/lib/diff-text";
-import { formatAbsoluteTime, formatBlameWhen } from "@/lib/format";
+import { blameRows, type BlameRow } from "@/lib/blame-rows";
 import { errorMessage, gitApi } from "@/lib/git";
 import { directoryListing } from "@/lib/file-tree-rows";
 import { type SearchNode } from "@/lib/file-search";
@@ -307,70 +307,6 @@ const BLAME_GUTTER = "14rem";
 const BLAME_FILL = "color-mix(in oklch, var(--foreground) 5%, var(--background))";
 const BLAME_HOT = "color-mix(in oklch, var(--foreground) 16%, var(--background))";
 
-/** Recent commits stay solid. Years-old lines fade back, like a GitLens heatmap. */
-function blameHeat(timestamp: number): number {
-  const days = Math.max(0, (Date.now() - timestamp * 1000) / 86_400_000);
-  if (days <= 14) return 1;
-  if (days <= 90) return 0.78;
-  if (days <= 365) return 0.55;
-  if (days <= 365 * 4) return 0.4;
-  return 0.32;
-}
-
-interface BlameRow {
-  text: string;
-  hunk: BlameHunk | null;
-  /** First line of a commit, or the first line of an uncommitted run. */
-  label: boolean;
-  /** No commit covers this line. */
-  dirty: boolean;
-  /** One contiguous run of the same commit, or one uncommitted run. */
-  block: number;
-  /** Shared by every line of the block. 0 when the line has no commit. */
-  heat: number;
-  /** Shared by every line of the block. */
-  tip: string | undefined;
-  /** Set on the first line of a commit. */
-  when: string | null;
-}
-
-function blameRows(lines: string[], hunks: BlameHunk[] | null, blameLoading: boolean, language: string): BlameRow[] {
-  let hunkIndex = 0;
-  let previousId: string | null | undefined;
-  let block = -1;
-  let heat = 0;
-  let tip: string | undefined;
-  let when: string | null = null;
-  return lines.map((line, index) => {
-    while (hunks && hunkIndex < hunks.length && hunks[hunkIndex].start + hunks[hunkIndex].count <= index) {
-      hunkIndex += 1;
-    }
-    const hunk =
-      hunks && hunkIndex < hunks.length && hunks[hunkIndex].start <= index ? hunks[hunkIndex] : null;
-    const id = hunk?.commitId ?? null;
-    const starts = id !== previousId;
-    if (starts) block += 1;
-    const dirty = !blameLoading && hunks != null && hunk == null;
-    if (starts) {
-      if (hunk) {
-        heat = blameHeat(hunk.time);
-        when = formatBlameWhen(hunk.time);
-        tip = `${hunk.author}\n${formatAbsoluteTime(hunk.time)}\n${hunk.commitId.slice(0, 7)}`;
-      } else if (dirty) {
-        heat = 0;
-        when = null;
-        tip = t("git-files.notCommitted", { lng: language });
-      } else {
-        heat = 0;
-        when = null;
-        tip = undefined;
-      }
-    }
-    previousId = id;
-    return { text: line, hunk, label: starts && (hunk != null || dirty), dirty, block, heat, tip, when };
-  });
-}
-
 function BlameMargin({
   row,
   divided,
@@ -470,14 +406,13 @@ function blockFromEvent(event: { target: EventTarget | null }): number | null {
 const FILE_COLUMNS = `${BLAME_GUTTER} 2.75rem minmax(0,1fr)`;
 
 const FileLine = memo(function FileLine({
-  row,
   index,
   hot,
   ranges,
   blameLoading,
   onOpenCommit,
-}: {
-  row: BlameRow;
+  ...row
+}: BlameRow & {
   index: number;
   hot: boolean;
   ranges: TokenRange[] | undefined;
@@ -507,7 +442,7 @@ const FileLine = memo(function FileLine({
         {index + 1}
       </span>
       <span className="whitespace-pre pr-4">
-        <HighlightedLine text={row.text} ranges={ranges} />
+        <SyntaxLine text={row.text} ranges={ranges} />
       </span>
     </div>
   );
@@ -530,13 +465,14 @@ const FileBrowse = memo(function FileBrowse({
   hunks: BlameHunk[] | null;
   onOpenCommit: (hunk: BlameHunk) => void;
 }) {
-  const { i18n } = useTranslation();
-  const language = i18n.resolvedLanguage ?? "en";
+  useTranslation();
   const lines = useMemo(() => (text == null || text.length === 0 ? [] : text.split("\n")), [text]);
-  const rows = useMemo(() => blameRows(lines, hunks, blameLoading, language), [blameLoading, hunks, language, lines]);
   const syntax = useFileSyntax(path, binary || text == null ? null : lines);
   const widest = useMemo(() => lines.reduce((max, line) => Math.max(max, textColumns(line)), 0), [lines]);
-  const visibleRows = useWindowedRows(rows.length, FILE_ROW_HEIGHT, 12, 640);
+  const visibleRows = useWindowedRows(lines.length, FILE_ROW_HEIGHT, 12, 640);
+  const { start, end } = visibleRows;
+  const rows = useMemo(() => blameRows(lines, hunks, blameLoading, start, end),
+    [lines, hunks, blameLoading, start, end]);
   const [activeBlock, setActiveBlock] = useState<number | null>(null);
   const [paintedHunks, setPaintedHunks] = useState(hunks);
   if (paintedHunks !== hunks) {
@@ -574,13 +510,13 @@ const FileBrowse = memo(function FileBrowse({
         onMouseLeave={() => setActiveBlock(null)}
       >
         <div style={{ height: visibleRows.before }} />
-        {rows.slice(visibleRows.start, visibleRows.end).map((row, offset) => {
-          const index = visibleRows.start + offset;
+        {rows.map((row, offset) => {
+          const index = start + offset;
           const hot = activeBlock === row.block && (row.hunk != null || row.dirty);
           return (
             <FileLine
               key={index}
-              row={row}
+              {...row}
               index={index}
               hot={hot}
               ranges={syntax?.[index]}
@@ -594,10 +530,6 @@ const FileBrowse = memo(function FileBrowse({
     </ScrollArea>
   );
 });
-
-function HighlightedLine({ text, ranges }: { text: string; ranges: TokenRange[] | undefined }) {
-  return <SyntaxLine text={text} ranges={ranges} />;
-}
 
 function FileHistory({
   commits,
