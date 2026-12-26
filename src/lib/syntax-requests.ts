@@ -27,8 +27,13 @@ let worker: Worker | null = null;
 let active: Request | null = null;
 let deadline: ReturnType<typeof setTimeout> | undefined;
 
-function stopWorker() {
+function detachRequest() {
   clearTimeout(deadline);
+  if (worker) worker.onmessage = worker.onerror = worker.onmessageerror = null;
+}
+
+function stopWorker() {
+  detachRequest();
   worker?.terminate();
   worker = null;
 }
@@ -42,17 +47,17 @@ function processNext() {
   const finish = (ranges: Ranges) => {
     if (active !== request) return;
     active = null;
-    clearTimeout(deadline);
-    if (worker) {
-      worker.onmessage = worker.onerror = worker.onmessageerror = null;
-    }
+    detachRequest();
     if (key && ranges && ranges.reduce((count, row) => count + row.length, 0) <= 60_000) {
       cache.delete(key);
       cache.set(key, ranges);
       if (cache.size > 4) cache.delete(cache.keys().next().value!);
     }
-    request.paint(ranges);
-    processNext();
+    try {
+      request.paint(ranges);
+    } finally {
+      processNext();
+    }
   };
   const hit = key && cache.get(key);
   if (hit) {

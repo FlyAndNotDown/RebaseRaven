@@ -4,6 +4,8 @@ import type { SyntaxSource } from "./syntax-requests";
 const instances: FakeWorker[] = [];
 class FakeWorker {
   onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onmessageerror: (() => void) | null = null;
   terminate = vi.fn();
   postMessage = vi.fn();
   constructor() { instances.push(this); }
@@ -30,14 +32,30 @@ it("drops stale and queued work without misrouting another pane's colors", async
   const cancel = requestSyntax(source, stale);
   const skip = requestSyntax(source, stale);
   requestSyntax({ ...source, language: "javascript" }, paint);
+  const late = instances[0].onmessage;
   skip();
   cancel();
   expect(instances[0].terminate).toHaveBeenCalledOnce();
-  instances[0].onmessage?.({ data: ranges });
+  expect(instances[0].onmessage).toBeNull();
+  expect(instances[0].onerror).toBeNull();
+  expect(instances[0].onmessageerror).toBeNull();
+  late?.({ data: ranges });
   expect(stale).not.toHaveBeenCalled();
   expect(paint).not.toHaveBeenCalled();
   instances[1].onmessage?.({ data: ranges });
   expect(paint).toHaveBeenCalledWith(ranges);
+});
+
+it("keeps serving queued panes if one paint callback fails", async () => {
+  const { requestSyntax } = await import("./syntax-requests");
+  const paint = vi.fn();
+  requestSyntax(source, () => { throw new Error("Closed view"); });
+  requestSyntax({ ...source, language: "javascript" }, paint);
+  const worker = instances[0];
+  expect(() => worker.onmessage?.({ data: ranges })).toThrow("Closed view");
+  expect(worker.postMessage).toHaveBeenCalledTimes(2);
+  worker.onmessage?.({ data: ranges });
+  expect(paint).toHaveBeenCalledOnce();
 });
 
 it("reuses identical content but not edits or different diff sides", async () => {

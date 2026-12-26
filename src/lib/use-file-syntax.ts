@@ -4,6 +4,8 @@ import { requestSyntax, type SyntaxSource } from "./syntax-requests";
 
 export function useSyntax(source: SyntaxSource | null) {
   const [paint, setPaint] = useState<{ source: SyntaxSource; ranges: TokenRange[][] | null } | null>(null);
+  // Release the old text and tokens even if the next viewer has no grammar.
+  if (paint && paint.source !== source) setPaint(null);
   useEffect(() => {
     if (!source) return;
     let cancel: (() => void) | undefined;
