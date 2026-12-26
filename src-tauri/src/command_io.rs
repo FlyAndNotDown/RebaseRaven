@@ -1,8 +1,13 @@
 //! Shared ownership and streaming for cancellable command-line tools.
 
-use crate::platform::{kill_process_tree, ProbeProcessTreeGuard};
+use crate::error::{AppError, AppResult};
+use crate::platform::{kill_process_tree, spawn_probe_command, ProbeProcessTreeGuard};
+use std::ffi::OsStr;
 use std::io::{self, BufRead, Read};
-use std::process::{Child, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Keep the launcher unreaped while helpers may still hold pipes. After
 /// try_wait succeeds, never signal a PID that the OS may have recycled.
@@ -82,6 +87,82 @@ impl Drop for OwnedChild {
     }
 }
 
+/// Independent byte limits for stdout and stderr, with one deadline for both
+/// pipes and process exit. Keep the launcher unreaped until the pipes close.
+#[derive(Clone, Copy)]
+pub(crate) struct CaptureLimits {
+    pub(crate) bytes: usize,
+    pub(crate) timeout: &'static str,
+    pub(crate) overflow: &'static str,
+}
+
+impl CaptureLimits {
+    pub(crate) fn run(
+        self,
+        command: &mut Command,
+        deadline: Instant,
+        start_error: impl FnOnce(&OsStr, io::Error) -> AppError,
+    ) -> AppResult<Output> {
+        if Instant::now() >= deadline {
+            return Err(AppError::msg(self.timeout));
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let (child, tree) =
+            spawn_probe_command(command).map_err(|err| start_error(command.get_program(), err))?;
+        self.capture(child, tree, deadline)
+    }
+
+    fn capture(
+        self,
+        child: Child,
+        tree: ProbeProcessTreeGuard,
+        deadline: Instant,
+    ) -> AppResult<Output> {
+        let mut process = OwnedChild::new(child, Some(tree));
+        let (sender, receiver) = mpsc::channel();
+        for (stdout, pipe) in process.pipes() {
+            let sender = sender.clone();
+            thread::spawn(move || {
+                let result = read_bounded_bytes(pipe, self.bytes as u64);
+                let _ = sender.send((stdout, result));
+            });
+        }
+        drop(sender);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        for _ in 0..2 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let (is_stdout, bytes) = receiver
+                .recv_timeout(remaining)
+                .map_err(|_| AppError::msg(self.timeout))?;
+            let bytes = bytes?.ok_or_else(|| AppError::msg(self.overflow))?;
+            if is_stdout {
+                stdout = bytes;
+            } else {
+                stderr = bytes;
+            }
+        }
+        let status = loop {
+            if let Some(status) = process.try_wait()? {
+                break status;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(AppError::msg(self.timeout));
+            }
+            thread::sleep(remaining.min(Duration::from_millis(5)));
+        };
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+}
+
 /// Return a complete response or None on overflow. Read at most one extra byte,
 /// even if the tool continues producing output.
 pub(crate) fn read_bounded_bytes(reader: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
@@ -143,6 +224,63 @@ pub(crate) fn read_record(
 mod tests {
     use super::*;
     use std::io::BufReader;
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_deadline_also_limits_the_wait_after_both_pipes_close() {
+        let mut command = crate::platform::background_command("/bin/sh");
+        command.args(["-c", "exec 1>&- 2>&-; sleep 5"]);
+        let started = Instant::now();
+        let error = CaptureLimits {
+            bytes: 1024,
+            timeout: "Timed out",
+            overflow: "Overflow",
+        }
+        .run(
+            &mut command,
+            started + Duration::from_millis(100),
+            |_, err| err.into(),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Timed out");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_deadline_cancels_children_and_helpers_holding_output_pipes() {
+        let temporary = tempfile::tempdir().unwrap();
+        let marker = temporary.path().join("helper-survived");
+        let mut command = crate::platform::background_command("/bin/sh");
+        command
+            .args([
+                "-c",
+                "(sleep 0.2; printf orphan > \"$1\") & exit 0",
+                "probe-fixture",
+            ])
+            .arg(&marker)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let (child, tree) = crate::platform::spawn_probe_command(&mut command).unwrap();
+        let pid = child.id();
+        let started = Instant::now();
+        let error = CaptureLimits {
+            bytes: 65_536,
+            timeout: "Timeout",
+            overflow: "Overflow",
+        }
+        .capture(child, tree, started + Duration::from_millis(75))
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Timeout");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_err());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !marker.exists(),
+            "the probe left its pipe-holding helper running"
+        );
+    }
 
     #[test]
     fn bounded_responses_stop_after_one_extra_byte_and_never_return_partial_data() {

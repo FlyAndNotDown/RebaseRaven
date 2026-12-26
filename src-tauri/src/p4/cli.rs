@@ -5,12 +5,12 @@
 
 pub(in crate::p4) mod read_session;
 
-use crate::command_io::{read_record, OwnedChild, Record};
+use crate::command_io::{read_record, CaptureLimits, OwnedChild, Record};
 use crate::locate::Tool::Perforce;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -105,47 +105,7 @@ pub fn prepare_p4_prefs(path: &str, extras: Vec<String>) -> AppResult<(String, V
 }
 
 pub fn check_p4_executable(path: &str) -> AppResult<()> {
-    Perforce.validate(path)?;
-    let path = path.trim();
-    if path.is_empty() {
-        return Err(AppError::P4Missing);
-    }
-    let output = p4_version_output(path)?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined = format!("{stdout}{stderr}").to_ascii_lowercase();
-    if output.status.success() && (combined.contains("perforce") || combined.contains("rev. p4")) {
-        Ok(())
-    } else {
-        Err(AppError::msg("That file is not a p4 executable."))
-    }
-}
-
-fn p4_version_output(path: &str) -> AppResult<std::process::Output> {
-    let mut command = p4_command(path);
-    command.arg("-V");
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut trace = CommandTrace::new(Code::PerforceInfo, &command);
-    let child = command
-        .spawn()
-        .map_err(|_| trace.failed(AppError::msg("That file is not a p4 executable.")))?;
-    let pid = child.id();
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = sender.send(child.wait_with_output());
-    });
-    let result = match receiver.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(output)) => Ok(output),
-        _ => {
-            kill_pid(pid);
-            Err(AppError::msg("That file is not a p4 executable."))
-        }
-    };
-    trace.output(&result);
-    result
+    Perforce.check_version(path)
 }
 
 pub(crate) fn kill_pid(pid: u32) {
@@ -466,91 +426,12 @@ pub(super) fn run_p4_probe(env: &P4Env, args: &[&str], deadline: Instant) -> App
 }
 
 fn probe_output(command: &mut Command, deadline: Instant) -> AppResult<std::process::Output> {
-    if Instant::now() >= deadline {
-        return Err(AppError::msg(PROBE_TIMEOUT));
+    CaptureLimits {
+        bytes: PROBE_OUTPUT_LIMIT,
+        timeout: PROBE_TIMEOUT,
+        overflow: "Perforce workspace discovery output is too large.",
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let (child, tree) = crate::platform::spawn_probe_command(command)
-        .map_err(|err| p4_start_error(command.get_program(), err))?;
-    probe_child(child, tree, deadline)
-}
-
-fn probe_child(
-    child: Child,
-    tree: crate::platform::ProbeProcessTreeGuard,
-    deadline: Instant,
-) -> AppResult<std::process::Output> {
-    capture_child(
-        child,
-        tree,
-        deadline,
-        CaptureLimits {
-            bytes: PROBE_OUTPUT_LIMIT,
-            timeout: PROBE_TIMEOUT,
-            overflow: "Perforce workspace discovery output is too large.",
-        },
-    )
-}
-
-#[derive(Clone, Copy)]
-struct CaptureLimits {
-    bytes: usize,
-    timeout: &'static str,
-    overflow: &'static str,
-}
-
-fn capture_child(
-    child: Child,
-    tree: crate::platform::ProbeProcessTreeGuard,
-    deadline: Instant,
-    limits: CaptureLimits,
-) -> AppResult<std::process::Output> {
-    let mut process = OwnedChild::new(child, Some(tree));
-    let (sender, receiver) = mpsc::channel();
-    for (stdout, pipe) in process.pipes() {
-        let sender = sender.clone();
-        thread::spawn(move || {
-            let mut bytes = Vec::with_capacity(limits.bytes + 1);
-            let result = pipe.take((limits.bytes + 1) as u64).read_to_end(&mut bytes);
-            let _ = sender.send((stdout, result.map(|_| bytes)));
-        });
-    }
-    drop(sender);
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    for _ in 0..2 {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let (is_stdout, bytes) = receiver
-            .recv_timeout(remaining)
-            .map_err(|_| AppError::msg(limits.timeout))?;
-        let bytes = bytes?;
-        if bytes.len() > limits.bytes {
-            return Err(AppError::msg(limits.overflow));
-        }
-        if is_stdout {
-            stdout = bytes;
-        } else {
-            stderr = bytes;
-        }
-    }
-    let status = loop {
-        if let Some(status) = process.try_wait()? {
-            break status;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(AppError::msg(limits.timeout));
-        }
-        thread::sleep(remaining.min(Duration::from_millis(5)));
-    };
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
+    .run(command, deadline, p4_start_error)
 }
 
 /// Label previews have no server-side result limit. Stop oversized or stalled
@@ -562,25 +443,17 @@ pub(super) fn run_label_preview(env: &P4Env, args: &[&str]) -> AppResult<String>
     let started = Instant::now();
     let program = require_p4()?;
     let mut command = prepared(program, env, args);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     let mut trace = CommandTrace::new(Code::PerforceOperation, &command);
-    let result = crate::platform::spawn_probe_command(&mut command)
-        .map_err(|err| p4_start_error(command.get_program(), err))
-        .and_then(|(child, tree)| {
-            capture_child(
-                child,
-                tree,
-                started + Duration::from_secs(30),
-                CaptureLimits {
-                    bytes: 524_288,
-                    timeout: "Label preview timed out. Choose a narrower path and retry.",
-                    overflow: "Too many label changes. Choose a narrower path.",
-                },
-            )
-        });
+    let result = CaptureLimits {
+        bytes: 524_288,
+        timeout: "Label preview timed out. Choose a narrower path and retry.",
+        overflow: "Too many label changes. Choose a narrower path.",
+    }
+    .run(
+        &mut command,
+        started + Duration::from_secs(30),
+        p4_start_error,
+    );
     trace.output(&result);
     result.and_then(finish)
 }
@@ -1294,40 +1167,6 @@ mod tests {
         assert_eq!(
             args,
             ["-ztag", "branches", "-E", "*", "-u", "owner?*", "-m", "201"]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn discovery_deadline_cancels_children_and_helpers_holding_output_pipes() {
-        use std::process::Stdio;
-        use std::time::{Duration, Instant};
-
-        let temporary = tempfile::tempdir().unwrap();
-        let marker = temporary.path().join("helper-survived");
-        let mut command = crate::platform::background_command("/bin/sh");
-        command
-            .args([
-                "-c",
-                "(sleep 0.2; printf orphan > \"$1\") & exit 0",
-                "probe-fixture",
-            ])
-            .arg(&marker)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let (child, tree) = crate::platform::spawn_probe_command(&mut command).unwrap();
-        let pid = child.id();
-        let started = Instant::now();
-        let error =
-            super::probe_child(child, tree, started + Duration::from_millis(75)).unwrap_err();
-        assert_eq!(error.to_string(), super::PROBE_TIMEOUT);
-        assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_err());
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(
-            !marker.exists(),
-            "the probe left its pipe-holding helper running"
         );
     }
 

@@ -8,14 +8,15 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
 #[cfg(target_os = "macos")]
 use std::sync::mpsc;
-#[cfg(target_os = "macos")]
-use std::time::Duration;
 
+use crate::command_io::CaptureLimits;
+use crate::diagnostics::{Code, CommandTrace};
 use crate::error::{AppError, AppResult};
 
 #[derive(Clone, Copy)]
@@ -43,6 +44,13 @@ impl Tool {
         }
     }
 
+    fn missing(self) -> AppError {
+        match self {
+            Self::Git => AppError::GitMissing,
+            Self::Perforce => AppError::P4Missing,
+        }
+    }
+
     pub(crate) fn matches(self, path: &Path) -> bool {
         path.file_stem()
             .and_then(OsStr::to_str)
@@ -62,12 +70,53 @@ impl Tool {
             )));
         }
         if !is_executable(file) {
-            return Err(match self {
-                Self::Git => AppError::GitMissing,
-                Self::Perforce => AppError::P4Missing,
-            });
+            return Err(self.missing());
         }
         Ok(())
+    }
+
+    pub(crate) fn check_version(self, path: &str) -> AppResult<()> {
+        let path = path.trim();
+        self.validate(path)?;
+        if path.is_empty() {
+            return Err(self.missing());
+        }
+        let mut command = crate::platform::background_command(path);
+        let (code, invalid) = match self {
+            Self::Git => {
+                command.arg("--version").env("GIT_TERMINAL_PROMPT", "0");
+                (Code::GitMetadata, "That file is not a Git executable.")
+            }
+            Self::Perforce => {
+                command.arg("-V");
+                (Code::PerforceInfo, "That file is not a p4 executable.")
+            }
+        };
+        let mut trace = CommandTrace::new(code, &command);
+        let result = CaptureLimits {
+            bytes: 64 * 1024,
+            timeout: invalid,
+            overflow: invalid,
+        }
+        .run(
+            &mut command,
+            Instant::now() + Duration::from_secs(5),
+            |_, _| AppError::msg(invalid),
+        );
+        trace.output(&result);
+        let output = result.map_err(|_| AppError::msg(invalid))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let combined = format!("{stdout}{stderr}").to_ascii_lowercase();
+        let recognized = match self {
+            Self::Git => combined.contains("git version"),
+            Self::Perforce => combined.contains("perforce") || combined.contains("rev. p4"),
+        };
+        if output.status.success() && recognized {
+            Ok(())
+        } else {
+            Err(AppError::msg(invalid))
+        }
     }
 
     // Keep the original order and spelling of saved paths, even for offline drives.
@@ -330,6 +379,36 @@ mod tests {
     use super::{find_in, is_executable, path_key, quote_shell, Tool};
     use std::fs;
     use std::path::PathBuf;
+
+    #[cfg(unix)]
+    #[test]
+    fn version_checks_accept_either_output_stream_but_require_a_successful_bounded_reply() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        for (tool, flag, version) in [
+            (Tool::Git, "--version", "git version 2.0"),
+            (Tool::Perforce, "-V", "Rev. P4/TEST"),
+        ] {
+            let path = temp.path().join(tool.name());
+            let probe = |body: &str| {
+                fs::write(
+                    &path,
+                    format!("#!/bin/sh\n[ \"$1\" = '{flag}' ] || exit 1\n{body}\n"),
+                )
+                .unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+                tool.check_version(path.to_str().unwrap())
+            };
+            assert!(probe(&format!("echo '{version}'")).is_ok());
+            assert!(probe(&format!("echo '{version}' >&2")).is_ok());
+            assert!(probe(&format!("echo '{version}'; exit 1")).is_err());
+            assert!(probe("echo 'Unrecognized version'").is_err());
+            for output in ["", ">&2"] {
+                assert!(probe(&format!("echo '{version}'; printf '%70000s' x {output}")).is_err());
+            }
+        }
+    }
 
     #[test]
     fn matches_executable_paths_using_platform_rules() {

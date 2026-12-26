@@ -909,52 +909,7 @@ pub fn prepare_git_prefs(path: &str, extras: Vec<String>) -> AppResult<(String, 
 }
 
 pub fn check_git_executable(path: &str) -> AppResult<()> {
-    Git.validate(path)?;
-    let path = path.trim();
-    if path.is_empty() {
-        return Err(AppError::GitMissing);
-    }
-    let output = git_version_output(path)?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined = format!("{stdout}{stderr}").to_ascii_lowercase();
-    if output.status.success() && combined.contains("git version") {
-        Ok(())
-    } else {
-        Err(AppError::msg("That file is not a Git executable."))
-    }
-}
-
-fn git_version_output(path: &str) -> AppResult<std::process::Output> {
-    let mut command = git_command(path);
-    command.arg("--version");
-    command.env("GIT_TERMINAL_PROMPT", "0");
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut trace = CommandTrace::new(Code::GitMetadata, &command);
-    let child = command
-        .spawn()
-        .map_err(|_| trace.failed(AppError::msg("That file is not a Git executable.")))?;
-    let pid = child.id();
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = sender.send(child.wait_with_output());
-    });
-    let result = match receiver.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(output)) => Ok(output),
-        _ => {
-            kill_pid(pid);
-            Err(AppError::msg("That file is not a Git executable."))
-        }
-    };
-    trace.output(&result);
-    result
-}
-
-fn kill_pid(pid: u32) {
-    crate::platform::kill_process_tree(pid);
+    Git.check_version(path)
 }
 
 pub(super) fn which(name: &str) -> Option<PathBuf> {
