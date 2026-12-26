@@ -398,7 +398,10 @@ export interface RemoteProbe {
 export interface StashInfo {
   index: number;
   message: string;
+  /** Commit used to read files. Several reflog entries can share it. */
   id: string;
+  /** Identifies the listed entry for selection, apply, pop and drop. */
+  entryId: string;
 }
 
 export interface StashDetails {

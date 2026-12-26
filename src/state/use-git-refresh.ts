@@ -56,7 +56,7 @@ export function useGitRefresh({
   const stashPatchFor = useCallback((tabId: string, stashes: StashInfo[]): Partial<RepoSession> => {
     const selection = sessionsRef.current[tabId]?.stashSelection;
     if (!selection) return {};
-    const match = stashes.find((stash) => stash.id === selection.id);
+    const match = stashes.find(stash => stash.entryId === selection.entryId);
     if (!match) {
       operations.invalidateRead(tabId, "stash");
       return { stashSelection: null, stashDetails: null, stashDiff: null, stashDiffError: null };

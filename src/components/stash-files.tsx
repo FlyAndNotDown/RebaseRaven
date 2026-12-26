@@ -22,7 +22,7 @@ export function StashFiles() {
   const onSelect = useCallback(
     (path: string) => {
       if (!stashSelection) return;
-      void selectStashFile(stashSelection.id, path);
+      void selectStashFile(stashSelection.entryId, path);
     },
     [selectStashFile, stashSelection],
   );
@@ -36,8 +36,8 @@ export function StashFiles() {
   }
 
   const ready = stashDetails?.id === stashSelection.id ? stashDetails : null;
-  const listed = stashes.find((stash) => stash.id === stashSelection.id);
-  const message = ready?.message || listed?.message || t("git-files.noMessage");
+  const listed = stashes.find(stash => stash.entryId === stashSelection.entryId);
+  const message = listed?.message || ready?.message || t("git-files.noMessage");
   const count = ready?.files.length;
   const reference = `stash@{${stashSelection.index}}`;
 
@@ -60,7 +60,7 @@ export function StashFiles() {
             size="icon-xs"
             variant="ghost"
             aria-label={t("git-files.apply")}
-            onClick={() => void stashApply(stashSelection.id)}
+            onClick={() => void stashApply(stashSelection.entryId)}
           >
             <LayersArrowDownIcon />
           </Button>
@@ -71,7 +71,7 @@ export function StashFiles() {
             size="icon-xs"
             variant="ghost"
             aria-label={t("git-files.pop")}
-            onClick={() => void stashPop(stashSelection.id)}
+            onClick={() => void stashPop(stashSelection.entryId)}
           >
             <LayersArrowUpIcon />
           </Button>

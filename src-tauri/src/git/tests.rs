@@ -1304,12 +1304,39 @@ fn pathspec_chunks_split_long_lists() {
 }
 
 #[test]
+fn stash_actions_distinguish_reflog_entries_for_the_same_commit() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "file.txt", "base\n", "base");
+    for message in ["original", "unrelated"] {
+        fs::write(root.join("file.txt"), message).unwrap();
+        stash_save(&mut repo, message, false, &[]).unwrap();
+    }
+    let original = list_stashes(&repo).unwrap().remove(1);
+    run_git_stdout(&root, &["stash", "store", "-m", "copy", &original.id]).unwrap();
+    let copy = list_stashes(&repo).unwrap().remove(0);
+    assert_eq!(original.id, copy.id);
+    assert_ne!(original.entry_id, copy.entry_id);
+
+    stash_drop(&mut repo, &original.entry_id).unwrap();
+    let remaining = list_stashes(&repo).unwrap();
+    assert_eq!(remaining.len(), 2);
+    assert_eq!(remaining[0].message, "copy");
+    assert!(stash_pop(&mut repo, &original.entry_id).is_err());
+    assert_eq!(workdir_text(&root, "file.txt"), "base\n");
+    assert_eq!(list_stashes(&repo).unwrap().len(), 2);
+    stash_pop(&mut repo, &copy.entry_id).unwrap();
+    assert_eq!(workdir_text(&root, "file.txt"), "original");
+    assert_eq!(list_stashes(&repo).unwrap().len(), 1);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn stash_actions_follow_the_id_after_indexes_shift() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "file.txt", "base\n", "base");
     fs::write(root.join("file.txt"), "first\n").unwrap();
     stash_save(&mut repo, "first", false, &[]).unwrap();
-    let first = list_stashes(&repo).unwrap()[0].id.clone();
+    let first = list_stashes(&repo).unwrap()[0].entry_id.clone();
     fs::write(root.join("file.txt"), "second\n").unwrap();
     stash_save(&mut repo, "second", false, &[]).unwrap();
 
@@ -2409,12 +2436,12 @@ fn stash_round_trip_runs_both_filters() {
     fs::write(root.join("asset.dat"), "plain\nplain\n").unwrap();
 
     stash_save(&mut repo, "wip", false, &[]).unwrap();
-    let id = list_stashes(&repo).unwrap()[0].id.clone();
+    let stash = list_stashes(&repo).unwrap().remove(0);
     assert_eq!(
-        blob_text(&repo, &format!("{id}:asset.dat")),
+        blob_text(&repo, &format!("{}:asset.dat", stash.id)),
         "CLEAN\nCLEAN\n"
     );
-    stash_pop(&mut repo, &id).unwrap();
+    stash_pop(&mut repo, &stash.entry_id).unwrap();
     assert_eq!(workdir_text(&root, "asset.dat"), "smudged\nsmudged\n");
     assert!(list_stashes(&repo).unwrap().is_empty());
     let _ = fs::remove_dir_all(&root);
@@ -2813,8 +2840,8 @@ fn conflicts_from_a_stash_apply_can_be_resolved() {
     fs::write(root.join("file.txt"), "stashed\n").unwrap();
     stash_save(&mut repo, "wip", false, &[]).unwrap();
     commit_file(&repo, &root, "file.txt", "committed\n", "move on");
-    let id = list_stashes(&repo).unwrap()[0].id.clone();
-    assert!(stash_apply(&mut repo, &id).is_err());
+    let entry = list_stashes(&repo).unwrap().remove(0);
+    assert!(stash_apply(&mut repo, &entry.entry_id).is_err());
     assert!(git_operation(&repo).is_none());
     resolve_conflict(&mut repo, "file.txt", "theirs").unwrap();
     assert_eq!(workdir_text(&root, "file.txt"), "stashed\n");

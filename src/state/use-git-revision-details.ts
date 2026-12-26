@@ -118,12 +118,12 @@ export function useGitRevisionDetails({
       return compare(tab, { base, head, files: null, path: null });
     }
 
-    async function stash(id: string, requested?: string, index?: number, force = false) {
+    async function stash({ id, entryId, index }: Pick<StashSelection, "id" | "entryId" | "index">, requested?: string, force = false) {
       const root = activeRepoPath();
       const tab = activeTabIdRef.current;
       if (!root) return;
       const current = sessionsRef.current[tab];
-      const selected = current?.stashSelection?.id === id ? current.stashSelection : null;
+      const selected = current?.stashSelection?.entryId === entryId ? current.stashSelection : null;
       const cached = current?.stashDetails?.id === id ? current.stashDetails : null;
       if (!force && selected) {
         const ready = selected.path != null && current.stashDiff?.path === selected.path;
@@ -131,10 +131,7 @@ export function useGitRevisionDetails({
         if (requested === undefined && cached && (!cached.files.length || ready)) return;
       }
       const signal = operations.latestRead(tab, "stash");
-      const selection: StashSelection = {
-        type: "stash", id, path: requested,
-        index: index ?? selected?.index ?? current?.snapshot?.stashes.find(item => item.id === id)?.index ?? 0,
-      };
+      const selection: StashSelection = { type: "stash", id, entryId, index, path: requested };
       const file = requested === undefined ? undefined : cached?.files.find(item => item.path === requested);
       patchSession(tab, {
         stashSelection: selection, stashDiffError: null,
@@ -152,10 +149,13 @@ export function useGitRevisionDetails({
         if (path === undefined) {
           const details = await gitApi.getStashDetails(root, id);
           if (signal.aborted) return;
+          // A refresh can move this entry while Git is reading its files.
+          const latest = sessionsRef.current[tab]?.stashSelection;
+          if (latest?.entryId !== entryId) return;
           const first = details.files[0];
           patchSession(tab, {
             stashDetails: details,
-            stashSelection: { ...selection, path: first?.path },
+            stashSelection: { ...latest, path: first?.path },
             stashDiff: first?.binary ? emptyBinaryDiff(first.path, first.oldPath) : null,
           });
           if (!first || first.binary) return;
@@ -180,7 +180,7 @@ export function useGitRevisionDetails({
         if (!current) return;
         const { stashSelection, comparison, historySelection } = current;
         if (source === "stash") {
-          if (stashSelection) await stash(stashSelection.id, stashSelection.path, stashSelection.index, true);
+          if (stashSelection) await stash(stashSelection, stashSelection.path, true);
         } else if (comparison) {
           await compare(tab, comparison);
         } else if (historySelection) {
@@ -209,8 +209,11 @@ export function useGitRevisionDetails({
       },
       selectCommit: id => commit(id),
       selectCommitFile: commit,
-      selectStash: item => stash(item.id, undefined, item.index),
-      selectStashFile: (id, path) => stash(id, path),
+      selectStash: item => stash(item),
+      async selectStashFile(entryId, path) {
+        const selection = sessionsRef.current[activeTabIdRef.current]?.stashSelection;
+        if (selection?.entryId === entryId) await stash(selection, path);
+      },
     };
   }, [activeRepoPath, activeTabIdRef, beginActivity, endActivity, operations, patchActivity, patchSession, prefsRef, sessionsRef, tabsRef]);
 }

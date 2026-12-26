@@ -44,12 +44,19 @@ describe("sameSnapshot", () => {
     expect(sameSnapshot(before, after)).toBe(false);
   });
 
+  it("distinguishes a replacement stash with the same commit, position and subject", () => {
+    const stash = { index: 0, message: "review", id: "shared", entryId: "earlier" };
+    const base = snapshot({ stashes: [stash] });
+    expect(sameSnapshot(base, snapshot({ stashes: [{ ...stash }] }))).toBe(true);
+    expect(sameSnapshot(base, snapshot({ stashes: [{ ...stash, entryId: "later" }] }))).toBe(false);
+  });
+
   it("notices a new unstaged file, a moved HEAD, and a new stash", () => {
     const base = snapshot();
     const file = { path: "a.txt", oldPath: null, kind: "modified", staged: false };
     expect(sameSnapshot(base, snapshot({ status: { staged: [], unstaged: [file] } }))).toBe(false);
     expect(sameSnapshot(base, snapshot({ repo: { ...base.repo, headId: "b2" } }))).toBe(false);
-    expect(sameSnapshot(base, snapshot({ stashes: [{ index: 0, message: "wip", id: "s1" }] }))).toBe(false);
+    expect(sameSnapshot(base, snapshot({ stashes: [{ index: 0, message: "wip", id: "s1", entryId: "entry" }] }))).toBe(false);
   });
 
   it("is never the same as a missing snapshot", () => {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { deferred } from "@/test/deferred";
 import { mountHook } from "@/test/mount-hook";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { emptyBinaryDiff, gitApi } from "@/lib/git";
@@ -62,7 +63,7 @@ it("reuses the commit file list and ignores an older text diff after a binary se
 });
 
 it("keeps the stash index and skips binary reads while a previous file is loading", async () => {
-  const stash = { id: "s1", index: 3, message: "preview" };
+  const stash = { id: "s1", entryId: "entry-a", index: 3, message: "preview" };
   vi.spyOn(gitApi, "getStashDetails").mockResolvedValue({ ...stash, files });
   let finish!: () => void;
   const diff = vi.spyOn(gitApi, "getStashDiff").mockImplementation(() => new Promise(resolve => {
@@ -70,7 +71,7 @@ it("keeps the stash index and skips binary reads while a previous file is loadin
   }));
   const pending = actions.selectStash(stash);
   await vi.waitFor(() => expect(diff).toHaveBeenCalledWith("/repo", stash.id, "scene.txt", true, expect.any(AbortSignal)));
-  await actions.selectStashFile(stash.id, "cover.png");
+  await actions.selectStashFile(stash.entryId, "cover.png");
   expect(diff.mock.calls[0][4].aborted).toBe(true);
   finish();
   await pending;
@@ -78,6 +79,29 @@ it("keeps the stash index and skips binary reads while a previous file is loadin
   expect(session.stashSelection).toMatchObject({ id: stash.id, index: 3, path: "cover.png" });
   expect(diff).toHaveBeenCalledTimes(1);
   expect(activity.endActivity).toHaveBeenCalledTimes(1);
+});
+
+it("preserves the refreshed index when the stash file list finishes loading", async () => {
+  const stash = { id: "s1", entryId: "entry-a", index: 0, message: "original" };
+  const read = deferred<{ id: string; message: string; files: typeof files }>();
+  vi.spyOn(gitApi, "getStashDetails").mockReturnValue(read.promise);
+  const pending = actions.selectStash(stash);
+  session.stashSelection = { ...session.stashSelection!, index: 2 };
+  read.resolve({ ...stash, files: [files[1]] });
+  await pending;
+  expect(session.stashSelection).toMatchObject({ entryId: "entry-a", index: 2, path: "cover.png" });
+});
+
+it("selects two entries for one commit independently and ignores file clicks from the old one", async () => {
+  const original = { id: "s1", entryId: "entry-a", index: 2, message: "original" };
+  const copy = { ...original, entryId: "entry-b", index: 0, message: "copy" };
+  vi.spyOn(gitApi, "getStashDetails").mockResolvedValue({ ...original, files: [files[1], files[0]] });
+  const diff = vi.spyOn(gitApi, "getStashDiff");
+  await actions.selectStash(original);
+  await actions.selectStash(copy);
+  await actions.selectStashFile(original.entryId, "scene.txt");
+  expect(session.stashSelection).toMatchObject({ entryId: "entry-b", index: 0, path: "cover.png" });
+  expect(diff).not.toHaveBeenCalled();
 });
 
 it("rejects a late commit diff after comparing two branches at the same path", async () => {
@@ -143,7 +167,7 @@ it("passes both paths of a renamed text file to the comparison", async () => {
 });
 
 it("retains the stash after a failed diff and retries only the selected file", async () => {
-  const stash = { id: "s1", index: 1, message: "preview" };
+  const stash = { id: "s1", entryId: "entry-a", index: 1, message: "preview" };
   const list = vi.spyOn(gitApi, "getStashDetails").mockResolvedValue({ ...stash, files });
   vi.spyOn(gitApi, "getStashDiff").mockRejectedValueOnce(new Error("Diff failed"))
     .mockResolvedValue({ ...emptyBinaryDiff("scene.txt"), binary: false });

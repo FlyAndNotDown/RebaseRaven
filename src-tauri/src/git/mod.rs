@@ -274,6 +274,7 @@ pub struct StashInfo {
     pub index: usize,
     pub message: String,
     pub id: String,
+    pub entry_id: String,
 }
 
 pub use crate::fsutil::strip_verbatim_prefix;

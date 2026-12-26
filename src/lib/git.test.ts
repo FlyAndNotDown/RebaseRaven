@@ -18,6 +18,16 @@ describe("Git preview readers", () => {
     return gitApi.getWorkdirDiff("/project", "note.txt", true, false, signal);
   }
 
+  it.each([
+    ["stash_apply", gitApi.stashApply],
+    ["stash_pop", gitApi.stashPop],
+    ["stash_drop", gitApi.stashDrop],
+  ] as const)("sends the selected reflog entry to %s", async (command, action) => {
+    vi.mocked(invoke).mockResolvedValueOnce({});
+    await action("/project", "entry");
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(command, { repoPath: "/project", entryId: "entry" });
+  });
+
   it("passes the reviewed tip separately from the requested reset target", async () => {
     const expected = { branch: "review/main", headId: "a".repeat(40) };
     const oid = "b".repeat(40);

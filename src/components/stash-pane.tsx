@@ -37,6 +37,10 @@ export function StashPane() {
     "stashDrop",
   ]);
   const [dropping, setDropping] = useState<StashInfo | null>(null);
+  // Do not leave a confirmation describing a different stash after a refresh.
+  if (dropping && !stashes.some(item => item.entryId === dropping.entryId && item.index === dropping.index)) {
+    setDropping(null);
+  }
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
@@ -50,12 +54,12 @@ export function StashPane() {
           <div className="w-full min-w-0 px-2 py-1">
             {stashes.map((stash) => (
               <StashRow
-                key={stash.id}
+                key={stash.entryId}
                 stash={stash}
-                selected={stashSelection?.id === stash.id}
+                selected={stashSelection?.entryId === stash.entryId}
                 onSelect={() => void selectStash(stash)}
-                onApply={() => void stashApply(stash.id)}
-                onPop={() => void stashPop(stash.id)}
+                onApply={() => void stashApply(stash.entryId)}
+                onPop={() => void stashPop(stash.entryId)}
                 onDrop={() => setDropping(stash)}
               />
             ))}
@@ -81,7 +85,7 @@ export function StashPane() {
             <Button
               variant="destructive"
               onClick={() => {
-                if (dropping) void stashDrop(dropping.id);
+                if (dropping) void stashDrop(dropping.entryId);
                 setDropping(null);
               }}
             >{t("git.ui.drop")}</Button>

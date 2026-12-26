@@ -11,6 +11,7 @@ import type {
   RevisionComparison,
   Selection,
   StashDetails,
+  StashInfo,
   VcsKind,
   WorkspaceSnapshot,
 } from "@/types/git";
@@ -66,10 +67,8 @@ export type AppTab = WelcomeTab | RepoTab;
 
 export type ChangeSelection = Extract<Selection, { type: "change" }>;
 export type HistorySelection = Extract<Selection, { type: "commit" }>;
-export type StashSelection = {
+export type StashSelection = Pick<StashInfo, "id" | "entryId" | "index"> & {
   type: "stash";
-  id: string;
-  index: number;
   path?: string;
 };
 

@@ -148,7 +148,7 @@ interface GitContextValue {
   retryRevision: (source: "history" | "stash") => Promise<void>;
   selectCompareFile: (path: string) => Promise<void>;
   selectStash: (stash: StashInfo) => Promise<void>;
-  selectStashFile: (id: string, path: string) => Promise<void>;
+  selectStashFile: (entryId: string, path: string) => Promise<void>;
   /** Clears the file open in a diff or the Files view's counterpart panes. */
   closeFile: (source: "changes" | "history" | "stash") => void;
   /** Clears the open stash, including its file list. */
@@ -203,9 +203,9 @@ interface GitContextValue {
   setRemotePushUrls: (name: string, urls: string[], fingerprint: string) => Promise<boolean>;
   deleteRemote: (name: string, owner?: RefDeletionOwner) => Promise<boolean>;
   stashSave: (message: string, includeUntracked: boolean, paths?: string[]) => Promise<boolean>;
-  stashApply: (id: string) => Promise<void>;
-  stashPop: (id: string) => Promise<void>;
-  stashDrop: (id: string) => Promise<void>;
+  stashApply: (entryId: string) => Promise<void>;
+  stashPop: (entryId: string) => Promise<void>;
+  stashDrop: (entryId: string) => Promise<void>;
   updatePrefs: (prefs: AppPrefs) => Promise<AppPrefs>;
   setDiffOptions: (options: { split?: boolean; ignoreWhitespace?: boolean }) => Promise<void>;
   updatePanelLayout: (id: PanelLayoutId, layout: PanelLayout) => void;
@@ -298,7 +298,7 @@ export function GitProvider({children}: {children: ReactNode}) {
         if (!selected?.path) return;
         operations.invalidateRead(tabId, "stash");
         patchSession(tabId, {
-          stashSelection: { type: "stash", id: selected.id, index: selected.index },
+          stashSelection: { ...selected, path: undefined },
           stashDiff: null, stashDiffError: null,
         });
         return;

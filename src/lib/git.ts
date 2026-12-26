@@ -375,12 +375,12 @@ export const gitApi = {
       includeUntracked,
       paths: paths?.length ? paths : null,
     }),
-  stashApply: (repoPath: string, id: string) =>
-    call<WorkspaceSnapshot>("stash_apply", { repoPath, id }),
-  stashPop: (repoPath: string, id: string) =>
-    call<WorkspaceSnapshot>("stash_pop", { repoPath, id }),
-  stashDrop: (repoPath: string, id: string) =>
-    call<WorkspaceSnapshot>("stash_drop", { repoPath, id }),
+  stashApply: (repoPath: string, entryId: string) =>
+    call<WorkspaceSnapshot>("stash_apply", { repoPath, entryId }),
+  stashPop: (repoPath: string, entryId: string) =>
+    call<WorkspaceSnapshot>("stash_pop", { repoPath, entryId }),
+  stashDrop: (repoPath: string, entryId: string) =>
+    call<WorkspaceSnapshot>("stash_drop", { repoPath, entryId }),
   getStashDetails: (repoPath: string, oid: string) =>
     call<StashDetails>("get_stash_details", { repoPath, oid }),
   getStashDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace: boolean, signal: AbortSignal) =>

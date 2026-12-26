@@ -447,27 +447,33 @@ pub(crate) async fn stash_save(
 }
 
 #[tauri::command]
-pub(crate) async fn stash_apply(repo_path: String, id: String) -> AppResult<WorkspaceSnapshot> {
+pub(crate) async fn stash_apply(
+    repo_path: String,
+    entry_id: String,
+) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::stash_apply(repo, &id)?;
+        git::stash_apply(repo, &entry_id)?;
         git::snapshot(repo)
     })
     .await
 }
 
 #[tauri::command]
-pub(crate) async fn stash_pop(repo_path: String, id: String) -> AppResult<WorkspaceSnapshot> {
+pub(crate) async fn stash_pop(repo_path: String, entry_id: String) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::stash_pop(repo, &id)?;
+        git::stash_pop(repo, &entry_id)?;
         git::snapshot(repo)
     })
     .await
 }
 
 #[tauri::command]
-pub(crate) async fn stash_drop(repo_path: String, id: String) -> AppResult<WorkspaceSnapshot> {
+pub(crate) async fn stash_drop(
+    repo_path: String,
+    entry_id: String,
+) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::stash_drop(repo, &id)?;
+        git::stash_drop(repo, &entry_id)?;
         git::snapshot(repo)
     })
     .await

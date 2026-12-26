@@ -175,7 +175,7 @@ export function sameSnapshot(previous: WorkspaceSnapshot | null | undefined, nex
   for (let index = 0; index < previous.stashes.length; index += 1) {
     const a = previous.stashes[index];
     const b = next.stashes[index];
-    if (a.id !== b.id || a.index !== b.index || a.message !== b.message) return false;
+    if (a.id !== b.id || a.entryId !== b.entryId || a.index !== b.index || a.message !== b.message) return false;
   }
   for (let index = 0; index < previous.remotes.length; index += 1) {
     const a = previous.remotes[index];

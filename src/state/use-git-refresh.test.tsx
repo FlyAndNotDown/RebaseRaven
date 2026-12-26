@@ -39,11 +39,32 @@ async function watchSession() {
   const root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Probe />));
   return {
-    operations, publish,
+    session, operations, publish,
     notify: (...paths: string[]) => changed({ payload: { path: tab.path, paths, overflow: false } }),
     unmount: () => act(async () => root.unmount()),
   };
 }
+
+it.each(["moved", "removed"])("follows a %s stash entry independently of another copy", async state => {
+  const { session, operations, publish, notify, unmount } = await watchSession();
+  const selected = { id: "same", entryId: "original", message: "original", index: 0 };
+  session.snapshot.stashes = [selected];
+  session.stashSelection = { ...selected, type: "stash", path: "file.txt" };
+  const copy = { ...selected, entryId: "copy", message: "copy" };
+  const stashes = state === "moved" ? [copy, { ...selected, index: 1 }] : [copy];
+  vi.spyOn(gitApi, "refreshWorkspace").mockResolvedValue(snapshot({ stashes }));
+  const read = operations.latestRead(tab.id, "stash");
+  try {
+    notify("/repo/.git/refs/stash");
+    const expected = state === "moved"
+      ? { stashSelection: { ...session.stashSelection, index: 1 } }
+      : { stashSelection: null, stashDetails: null, stashDiff: null, stashDiffError: null };
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledWith(tab.id, expect.objectContaining(expected)));
+    expect(read.aborted).toBe(state === "removed");
+  } finally {
+    await unmount();
+  }
+});
 
 it("retries an interrupted HEAD read even if the next event only touches the worktree", async () => {
   const { operations, notify, publish, unmount } = await watchSession();

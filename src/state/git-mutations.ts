@@ -58,14 +58,14 @@ export function useGitMutations(run: GitMutation): Mutations {
       repo => gitApi.setRemotePushUrls(repo, name, urls, fingerprint), t("git.remote.pushUpdated", { name })),
     stashSave: (message, untracked, paths) => run(t("operations.saving_stash"),
       repo => gitApi.stashSave(repo, message, untracked, paths), t("operations.saved_stash")),
-    async stashApply(id) {
-      await run(t("operations.applying_stash"), repo => gitApi.stashApply(repo, id), t("operations.applied_stash"));
+    async stashApply(entryId) {
+      await run(t("operations.applying_stash"), repo => gitApi.stashApply(repo, entryId), t("operations.applied_stash"));
     },
-    async stashPop(id) {
-      await run(t("operations.popping_stash"), repo => gitApi.stashPop(repo, id), t("operations.popped_stash"));
+    async stashPop(entryId) {
+      await run(t("operations.popping_stash"), repo => gitApi.stashPop(repo, entryId), t("operations.popped_stash"));
     },
-    async stashDrop(id) {
-      await run(t("operations.dropping_stash"), repo => gitApi.stashDrop(repo, id), t("operations.dropped_stash"));
+    async stashDrop(entryId) {
+      await run(t("operations.dropping_stash"), repo => gitApi.stashDrop(repo, entryId), t("operations.dropped_stash"));
     },
   }), [run]);
 }
