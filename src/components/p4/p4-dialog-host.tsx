@@ -16,7 +16,7 @@ export function P4DialogHost() {
   if (!dialogs) return null;
   const {integration, stream, scan, switchStream, update, login} = dialogs;
   return <>
-    <P4ConnectionDialog />
+    {connection && <P4ConnectionDialog connection={connection} />}
     <Suspense fallback={null}>
       {workspaceOpen && connection && <P4WorkspaceDialog key={JSON.stringify(connection)} />}
       {integration && <P4IntegrationDialog key={JSON.stringify([connection,integration.initial])} initial={integration.initial} onClose={integration.close} />}

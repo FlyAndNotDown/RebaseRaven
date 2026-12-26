@@ -185,11 +185,11 @@ function normalizeGitPaths(paths: unknown): string[] {
   return next;
 }
 
+export const P4_CHARSETS: readonly string[] = ["utf8", "utf8-bom", "utf16", "utf16le", "utf16be", "utf32le", "utf32be"];
+
 function normalizeCharset(value: unknown): string {
   const text = normalizeSetting(value).toLowerCase();
-  return ["utf8", "utf8-bom", "utf16", "utf16le", "utf16be", "utf32le", "utf32be"].includes(text)
-    ? text
-    : "";
+  return P4_CHARSETS.includes(text) ? text : "";
 }
 
 export function normalizePrefs(prefs: Partial<AppPrefs> | null | undefined): AppPrefs {
