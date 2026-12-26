@@ -20,7 +20,7 @@ import type { SparseCheckoutRequest, SparseCheckoutUpdate } from "@/types/sparse
 import type { LfsAction, LfsUpdate } from "@/types/lfs";
 import { repositoryUndoAction } from "@/state/repository-actions";
 import { commitEditorSubmission, type CommitEditorState } from "@/state/commit-editor";
-import type { BranchDeletionOwner } from "@/lib/branch-deletion";
+import type { RefDeletionOwner } from "@/lib/branch-deletion";
 import {
   COMMIT_PAGE,
   WELCOME_TAB_ID,
@@ -175,10 +175,9 @@ interface GitContextValue {
   renameBranch: (name: string, newName: string) => Promise<boolean>;
   setBranchUpstream: (name: string, upstream: string | null) => Promise<boolean>;
   createTag: (name: string, message?: string, target?: string) => Promise<boolean>;
-  deleteTag: (name: string) => Promise<boolean>;
+  deleteTag: (name: string, remotes?: readonly string[], owner?: RefDeletionOwner) => Promise<boolean>;
   pushTag: (remote: string, name: string) => Promise<boolean>;
-  deleteRemoteTag: (remote: string, name: string) => Promise<boolean>;
-  deleteBranch: (fullRef: string, force?: boolean, owner?: BranchDeletionOwner) => Promise<boolean | "unmerged">;
+  deleteBranch: (fullRef: string, force?: boolean, owner?: RefDeletionOwner) => Promise<boolean | "unmerged">;
   revertCommit: (oid: string, tabId?: string) => Promise<boolean>;
   cherryPickCommit: (oid: string, tabId?: string) => Promise<boolean>;
   rebaseOnto: (onto: string, label: string, upstream?: string) => Promise<boolean>;
@@ -200,7 +199,7 @@ interface GitContextValue {
   setRemoteUrl: (name: string, url: string) => Promise<boolean>;
   renameRemote: (name: string, newName: string) => Promise<boolean>;
   setRemotePushUrls: (name: string, urls: string[], fingerprint: string) => Promise<boolean>;
-  deleteRemote: (name: string) => Promise<boolean>;
+  deleteRemote: (name: string, owner?: RefDeletionOwner) => Promise<boolean>;
   stashSave: (message: string, includeUntracked: boolean, paths?: string[]) => Promise<boolean>;
   stashApply: (id: string) => Promise<void>;
   stashPop: (id: string) => Promise<void>;

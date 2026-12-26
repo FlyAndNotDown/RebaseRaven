@@ -182,6 +182,16 @@ it("passes the start point and an explicit upstream removal to Git", async () =>
   });
 });
 
+it("never pushes a tag deletion after local failure and sends each selected remote only once", async () => {
+  const remove = vi.spyOn(gitApi, "deleteRemoteTag").mockResolvedValue(snapshot({ branches }));
+  runMutation.mockResolvedValueOnce(false);
+  expect(await actions.deleteTag("v1", ["origin"])).toBe(false);
+  expect(remove).not.toHaveBeenCalled();
+  expect(await actions.deleteTag("v1", ["origin", "origin"])).toBe(true);
+  expect(remove).toHaveBeenCalledExactlyOnceWith(tab.path, "origin", "v1", "activity");
+  expect(runMutation.mock.calls.at(-1)?.[3]).toEqual({ tabId: tab.id, cancellable: true });
+});
+
 it("fetches only the added remote and keeps the follow-up cancellable", async () => {
   expect(await actions.addRemote("fork", "https://example.com/project.git")).toBe(true);
   expect(invoke).toHaveBeenNthCalledWith(1, "add_remote", {

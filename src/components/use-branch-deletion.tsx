@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { deleteBranchBatch, type BranchDeletionOwner } from "@/lib/branch-deletion";
+import { deleteBranchBatch, type RefDeletionOwner } from "@/lib/branch-deletion";
 import { useTranslation } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -17,11 +17,11 @@ import type { BranchInfo } from "@/types/git";
 interface Deletion {
   kind: "batch" | "remote" | "tracked" | "force";
   branches: BranchInfo[];
-  owner: BranchDeletionOwner;
+  owner: RefDeletionOwner;
   remote?: string | null;
 }
 
-export function useBranchDeletion(owner: BranchDeletionOwner, onComplete: () => void) {
+export function useBranchDeletion(owner: RefDeletionOwner, onComplete: () => void) {
   const { deleteBranch } = useGitPick(["deleteBranch"]);
   const [pending, setPending] = useState<Deletion | null>(null);
   const deleting = useRef(false);

@@ -11,7 +11,7 @@ import { t } from "@/i18n";
 import { errorMessage, gitApi, historyRefs, isCancelled } from "@/lib/git";
 import { sameRepoPath } from "@/lib/format";
 import { DEFAULT_HISTORY_EXPANDED, renamedRemoteViews } from "@/lib/remote-refs";
-import type { BranchDeletionOwner } from "@/lib/branch-deletion";
+import type { RefDeletionOwner } from "@/lib/branch-deletion";
 import type { WorkspaceSnapshot } from "@/types/git";
 import { keepRemoteBranches, sameRevs } from "@/state/snapshot-compare";
 
@@ -26,22 +26,33 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
   const { runActivity } = useActivityActions();
   const { ensureBranches, invalidateHistory, refetchStaleHistory, setHistoryRevs, setHistoryExpanded } = history;
 
+  const targetRepo = useCallback((owner?: RefDeletionOwner) => {
+    const tabId = owner?.tabId ?? activeTabIdRef.current;
+    const tab = tabsRef.current.find(item => item.id === tabId);
+    if (tab?.kind !== "repo" || tab.vcs !== "git" || !tab.path) return null;
+    if (owner && !sameRepoPath(tab.path, owner.repoPath)) return null;
+    return { tabId, repoPath: tab.path };
+  }, [activeTabIdRef, tabsRef]);
+
   // The native write can finish after the same path has been reopened. Only
   // the session that initiated it may update the current views and saved refs.
   const changeRef = useCallback(async (
     label: string,
     action: Parameters<GitMutation>[1],
     success: string,
-    apply: (tabId: string, previous: WorkspaceSnapshot | null) => void | Promise<void>,
+    apply: (tabId: string, previous: WorkspaceSnapshot | null, ownsSession: () => boolean) => void | Promise<void>,
+    owner?: RefDeletionOwner,
   ) => {
-    const tabId = activeTabIdRef.current;
+    const target = targetRepo(owner);
+    if (!target) return false;
+    const { tabId } = target;
     const ownsSession = operations.owner(tabId);
     const previous = sessionsRef.current[tabId]?.snapshot ?? null;
     const ok = await runMutation(label, action, success, { tabId });
     if (!ok || !ownsSession()) return false;
-    await apply(tabId, previous);
+    await apply(tabId, previous, ownsSession);
     return true;
-  }, [activeTabIdRef, operations, runMutation, sessionsRef]);
+  }, [operations, runMutation, sessionsRef, targetRepo]);
 
   const clearSelection = useCallback((tabId: string) => {
     operations.invalidateRead(tabId, "change");
@@ -109,24 +120,35 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
     },
   ), [changeRef, ensureBranches, resetHistory]);
 
-  const deleteTag = useCallback((name: string) => changeRef(
+  const deleteTag = useCallback((name: string, remotes: readonly string[] = [], owner?: RefDeletionOwner) => changeRef(
     t("operations.deleting_tag", { value: name }),
     repoPath => gitApi.deleteTag(repoPath, name),
     t("operations.deleted_tag", { value: name }),
-    (tabId, previous) => {
+    async (tabId, previous, ownsSession) => {
       const revs = historyRefs(sessionsRef.current[tabId]?.historyRevs ?? [], previous?.branches);
       const ref = "refs/tags/" + name;
       if (revs.includes(ref)) setHistoryRevs(revs.filter(rev => rev !== ref), tabId);
       else resetHistory(tabId);
+      // Each push keeps its own progress and cancellation, but none may be
+      // redirected to the currently active tab or a reopened repository.
+      for (const remote of new Set(remotes)) {
+        if (!ownsSession()) break;
+        await runMutation(
+          t("operations.deleting_tag_from", { value: name, value2: remote }),
+          (path, id) => gitApi.deleteRemoteTag(path, remote, name, id),
+          t("operations.deleted_tag_from", { value: name, value2: remote }),
+          { cancellable: true, tabId },
+        );
+      }
     },
-  ), [changeRef, resetHistory, sessionsRef, setHistoryRevs]);
+    owner,
+  ), [changeRef, resetHistory, runMutation, sessionsRef, setHistoryRevs]);
 
   const deleteBranch = useCallback(
-    async (fullRef: string, force = false, owner?: BranchDeletionOwner) => {
-      const tabId = owner?.tabId ?? activeTabIdRef.current;
-      const tab = tabsRef.current.find(item => item.id === tabId);
-      const repoPath = tab?.kind === "repo" ? tab.path : null;
-      if (!repoPath || (owner && !sameRepoPath(repoPath, owner.repoPath))) return false;
+    async (fullRef: string, force = false, owner?: RefDeletionOwner) => {
+      const target = targetRepo(owner);
+      if (!target) return false;
+      const { tabId, repoPath } = target;
       return operations.write<boolean | "unmerged">(tabId, false, async (ownsSession) => {
         const current = sessionsRef.current[tabId];
         const wasRemote = fullRef.startsWith("refs/remotes/");
@@ -163,7 +185,7 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
         }
       });
     },
-    [activeTabIdRef, ensureBranches, invalidateHistory, operations, patchSession, runActivity, sessionsRef, setHistoryRevs, tabsRef],
+    [ensureBranches, invalidateHistory, operations, patchSession, runActivity, sessionsRef, setHistoryRevs, targetRepo],
   );
 
   const addRemote = useCallback(
@@ -226,7 +248,7 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
     },
   ), [changeRef, ensureBranches, loadComparison, resetHistory, sessionsRef, setHistoryExpanded, setHistoryRevs]);
 
-  const deleteRemote = useCallback((name: string) => changeRef(
+  const deleteRemote = useCallback((name: string, owner?: RefDeletionOwner) => changeRef(
     t("operations.removing", { value: name }),
     repoPath => gitApi.deleteRemote(repoPath, name),
     t("operations.removed", { value: name }),
@@ -258,6 +280,7 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
       }
       await ensureBranches(true, tabId);
     },
+    owner,
   ), [changeRef, ensureBranches, patchSession, sessionsRef, setHistoryExpanded, setHistoryRevs]);
 
   return {

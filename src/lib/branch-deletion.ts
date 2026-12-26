@@ -1,6 +1,6 @@
 import type { BranchInfo } from "@/types/git";
 
-export interface BranchDeletionOwner {
+export interface RefDeletionOwner {
   tabId: string;
   repoPath: string;
 }

@@ -117,6 +117,8 @@ function useModel() {
     "commit",
     "stage",
     "deleteBranch",
+    "deleteTag",
+    "deleteRemote",
     "commitAndPush",
     "pushRemote",
     "fetchRemote",
@@ -913,6 +915,56 @@ it.each([null, "HEAD"])("does not publish or commit and push a detached HEAD dis
   expect(await operation.result).toBe(false);
   expect(gitApi.pushRemote).not.toHaveBeenCalled();
   expect(input().value).toBe("Keep this message");
+});
+
+it("keeps all reviewed tag deletions on the original repository during a tab switch", async () => {
+  const local = deferred<WorkspaceSnapshot>();
+  const remove = vi.spyOn(gitApi, "deleteTag").mockReturnValue(local.promise);
+  const remote = vi.spyOn(gitApi, "deleteRemoteTag").mockImplementation(async path => snapshots[path]);
+  const owner = { tabId: model.activeTabId, repoPath: A };
+  let pending!: Promise<boolean>;
+  await act(async () => { pending = model.deleteTag("v1", ["origin", "backup"], owner); });
+  expect(remove).toHaveBeenCalledExactlyOnceWith(A, "v1");
+  await open(B);
+  await act(async () => {
+    local.resolve(snapshots[A]);
+    expect(await pending).toBe(true);
+  });
+  expect(remote.mock.calls).toEqual([
+    [A, "origin", "v1", expect.any(String)],
+    [A, "backup", "v1", expect.any(String)],
+  ]);
+  expect(remote.mock.calls[0][3]).not.toBe(remote.mock.calls[1][3]);
+  expect(model.snapshot?.repo.path).toBe(B);
+});
+
+it("stops a tag deletion queue when its repository closes and reopens", async () => {
+  vi.spyOn(gitApi, "deleteTag").mockResolvedValue(snapshots[A]);
+  const first = deferred<WorkspaceSnapshot>();
+  const remote = vi.spyOn(gitApi, "deleteRemoteTag").mockReturnValueOnce(first.promise)
+    .mockResolvedValue(snapshots[A]);
+  let pending!: Promise<boolean>;
+  await act(async () => { pending = model.deleteTag("v1", ["origin", "backup"]); });
+  expect(remote).toHaveBeenCalledExactlyOnceWith(A, "origin", "v1", expect.any(String));
+  await act(async () => { model.closeTab(model.activeTabId); });
+  await open(A);
+  await act(async () => {
+    first.resolve(snapshots[A]);
+    await pending;
+  });
+  expect(remote).toHaveBeenCalledOnce();
+});
+
+it("rejects tag and remote removals if the reviewed tab no longer owns that path", async () => {
+  const owner = { tabId: model.activeTabId, repoPath: B };
+  const removeTag = vi.spyOn(gitApi, "deleteTag").mockResolvedValue(snapshots[A]);
+  const removeRemote = vi.spyOn(gitApi, "deleteRemote").mockResolvedValue(snapshots[A]);
+  await act(async () => {
+    expect(await model.deleteTag("v1", [], owner)).toBe(false);
+    expect(await model.deleteRemote("origin", owner)).toBe(false);
+  });
+  expect(removeTag).not.toHaveBeenCalled();
+  expect(removeRemote).not.toHaveBeenCalled();
 });
 
 it("keeps reviewed branch deletions scoped to their repository after switching tabs", async () => {

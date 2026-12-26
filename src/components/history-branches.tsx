@@ -1,3 +1,4 @@
+import { useRefDeletion } from "./use-ref-deletion";
 import { useBranchDeletion } from "./use-branch-deletion";
 import { BranchRows } from "./history-branch-rows";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
@@ -11,16 +12,6 @@ import { CreateTagDialog } from "@/components/create-ref-dialogs";
 import { MergeDialog, RebaseOntoDialog } from "@/components/rebase-dialog";
 import { RepoStructure } from "@/components/repo-structure";
 import { BranchSidebarSkeleton } from "@/components/skeletons";
-import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { indexRemoteBranches, shortRemoteName } from "@/lib/branches";
@@ -40,7 +31,6 @@ export function HistoryBranches() {
     historyExpanded,
     setHistoryExpanded,
     addRemote,
-    deleteRemote,
     setRemoteUrl,
     renameRemote,
     setRemotePushUrls,
@@ -48,8 +38,6 @@ export function HistoryBranches() {
     setBranchUpstream,
     checkoutBranch,
     fetchRemote,
-    deleteTag,
-    deleteRemoteTag,
     pushTag,
     openComparison,
   } = useGitPick([
@@ -60,7 +48,6 @@ export function HistoryBranches() {
     "historyExpanded",
     "setHistoryExpanded",
     "addRemote",
-    "deleteRemote",
     "setRemoteUrl",
     "renameRemote",
     "setRemotePushUrls",
@@ -68,16 +55,12 @@ export function HistoryBranches() {
     "setBranchUpstream",
     "checkoutBranch",
     "fetchRemote",
-    "deleteTag",
-    "deleteRemoteTag",
     "pushTag",
     "openComparison",
   ]);
-  const [tagRemotes, setTagRemotes] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [needle, setNeedle] = useState("");
   const [addingRemote, setAddingRemote] = useState<{ repoPath: string } | null>(null);
-  const [deletingRemote, setDeletingRemote] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ repoPath: string; branch: BranchInfo } | null>(null);
   const [upstreamBranch, setUpstreamBranch] = useState<{ repoPath: string; branch: BranchInfo } | null>(null);
   const [pushRemote, setPushRemote] = useState<{repoPath:string;name:string}|null>(null);
@@ -86,7 +69,6 @@ export function HistoryBranches() {
   const [rebasing, setRebasing] = useState<BranchInfo | null>(null);
   const [merging, setMerging] = useState<BranchInfo | null>(null);
   const [creatingTag, setCreatingTag] = useState(false);
-  const [deletingTag, setDeletingTag] = useState<string | null>(null);
   const [selectedRefs, setSelectedRefs] = useState<string[]>([]);
   const branchAnchor = useRef<string | null>(null);
   const canRebase =
@@ -183,9 +165,9 @@ export function HistoryBranches() {
     setHistoryRevs([...watched, name]);
   }
 
-  const { requestDelete, requestBatch, deletionBusy, dialog } = useBranchDeletion(
-    { tabId: activeTabId, repoPath }, () => setSelectedRefs([]),
-  );
+  const owner = { tabId: activeTabId, repoPath };
+  const { requestDelete, requestBatch, deletionBusy, dialog } = useBranchDeletion(owner, () => setSelectedRefs([]));
+  const removal = useRefDeletion(owner, remoteNames, deletionBusy);
 
   const forceOpen = Boolean(needle);
   const root = useMemo<BranchTreeNode[]>(() => {
@@ -263,7 +245,7 @@ export function HistoryBranches() {
             onSetUpstream={(branch) => setUpstreamBranch({ repoPath, branch })}
             onRebase={canRebase ? setRebasing : undefined}
             onMerge={canRebase ? setMerging : undefined}
-            onDeleteRemote={setDeletingRemote}
+            onDeleteRemote={removal.requestRemote}
             onEditPushUrls={name => setPushRemote({repoPath,name})}
             onRenameRemote={name => setRenamingRemote({repoPath,name})}
             onEditRemote={(name) => setEditingRemote({ repoPath, name })}
@@ -271,7 +253,7 @@ export function HistoryBranches() {
             onAddRemote={() => setAddingRemote({ repoPath })}
             onCreateTag={() => setCreatingTag(true)}
             createTagDisabled={!snapshot?.repo.headId}
-            onDeleteTag={setDeletingTag}
+            onDeleteTag={removal.requestTag}
             onPushTag={(remote, name) => void pushTag(remote, name)}
             remotes={remoteNames}
             selectedRefs={selectedSet}
@@ -350,93 +332,7 @@ export function HistoryBranches() {
       />
       {dialog}
       <CreateTagDialog open={creatingTag} onOpenChange={setCreatingTag} />
-      <Dialog
-        open={Boolean(deletingTag)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setDeletingTag(null);
-            setTagRemotes([]);
-          }
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("git.sidebar.deleteTagTitle")}</DialogTitle>
-            <DialogDescription>
-              {t(tagRemotes.length ? "git.sidebar.deleteTagRemotesDescription" : "git.sidebar.deleteTagDescription", { name: deletingTag, remotes: tagRemotes.join(", ") })}
-            </DialogDescription>
-          </DialogHeader>
-          {snapshot?.remotes.length ? (
-            <div className="grid gap-2">
-              {snapshot.remotes.map((remote) => (
-                <label key={remote.name} className="flex items-center gap-2 text-sm">
-                  <Checkbox
-                    checked={tagRemotes.includes(remote.name)}
-                    onCheckedChange={(checked) =>
-                      setTagRemotes((current) =>
-                        checked === true
-                          ? [...current, remote.name]
-                          : current.filter((name) => name !== remote.name),
-                      )
-                    }
-                  />
-                  {t("git.sidebar.alsoDeleteFrom", { name: remote.name })}
-                </label>
-              ))}
-            </div>
-          ) : null}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setDeletingTag(null);
-                setTagRemotes([]);
-              }}
-            >{t("common.cancel")}</Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={deletionBusy}
-              onClick={() => {
-                const name = deletingTag;
-                const remotes = tagRemotes;
-                if (!name) return;
-                setDeletingTag(null);
-                setTagRemotes([]);
-                void (async () => {
-                  if (!(await deleteTag(name))) return;
-                  for (const remote of remotes) await deleteRemoteTag(remote, name);
-                })();
-              }}
-            >{t("common.delete")}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <Dialog open={Boolean(deletingRemote)} onOpenChange={(open) => !open && setDeletingRemote(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("git.sidebar.deleteRemoteTitle")}</DialogTitle>
-            <DialogDescription>
-              {t("git.sidebar.deleteRemoteDescription", { name: deletingRemote })}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDeletingRemote(null)}>{t("common.cancel")}</Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={deletionBusy}
-              onClick={() => {
-                const name = deletingRemote;
-                if (!name) return;
-                setDeletingRemote(null);
-                void deleteRemote(name);
-              }}
-            >{t("common.delete")}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {removal.dialog}
     </div>
   );
 }

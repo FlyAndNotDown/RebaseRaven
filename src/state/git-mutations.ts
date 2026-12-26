@@ -17,7 +17,7 @@ export type GitMutation = (
 
 type Mutations = Pick<GitActions,
   | "stage" | "unstage" | "applyLines" | "ignorePaths" | "resolveConflict" | "saveConflict" | "runMergetool"
-  | "createTag" | "deleteRemoteTag" | "pushTag" | "setRemoteUrl" | "setRemotePushUrls"
+  | "createTag" | "pushTag" | "setRemoteUrl" | "setRemotePushUrls"
   | "stashSave" | "stashApply" | "stashPop" | "stashDrop"
 >;
 
@@ -46,9 +46,6 @@ export function useGitMutations(run: GitMutation): Mutations {
     runMergetool: path => run(t("operations.waiting_for_the_merge_tool", { value: path }), repo => gitApi.runMergetool(repo, path)),
     createTag: (name, message, target) => run(t("operations.creating_tag", { value: name }),
       repo => gitApi.createTag(repo, name, message, target), t("operations.created_tag", { value: name })),
-    deleteRemoteTag: (remote, name) => run(t("operations.deleting_tag_from", { value: name, value2: remote }),
-      (repo, id) => gitApi.deleteRemoteTag(repo, remote, name, id),
-      t("operations.deleted_tag_from", { value: name, value2: remote }), { cancellable: true }),
     pushTag: (remote, name) => run(t("operations.pushing_tag", { value: name }),
       (repo, id) => gitApi.pushTag(repo, remote, name, id), t("operations.pushed_tag", { value: name }), { cancellable: true }),
     setRemoteUrl: (name, url) => run(t("git.remote.updating", { name }),
