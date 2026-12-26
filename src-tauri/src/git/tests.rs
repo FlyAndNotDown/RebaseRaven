@@ -566,6 +566,54 @@ fn interactive_rebase_plan_keeps_intentionally_empty_commits() {
 }
 
 #[test]
+fn interactive_rebase_uses_one_final_message_per_squash_chain() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "base", "a\n", "base");
+    let onto = head_id(&repo);
+    let mut steps = Vec::new();
+    for (index, (action, message)) in [
+        ("reword", "initial"),
+        ("squash", "intermediate"),
+        ("fixup", ""),
+        ("drop", ""),
+        ("squash", "combined"),
+        ("reword", "independent"),
+        ("pick", ""),
+        ("squash", "second group"),
+        ("fixup", ""),
+        ("reword", "final"),
+        ("pick", ""),
+        ("squash", "trailing group"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("file-{index}");
+        commit_file(&repo, &root, &name, "content\n", &name);
+        steps.push(RebaseStep {
+            id: head_id(&repo),
+            action: action.into(),
+            message: message.into(),
+        });
+    }
+    let result = rebase_interactive(&mut repo, &onto, &steps);
+    let log = run_git_stdout(&root, &["log", "--format=%s"]).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    result.unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&log).lines().collect::<Vec<_>>(),
+        [
+            "trailing group",
+            "final",
+            "second group",
+            "independent",
+            "combined",
+            "base"
+        ]
+    );
+}
+
+#[test]
 fn interactive_rebase_can_reword_and_drop() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "file.txt", "a\n", "base");

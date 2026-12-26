@@ -297,6 +297,7 @@ pub(super) fn rebase_todo(commits: &[RebaseCommit], steps: &[RebaseStep]) -> App
     let mut has_pick = false;
     let mut lines = Vec::new();
     let mut messages = Vec::new();
+    let mut squash_message = None;
     for step in steps {
         let action = step.action.trim().to_ascii_lowercase();
         if !matches!(
@@ -317,14 +318,24 @@ pub(super) fn rebase_todo(commits: &[RebaseCommit], steps: &[RebaseStep]) -> App
         has_pick |= action != "drop";
         let subject = commit.summary.replace(['\r', '\n'], " ");
         lines.push(format!("{action} {id} {subject}"));
+        // Git opens the editor once for a whole squash chain. Neither fixup
+        // nor drop ends it, and each squash replaces the combined message.
+        if matches!(action.as_str(), "pick" | "reword") {
+            messages.extend(squash_message.take());
+        }
         if matches!(action.as_str(), "reword" | "squash") {
             let message = step.message.trim();
             if message.is_empty() {
                 return Err(AppError::msg("Reword and squash need a commit message"));
             }
-            messages.push(message.to_string());
+            if action == "squash" {
+                squash_message = Some(message.to_owned());
+            } else {
+                messages.push(message.to_owned());
+            }
         }
     }
+    messages.extend(squash_message);
     if !has_pick {
         return Err(AppError::msg(
             "Dropping every commit leaves nothing to rebase",
