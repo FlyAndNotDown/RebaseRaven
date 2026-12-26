@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -40,10 +41,7 @@ function options() {
 
 async function filter(value: string) {
   const field = document.querySelector<HTMLInputElement>('[role="menu"] input')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await fillText(field, value);
   return options().map(item => item.textContent);
 }
 

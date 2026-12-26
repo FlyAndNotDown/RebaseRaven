@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText, pressKey } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -43,22 +44,9 @@ async function show() {
   await act(async () => root.render(<TooltipProvider><BranchMenu repo={data.repo} /></TooltipProvider>));
 }
 
-async function key(element: Element, key: string) {
-  await act(async () => {
-    element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-  });
-}
-
-const open = () => key(host.querySelector("button")!, "Enter");
+const open = () => pressKey(host.querySelector("button")!, "Enter");
 const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 const filter = () => document.querySelector<HTMLInputElement>('input[placeholder="Filter branches"]')!;
-
-async function search(input: HTMLInputElement, value: string) {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-}
 
 it("leaves branches unread while closed and checks out a local full ref", async () => {
   const branches = data.branches;
@@ -80,7 +68,7 @@ it("leaves branches unread while closed and checks out a local full ref", async 
 it("checks out the filtered tracking ref and clears the query on close", async () => {
   await show();
   await open();
-  await search(filter(), "  TOPIC  ");
+  await fillText(filter(), "  TOPIC  ");
   expect(menuItems().map(item => item.textContent)).toEqual(["team/core/topic", "New branch"]);
   await act(async () => menuItems()[0].click());
   expect(actions.checkoutBranch).toHaveBeenCalledExactlyOnceWith("refs/remotes/team/core/topic");
@@ -94,16 +82,16 @@ it("finds an offscreen branch by its short name and sends its full ref from the 
   data.branches.remote = Array.from({ length: 1000 }, (_, i) => branch(`team/core/feature/${i}`, true));
   await show();
   await open();
-  await key(menuItems().find(item => item.textContent === "team/core")!, "ArrowRight");
+  await pressKey(menuItems().find(item => item.textContent === "team/core")!, "ArrowRight");
   const submenu = document.querySelectorAll<HTMLElement>('[role="menu"]')[1];
   expect(submenu).toBeDefined();
   expect(submenu.querySelectorAll("button").length).toBeLessThan(100);
   const viewport = submenu.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]")!;
   viewport.scrollTo = vi.fn();
   const input = submenu.querySelector("input")!;
-  await search(input, "missing");
+  await fillText(input, "missing");
   expect(submenu.textContent).toContain("No matching branches");
-  await search(input, " FEATURE/999 ");
+  await fillText(input, " FEATURE/999 ");
   expect(viewport.scrollTo).toHaveBeenCalledWith({ top: 0 });
   const match = submenu.querySelector("button")!;
   expect(match.textContent).toBe("feature/999");

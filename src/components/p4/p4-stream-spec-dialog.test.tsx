@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
 import { deferred } from "@/test/deferred";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -35,10 +36,7 @@ async function click(text: string) {await act(async () => button(text).click());
 async function enter(id: string, value: string) {
   const input = document.getElementById(id) as HTMLInputElement;
   expect(input).not.toBeNull();
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-    input.dispatchEvent(new Event("input", {bubbles:true}));
-  });
+  await fillText(input, value);
 }
 
 it("loads server defaults without creating a stream, then creates with no existing fingerprint", async () => {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -23,7 +24,7 @@ async function action(shortId:string,value:string) {await chooseChoice(document.
 
 it("edits the full message in a separate panel and submits the chosen order and actions", async () => {
   await render();await action("bbb222","reword");const textarea=document.querySelector<HTMLTextAreaElement>('textarea[aria-label="New message"]')!;expect(textarea.value).toBe(commits[1].message);
-  await act(async () => {Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(textarea,"Updated subject\n\nRetained details\n");textarea.dispatchEvent(new Event("input",{bubbles:true}));});
+  await fillText(textarea, "Updated subject\n\nRetained details\n");
   await act(async () => document.querySelector<HTMLButtonElement>('[data-rebase-step="second"] button[aria-label="Move up"]')!.click());
   await click("Start rebase");expect(actions.start).toHaveBeenCalledExactlyOnceWith("base",[{id:"second",action:"reword",message:"Updated subject\n\nRetained details\n"},{id:"first",action:"pick",message:commits[0].message}]);expect(actions.close).toHaveBeenCalledWith(false);
 });
@@ -31,7 +32,8 @@ it("edits the full message in a separate panel and submits the chosen order and 
 it("blocks a leading squash or fixup, empty edited messages, and dropping everything", async () => {
   await render();await action("aaa111","squash");expect(button("Start rebase").disabled).toBe(true);expect(document.querySelector('[role="alert"]')?.textContent).toContain("preceding commit");
   await action("aaa111","pick");await action("bbb222","reword");const textarea=document.querySelector<HTMLTextAreaElement>("textarea")!;
-  await act(async () => {Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(textarea,"  ");textarea.dispatchEvent(new Event("input",{bubbles:true}));});expect(button("Start rebase").disabled).toBe(true);
+  await fillText(textarea, "  ");
+  expect(button("Start rebase").disabled).toBe(true);
   await action("aaa111","drop");await action("bbb222","drop");expect(button("Start rebase").disabled).toBe(true);expect(document.querySelector('[role="alert"]')?.textContent).toContain("at least one");expect(actions.start).not.toHaveBeenCalled();
   await click("Reset plan");expect(button("Start rebase").disabled).toBe(false);
 });

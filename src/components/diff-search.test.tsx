@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -25,10 +26,8 @@ async function key(target: EventTarget, key: string, options: KeyboardEventInit 
 }
 async function query(text: string) {
   const input=document.querySelector("input")!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,text);
-    input.dispatchEvent(new Event("input",{bubbles:true}));
-  });return input;
+  await fillText(input, text);
+  return input;
 }
 
 it("opens with Ctrl+F and Cmd+F, navigates with Enter, and closes before a dialog", async () => {

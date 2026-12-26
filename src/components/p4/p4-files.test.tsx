@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -105,10 +106,7 @@ it.each([false,true])("keeps containers of versioned files visible (Windows: %s)
 
 async function filterFiles(term: string, delay = 250) {
   const input = container.querySelector<HTMLInputElement>("input")!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, term);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await fillText(input, term);
   await act(async () => vi.advanceTimersByTimeAsync(delay));
 }
 

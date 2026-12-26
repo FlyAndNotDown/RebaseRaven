@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
 import { deferred } from "@/test/deferred";
 import { activityApi } from "@/lib/activity";
 import { act } from "react";
@@ -39,7 +40,7 @@ async function check(label:string) {
 }
 async function rules(value:string) {
   const textarea=document.getElementById("sparse-checkout-rules") as HTMLTextAreaElement;expect(textarea).not.toBeNull();
-  await act(async () => {Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(textarea,value);textarea.dispatchEvent(new Event("input",{bubbles:true}));});
+  await fillText(textarea, value);
 }
 async function select() {await check("Use sparse checkout");await rules("src");}
 

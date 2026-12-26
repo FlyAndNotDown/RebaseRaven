@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText, pressKey } from "@/test/input";
 import { Resource } from "@tauri-apps/api/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -72,33 +73,21 @@ async function render() {
 
 const input = () => host.querySelector("input")!;
 const button = (text: string) => [...host.querySelectorAll("button")].find(node => node.textContent === text)!;
-async function typeQuery(value: string) {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
-    input().dispatchEvent(new Event("input", { bubbles: true }));
-  });
-}
-async function press(key: string, options: KeyboardEventInit = {}) {
-  await act(async () => {
-    input().dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true, bubbles: true, ...options }));
-  });
-}
-
 it("only starts a read for confirmed text and clears both the draft and results", async () => {
   const read = vi.spyOn(gitApi, "getCommits").mockResolvedValue([]);
   await render();
-  await typeQuery("  author:Example  ");
-  await press("Enter", { isComposing: true });
-  await press("Escape", { keyCode: 229 });
+  await fillText(input(), "  author:Example  ");
+  await pressKey(input(), "Enter", { isComposing: true });
+  await pressKey(input(), "Escape", { keyCode: 229 });
   expect(input().value).toBe("  author:Example  ");
   expect(gitApi.openHistorySearch).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Change 1");
-  await press("Enter");
+  await pressKey(input(), "Enter");
   expect(read).toHaveBeenCalledExactlyOnceWith(
     data.repo.path, COMMIT_PAGE, 0, { query: "author:Example", rid: 7 }, historyRevs, expect.any(Function),
   );
   expect(host.textContent).toContain("No matching commits");
-  await typeQuery("pending draft");
+  await fillText(input(), "pending draft");
   await act(async () => button("Clear filter").click());
   expect(input().value).toBe("");
   expect(host.textContent).toContain("Change 1");
@@ -109,17 +98,17 @@ it("retries the applied search without losing a later draft and closes the reade
   const read = vi.spyOn(gitApi, "getCommits")
     .mockRejectedValueOnce(new Error("History unavailable")).mockResolvedValue([commit(7)]);
   await render();
-  await typeQuery("subject");
-  await press("Enter");
+  await fillText(input(), "subject");
+  await pressKey(input(), "Enter");
   expect(host.querySelector('[role="alert"]')?.textContent).toBe("History unavailable");
-  await typeQuery("unsent");
+  await fillText(input(), "unsent");
   await act(async () => button("Retry").click());
   expect(read.mock.calls.map(args => args[3])).toEqual([
     { query: "subject", rid: 7 }, { query: "subject", rid: 7 },
   ]);
   expect(host.textContent).toContain("Change 7");
   expect(input().value).toBe("unsent");
-  await press("Escape");
+  await pressKey(input(), "Escape");
   expect(close).toHaveBeenCalledTimes(2);
   expect(input().value).toBe("");
   expect(host.textContent).toContain("Change 1");

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText, pressKey } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -66,19 +67,8 @@ const options = () => [...dialog().querySelectorAll<HTMLButtonElement>('[role="o
 const input = () => dialog().querySelector("input")!;
 const modifier = /Mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
 
-async function press(key: string, target: EventTarget = window, extra?: KeyboardEventInit) {
-  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra });
-  await act(async () => { target.dispatchEvent(event); });
-  return event.defaultPrevented;
-}
-
-async function search(query: string) {
-  const field = input();
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, query);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-}
+const press = (key: string, target: EventTarget = window, extra?: KeyboardEventInit) => pressKey(target, key, extra);
+const search = (query: string) => fillText(input(), query);
 
 it("keeps global shortcuts active without enumerating branches when closed", async () => {
   const branches = git.snapshot.branches;

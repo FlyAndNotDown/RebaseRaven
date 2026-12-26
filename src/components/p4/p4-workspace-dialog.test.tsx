@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
@@ -16,7 +17,7 @@ function button(text: string) {const el=[...document.querySelectorAll("button")]
 async function click(text: string) {await act(async () => button(text).click());}
 async function enter(label: string, value: string) {
   const node=document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
-  await act(async () => {Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(node,value);node.dispatchEvent(new Event("input",{bubbles:true}));});
+  await fillText(node, value);
 }
 async function show(value=settings()) {api.workspaceSettings.mockResolvedValue(value);await act(async () => root.render(<TooltipProvider><P4WorkspaceDialog /></TooltipProvider>));}
 beforeEach(() => {Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();host=document.createElement("div");document.body.append(host);root=createRoot(host);});

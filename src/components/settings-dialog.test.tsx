@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { dispatchText } from "@/test/input";
 import { gitApi } from "@/lib/git";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -90,8 +91,7 @@ it("serializes Git identity edits and does not duplicate a pending blur on close
     const input = document.querySelector<HTMLInputElement>("#git-name")!;
     async function editName(name: string) {
       await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, name);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
+        dispatchText(input, name);
         input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
       });
     }

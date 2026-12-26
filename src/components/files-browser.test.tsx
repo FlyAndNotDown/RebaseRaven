@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -53,10 +54,7 @@ afterEach(async () => {
 
 async function search(query: string) {
   const input = host.querySelector("input")!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await fillText(input, query);
   await act(async () => { await vi.advanceTimersByTimeAsync(220); });
 }
 

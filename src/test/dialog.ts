@@ -1,4 +1,5 @@
 import { act } from "react";
+import { fillText } from "./input";
 
 // Nested dialogs are portalled outside the root and hide their parent.
 export function dialog() {
@@ -25,10 +26,6 @@ export function field(id: string) {
   return element;
 }
 
-export async function input(id: string, value: string) {
-  const element = field(id);
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, value);
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+export function input(id: string, value: string) {
+  return fillText(field(id), value);
 }
