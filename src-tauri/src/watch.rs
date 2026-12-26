@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -63,24 +63,12 @@ enum WatchFault {
     Other(notify::Error),
 }
 
+#[derive(Default)]
 pub struct WatchState {
     watchers: Arc<Mutex<HashMap<String, WatchEntry>>>,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
     plan: Arc<Mutex<WatchPlan>>,
-    attach: Mutex<Option<mpsc::Sender<AttachRequest>>>,
-    started: Mutex<bool>,
-}
-
-impl Default for WatchState {
-    fn default() -> Self {
-        Self {
-            watchers: Arc::new(Mutex::new(HashMap::new())),
-            pending: Arc::new(Mutex::new(HashMap::new())),
-            plan: Arc::new(Mutex::new(WatchPlan::default())),
-            attach: Mutex::new(None),
-            started: Mutex::new(false),
-        }
-    }
+    attach: OnceLock<mpsc::Sender<AttachRequest>>,
 }
 
 fn skip_watch_dir(name: &str) -> bool {
@@ -428,15 +416,16 @@ fn note_change(
         return;
     }
     for path in paths {
+        let text = path.to_string_lossy();
+        if slot.paths.iter().any(|existing| existing == &text) {
+            continue;
+        }
         if slot.paths.len() >= IGNORE_BATCH {
             slot.overflow = true;
             slot.paths.clear();
             return;
         }
-        let text = path.to_string_lossy().into_owned();
-        if !slot.paths.iter().any(|existing| existing == &text) {
-            slot.paths.push(text);
-        }
+        slot.paths.push(text.into_owned());
     }
 }
 
@@ -525,16 +514,8 @@ fn watch_path(
     Ok(WatchEntry { watcher, rules })
 }
 
-fn ensure_debouncer(app: &AppHandle, state: &WatchState) {
-    let mut started = state.started.lock().unwrap_or_else(|err| err.into_inner());
-    if *started {
-        return;
-    }
-    *started = true;
-    drop(started);
-
-    let (sender, receiver) = mpsc::channel();
-    *state.attach.lock().unwrap_or_else(|err| err.into_inner()) = Some(sender);
+fn start_debouncer(app: &AppHandle, state: &WatchState) -> mpsc::Sender<AttachRequest> {
+    let (sender, receiver) = mpsc::channel::<AttachRequest>();
     let pending = state.pending.clone();
     let watchers = state.watchers.clone();
     let app = app.clone();
@@ -610,16 +591,11 @@ fn ensure_debouncer(app: &AppHandle, state: &WatchState) {
             );
         }
     });
+    sender
 }
 
 pub fn sync_watches(app: &AppHandle, state: &WatchState, paths: Vec<String>) -> AppResult<()> {
-    ensure_debouncer(app, state);
-    let attach = state
-        .attach
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone()
-        .ok_or_else(|| crate::error::AppError::msg("Could not watch folder"))?;
+    let attach = state.attach.get_or_init(|| start_debouncer(app, state));
 
     let wanted: HashSet<String> = paths
         .into_iter()
@@ -759,6 +735,28 @@ mod tests {
             handler(Ok(rename(RenameMode::To).add_path(link)));
         }
         assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn repeated_changes_at_the_batch_limit_keep_their_paths() {
+        let rules = Arc::new(IgnoreRules::fixed_only());
+        let pending = Mutex::default();
+        let paths: Vec<_> = (0..super::IGNORE_BATCH)
+            .map(|index| Path::new("repo").join(format!("{index}.txt")))
+            .collect();
+        let add = |paths: &[_]| super::note_change(&pending, "repo", paths, &rules, false);
+        add(&paths);
+        add(&paths[..1]);
+        {
+            let map = pending.lock().unwrap();
+            assert!(!map["repo"].overflow);
+            assert_eq!(map["repo"].paths.len(), paths.len());
+        }
+        add(&["repo/extra.txt".into()]);
+        add(&paths[..1]);
+        let map = pending.lock().unwrap();
+        assert!(map["repo"].overflow);
+        assert!(map["repo"].paths.is_empty());
     }
 
     #[test]
