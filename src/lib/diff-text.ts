@@ -1,4 +1,5 @@
 import { commonTextEdges } from "./text-boundary";
+import { changeRun } from "./diff-select";
 import { ownValue } from "./record";
 
 export interface TextSpan {
@@ -197,10 +198,7 @@ export function diffLineSpans(lines: DiffTextLine[]): TextSpan[][] {
       index += 1;
       continue;
     }
-    let deleteEnd = index;
-    while (deleteEnd < lines.length && lines[deleteEnd].kind === "delete") deleteEnd += 1;
-    let addEnd = deleteEnd;
-    while (addEnd < lines.length && lines[addEnd].kind === "add") addEnd += 1;
+    const { deleteEnd, addEnd } = changeRun(lines, index);
     const deleteCount = deleteEnd - index;
     const addCount = addEnd - deleteEnd;
     const pairs = Math.min(deleteCount, addCount);

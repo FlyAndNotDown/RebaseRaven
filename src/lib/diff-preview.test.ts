@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { changeStarts, lineEndingPreview } from "./diff-preview";
 import { p4ComparisonDiff } from "./p4-comparison";
+import type { DiffLine } from "@/types/diff";
 
 function compare(before: string, after: string) {
   return p4ComparisonDiff({ kind: "text", path: "cache.ts", before, after });
@@ -29,6 +30,34 @@ it("drops empty hunks, honors direction and leaves incomplete previews alone", (
   expect(lineEndingPreview(compare("a\r\n", "a"))).toBeNull();
   expect(lineEndingPreview(compare("a\r\n", " a\n"))).toBeNull();
   expect(lineEndingPreview(compare("a\r\nb\n", "a\nb\r\n"))?.direction).toBe("CRLF ↔ LF");
+});
+
+it("never pairs orphan deletions across hunk boundaries and keeps a real replacement", () => {
+  const hunk = { kind: "hunk", content: "@@", oldLineno: null, newLineno: null };
+  const deleted = (content: string, n: number): DiffLine =>
+    ({ kind: "delete", oldLineno: n, newLineno: null, content, crlf: true });
+  const added = (content: string, n: number): DiffLine =>
+    ({ kind: "add", oldLineno: null, newLineno: n, content, crlf: false });
+  const orphaned = [hunk, deleted("same", 1), deleted("other", 2), hunk, added("same", 6)];
+  const edited = [deleted("before", 7), added("after", 7)];
+  const lines = [...orphaned, ...edited, hunk, deleted("all", 9), added("all", 9)];
+  const result = lineEndingPreview({ ...compare("", ""), lines })!;
+  expect(result.diff.lines).toEqual([...orphaned, ...edited]);
+  expect(result.direction).toBe("CRLF → LF");
+  expect(lines).toHaveLength(10);
+});
+
+it("preserves source line numbers during aligned conversions in both directions", () => {
+  const source = compare("a\r\nb\n", "a\nb\r\n");
+  const extra = { kind: "add", content: "edit", oldLineno: null, newLineno: 4, crlf: false };
+  const context = { kind: "context", content: "tail", oldLineno: 3, newLineno: 3 };
+  const result = lineEndingPreview({ ...source, lines: [...source.lines, context, extra] })!;
+  expect(result.direction).toBe("CRLF ↔ LF");
+  expect(result.diff.lines.slice(1)).toEqual([
+    { kind: "context", content: "a", oldLineno: 1, newLineno: 1 },
+    { kind: "context", content: "b", oldLineno: 2, newLineno: 2 },
+    context, extra,
+  ]);
 });
 
 it.each([0, 1])("keeps 65 real edits in a 1,000-line conversion with %i insertions", inserted => {

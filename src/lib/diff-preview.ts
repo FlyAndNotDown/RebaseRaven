@@ -1,6 +1,6 @@
 import { diffArrays } from "diff";
 import type { DiffLine, FileDiff } from "@/types/diff";
-import { isChange } from "./diff-select";
+import { changeRun, isChange } from "./diff-select";
 
 export function changeStarts(lines: DiffLine[]) {
   const starts: number[] = [];
@@ -15,7 +15,6 @@ function converted(left: DiffLine, right: DiffLine) {
 }
 
 function* conversions(before: DiffLine[], after: DiffLine[]): Generator<[number, number]> {
-  if (!after.length) return;
   const parts = diffArrays(before, after, { maxEditLength: 128, comparator: converted });
   if (parts) {
     let old = 0, next = 0;
@@ -54,26 +53,39 @@ export function lineEndingPreview(diff: FileDiff) {
   const filtered: DiffLine[] = [];
   let toLF = false;
   let toCRLF = false;
+  function pushConversion(left: DiffLine, right: DiffLine) {
+    if (right.crlf) toCRLF = true;
+    else toLF = true;
+    filtered.push({ kind: "context", content: left.content, oldLineno: left.oldLineno, newLineno: right.newLineno });
+  }
   for (let i = 0; i < lines.length;) {
     if (lines[i].kind !== "delete") {
       filtered.push(lines[i++]);
       continue;
     }
-    const start = i;
-    while (lines[i]?.kind === "delete") i++;
-    const middle = i;
-    while (lines[i]?.kind === "add") i++;
-    const before = lines.slice(start, middle);
-    const after = lines.slice(middle, i);
+    const { deleteEnd, addEnd } = changeRun(lines, i);
+    // A deletion alone or a single replacement needs no sequence alignment.
+    if (deleteEnd === addEnd || addEnd === i + 2) {
+      if (deleteEnd < addEnd && converted(lines[i], lines[deleteEnd])) {
+        pushConversion(lines[i], lines[deleteEnd]);
+        i = addEnd;
+      } else {
+        while (i < addEnd) filtered.push(lines[i++]);
+      }
+      continue;
+    }
+    const before = lines.slice(i, deleteEnd);
+    const after = lines.slice(deleteEnd, addEnd);
+    i = addEnd;
+    if (before.length === after.length && before.every((left, index) => converted(left, after[index]))) {
+      for (let j = 0; j < before.length; j++) pushConversion(before[j], after[j]);
+      continue;
+    }
     let old = 0, next = 0;
     for (const [leftIndex, rightIndex] of conversions(before, after)) {
       while (old < leftIndex) filtered.push(before[old++]);
       while (next < rightIndex) filtered.push(after[next++]);
-      const left = before[old++];
-      const right = after[next++];
-      if (right.crlf) toCRLF = true;
-      else toLF = true;
-      filtered.push({ kind: "context", content: left.content, oldLineno: left.oldLineno, newLineno: right.newLineno });
+      pushConversion(before[old++], after[next++]);
     }
     while (old < before.length) filtered.push(before[old++]);
     while (next < after.length) filtered.push(after[next++]);

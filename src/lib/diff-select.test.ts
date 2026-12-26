@@ -52,4 +52,17 @@ describe("diff line selection", () => {
       { old: null, new: 20 },
     ]);
   });
+
+  it("leaves the opposite column blank for unpaired changes on either side of a hunk", () => {
+    const rows = splitRows([
+      line("delete", 1, null), line("hunk", null, null),
+      line("add", null, 2), line("delete", 3, null),
+      line("add", null, 3), line("add", null, 4), line("delete", 5, null),
+    ]);
+    expect(rows).toEqual([
+      { kind: "pair", left: 0, right: null }, { kind: "hunk", index: 1 },
+      { kind: "pair", left: null, right: 2 }, { kind: "pair", left: 3, right: 4 },
+      { kind: "pair", left: null, right: 5 }, { kind: "pair", left: 6, right: null },
+    ]);
+  });
 });

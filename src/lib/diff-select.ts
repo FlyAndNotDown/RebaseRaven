@@ -5,6 +5,15 @@ export function isChange(line: DiffLine | undefined) {
   return line?.kind === "add" || line?.kind === "delete";
 }
 
+/** Exclusive ends of adjacent removals and additions. Either side may be empty. */
+export function changeRun(lines: readonly Pick<DiffLine, "kind">[], start: number) {
+  let deleteEnd = start;
+  while (deleteEnd < lines.length && lines[deleteEnd].kind === "delete") deleteEnd++;
+  let addEnd = deleteEnd;
+  while (addEnd < lines.length && lines[addEnd].kind === "add") addEnd++;
+  return { deleteEnd, addEnd };
+}
+
 /** The changed line indices under each hunk header, keyed by the header's index. */
 export function hunkChanges(lines: DiffLine[]): Map<number, number[]> {
   const hunks = new Map<number, number[]>();
@@ -49,18 +58,16 @@ export function splitRows(lines: DiffLine[]): SplitRow[] {
       index += 1;
       continue;
     }
-    if (line.kind !== "delete" && line.kind !== "add") {
+    if (!isChange(line)) {
       rows.push({ kind: "pair", left: index, right: index });
       index += 1;
       continue;
     }
-    const deletes: number[] = [];
-    while (index < lines.length && lines[index].kind === "delete") deletes.push(index++);
-    const adds: number[] = [];
-    while (index < lines.length && lines[index].kind === "add") adds.push(index++);
-    for (let pair = 0; pair < Math.max(deletes.length, adds.length); pair += 1) {
-      rows.push({ kind: "pair", left: deletes[pair] ?? null, right: adds[pair] ?? null });
+    const { deleteEnd, addEnd } = changeRun(lines, index);
+    for (let left = index, right = deleteEnd; left < deleteEnd || right < addEnd; left++, right++) {
+      rows.push({ kind: "pair", left: left < deleteEnd ? left : null, right: right < addEnd ? right : null });
     }
+    index = addEnd;
   }
   return rows;
 }
