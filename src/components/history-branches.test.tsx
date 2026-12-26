@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { stubResizeObserver } from "@/test/resize-observer";
+import { click, dialog } from "@/test/dialog";
 import { fillText, pressKey } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -82,6 +83,11 @@ async function context(node: Element) {
   });
 }
 
+async function choose(node: Element, label: string) {
+  await context(node);
+  await act(async () => item(label).click());
+}
+
 it("opens the current branch folders and the most specific configured remote only on first visit", async () => {
   historyExpanded = null;
   await render();
@@ -141,10 +147,69 @@ it("compares the selected range in tree order and ignores nested watch button ke
   await pressKey(refRow("Branch review"), "Enter");
   await pressKey(refRow("Branch main"), " ", { shiftKey: true });
   await pressKey(refRow("Branch stable").querySelector("button")!, "Enter");
-  await context(refRow("Branch main"));
-  await act(async () => item("Compare").click());
+  await choose(refRow("Branch main"), "Compare");
   expect(actions.openComparison).toHaveBeenCalledExactlyOnceWith(
     { rev: "refs/heads/main", label: "main" },
     { rev: "refs/heads/review", label: "review" },
   );
+});
+
+it("keeps collapsed branches in a multi-selection but excludes branches hidden by a filter", async () => {
+  await render();
+  await pressKey(refRow("Branch main"), "Enter");
+  await pressKey(refRow("Branch topic/tools"), "Enter", { metaKey: true });
+  historyExpanded = DEFAULT_HISTORY_EXPANDED;
+  await render();
+  expect(refRow("Branch topic/tools")).toBeNull();
+  await choose(refRow("Branch main"), "Show in history");
+  expect(actions.setHistoryRevs).toHaveBeenCalledExactlyOnceWith(["refs/heads/main", "refs/heads/topic/tools"]);
+  await fillText(input(), "main");
+  await pressKey(input(), "Enter");
+  await context(refRow("Branch main"));
+  expect(item("Compare")).toBeUndefined();
+  expect(item("Checkout")).toBeTruthy();
+});
+
+it("only changes visibility for the chosen branches and preserves same-name tags", async () => {
+  historyRevs = ["refs/tags/stable", "refs/heads/stable"];
+  await render();
+  const stable = refRow("Branch stable");
+  await pressKey(stable, "Enter");
+  await pressKey(refRow("Branch review"), " ", { ctrlKey: true });
+  await choose(stable, "Show in history");
+  expect(actions.setHistoryRevs).toHaveBeenLastCalledWith([...historyRevs, "refs/heads/review"]);
+  await choose(stable, "Hide from history");
+  expect(actions.setHistoryRevs).toHaveBeenLastCalledWith(["refs/tags/stable"]);
+});
+
+it("checks out a nested tag using its full ref and fetches from the exact configured remote", async () => {
+  historyExpanded = [...DEFAULT_HISTORY_EXPANDED, "tag/release"];
+  await render();
+  await choose(refRow("Tag release/first"), "Checkout");
+  expect(actions.checkoutBranch).toHaveBeenCalledExactlyOnceWith("refs/tags/release/first");
+  const remote = [...host.querySelectorAll("button")].find(button => button.textContent === "team/core")!;
+  await choose(remote, "Fetch");
+  expect(actions.fetchRemote).toHaveBeenCalledExactlyOnceWith("team/core");
+});
+
+it("reviews a range without the current branch and resumes after confirming an unmerged branch", async () => {
+  actions.deleteBranch.mockResolvedValueOnce("unmerged").mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+  await render();
+  await pressKey(refRow("Branch topic/tools"), " ");
+  await pressKey(refRow("Branch review"), " ", { shiftKey: true });
+  await choose(refRow("Branch main"), "Delete");
+  expect(dialog().textContent).toContain("refs/heads/main");
+  expect(dialog().textContent).toContain("refs/heads/review");
+  expect(dialog().textContent).not.toContain("topic/tools");
+  expect(actions.deleteBranch).not.toHaveBeenCalled();
+  await click("Delete");
+  expect(actions.deleteBranch).toHaveBeenCalledTimes(1);
+  await click("Delete anyway");
+  const owner = { tabId: "project", repoPath: data.repo.path };
+  expect(actions.deleteBranch.mock.calls).toEqual([
+    ["refs/heads/main", false, owner],
+    ["refs/heads/main", true, owner],
+    ["refs/heads/review", false, owner],
+  ]);
+  expect(refRow("Branch main").getAttribute("aria-pressed")).toBe("false");
 });

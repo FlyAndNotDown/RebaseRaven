@@ -2,7 +2,7 @@ import { useRefDeletion } from "./use-ref-deletion";
 import { useBranchDeletion } from "./use-branch-deletion";
 import { BranchRows } from "./history-branch-rows";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
-import { buildBranchTree, folderIdsForPath, indexBranchTree, markTagNodes, type BranchTreeNode } from "@/lib/branch-tree";
+import { buildBranchTree, buildTagTree, folderIdsForPath, indexBranches, visibleBranchRows, type BranchTreeNode } from "@/lib/branch-tree";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HistoryFilter } from "./history-filter";
 import { AddRemoteDialog } from "@/components/lazy-dialogs";
@@ -114,16 +114,8 @@ export function HistoryBranches() {
   }, [tracking, needle]);
 
   const tagTree = useMemo(() => {
-    const items = (branches?.tags ?? []).filter(
-      (tag) => !needle || tag.name.toLowerCase().includes(needle),
-    );
-    return markTagNodes(
-      buildBranchTree(
-        items.map((tag) => ({ name: tag.name, fullRef: `refs/tags/${tag.name}`, isHead: false, isRemote: false, upstream: null })),
-        (tag) => tag.name.split("/"),
-        "tag",
-      ),
-    );
+    const tags = branches?.tags ?? [];
+    return buildTagTree(needle ? tags.filter(tag => tag.name.toLowerCase().includes(needle)) : tags);
   }, [branches?.tags, needle]);
 
   function toggleFolder(id: string) {
@@ -189,11 +181,14 @@ export function HistoryBranches() {
         : []),
     ];
   }, [localTree, needle, remotes, t, tagTree]);
-  const { rows, visibleRefs, byRef } = useMemo(() => indexBranchTree(root, expanded, forceOpen), [root, expanded, forceOpen]);
+  const { rows, visibleRefs } = useMemo(() => visibleBranchRows(root, expanded, forceOpen), [root, expanded, forceOpen]);
   const { viewportRef, start, end, before, after } = useWindowedRows(rows.length, 28, 12, 640);
   const selectedSet = useMemo(() => new Set(selectedRefs), [selectedRefs]);
-  const selectedBranches = useMemo(() => selectedRefs.map(ref => byRef.get(ref))
-    .filter((branch): branch is BranchInfo => Boolean(branch)), [byRef, selectedRefs]);
+  const multi = selectedRefs.length > 1;
+  const byRef = useMemo(() => multi ? indexBranches(root) : null, [root, multi]);
+  const selectedBranches = useMemo(() => byRef
+    ? selectedRefs.map(ref => byRef.get(ref)).filter((branch): branch is BranchInfo => Boolean(branch))
+    : [], [byRef, selectedRefs]);
 
   return (
     <div

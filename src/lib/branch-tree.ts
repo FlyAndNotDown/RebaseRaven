@@ -1,4 +1,4 @@
-import type { BranchInfo } from "@/types/git";
+import type { BranchInfo, TagInfo } from "@/types/git";
 import { branchBaseName } from "./branches";
 
 export type BranchTreeNode = {
@@ -12,33 +12,37 @@ export type BranchTreeNode = {
 
 export type BranchTreeRow = { node: BranchTreeNode; depth: number };
 
-/** Index even collapsed branches by full ref and keep visible order for range selection. */
-export function indexBranchTree(nodes: BranchTreeNode[], expanded: ReadonlySet<string>, forceOpen: boolean) {
-  const rows: BranchTreeRow[] = [];
-  const visibleRefs: string[] = [];
+/** Multi-selection includes branches inside collapsed folders, but excludes filtered refs. */
+export function indexBranches(nodes: BranchTreeNode[]) {
   const byRef = new Map<string, BranchInfo>();
-  function visit(items: BranchTreeNode[], shown: boolean, depth: number) {
+  function visit(items: BranchTreeNode[]) {
     for (const node of items) {
-      if (shown) rows.push({ node, depth });
-      if (node.branch) {
-        byRef.set(node.branch.fullRef, node.branch);
-        if (shown) visibleRefs.push(node.branch.fullRef);
-      }
-      if (node.children.length) {
-        visit(node.children, shown && (forceOpen || !!node.branch || !!node.tag || expanded.has(node.id)), depth + 1);
-      }
+      if (node.branch) byRef.set(node.branch.fullRef, node.branch);
+      if (node.children.length) visit(node.children);
     }
   }
-  visit(nodes, true, 0);
-  return { rows, visibleRefs, byRef };
+  visit(nodes);
+  return byRef;
 }
 
-export function markTagNodes(nodes: BranchTreeNode[]): BranchTreeNode[] {
-  return nodes.map((node) => ({
-    ...node,
-    tag: node.branch?.name,
-    branch: undefined,
-    children: markTagNodes(node.children),
+/** Only visible branches participate in Shift selection. */
+export function visibleBranchRows(nodes: BranchTreeNode[], expanded: ReadonlySet<string>, forceOpen: boolean) {
+  const rows: BranchTreeRow[] = [];
+  const visibleRefs: string[] = [];
+  function visit(items: BranchTreeNode[], depth: number) {
+    for (const node of items) {
+      rows.push({ node, depth });
+      if (node.branch) visibleRefs.push(node.branch.fullRef);
+      if (node.children.length && (forceOpen || expanded.has(node.id))) visit(node.children, depth + 1);
+    }
+  }
+  visit(nodes, 0);
+  return { rows, visibleRefs };
+}
+
+export function buildTagTree(tags: TagInfo[]) {
+  return buildTree(tags, tag => tag.name.split("/"), "tag", (tag, id, label) => ({
+    id, label, tag: tag.name, children: [],
   }));
 }
 
@@ -46,52 +50,54 @@ export function buildBranchTree(
   branches: BranchInfo[],
   segmentsOf: (branch: BranchInfo) => string[],
   prefix: string,
-): BranchTreeNode[] {
-  const root: Folder = { folders: new Map(), branches: [] };
-  for (const branch of branches) {
-    const segments = segmentsOf(branch).filter(Boolean);
+) {
+  return buildTree(branches, segmentsOf, prefix, (branch, id, label) => ({
+    id, label, branch, children: [],
+  }));
+}
+
+type Folder<T> = {
+  folders: Map<string, Folder<T>>;
+  items: T[];
+};
+
+function buildTree<T extends { name: string }>(
+  items: T[],
+  segmentsOf: (item: T) => string[],
+  prefix: string,
+  leaf: (item: T, id: string, label: string) => BranchTreeNode,
+) {
+  const root: Folder<T> = { folders: new Map(), items: [] };
+  for (const item of items) {
+    const segments = segmentsOf(item).filter(Boolean);
     if (segments.length === 0) continue;
     let folder = root;
     for (let index = 0; index < segments.length - 1; index++) {
       const name = segments[index];
       let child = folder.folders.get(name);
       if (!child) {
-        child = { folders: new Map(), branches: [] };
+        child = { folders: new Map(), items: [] };
         folder.folders.set(name, child);
       }
       folder = child;
     }
-    folder.branches.push(branch);
+    folder.items.push(item);
   }
-  return folderToNodes(root, prefix);
-}
 
-type Folder = {
-  folders: Map<string, Folder>;
-  branches: BranchInfo[];
-};
-
-function folderToNodes(folder: Folder, prefix: string): BranchTreeNode[] {
-  const nodes: BranchTreeNode[] = [];
-  const folderNames = [...folder.folders.keys()].sort((left, right) => left.localeCompare(right));
-  for (const name of folderNames) {
-    const id = `${prefix}/${name}`;
-    nodes.push({
-      id,
-      label: name,
-      children: folderToNodes(folder.folders.get(name)!, id),
-    });
+  function toNodes(folder: Folder<T>, path: string): BranchTreeNode[] {
+    const nodes: BranchTreeNode[] = [];
+    const folders = [...folder.folders].sort(([left], [right]) => left.localeCompare(right));
+    for (const [name, child] of folders) {
+      const id = `${path}/${name}`;
+      nodes.push({ id, label: name, children: toNodes(child, id) });
+    }
+    folder.items.sort((left, right) => left.name.localeCompare(right.name));
+    for (const item of folder.items) {
+      nodes.push(leaf(item, `${path}:${item.name}`, branchBaseName(item.name)));
+    }
+    return nodes;
   }
-  folder.branches.sort((left, right) => left.name.localeCompare(right.name));
-  for (const branch of folder.branches) {
-    nodes.push({
-      id: `${prefix}:${branch.name}`,
-      label: branchBaseName(branch.name),
-      branch,
-      children: [],
-    });
-  }
-  return nodes;
+  return toNodes(root, prefix);
 }
 
 export function folderIdsForPath(prefix: string, segments: string[]) {
