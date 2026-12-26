@@ -8,7 +8,7 @@ use crate::error::GIT_BACKGROUND_TIMEOUT as BACKGROUND_TIMEOUT;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 const MAX_PROGRESS_LINES: usize = 8;
@@ -192,69 +192,6 @@ fn configure_git_args(command: &mut Command, root: Option<&Path>, args: &[&str])
     }
     command.args(args);
     Ok(())
-}
-
-/// A killed git cannot release its lock files, and every later command would
-/// then fail on them. Only locks created after `since` are removed.
-fn git_path(root: &Path, flag: &str) -> Option<PathBuf> {
-    let absolute = ["rev-parse", "--path-format=absolute", flag];
-    let plain = ["rev-parse", flag];
-    for args in [absolute.as_slice(), plain.as_slice()] {
-        let Ok(output) = run_git(root, args) else {
-            return None;
-        };
-        if !output.status.success() {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if text.is_empty() {
-            continue;
-        }
-        let path = PathBuf::from(&text);
-        return Some(if path.is_absolute() {
-            path
-        } else {
-            root.join(path)
-        });
-    }
-    None
-}
-
-fn remove_stale_locks(root: &Path, since: SystemTime) {
-    let Some(git_dir) = git_path(root, "--git-dir") else {
-        return;
-    };
-    let common = git_path(root, "--git-common-dir").unwrap_or_else(|| git_dir.clone());
-    let mut candidates = vec![
-        git_dir.join("index.lock"),
-        git_dir.join("HEAD.lock"),
-        git_dir.join("ORIG_HEAD.lock"),
-        common.join("packed-refs.lock"),
-        common.join("config.lock"),
-        common.join("shallow.lock"),
-    ];
-    let mut dirs = vec![common.join("refs")];
-    while let Some(dir) = dirs.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "lock") {
-                candidates.push(path);
-            }
-        }
-    }
-    for lock in candidates {
-        let fresh = fs::metadata(&lock)
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|modified| modified >= since);
-        if fresh {
-            let _ = fs::remove_file(&lock);
-        }
-    }
 }
 
 fn diagnostic_code(subcommand: &[&str], background: bool) -> Code {
@@ -497,7 +434,6 @@ fn run_git_progress_io(
             command.env(key, value);
         }
     }
-    let started = SystemTime::now();
     let mut trace = trace_command(&command, args, background);
     let mut capture = ProgressCapture::default();
     let lfs_transfer = matches!(args, ["lfs", "fetch" | "pull" | "push" | "checkout", ..]);
@@ -518,11 +454,6 @@ fn run_git_progress_io(
         },
         result.as_ref().err(),
     );
-    if !background && result.as_ref().is_err_and(|error| error.is_cancelled()) {
-        if let Some(root) = root {
-            remove_stale_locks(root, started);
-        }
-    }
     result
 }
 
@@ -540,6 +471,7 @@ impl ProgressLimits {
 }
 
 const PROGRESS_POLL: Duration = Duration::from_millis(30);
+const CANCEL_GRACE: Duration = Duration::from_millis(100);
 const STOP_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 struct ProgressReader<R> {
@@ -573,7 +505,6 @@ enum ProgressStop {
 #[derive(Default)]
 struct ProgressCapture {
     status: Option<std::process::ExitStatus>,
-    stopped: bool,
     stdout: Vec<u8>,
     stderr: String,
 }
@@ -654,6 +585,7 @@ fn run_progress_command(
     let mut last_activity = started;
     let mut stopped = None;
     let mut stopped_at = None;
+    let mut force_at = None;
     let status = loop {
         let now = Instant::now();
         let bytes = activity.load(Ordering::Relaxed);
@@ -676,14 +608,26 @@ fn run_progress_command(
                 None
             };
             if let Some(reason) = reason {
-                process.terminate();
+                // Git knows which locks belong to it. File timestamps cannot
+                // distinguish them from those of a concurrent writer.
+                if matches!(reason, ProgressStop::Cancelled)
+                    && crate::platform::request_process_tree_exit(process.child.id())
+                {
+                    force_at = Some(now + CANCEL_GRACE);
+                } else {
+                    process.terminate();
+                }
                 stopped = Some(reason);
                 stopped_at = Some(now);
             }
         }
-        // Keep the launcher unreaped while helpers can still own its pipes.
-        // The owned process tree can then stop them without a recycled PID.
-        if stdout_done && stderr_done {
+        if force_at.is_some_and(|deadline| now >= deadline) {
+            process.terminate();
+            force_at = None;
+        }
+        // Keep the launcher unreaped until all signals have been sent and
+        // helpers have closed the pipes, so its PID cannot be recycled.
+        if force_at.is_none() && stdout_done && stderr_done {
             match process.try_wait() {
                 Ok(Some(status)) => break Some(status),
                 Ok(None) => {}
@@ -732,7 +676,6 @@ fn run_progress_command(
     }
     if let Some(capture) = capture {
         capture.status = status;
-        capture.stopped = stopped.is_some();
         capture.stdout.clone_from(&stdout_bytes);
         capture.stderr = String::from_utf8_lossy(&diagnostic_stderr.take()).into_owned();
     }
@@ -1452,6 +1395,33 @@ mod progress_tests {
     #[test]
     fn a_manual_operation_has_no_background_deadline() {
         run_progress_command(&mut fixture("manual"), false, None, None, &mut |_| {}, None).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_still_stops_a_helper_that_ignores_termination() {
+        let mut command = git_command("sh");
+        command
+            .args(["-c", "trap '' TERM; echo ready >&2; exec sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let result = run_progress_command(
+            &mut command,
+            false,
+            Some(cancel.clone()),
+            None,
+            &mut |line| {
+                if line == "ready" {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+            None,
+        );
+        assert!(result.unwrap_err().is_cancelled());
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

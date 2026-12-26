@@ -2757,6 +2757,49 @@ fn cancelling_a_clone_stops_git_and_removes_the_folder() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
+#[test]
+fn cancelling_a_ref_transaction_releases_only_the_commands_own_lock() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "note", "base\n", "base");
+    let hook = repo.path().join("hooks/reference-transaction");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        "#!/bin/sh\nif test \"$1\" = prepared; then\n echo prepared >&2\n exec sleep 5\nfi\n",
+    )
+    .unwrap();
+    make_executable(&hook).unwrap();
+    let other = repo.path().join("config.lock");
+    let operation = "cancel-ref-transaction";
+    let result = with_cancel(Some(operation), || {
+        run_git_ok_progress(
+            &root,
+            &[
+                "-c",
+                "core.hooksPath=.git/hooks",
+                "update-ref",
+                "refs/heads/incoming",
+                "HEAD",
+            ],
+            |line| {
+                if line == "prepared" {
+                    fs::write(&other, "another writer").unwrap();
+                    assert!(cancel_activity(operation));
+                }
+            },
+        )
+    });
+    let concurrent = fs::read_to_string(&other);
+    let committed = ref_exists(&repo, "refs/heads/incoming");
+    let locked = repo.path().join("refs/heads/incoming.lock").exists();
+    fs::remove_dir_all(root).unwrap();
+    assert!(result.unwrap_err().is_cancelled());
+    assert!(!committed);
+    assert!(!locked);
+    assert_eq!(concurrent.unwrap(), "another writer");
+}
+
 #[test]
 fn detached_head_cannot_be_used_as_a_branch_for_pull_or_push() {
     let (root, mut repo) = temp_repo();
