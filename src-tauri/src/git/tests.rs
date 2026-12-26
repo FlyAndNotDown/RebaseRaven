@@ -1250,6 +1250,31 @@ fn blame_parser_merges_runs_and_skips_uncommitted_lines() {
 }
 
 #[test]
+fn blame_parser_counts_raw_source_lines_without_treating_them_as_metadata() {
+    let id = "a".repeat(40);
+    let other = "b".repeat(40);
+    let mut input =
+        format!("{id} 1 1 2\nauthor Example\nauthor-time 100\n\tauthor Someone Else\n{id} 2 2\n\t")
+            .into_bytes();
+    input.extend_from_slice(b"\xff\xfe\n");
+    input.extend_from_slice(
+        format!(
+            "{other} 1 3 1\nauthor Other\nauthor-time 200\n\t\n\
+             {id} 3 4 1\n\tauthor-time 300\n"
+        )
+        .as_bytes(),
+    );
+    let hunks = parse_blame_porcelain(BufReader::with_capacity(3, input.as_slice())).unwrap();
+    assert_eq!(hunks.len(), 3);
+    assert_eq!((hunks[0].start, hunks[0].count), (0, 2));
+    assert_eq!(hunks[1].author, "Other");
+    assert_eq!(hunks[2].start, 3);
+    assert_eq!(hunks[2].commit_id, id);
+    assert_eq!(hunks[2].author, "Example");
+    assert_eq!(hunks[2].time, 100);
+}
+
+#[test]
 fn blame_parser_keeps_author_names_that_start_with_metadata_words() {
     for author in ["mail author", "timely author", "tz author"] {
         let id = "1".repeat(40);

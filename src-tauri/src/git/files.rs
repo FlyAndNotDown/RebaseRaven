@@ -300,69 +300,55 @@ pub(super) fn read_text_prefix(path: &Path) -> AppResult<(Vec<u8>, bool)> {
 
 pub(super) fn parse_blame_porcelain(mut reader: impl BufRead) -> AppResult<Vec<BlameHunk>> {
     let mut bytes = Vec::new();
-    let mut known: std::collections::HashMap<String, (String, i64)> =
-        std::collections::HashMap::new();
+    let mut known = HashMap::new();
     let mut hunks: Vec<BlameHunk> = Vec::new();
     let mut oid = String::new();
-    let mut author = String::new();
+    let mut author = None;
     let mut time = 0_i64;
-    let mut described = false;
     let mut line_no = 0_u32;
     while read_git_line(&mut reader, &mut bytes)? {
-        let text = String::from_utf8_lossy(&bytes);
-        let line = text.as_ref();
-        if let Some(header) = blame_header(line) {
-            header.clone_into(&mut oid);
-            described = false;
-            author.clear();
-            time = 0;
+        // The tab marks a source line. Only the preceding metadata needs
+        // decoding, even when the file contains non-UTF-8 text.
+        if !bytes.starts_with(b"\t") {
+            let line = String::from_utf8_lossy(&bytes);
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            match key {
+                "author" => author = Some(value.to_owned()),
+                "author-time" => time = value.trim().parse().unwrap_or(0),
+                id if id == oid || is_full_oid(id) => {
+                    id.clone_into(&mut oid);
+                    author = None;
+                    time = 0;
+                }
+                _ => {}
+            }
             continue;
         }
-        if let Some(name) = line.strip_prefix("author ") {
-            author = name.to_string();
-            described = true;
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("author-time ") {
-            time = value.trim().parse().unwrap_or(0);
-            continue;
-        }
-        if !line.starts_with('\t') {
-            continue;
-        }
-        if oid.is_empty() || oid.chars().all(|ch| ch == '0') {
-            line_no += 1;
-            continue;
-        }
-        let (author, time) = if described {
-            known.insert(oid.clone(), (author.clone(), time));
-            (author.clone(), time)
-        } else {
-            known
-                .get(&oid)
-                .map(|(name, when)| (name.clone(), *when))
-                .unwrap_or_else(|| (String::new(), 0))
-        };
+        let start = line_no;
+        line_no += 1;
         if let Some(last) = hunks.last_mut() {
-            if last.commit_id == oid && last.start + last.count == line_no {
+            if last.commit_id == oid && last.start + last.count == start {
                 last.count += 1;
-                line_no += 1;
                 continue;
             }
         }
+        if oid.is_empty() || oid.bytes().all(|byte| byte == b'0') {
+            continue;
+        }
+        // Porcelain describes each commit once, even across disjoint ranges.
+        if let Some(name) = author.take() {
+            known.insert(oid.clone(), (name, time));
+        }
+        let (author, time) = known.get(&oid).cloned().unwrap_or_default();
         hunks.push(BlameHunk {
-            start: line_no,
+            start,
             count: 1,
             commit_id: oid.clone(),
             author,
             time,
         });
-        line_no += 1;
     }
     Ok(hunks)
-}
-
-fn blame_header(line: &str) -> Option<&str> {
-    let (oid, _) = line.split_once(' ')?;
-    is_full_oid(oid).then_some(oid)
 }

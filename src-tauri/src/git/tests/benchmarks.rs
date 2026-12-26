@@ -4,6 +4,35 @@ use std::fmt::Write;
 use std::time::Instant;
 
 #[test]
+#[ignore = "parses 100,000 lines of porcelain blame output"]
+fn bench_blame_runs() {
+    let ids = ["1".repeat(40), "2".repeat(40)];
+    for run in [1, 1000] {
+        let mut input = String::new();
+        for line in 0..100_000 {
+            let id = &ids[(line / run) % ids.len()];
+            let number = line + 1;
+            write!(input, "{id} {number} {number}").unwrap();
+            if line % run == 0 {
+                write!(input, " {run}").unwrap();
+            }
+            input.push('\n');
+            if line == 0 || line == run {
+                input.push_str("author Example\nauthor-time 100\nfilename sample.txt\n");
+            }
+            input.push_str("\tsample line\n");
+        }
+        let start = Instant::now();
+        let hunks = parse_blame_porcelain(input.as_bytes()).unwrap();
+        println!("100k blame lines in runs of {run}: {:?}", start.elapsed());
+        assert_eq!(hunks.len(), 100_000 / run);
+        assert!(hunks
+            .iter()
+            .all(|h| h.count as usize == run && h.author == "Example"));
+    }
+}
+
+#[test]
 #[ignore = "imports 100,000 local commits"]
 fn bench_file_history_walk() {
     let (root, repo) = temp_repo();
