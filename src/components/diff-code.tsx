@@ -1,5 +1,5 @@
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
-import { useTranslation } from "react-i18next";
+import { formatNumber, useTranslation } from "@/i18n";
 import { useDiffSearch } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -77,8 +77,9 @@ export const DiffCode = memo(function DiffCode({
   lineActions?: DiffLineActions;
   split?: boolean;
 }) {
-  const { t, i18n } = useTranslation();
-  const formatNumber = (value: number) => new Intl.NumberFormat(i18n.resolvedLanguage ?? "en").format(value);
+  const { t } = useTranslation();
+  const staged = lineActions?.staged;
+  const canDiscard = !staged && lineActions?.allowDiscard;
   const search = useDiffSearch();
   const lineSpans = useMemo(() => diffLineSpans(diff.lines), [diff]);
   const syntax = useSyntaxRanges(diff);
@@ -87,7 +88,8 @@ export const DiffCode = memo(function DiffCode({
     textColumns(line.kind === "hunk" ? hunkLabel(line.content) : line.content),
   ), [diff.lines]);
   const widest = useMemo(() => columns.reduce((max, width) => Math.max(max, width), 0), [columns]);
-  const hunks = useMemo(() => hunkChanges(diff.lines), [diff]);
+  const canSelect = Boolean(lineActions);
+  const hunks = useMemo(() => canSelect ? hunkChanges(diff.lines) : null, [diff.lines, canSelect]);
   const pairs = useMemo(() => (split ? splitRows(diff.lines) : null), [diff, split]);
   const [paneWidth, setPaneWidth] = useState(0);
   const [ch, setCh] = useState(7.2);
@@ -145,19 +147,20 @@ export const DiffCode = memo(function DiffCode({
     if (viewport && jumpToChange !== undefined) scrollToChange(viewport);
   }, [viewport, jumpToChange, split]);
 
-  // Picks belong to one diff; a reloaded diff starts with none.
-  const [picks, setPicks] = useState<{ diff: FileDiff; set: ReadonlySet<number>; anchor: number | null }>(
-    () => ({ diff, set: NO_PICKS, anchor: null }),
+  // The same diff can become read-only or switch sides while a selection is open.
+  const scope = useMemo(() => ({ diff, staged }), [diff, staged]);
+  const [picks, setPicks] = useState<{ scope: typeof scope; set: ReadonlySet<number>; anchor: number | null }>(
+    () => ({ scope, set: NO_PICKS, anchor: null }),
   );
-  if (picks.diff !== diff) setPicks({ diff, set: NO_PICKS, anchor: null });
-  const picked = picks.diff === diff ? picks.set : NO_PICKS;
-  const anchor = picks.diff === diff ? picks.anchor : null;
+  if (picks.scope !== scope) setPicks({ scope, set: NO_PICKS, anchor: null });
+  const picked = picks.scope === scope ? picks.set : NO_PICKS;
+  const anchor = picks.scope === scope ? picks.anchor : null;
   const drag = useRef<{ base: ReadonlySet<number>; from: number; adding: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [pendingDiscard, setConfirmDiscard] = useState<{ diff: FileDiff; indices: number[] } | null>(null);
-  if (pendingDiscard && pendingDiscard.diff !== diff) setConfirmDiscard(null);
-  const confirmDiscard = pendingDiscard?.diff === diff ? pendingDiscard.indices : null;
-  useLayoutEffect(() => { drag.current = null; }, [diff]);
+  const [pendingDiscard, setConfirmDiscard] = useState<{ scope: typeof scope; indices: number[] } | null>(null);
+  const confirmDiscard = canDiscard && pendingDiscard?.scope === scope ? pendingDiscard.indices : null;
+  if (pendingDiscard && !confirmDiscard) setConfirmDiscard(null);
+  useLayoutEffect(() => { drag.current = null; }, [scope]);
 
   useEffect(() => {
     const end = () => {
@@ -188,7 +191,7 @@ export const DiffCode = memo(function DiffCode({
   }, [rows.viewport, split]);
 
   function setPicked(set: ReadonlySet<number>, nextAnchor: number | null) {
-    setPicks({ diff, set, anchor: nextAnchor });
+    setPicks({ scope, set, anchor: nextAnchor });
   }
 
   function pressLine(event: MouseEvent, index: number) {
@@ -208,7 +211,7 @@ export const DiffCode = memo(function DiffCode({
 
   function enterLine(event: MouseEvent, index: number) {
     const current = drag.current;
-    if (!current || (event.buttons & 1) === 0) return;
+    if (!current || busy || (event.buttons & 1) === 0) return;
     const next = new Set(current.base);
     for (const item of changeRange(diff.lines, current.from, index)) {
       if (current.adding) next.add(item);
@@ -218,11 +221,11 @@ export const DiffCode = memo(function DiffCode({
   }
 
   async function run(action: LineAction, indices: number[]) {
-    if (!lineActions || indices.length === 0) return;
+    if (!lineActions || busy || !indices.length || (action === "discard" && !canDiscard)) return;
     setBusy(true);
     try {
       if (await lineActions.onApply(action, lineRefs(diff.lines, indices))) {
-        setPicks(current => current.diff === diff ? { diff, set: NO_PICKS, anchor: null } : current);
+        setPicks(current => current.scope === scope ? { scope, set: NO_PICKS, anchor: null } : current);
       }
     } finally {
       setBusy(false);
@@ -230,7 +233,7 @@ export const DiffCode = memo(function DiffCode({
   }
 
   function request(action: LineAction, indices: number[]) {
-    if (action === "discard") setConfirmDiscard({ diff, indices });
+    if (action === "discard") setConfirmDiscard({ scope, indices });
     else void run(action, indices);
   }
 
@@ -285,14 +288,14 @@ export const DiffCode = memo(function DiffCode({
   }
 
   function hunkActions(index: number) {
-    const hunkLines = hunks.get(index);
+    const hunkLines = hunks?.get(index);
     if (!lineActions || !hunkLines?.length) return null;
     return (
       <span className="sticky right-2 ml-auto flex shrink-0 gap-1 pl-4 font-sans">
         <HunkButton disabled={busy} onClick={() => request(forward, hunkLines)}>
           {t(forward === "stage" ? "git-files.stageHunk" : "git-files.unstageHunk")}
         </HunkButton>
-        {lineActions.allowDiscard ? (
+        {canDiscard ? (
           <HunkButton disabled={busy} onClick={() => request("discard", hunkLines)}>
             {t("git-files.discardHunk")}
           </HunkButton>
@@ -390,7 +393,7 @@ export const DiffCode = memo(function DiffCode({
           <Button size="xs" disabled={busy} onClick={() => request(forward, [...picked])}>
             {t(forward === "stage" ? "git-files.stageLines" : "git-files.unstageLines")}
           </Button>
-          {lineActions.allowDiscard ? (
+          {canDiscard ? (
             <Button size="xs" variant="outline" disabled={busy} onClick={() => request("discard", [...picked])}>
               {t("git-files.discardLines")}
             </Button>
