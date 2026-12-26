@@ -8,7 +8,6 @@ use crate::p4::cli::{self, P4Env};
 use crate::p4::parse::{file_type_is_binary, parse_ztag, valid_depot_path};
 use serde::Serialize;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,6 +122,7 @@ pub fn resolve_accept(connection: &P4Connection, path: &str, mode: &str) -> AppR
 }
 
 const MANUAL_MERGE_LIMIT: usize = 2 * 1024 * 1024;
+const MANUAL_MERGE_TEXT: &str = "Manual merge requires UTF-8 text files smaller than 2 MiB.";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,14 +133,24 @@ pub struct P4ManualResolve {
     pub fingerprint: String,
 }
 
-fn merge_text(bytes: Vec<u8>, truncated: bool) -> AppResult<String> {
-    if truncated || bytes.len() > MANUAL_MERGE_LIMIT || bytes.contains(&0) {
-        return Err(AppError::msg(
-            "Manual merge requires UTF-8 text files smaller than 2 MiB.",
-        ));
+fn validate_merge_bytes(bytes: &[u8]) -> AppResult<()> {
+    if bytes.len() > MANUAL_MERGE_LIMIT || bytes.contains(&0) {
+        return Err(AppError::msg(MANUAL_MERGE_TEXT));
     }
-    String::from_utf8(bytes)
-        .map_err(|_| AppError::msg("Manual merge requires UTF-8 text files smaller than 2 MiB."))
+    Ok(())
+}
+
+fn merge_text(bytes: Vec<u8>, truncated: bool) -> AppResult<String> {
+    if truncated {
+        return Err(AppError::msg(MANUAL_MERGE_TEXT));
+    }
+    validate_merge_bytes(&bytes)?;
+    String::from_utf8(bytes).map_err(|_| AppError::msg(MANUAL_MERGE_TEXT))
+}
+
+fn read_merge_file(path: &Path) -> AppResult<String> {
+    let (bytes, truncated) = crate::fsutil::read_regular_prefix(path, MANUAL_MERGE_LIMIT)?;
+    merge_text(bytes, truncated)
 }
 
 fn manual_resolve_snapshot(
@@ -173,9 +183,7 @@ fn manual_resolve_snapshot(
     if file_type_is_binary(&field(&record, "type"))
         || file_type_is_binary(&field(&record, "headType"))
     {
-        return Err(AppError::msg(
-            "Manual merge requires UTF-8 text files smaller than 2 MiB.",
-        ));
+        return Err(AppError::msg(MANUAL_MERGE_TEXT));
     }
     let local = PathBuf::from(field(&record, "clientFile"));
     if !local.is_absolute() || !fs::symlink_metadata(&local)?.file_type().is_file() {
@@ -185,13 +193,7 @@ fn manual_resolve_snapshot(
         .parent()
         .ok_or_else(|| AppError::msg("Choose a regular workspace file."))?;
     workspace_directory_path(Path::new(&connection.root), parent.to_path_buf())?;
-    let yours = merge_text(
-        std::io::BufReader::new(fs::File::open(&local)?)
-            .take((MANUAL_MERGE_LIMIT + 1) as u64)
-            .bytes()
-            .collect::<Result<Vec<_>, _>>()?,
-        false,
-    )?;
+    let yours = read_merge_file(&local)?;
     let read_revision = |file: &str, rev: &str| -> AppResult<String> {
         if !valid_depot_path(file) || !file.starts_with("//") {
             return Err(AppError::msg(
@@ -241,7 +243,7 @@ pub fn manual_resolve_apply(
     fingerprint: &str,
 ) -> AppResult<()> {
     use std::io::Write;
-    merge_text(text.as_bytes().to_vec(), false)?;
+    validate_merge_bytes(text.as_bytes())?;
     if crate::conflict_markers::has_unresolved_markers(text) {
         return Err(AppError::msg("Remove conflict markers before resolving."));
     }
@@ -291,7 +293,7 @@ pub fn manual_resolve_external(
             "The operation or workspace changed. Preview it again before applying.",
         ));
     }
-    merge_text(text.as_bytes().to_vec(), false)?;
+    validate_merge_bytes(text.as_bytes())?;
     let directory = tempfile::tempdir()?;
     let base = directory.path().join("base.txt");
     let yours = directory.path().join("yours.txt");
@@ -302,13 +304,7 @@ pub fn manual_resolve_external(
     fs::write(&theirs, &view.theirs)?;
     fs::write(&result, text)?;
     crate::git::merge_files_external(tool, directory.path(), &base, &yours, &theirs, &result)?;
-    let result = merge_text(
-        std::io::BufReader::new(fs::File::open(result)?)
-            .take((MANUAL_MERGE_LIMIT + 1) as u64)
-            .bytes()
-            .collect::<Result<Vec<_>, _>>()?,
-        false,
-    )?;
+    let result = read_merge_file(&result)?;
     if manual_resolve_snapshot(connection, path)?.0.fingerprint != fingerprint {
         return Err(AppError::msg(
             "The operation or workspace changed. Preview it again before applying.",
@@ -587,6 +583,42 @@ fn resolve_still_open(env: &P4Env, path: &str) -> AppResult<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_merge_files_must_be_complete_utf8_and_within_the_byte_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("result.txt");
+        for text in ["", "first\r\nsecond\n", "café\n"] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(read_merge_file(&path).unwrap(), text);
+        }
+        let mut content = "é".repeat(MANUAL_MERGE_LIMIT / 2);
+        fs::write(&path, &content).unwrap();
+        assert_eq!(read_merge_file(&path).unwrap(), content);
+        content.push('!');
+        assert!(validate_merge_bytes(content.as_bytes()).is_err());
+        for bytes in [content.as_bytes(), b"a\0b", b"bad\xff"] {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(
+                read_merge_file(&path).unwrap_err().to_string(),
+                MANUAL_MERGE_TEXT
+            );
+        }
+        assert!(merge_text(b"prefix".to_vec(), true).is_err());
+        assert!(read_merge_file(dir.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_external_merge_result_cannot_redirect_the_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        let result = dir.path().join("result");
+        fs::write(&original, "different file").unwrap();
+        std::os::unix::fs::symlink(original, &result).unwrap();
+        assert!(read_merge_file(&result).is_err());
+    }
+
     #[test]
     fn resolve_summary_names_the_pending_source_and_base() {
         let tagged = "\
