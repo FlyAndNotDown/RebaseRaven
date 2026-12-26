@@ -11,7 +11,6 @@ import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
 import { t, useTranslation } from "@/i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FolderOpenIcon, SquarePenIcon, XIcon } from "lucide-react";
-import { toast } from "sonner";
 import { HistoryMetadata } from "@/components/revision-meta";
 import { BuiltinAvatar } from "@/components/builtin-avatar";
 import { DiffLines } from "@/components/diff-viewer";
@@ -75,7 +74,8 @@ export function FilesBrowser() {
     setPin(null);
     setOpen((current) => new Set([...current, ...ancestorDirs(fileFocus.path)]));
   }
-  const { entries, loadingDirs, loadDir } = useGitDirectories(repoPath, open, fileQuery.invalidate);
+  const directories = useGitDirectories(repoPath, open, fileQuery.invalidate);
+  const { entries, loadingDirs, loadDir } = directories;
 
   const fileMenu = (entry: FileTreeEntry) => (
     <ContextMenuContent>
@@ -151,21 +151,7 @@ export function FilesBrowser() {
                       setPath(next);
                       setPin(null);
                     }}
-                    onLoadDir={async (dir) => {
-                      try {
-                        const items = await gitApi.listDirectory(repoPath, dir);
-                        return items.map((item) => ({
-                          path: item.path,
-                          name: item.name,
-                          dir: item.dir,
-                          ignored: item.ignored,
-                          kind: item.kind,
-                        }));
-                      } catch (error) {
-                        toast.error(errorMessage(error));
-                        return null;
-                      }
-                    }}
+                    directories={directories}
                   />
                   {fileQuery.result.truncated && !fileQuery.error && (
                     <Button size="xs" variant="ghost" disabled={!fileQuery.next} onClick={fileQuery.next}>
