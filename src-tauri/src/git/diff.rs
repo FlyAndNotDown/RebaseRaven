@@ -121,24 +121,12 @@ pub(super) fn untracked_diff_bytes(
     ensure_inside_workdir(repo, path)?;
     let mut args = diff_args(ignore_whitespace);
     args.extend(["--no-index", "--", "/dev/null", path]);
-    let mut child = spawn_git_stdout(repo.workdir(), &args)?;
-    let reader = child
-        .stdout
-        .take()
-        .ok_or_else(|| AppError::msg("Could not read Git diff"))?;
-    let child = processes.track(child)?;
-    let (bytes, truncated) = read_patch_prefix(reader, None)?;
-    processes.active()?;
-    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
-    if truncated {
-        child.finish_preview();
-    } else {
-        let status = child.wait()?;
-        if !status.success() && status.code() != Some(1) {
-            return Err(AppError::msg("Could not read the new file's diff"));
-        }
-    }
-    Ok((bytes, truncated))
+    read_patch_stream(
+        spawn_git_stdout(repo.workdir(), &args)?,
+        processes,
+        PatchCommand::NoIndex,
+        |reader| read_patch_prefix(reader, None),
+    )
 }
 
 pub fn commit_details(root: &Path, oid: &str) -> AppResult<CommitDetails> {
@@ -318,21 +306,53 @@ fn patch_preview(
     fingerprint: bool,
     processes: &ReadProcesses,
 ) -> AppResult<WorkdirDiff> {
-    let mut child = spawn_git_stdout(root, args)?;
-    let reader = child
+    processes.active()?;
+    let (result, _) = read_patch_stream(
+        spawn_git_stdout(root, args)?,
+        processes,
+        PatchCommand::Tracked,
+        |reader| read_diff_preview(reader, path, staged, fingerprint),
+    )?;
+    Ok(result)
+}
+
+enum PatchCommand {
+    Tracked,
+    NoIndex,
+}
+
+fn read_patch_stream<T>(
+    mut child: crate::diagnostics::LoggedChild,
+    processes: &ReadProcesses,
+    command: PatchCommand,
+    read: impl FnOnce(&mut dyn Read) -> AppResult<(T, bool)>,
+) -> AppResult<(T, bool)> {
+    let mut reader = child
         .stdout
         .take()
         .ok_or_else(|| AppError::msg("Could not read Git diff"))?;
     let child = processes.track(child)?;
-    let (result, stopped_early) = read_diff_preview(reader, path, staged, fingerprint)?;
+    let (result, stopped_early) = read(&mut reader)?;
     processes.active()?;
-    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
     if stopped_early {
-        child.finish_preview();
+        child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .finish_preview();
     } else {
-        child.wait_checked("Could not read Git diff")?;
+        match command {
+            PatchCommand::Tracked => processes.wait_checked(&child, "Could not read Git diff")?,
+            // --no-index reports differences with exit code 1.
+            PatchCommand::NoIndex => {
+                processes.wait_until(&child, |child| match child.try_wait()? {
+                    None => Ok(false),
+                    Some(status) if matches!(status.code(), Some(0 | 1)) => Ok(true),
+                    Some(_) => Err(AppError::msg("Could not read the new file's diff")),
+                })?
+            }
+        }
     }
-    Ok(result)
+    Ok((result, stopped_early))
 }
 
 /// Retain complete preview lines only. Feed the entire patch to the review
@@ -728,6 +748,72 @@ pub(super) fn unquote_git_path(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::parse_unified_diff;
+
+    #[cfg(unix)]
+    fn patch_helper(script: &str) -> crate::diagnostics::LoggedChild {
+        use crate::diagnostics::{Code, CommandTrace};
+        use std::process::Stdio;
+        let mut command = super::git_command("/bin/sh");
+        command
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        CommandTrace::new(Code::GitDiff, &command)
+            .spawn(command)
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_patch_interrupts_exit_waits_for_tracked_and_new_files() {
+        use super::{read_patch_prefix, read_patch_stream, PatchCommand, ReadProcesses};
+        use std::time::{Duration, Instant};
+        for command in [PatchCommand::Tracked, PatchCommand::NoIndex] {
+            let processes = ReadProcesses::default();
+            let child = patch_helper("exec 1>&-; exec sleep 3");
+            let (done, eof) = std::sync::mpsc::channel();
+            let result = std::thread::scope(|scope| {
+                let waiting = scope.spawn(|| {
+                    read_patch_stream(child, &processes, command, |reader| {
+                        let prefix = read_patch_prefix(reader, None)?;
+                        done.send(()).unwrap();
+                        Ok(prefix)
+                    })
+                });
+                eof.recv_timeout(Duration::from_secs(2)).unwrap();
+                std::thread::sleep(Duration::from_millis(60));
+                let start = Instant::now();
+                processes.close();
+                let result = waiting.join().unwrap();
+                assert!(start.elapsed() < Duration::from_secs(2));
+                result
+            });
+            assert!(result.unwrap_err().is_cancelled());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_new_file_diffs_accept_an_exit_code_of_one() {
+        use super::{read_patch_prefix, read_patch_stream, PatchCommand, ReadProcesses};
+        let run = |command, script| {
+            read_patch_stream(
+                patch_helper(script),
+                &ReadProcesses::default(),
+                command,
+                |reader| read_patch_prefix(reader, None),
+            )
+        };
+        assert!(run(PatchCommand::NoIndex, "exit 1").is_ok());
+        assert!(run(PatchCommand::NoIndex, "exit 2").is_err());
+        let failure = run(
+            PatchCommand::Tracked,
+            "printf 'invalid revision\\n' >&2; exit 1",
+        )
+        .unwrap_err();
+        assert_eq!(failure.to_string(), "invalid revision");
+    }
 
     #[test]
     #[ignore = "parses a large synthetic patch for line staging"]

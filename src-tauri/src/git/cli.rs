@@ -62,15 +62,20 @@ impl ReadProcesses {
     }
 
     pub(super) fn wait_checked(&self, child: &Mutex<LoggedChild>, failure: &str) -> AppResult<()> {
+        self.wait_until(child, |child| child.try_wait_checked(failure))
+    }
+
+    pub(super) fn wait_until(
+        &self,
+        child: &Mutex<LoggedChild>,
+        poll: impl Fn(&mut LoggedChild) -> AppResult<bool>,
+    ) -> AppResult<()> {
         // EOF can precede exit. Release the handle between checks so close()
         // can still interrupt the process even after the last byte arrived.
         let mut delay = Duration::from_micros(50);
         loop {
             self.active()?;
-            let done = child
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .try_wait_checked(failure);
+            let done = poll(&mut child.lock().unwrap_or_else(|err| err.into_inner()));
             self.active()?;
             if done? {
                 return Ok(());

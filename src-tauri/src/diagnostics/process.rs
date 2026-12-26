@@ -281,6 +281,13 @@ impl LoggedChild {
         self.completed(status);
         Ok(status)
     }
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let status = self.child.try_wait()?;
+        if let Some(status) = status {
+            self.completed(status);
+        }
+        Ok(status)
+    }
     pub(crate) fn wait_checked(&mut self, fallback: &str) -> AppResult<()> {
         let status = self.child.wait()?;
         self.check_status(status, fallback)
