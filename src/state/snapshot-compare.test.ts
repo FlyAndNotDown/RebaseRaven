@@ -55,6 +55,31 @@ describe("sameSnapshot", () => {
   it("is never the same as a missing snapshot", () => {
     expect(sameSnapshot(null, snapshot())).toBe(false);
   });
+
+  it("detects operation head and detached state changes with an unchanged tip", () => {
+    const base = snapshot();
+    const operation = { kind: "rebase", headName: "topic", onto: "a1", step: 1, total: 3, message: null };
+    const before = snapshot({ repo: { ...base.repo, operation } });
+    const after = snapshot({ repo: { ...base.repo, operation: { ...operation, headName: "renamed" } } });
+    expect(sameSnapshot(before, after)).toBe(false);
+    expect(sameSnapshot(base, snapshot({ branches: { ...base.branches, isDetached: true } }))).toBe(false);
+    expect(historyGraphChanged(base, snapshot({ repo: { ...base.repo, isDetached: true } }))).toBe(true);
+  });
+
+  it("refreshes the amended message and graph when a replacement keeps the HEAD id", () => {
+    const head = {
+      id: "a1", shortId: "a1", summary: "Original", body: "Details",
+      authorName: "Example", authorEmail: "author@example.invalid", timestamp: 100,
+      parents: ["p1"], refs: [], onCurrentBranch: true, onTrackingBranch: false,
+    };
+    const before = snapshot({ headCommit: head });
+    expect(sameSnapshot(before, structuredClone(before))).toBe(true);
+    for (const change of [{ summary: "Edited" }, { body: "Updated" }, { parents: ["p2"] }]) {
+      const after = snapshot({ headCommit: { ...head, ...change } });
+      expect(sameSnapshot(before, after)).toBe(false);
+      expect(historyGraphChanged(before, after)).toBe(true);
+    }
+  });
 });
 
 describe("sameDiff", () => {

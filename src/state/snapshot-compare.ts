@@ -19,6 +19,17 @@ export function keepRemoteBranches(
   };
 }
 
+function sameHead(left: WorkspaceSnapshot["headCommit"], right: WorkspaceSnapshot["headCommit"]) {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  // Replacement objects can change the visible message and ancestry without
+  // changing the object ID reported by Git.
+  return left.id === right.id && left.summary === right.summary && left.body === right.body &&
+    left.authorName === right.authorName && left.authorEmail === right.authorEmail &&
+    left.timestamp === right.timestamp && left.parents.length === right.parents.length &&
+    left.parents.every((parent, index) => parent === right.parents[index]);
+}
+
 export function historyGraphChanged(
   previous: WorkspaceSnapshot | null | undefined,
   next: WorkspaceSnapshot,
@@ -28,9 +39,12 @@ export function historyGraphChanged(
   if (!before) return true;
   return (
     before.headId !== after.headId ||
+    before.currentBranch !== after.currentBranch ||
+    before.isDetached !== after.isDetached ||
     before.ahead !== after.ahead ||
     before.behind !== after.behind ||
     before.upstream !== after.upstream ||
+    !sameHead(previous.headCommit, next.headCommit) ||
     !sameRefs(previous.branches, next.branches)
   );
 }
@@ -74,6 +88,7 @@ export function shouldRefreshBinaryDiff(hint: RefreshHint, repoPath: string, fil
 }
 
 export function sameFiles(left: FileStatus[], right: FileStatus[]) {
+  if (left === right) return true;
   if (left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
     const a = left[index];
@@ -110,42 +125,43 @@ export function sameDiff(left: FileDiff | null, right: FileDiff | null) {
 
 export function sameRefs(previous: WorkspaceSnapshot["branches"], next: WorkspaceSnapshot["branches"]) {
   if (previous === next) return true;
-  if (previous.current !== next.current || previous.remoteLoaded !== next.remoteLoaded) return false;
+  if (previous.current !== next.current || previous.isDetached !== next.isDetached ||
+      previous.remoteLoaded !== next.remoteLoaded) return false;
   for (const group of ["local", "remote"] as const) {
     const before = previous[group];
     const after = next[group];
+    if (before === after) continue;
     if (before.length !== after.length || !before.every((ref, index) => {
       const other = after[index];
       return ref.name === other.name && ref.oid === other.oid && ref.fullRef === other.fullRef &&
-        ref.isHead === other.isHead && ref.upstream === other.upstream && ref.upstreamRef === other.upstreamRef;
+        ref.isHead === other.isHead && ref.isRemote === other.isRemote &&
+        ref.upstream === other.upstream && ref.upstreamRef === other.upstreamRef;
     })) return false;
   }
+  if (previous.tags === next.tags) return true;
   return previous.tags.length === next.tags.length && previous.tags.every((tag, index) =>
     tag.name === next.tags[index].name && tag.oid === next.tags[index].oid,
   );
 }
 
 export function sameSnapshot(previous: WorkspaceSnapshot | null | undefined, next: WorkspaceSnapshot) {
-  if (!previous) return false;
+  if (previous === next) return true;
+  if (!previous || historyGraphChanged(previous, next)) return false;
   const before = previous.repo;
   const after = next.repo;
   if (
-    before.headId !== after.headId ||
-    before.currentBranch !== after.currentBranch ||
-    before.isDetached !== after.isDetached ||
-    before.ahead !== after.ahead ||
-    before.behind !== after.behind ||
-    before.upstream !== after.upstream ||
+    before.path !== after.path ||
+    before.name !== after.name ||
     before.rebase?.onto !== after.rebase?.onto ||
     before.rebase?.headName !== after.rebase?.headName ||
     before.rebase?.step !== after.rebase?.step ||
     before.rebase?.total !== after.rebase?.total ||
     before.operation?.kind !== after.operation?.kind ||
+    before.operation?.headName !== after.operation?.headName ||
     before.operation?.onto !== after.operation?.onto ||
     before.operation?.step !== after.operation?.step ||
     before.operation?.total !== after.operation?.total ||
-    before.operation?.message !== after.operation?.message ||
-    (previous.headCommit?.id ?? null) !== (next.headCommit?.id ?? null)
+    before.operation?.message !== after.operation?.message
   ) {
     return false;
   }
@@ -163,7 +179,7 @@ export function sameSnapshot(previous: WorkspaceSnapshot | null | undefined, nex
     const b = next.remotes[index];
     if (a.name !== b.name || a.url !== b.url || a.pushUrl !== b.pushUrl) return false;
   }
-  return sameRefs(previous.branches, next.branches);
+  return true;
 }
 
 export function sameRevs(left: string[], right: string[]) {

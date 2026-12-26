@@ -87,8 +87,8 @@ export function useGitRefresh({
     const changed = selection !== previous;
     const moved = source.kind === "mutation" && base?.repo.headId !== snapshot.repo.headId;
     if (changed) operations.invalidateRead(tabId, "change");
+    const same = source.kind === "watch" && sameSnapshot(base, snapshot);
     const publish = () => {
-      const same = source.kind === "watch" && sameSnapshot(base, snapshot);
       if (same && !changed) return;
       const updateStash = !same && (source.kind !== "mutation" || base?.stashes !== snapshot.stashes);
       patchSession(tabId, {
@@ -112,7 +112,7 @@ export function useGitRefresh({
     if (moved) refetchStaleHistory(tabId);
     const retryHistory = source.kind === "manual" && latest?.view === "history" &&
       !latest.commitsLoaded && !latest.commitsLoading;
-    if (retryHistory || (source.kind !== "mutation" && historyGraphChanged(base, snapshot))) {
+    if (retryHistory || (!same && source.kind !== "mutation" && historyGraphChanged(base, snapshot))) {
       invalidateHistory(tabId, latest?.view === "history");
     }
   }, [invalidateHistory, operations, patchSession, refetchStaleHistory, requestChangeDiff, sessionsRef, stashPatchFor]);
