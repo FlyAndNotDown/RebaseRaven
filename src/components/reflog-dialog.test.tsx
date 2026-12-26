@@ -73,6 +73,13 @@ async function reset(label: string) {
   await choose(label);
 }
 
+it("shows a localized fallback for a blank error instead of remaining busy", async () => {
+  vi.mocked(gitApi.headReflog).mockRejectedValueOnce(" ");
+  await show();
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toBe("Could not load the reflog.");
+  expect(dialog().querySelector('[role="status"]')).toBeNull();
+});
+
 it("clears stale errors, ignores superseded loads and reads again when reopened", async () => {
   const pending = deferred<ReflogEntry[]>();
   vi.mocked(gitApi.headReflog).mockRejectedValueOnce(new Error("History unavailable"))

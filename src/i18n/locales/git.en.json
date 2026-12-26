@@ -314,6 +314,7 @@
     "description": "Description",
     "when": "When",
     "loading": "Loading…",
+    "reflogFailed": "Could not load the reflog.",
     "the_reflog_is_empty": "The reflog is empty.",
     "show_in_history": "Show in history",
     "create_branch_here": "Create branch here…",

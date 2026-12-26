@@ -1,5 +1,5 @@
 import { t, useTranslation } from "@/i18n";
-import { useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { useHeadScope } from "@/state/use-head-scope";
 import { useReadRequest } from "@/state/use-read-request";
 import { ArrowDownToLineIcon, EllipsisIcon, FileDiffIcon, GitBranchIcon, HistoryIcon, ListChecksIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
@@ -31,12 +31,12 @@ import { useGitPick, type ResetMode } from "@/state/git-context";
 import type { ReflogEntry } from "@/types/git";
 
 export function ReflogDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  useTranslation();
+  const close = useCallback(() => onOpenChange(false), [onOpenChange]);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[min(40rem,calc(100vh-4rem))] flex-col gap-3 overflow-hidden sm:max-w-4xl">
         {/* Mounted per open so the list is read fresh each time. */}
-        <ReflogList onClose={() => onOpenChange(false)} />
+        <ReflogList onClose={close} />
       </DialogContent>
     </Dialog>
   );
@@ -65,20 +65,21 @@ function ReflogList({ onClose }: { onClose: () => void }) {
   }, [scope]);
   const { result } = useReadRequest(load);
   const entries = result?.status === "ready" ? result.value : null;
-  const error = result?.status === "error" ? errorMessage(result.error) : null;
+  const error = result?.status === "error"
+    ? errorMessage(result.error).trim() || t("git.ui.reflogFailed") : null;
   const [branchFrom, setBranchFrom] = useState<ReflogEntry | null>(null);
   const [hardReset, setHardReset] = useState<ReflogEntry | null>(null);
   if (!entries && branchFrom) setBranchFrom(null);
   if (!entries && hardReset) setHardReset(null);
 
-  function reset(entry: ReflogEntry, mode: ResetMode) {
-    if (mode === "hard") {
-      setHardReset(entry);
-      return;
-    }
+  const actOnEntry = useCallback((entry: ReflogEntry, action: EntryAction) => {
+    if (action === "create") return setBranchFrom(entry);
+    if (action === "hard") return setHardReset(entry);
     onClose();
-    void resetCommit(entry.id, mode, scope);
-  }
+    if (action === "history") void selectCommit(entry.id);
+    else if (action === "checkout") void checkoutDetached(entry.id);
+    else void resetCommit(entry.id, action, scope);
+  }, [checkoutDetached, onClose, resetCommit, scope, selectCommit]);
 
   return (
     <>
@@ -97,62 +98,9 @@ function ReflogList({ onClose }: { onClose: () => void }) {
         {error ? <p role="alert" className="p-4 text-sm text-destructive">{error}</p> : null}
         {!error && entries === null ? <p role="status" className="p-4 text-sm text-muted-foreground">{t("git.ui.loading")}</p> : null}
         {entries?.length === 0 ? <p className="p-4 text-sm text-muted-foreground">{t("git.ui.the_reflog_is_empty")}</p> : null}
-        {entries?.map((entry) => {
-          const { action, detail } = splitMessage(entry.message);
-          const title = [entry.message, entry.summary].filter(Boolean).join("\n");
-          return (
-            <div key={entry.selector} className="flex h-8 items-center gap-3 border-b px-3 last:border-b-0 hover:bg-muted/50">
-              <span className="w-24 shrink-0 truncate font-mono text-[11px] text-muted-foreground">{entry.selector}</span>
-              <span className="w-16 shrink-0 font-mono text-[11px]">{entry.shortId}</span>
-              <HoverTip label={title}>
-              <div className="min-w-0 flex-1 truncate text-sm">
-                {action ? <span className="mr-1.5 font-medium">{action}</span> : null}
-                <span className="text-muted-foreground">{detail}</span>
-              </div>
-              </HoverTip>
-              <HoverTip label={formatAbsoluteTime(entry.timestamp)}>
-              <span className="w-20 shrink-0 text-right text-[11px] text-muted-foreground tabular-nums">
-                {formatRelativeTime(entry.timestamp)}
-              </span>
-              </HoverTip>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon-xs" aria-label={t("git.dynamic.reflogActions", { ref: entry.selector })}>
-                    <EllipsisIcon />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-48">
-                  <DropdownMenuItem
-                    onClick={() => {
-                      onClose();
-                      void selectCommit(entry.id);
-                    }}
-                  ><HistoryIcon />{t("git.ui.show_in_history")}</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setBranchFrom(entry)}><GitBranchIcon />{t("git.ui.create_branch_here")}</DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => {
-                      onClose();
-                      void checkoutDetached(entry.id);
-                    }}
-                  ><ArrowDownToLineIcon />{t("git.ui.check_out_without_a_branch")}</DropdownMenuItem>
-                  {branch ? (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuSub>
-                        <DropdownMenuSubTrigger><RotateCcwIcon />{t("git.dynamic.resetHere", { branch })}</DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent>
-                          <DropdownMenuItem onClick={() => reset(entry, "soft")}><ListChecksIcon />{t("git.ui.soft_keep_changes_staged")}</DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => reset(entry, "mixed")}><FileDiffIcon />{t("git.ui.mixed_keep_changes_unstaged")}</DropdownMenuItem>
-                          <DropdownMenuItem variant="destructive" onClick={() => reset(entry, "hard")}><Trash2Icon />{t("git.ui.hard_discard_changes")}</DropdownMenuItem>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuSub>
-                    </>
-                  ) : null}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          );
-        })}
+        {entries?.map(entry => (
+          <ReflogRow key={entry.selector} entry={entry} branch={branch} onAction={actOnEntry} />
+        ))}
       </ScrollArea>
       <CreateBranchDialog
         open={branchFrom !== null}
@@ -182,6 +130,69 @@ function ReflogList({ onClose }: { onClose: () => void }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </>
+  );
+}
+
+type EntryAction = "history" | "create" | "checkout" | Extract<ResetMode, "soft" | "mixed" | "hard">;
+
+const ReflogRow = memo(function ReflogRow({ entry, branch, onAction }: {
+  entry: ReflogEntry;
+  branch: string | null;
+  onAction: (entry: ReflogEntry, action: EntryAction) => void;
+}) {
+  const { t } = useTranslation();
+  const { action, detail } = splitMessage(entry.message);
+  const title = [entry.message, entry.summary].filter(Boolean).join("\n");
+  return (
+    <div className="flex h-8 items-center gap-3 border-b px-3 last:border-b-0 hover:bg-muted/50">
+      <span className="w-24 shrink-0 truncate font-mono text-[11px] text-muted-foreground">{entry.selector}</span>
+      <span className="w-16 shrink-0 font-mono text-[11px]">{entry.shortId}</span>
+      <HoverTip label={title}>
+        <div className="min-w-0 flex-1 truncate text-sm">
+          {action ? <span className="mr-1.5 font-medium">{action}</span> : null}
+          <span className="text-muted-foreground">{detail}</span>
+        </div>
+      </HoverTip>
+      <HoverTip label={formatAbsoluteTime(entry.timestamp)}>
+        <span className="w-20 shrink-0 text-right text-[11px] text-muted-foreground tabular-nums">
+          {formatRelativeTime(entry.timestamp)}
+        </span>
+      </HoverTip>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon-xs" aria-label={t("git.dynamic.reflogActions", { ref: entry.selector })}>
+            <EllipsisIcon />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-48">
+          <EntryActions branch={branch} choose={action => onAction(entry, action)} />
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+});
+
+function EntryActions({ branch, choose }: { branch: string | null; choose: (action: EntryAction) => void }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <DropdownMenuItem onClick={() => choose("history")}><HistoryIcon />{t("git.ui.show_in_history")}</DropdownMenuItem>
+      <DropdownMenuItem onClick={() => choose("create")}><GitBranchIcon />{t("git.ui.create_branch_here")}</DropdownMenuItem>
+      <DropdownMenuItem onClick={() => choose("checkout")}><ArrowDownToLineIcon />{t("git.ui.check_out_without_a_branch")}</DropdownMenuItem>
+      {branch ? (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger><RotateCcwIcon />{t("git.dynamic.resetHere", { branch })}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <DropdownMenuItem onClick={() => choose("soft")}><ListChecksIcon />{t("git.ui.soft_keep_changes_staged")}</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => choose("mixed")}><FileDiffIcon />{t("git.ui.mixed_keep_changes_unstaged")}</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onClick={() => choose("hard")}><Trash2Icon />{t("git.ui.hard_discard_changes")}</DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </>
+      ) : null}
     </>
   );
 }

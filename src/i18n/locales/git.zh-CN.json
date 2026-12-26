@@ -314,6 +314,7 @@
     "description": "说明",
     "when": "时间",
     "loading": "正在加载…",
+    "reflogFailed": "无法加载引用日志。",
     "the_reflog_is_empty": "引用日志为空。",
     "show_in_history": "在历史中显示",
     "create_branch_here": "在此创建分支…",
