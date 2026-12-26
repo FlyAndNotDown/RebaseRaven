@@ -35,23 +35,28 @@ export function dirsToReload(repoPath: string, changed: string[] | null, loaded:
   if (changed === null || changed.length === 0) return loaded;
   const ignoreCase = pathsIgnoreCase();
   const relative = relativeToRepo(repoPath, ignoreCase);
-  const byKey = new Map(loaded.map((dir) => [ignoreCase ? dir.toLowerCase() : dir, dir]));
-  const dirs = new Set<string>();
+  const changes = new Set<string>();
+  const parents = new Set<string>();
+  let shortestChange = Infinity;
   for (const path of changed) {
     const rel = relative(path);
     if (rel === "") return loaded;
     if (rel === null || insideGitDir(rel)) continue;
-    const dir = byKey.get(parentDir(rel));
-    if (dir !== undefined) dirs.add(dir);
-    // Replacing a directory may produce a single event for its entire subtree.
-    if (byKey.has(rel)) {
-      const prefix = `${rel}/`;
-      for (const [key, loadedDir] of byKey) {
-        if (key === rel || key.startsWith(prefix)) dirs.add(loadedDir);
-      }
-    }
+    changes.add(rel);
+    parents.add(parentDir(rel));
+    shortestChange = Math.min(shortestChange, rel.length);
   }
-  return [...dirs];
+  if (!changes.size) return [];
+  // A single event can replace a whole subtree. Search can open a nested
+  // listing without loading its parents, so check even unlisted ancestors.
+  return loaded.filter(dir => {
+    const key = ignoreCase ? dir.toLowerCase() : dir;
+    if (parents.has(key)) return true;
+    for (let current = key; current.length >= shortestChange; current = parentDir(current)) {
+      if (changes.has(current)) return true;
+    }
+    return false;
+  });
 }
 
 /** A file, its containing directory, or the repository's Git metadata changed. */

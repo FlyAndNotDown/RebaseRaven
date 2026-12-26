@@ -55,6 +55,21 @@ describe("dirsToReload", () => {
     expect(dirsToReload(repo, [repo], expanded)).toEqual(expanded);
     expect(dirsToReload(repo, ["C:/work/repository/src"], expanded)).toEqual([]);
   });
+
+  it("refreshes a search listing even when none of its ancestors were browsed", () => {
+    const searched = ["", "Src/Nested/Inner", "Src/Nested2", "Src2/Nested"];
+    expect(dirsToReload(repo, ["C:/work/repo/src/nested"], searched)).toEqual(["Src/Nested/Inner"]);
+    expect(dirsToReload(repo, ["C:/work/repo/src"], searched)).toEqual(["", "Src/Nested/Inner", "Src/Nested2"]);
+    expect(dirsToReload(repo, ["C:/work/repo/src/new.txt"], searched)).toEqual([]);
+  });
+
+  it("deduplicates overlapping changes without treating literal backslashes as separators on Unix", () => {
+    vi.stubGlobal("navigator", { userAgent: "Linux" });
+    const changed = ["/repo/src", "/repo/src/lib", "/repo/src/lib/file", "/repo/src"];
+    expect(dirsToReload("/repo", changed, ["", "src", "src/lib", "src\\lib", "Src/lib"])).toEqual([
+      "", "src", "src/lib",
+    ]);
+  });
 });
 
 describe("touchesFile", () => {
