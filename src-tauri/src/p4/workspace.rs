@@ -54,7 +54,7 @@ use crate::p4::config::{find_config, read_config, ConfigFile, ConfigUpdate};
 use crate::p4::parse::{
     classic_client_spec, file_type_is_binary, indexed_groups, known_p4_value, normalize_charset,
     parse_p4_set, parse_ztag, path_is_within, read_description, set_spec_field, valid_client_name,
-    valid_depot_path, ztag_records, IndexedGroup, ZtagRecord,
+    valid_depot_path, ztag_records, ztag_values, IndexedGroup, ZtagRecord,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -831,14 +831,11 @@ pub fn list_user_clients(connection: &P4Connection, user: &str) -> AppResult<Vec
 }
 
 fn sorted_names(stdout: &str, key: &str) -> Vec<String> {
-    let records = parse_ztag(stdout);
     // Only exact duplicates collapse. Keep server order for case variants.
     let mut seen = HashSet::new();
-    let mut names: Vec<_> = records
-        .iter()
-        .filter_map(|record| record.get(key))
-        .filter(|name| valid_client_name(name) && seen.insert(name.as_str()))
-        .cloned()
+    let mut names: Vec<_> = ztag_values(stdout, key)
+        .filter(|name| valid_client_name(name) && seen.insert(*name))
+        .map(str::to_owned)
         .collect();
     names.sort_by_cached_key(|name| name.to_ascii_lowercase());
     names

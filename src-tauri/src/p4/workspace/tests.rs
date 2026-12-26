@@ -181,6 +181,17 @@ fn user_and_client_lists_keep_distinct_case_and_reject_invalid_names() {
 }
 
 #[test]
+fn notices_after_a_user_or_workspace_do_not_hide_the_name() {
+    for key in ["User", "client"] {
+        let text = format!(
+            "... {key} Studio\r\nlisting notice\r\n... Description Example\r\n\
+             ... ... {key} studio\r\n... {key} alpha\r\n... {key} studio"
+        );
+        assert_eq!(sorted_names(&text, key), ["alpha", "Studio", "studio"]);
+    }
+}
+
+#[test]
 #[ignore = "parses and sorts synthetic user and workspace lists"]
 fn bench_sorted_names() {
     for (key, count) in [("User", 2000), ("client", 10_000)] {
