@@ -23,50 +23,76 @@ pub struct ToolConfig {
     pub merge_tool: String,
 }
 
-fn config_value(repo: Option<&Repository>, key: &str) -> Option<String> {
-    match repo {
-        Some(repo) => config_get(repo, key),
-        None => Config::Global.get(key).or_else(|| Config::System.get(key)),
-    }
-}
-
-/// The tools git would use, GUI variants first, as this repository sees them.
-/// A custom executable saved as `rebaseraven-diff` / `rebaseraven-merge` comes back as the path.
-pub fn read_tool_config(repo: Option<&Repository>) -> ToolConfig {
-    ToolConfig {
-        diff_tool: shown_tool(
-            repo,
-            "diff",
-            config_value(repo, "diff.guitool")
-                .or_else(|| config_value(repo, "diff.tool"))
-                .unwrap_or_default(),
-        ),
-        merge_tool: shown_tool(
-            repo,
-            "merge",
-            config_value(repo, "merge.guitool")
-                .or_else(|| config_value(repo, "merge.tool"))
-                .unwrap_or_default(),
-        ),
-    }
-}
-
 const CUSTOM_DIFF: &str = "rebaseraven-diff";
 const CUSTOM_MERGE: &str = "rebaseraven-merge";
 
-fn shown_tool(repo: Option<&Repository>, kind: &str, name: String) -> String {
-    let custom = if kind == "diff" {
-        CUSTOM_DIFF
-    } else {
-        CUSTOM_MERGE
-    };
-    if name != custom {
-        return name;
+struct ToolSettings {
+    primary: Vec<u8>,
+    fallback: Vec<u8>,
+}
+
+struct ToolChoice {
+    value: String,
+    gui: bool,
+}
+
+impl ToolSettings {
+    fn read(repo: Option<&Repository>) -> Self {
+        let read = |scope: Config<'_>| {
+            scope.matching(
+                &[],
+                r"^((diff|merge)\.(guitool|tool)|difftool\.rebaseraven-diff\.cmd|mergetool\.rebaseraven-merge\.cmd)$",
+            ).unwrap_or_default()
+        };
+        match repo {
+            // Git resolves local overrides and includes for a repository.
+            Some(repo) => Self {
+                primary: read(Config::Repository(repo)),
+                fallback: Vec::new(),
+            },
+            // Settings outside a repository fall back per key, including when
+            // the global config explicitly leaves a tool name blank.
+            None => Self {
+                primary: read(Config::Global),
+                fallback: read(Config::System),
+            },
+        }
     }
-    config_value(repo, &format!("{kind}tool.{custom}.cmd"))
-        .as_deref()
-        .and_then(path_from_cmd)
-        .unwrap_or(name)
+
+    fn get(&self, key: &str) -> Option<String> {
+        config::text(&self.primary, key).or_else(|| config::text(&self.fallback, key))
+    }
+
+    fn select(&self, kind: &str) -> ToolChoice {
+        let preferred = self.get(&format!("{kind}.guitool"));
+        let gui = preferred.is_some();
+        let name = preferred
+            .or_else(|| self.get(&format!("{kind}.tool")))
+            .unwrap_or_default();
+        let custom = if kind == "diff" {
+            CUSTOM_DIFF
+        } else {
+            CUSTOM_MERGE
+        };
+        let value = if name == custom {
+            self.get(&format!("{kind}tool.{custom}.cmd"))
+                .as_deref()
+                .and_then(path_from_cmd)
+                .unwrap_or(name)
+        } else {
+            name
+        };
+        ToolChoice { value, gui }
+    }
+}
+
+/// Report custom tools by executable path and named tools by Git's identifier.
+pub fn read_tool_config(repo: Option<&Repository>) -> ToolConfig {
+    let tools = ToolSettings::read(repo);
+    ToolConfig {
+        diff_tool: tools.select("diff").value,
+        merge_tool: tools.select("merge").value,
+    }
 }
 
 fn path_from_cmd(cmd: &str) -> Option<String> {
@@ -543,13 +569,14 @@ pub fn launch_difftool(
     }
     // Without one, git falls back to a terminal tool such as vimdiff, which
     // would wait forever on a console nobody can see.
-    if read_tool_config(Some(repo)).diff_tool.is_empty() {
+    let tool = ToolSettings::read(Some(repo)).select("diff");
+    if tool.value.is_empty() {
         return Err(AppError::msg(
             "Choose a diff tool in Settings first, or set diff.tool in your Git config",
         ));
     }
     let mut args = difftool_args(repo, source)?;
-    if config_value(Some(repo), "diff.guitool").is_some() {
+    if tool.gui {
         args.insert(1, "--gui".to_string());
     }
     args.insert(0, "--literal-pathspecs".to_string());
@@ -574,7 +601,8 @@ pub fn launch_file_difftool(
     after: &Path,
     on_error: impl FnOnce(String) + Send + 'static,
 ) -> AppResult<()> {
-    if read_tool_config(None).diff_tool.is_empty() {
+    let tool = ToolSettings::read(None).select("diff");
+    if tool.value.is_empty() {
         return Err(AppError::msg("Choose a diff tool in Settings first."));
     }
     let mut args = vec![
@@ -582,7 +610,7 @@ pub fn launch_file_difftool(
         "--no-prompt".to_string(),
         "--no-index".to_string(),
     ];
-    if config_value(None, "diff.guitool").is_some() {
+    if tool.gui {
         args.insert(1, "--gui".into());
     }
     args.extend([
@@ -606,14 +634,15 @@ pub fn launch_file_difftool(
 /// Runs the configured merge tool on one conflicted file and waits for it.
 pub fn run_mergetool(repo: &mut Repository, path: &str) -> AppResult<WorkspaceSnapshot> {
     let rel = safe_repo_path(path)?;
-    if read_tool_config(Some(repo)).merge_tool.is_empty() {
+    let tool = ToolSettings::read(Some(repo)).select("merge");
+    if tool.value.is_empty() {
         return Err(AppError::msg(
             "Choose a merge tool in Settings first, or set merge.tool in your Git config",
         ));
     }
     ensure_conflicted(repo, &rel)?;
     let mut args = vec!["--literal-pathspecs", "mergetool", "--no-prompt"];
-    if config_value(Some(repo), "merge.guitool").is_some() {
+    if tool.gui {
         args.push("--gui");
     }
     args.extend(["--", rel.as_str()]);
@@ -763,6 +792,52 @@ pub fn merge_files_external(
 #[cfg(test)]
 mod tests {
     use super::{assign_tool, path_from_cmd, quote_git_program, Config, CUSTOM_DIFF};
+
+    #[test]
+    fn gui_and_custom_tool_choices_follow_the_effective_repository_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        super::run_git_stdout(directory.path(), &["init", "-q"]).unwrap();
+        let repo = super::open_at(directory.path()).unwrap();
+        let included = repo.path().join("tools.cfg");
+        std::fs::write(
+            &included,
+            r#"[diff]
+    tool = fallback
+    guitool = review
+[merge]
+    guitool = old
+    guitool = " "
+    tool = rebaseraven-merge
+[mergetool "rebaseraven-merge"]
+    cmd = 'Tools/Merge App' $BASE $LOCAL $REMOTE $MERGED
+"#,
+        )
+        .unwrap();
+        Config::Local(&repo)
+            .set("include.path", "tools.cfg")
+            .unwrap();
+        let tools = super::ToolSettings::read(Some(&repo));
+        let diff = tools.select("diff");
+        let merge = tools.select("merge");
+        assert!(diff.gui);
+        assert_eq!(diff.value, "review");
+        assert!(!merge.gui);
+        assert_eq!(merge.value, "Tools/Merge App");
+    }
+
+    #[test]
+    fn global_tool_fallbacks_apply_per_key_before_selecting_the_gui_variant() {
+        let tools = super::ToolSettings {
+            primary: b"diff.guitool\nfirst\0diff.guitool\0diff.tool\nlocal\0merge.tool\nrebaseraven-merge\0".to_vec(),
+            fallback: b"diff.guitool\npreferred\0merge.tool\nfallback\0mergetool.rebaseraven-merge.cmd\n'compare files' $BASE\0".to_vec(),
+        };
+        let diff = tools.select("diff");
+        let merge = tools.select("merge");
+        assert!(diff.gui);
+        assert_eq!(diff.value, "preferred");
+        assert!(!merge.gui);
+        assert_eq!(merge.value, "compare files");
+    }
 
     #[test]
     fn external_diff_arguments_preserve_literal_paths_for_gui_tools() {
