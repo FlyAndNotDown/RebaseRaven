@@ -153,21 +153,14 @@ fn indexed_submodules(
             .collect::<Vec<_>>();
         let mut child = spawn_git_stdout(repo.workdir(), &args)?;
         let mut reader = BufReader::new(child.stdout.take().expect("piped Git output"));
-        loop {
-            record.clear();
-            if reader.read_until(0, &mut record)? == 0 {
-                break;
-            }
+        while read_git_field(&mut reader, &mut record)? {
             active()?;
             if !record.starts_with(b"160000 ") {
                 continue;
             }
             if let Some(tab) = record.iter().position(|byte| *byte == b'\t') {
-                let path = record[tab + 1..]
-                    .strip_suffix(&[0])
-                    .unwrap_or(&record[tab + 1..]);
                 kinds.insert(
-                    String::from_utf8_lossy(path).into_owned(),
+                    String::from_utf8_lossy(&record[tab + 1..]).into_owned(),
                     GitFileKind::Submodule,
                 );
             }

@@ -222,12 +222,8 @@ impl Listing {
                     self.paths.seek_relative((boundary + 1) as i64)?;
                 }
             }
-            record.clear();
-            if self.paths.read_until(0, &mut record)? == 0 {
+            if !read_git_field(&mut self.paths, &mut record)? {
                 break;
-            }
-            if record.last() == Some(&0) {
-                record.pop();
             }
             let path = String::from_utf8_lossy(&record);
             let mut entry = path.as_ref();

@@ -128,9 +128,7 @@ impl<R: BufRead> FollowLog<R> {
     }
 
     fn field(&mut self) -> AppResult<String> {
-        self.buffer.clear();
-        self.reader.read_until(0, &mut self.buffer)?;
-        if self.buffer.pop() != Some(0) {
+        if !read_git_field(&mut self.reader, &mut self.buffer)? {
             return Err(AppError::msg("Incomplete Git file history record"));
         }
         Ok(String::from_utf8_lossy(&self.buffer).into_owned())

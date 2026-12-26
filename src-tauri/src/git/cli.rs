@@ -795,20 +795,10 @@ pub(super) fn read_progress_line(
 pub(super) fn run_git_stdout(root: &Path, args: &[&str]) -> AppResult<Vec<u8>> {
     let output = run_git(root, args)?;
     if output.status.success() {
-        return Ok(output.stdout);
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let message = [stderr.trim(), stdout.trim()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    Err(AppError::msg(if message.is_empty() {
-        "Git command failed".to_string()
+        Ok(output.stdout)
     } else {
-        message
-    }))
+        Err(git_output_error(output))
+    }
 }
 
 pub(super) fn require_git() -> AppResult<PathBuf> {
@@ -997,6 +987,19 @@ fn git_start_error(program: &std::ffi::OsStr, error: std::io::Error) -> AppError
     }
 }
 
+/// Read one NUL-terminated field. Empty fields are valid, and EOF is only
+/// clean between fields. Paths can include tabs, newlines and non-UTF-8 bytes.
+pub(super) fn read_git_field(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> AppResult<bool> {
+    buf.clear();
+    if reader.read_until(0, buf)? == 0 {
+        return Ok(false);
+    }
+    if buf.pop() != Some(0) {
+        return Err(AppError::msg("Incomplete Git output field"));
+    }
+    Ok(true)
+}
+
 pub(super) fn read_git_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> AppResult<bool> {
     loop {
         buf.clear();
@@ -1159,6 +1162,19 @@ mod git_executable_tests {
 mod stream_tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn nul_fields_keep_empty_values_and_reject_incomplete_output() {
+        let mut input = BufReader::with_capacity(2, &b"\0a\tb\n\xff\0"[..]);
+        let mut field = Vec::new();
+        assert!(read_git_field(&mut input, &mut field).unwrap());
+        assert!(field.is_empty());
+        assert!(read_git_field(&mut input, &mut field).unwrap());
+        assert_eq!(field, b"a\tb\n\xff");
+        assert!(!read_git_field(&mut input, &mut field).unwrap());
+        assert!(field.is_empty());
+        assert!(read_git_field(&mut &b"partial"[..], &mut field).is_err());
+    }
 
     #[test]
     fn skips_many_empty_records_without_recursing() {
