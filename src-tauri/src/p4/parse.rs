@@ -37,6 +37,13 @@ pub(super) fn ztag_field(line: &str) -> Option<(&str, &str)> {
     Some(field.split_once(' ').unwrap_or((field, "")))
 }
 
+/// Read a single-line field such as a file path. Use ztag_records for multiline fields.
+pub(super) fn ztag_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
+    text.lines()
+        .filter_map(ztag_field)
+        .filter_map(move |(name, value)| (name == key).then_some(value))
+}
+
 /// Keep only the current record and the first field of the next one while
 /// consuming CLI output. Repeated keys start a record, even without blank lines.
 pub(super) fn ztag_records(text: &str) -> impl Iterator<Item = ZtagRecord> + '_ {
@@ -549,6 +556,16 @@ and the rest
         assert!(records.next().is_none());
         assert!(records.next().is_none());
         assert!(ztag_records("\n... \nuntagged\n").next().is_none());
+    }
+
+    #[test]
+    fn single_line_fields_keep_whitespace_and_skip_non_field_lines() {
+        let text = "... clientFile //work/a b \r\n... action edit\r\n\
+                    ... ... clientFile //work/c\r\nmessage\n... clientFile0 ignore\n... clientFile";
+        assert_eq!(
+            ztag_values(text, "clientFile").collect::<Vec<_>>(),
+            ["//work/a b ", "//work/c", ""]
+        );
     }
 
     #[test]

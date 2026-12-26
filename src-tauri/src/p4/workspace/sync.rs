@@ -3,13 +3,12 @@
 mod locked;
 
 use super::{
-    env_for, field, file_spec, revision_file_spec, run_ok, run_owned, workspace_file_spec,
-    P4Connection,
+    env_for, file_spec, revision_file_spec, run_ok, run_owned, workspace_file_spec, P4Connection,
 };
 use crate::diagnostics::{record, Code, Status};
 use crate::error::{AppError, AppResult};
 use crate::p4::cli::{self, P4Env};
-use crate::p4::parse::{parse_ztag, sync_estimate_files, valid_client_name};
+use crate::p4::parse::{sync_estimate_files, valid_client_name, ztag_values};
 use crate::p4::sync_output::{SyncOutput, TransferProgress};
 use crate::p4::SyncSummary;
 use serde::{Deserialize, Serialize};
@@ -64,9 +63,8 @@ pub struct P4SyncResult {
 
 fn unresolved_files(env: &P4Env, scope: &str) -> AppResult<BTreeSet<String>> {
     match run_ok(env, &["-ztag", "resolve", "-n", "-o", scope], None) {
-        Ok(text) => Ok(parse_ztag(&text)
-            .iter()
-            .filter_map(|record| record.get("clientFile").cloned())
+        Ok(text) => Ok(ztag_values(&text, "clientFile")
+            .map(str::to_owned)
             .collect()),
         Err(error)
             if error
@@ -247,10 +245,13 @@ fn mapped_change_files(env: &P4Env, id: &str) -> AppResult<Vec<String>> {
         ],
         None,
     )?;
-    let files: Vec<_> = parse_ztag(&text)
-        .into_iter()
-        .map(|record| field(&record, "depotFile"))
+    mapped_depot_paths(&text)
+}
+
+fn mapped_depot_paths(text: &str) -> AppResult<Vec<String>> {
+    let files: Vec<_> = ztag_values(text, "depotFile")
         .filter(|path| path.starts_with("//"))
+        .map(str::to_owned)
         .collect();
     if files.is_empty() {
         return Err(AppError::msg(
@@ -596,6 +597,25 @@ fn parallel_rejected(message: &str) -> bool {
 mod tests {
     use super::super::local_unc_path;
     use super::*;
+
+    #[test]
+    fn mapped_targets_keep_exact_paths_and_ignore_untagged_notices() {
+        let text = "... depotFile //depot/one%23.txt \r\n\
+                    notice after the first file\r\n\
+                    ... ... depotFile //depot/two%40.txt\n\
+                    ... depotFile relative.txt\n... depotFile0 //depot/skip\n\
+                    ... depotFile //depot/three.txt";
+        assert_eq!(
+            mapped_depot_paths(text).unwrap(),
+            [
+                "//depot/one%23.txt ",
+                "//depot/two%40.txt",
+                "//depot/three.txt"
+            ]
+        );
+        assert!(mapped_depot_paths("... depotFile not-mapped\n... clientFile //ws/a").is_err());
+    }
+
     #[test]
     fn tagged_preview_reads_the_scope_total_instead_of_counting_preview_rows() {
         assert_eq!(
