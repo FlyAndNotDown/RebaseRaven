@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyConflictChoice, commonTextLength, conflictHunks, conflictSegments, replaceRange, setConflictSide, visibleBody } from "./conflict-text";
+import { applyConflictChoice, conflictHunks, conflictSegments, replaceRange, setConflictSide, visibleBody } from "./conflict-text";
 
 const simple = ["keep\n", "<<<<<<< HEAD\n", "ours\n", "=======\n", "theirs\n", ">>>>>>> branch\n", "tail\n"].join("");
 
@@ -117,13 +117,6 @@ describe("setConflictSide", () => {
 });
 
 describe("text helpers", () => {
-  it("bounds shared ranges by both strings and the part remaining after an earlier match", () => {
-    expect(commonTextLength("abc", "abcd", "start", 100)).toBe(3);
-    expect(commonTextLength("abcd", "bcd", "end", 2)).toBe(2);
-    expect(commonTextLength("repeat", "repeat", "end", 0)).toBe(0);
-    expect(commonTextLength("", "text", "start")).toBe(0);
-    expect(commonTextLength("abXcd", "abYcd", "end")).toBe(2);
-  });
   it("replaces a range and hides one trailing newline", () => {
     expect(replaceRange("abcdef", 2, 4, "XY")).toBe("abXYef");
     expect(visibleBody("ours\n")).toBe("ours");

@@ -1,5 +1,5 @@
 import { diffArrays } from "diff";
-import { commonTextLength } from "./conflict-text";
+import { commonTextLength } from "./text-boundary";
 export { hasConflictMarkers } from "./conflict-text";
 
 interface Edit { start: number; end: number; lines: string[]; side: "ours" | "theirs" }

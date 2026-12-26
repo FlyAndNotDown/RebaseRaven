@@ -45,7 +45,7 @@ it.each([true, false])("preserves UTF-16 boundaries in large replacements with s
   try {
     const prefix = "start \u6587".repeat(10_000);
     const suffix = "\nline".repeat(10_000);
-    // These characters share a high surrogate, so the change starts inside a pair.
+    // These characters share a high surrogate, which must stay with its low surrogate.
     const before = prefix + "\u{1f600}old line\n" + suffix;
     const after = prefix + "\u{1f601}replacement\n" + suffix;
     const history = new ConflictHistory(before);

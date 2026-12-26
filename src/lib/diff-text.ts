@@ -1,3 +1,4 @@
+import { commonTextEdges } from "./text-boundary";
 import { ownValue } from "./record";
 
 export interface TextSpan {
@@ -196,13 +197,9 @@ export function diffLineSpans(lines: { kind: string; content: string }[]): TextS
     for (let pair = 0; pair < pairs; pair += 1) {
       const removed = lines[index + pair].content;
       const added = lines[deleteEnd + pair].content;
-      if (lineBreakOnly(removed, added)) {
-        spans[index + pair] = unchanged(removed.replace(/\r/g, ""));
-        spans[deleteEnd + pair] = unchanged(added.replace(/\r/g, ""));
-      } else {
-        spans[index + pair] = changedSpans(removed, added);
-        spans[deleteEnd + pair] = changedSpans(added, removed);
-      }
+      const { start, suffix } = commonTextEdges(removed, added);
+      spans[index + pair] = changedSpans(removed, start, suffix);
+      spans[deleteEnd + pair] = changedSpans(added, start, suffix);
     }
     index = addEnd;
   }
@@ -225,28 +222,13 @@ function unchanged(content: string): TextSpan[] {
   return content ? [{ text: content, changed: false }] : [];
 }
 
-function changedSpans(content: string, other: string): TextSpan[] {
-  if (content === other) return unchanged(content);
-  let start = 0;
-  const limit = Math.min(content.length, other.length);
-  while (start < limit && content[start] === other[start]) start += 1;
-  let end = content.length;
-  let otherEnd = other.length;
-  while (end > start && otherEnd > start && content[end - 1] === other[otherEnd - 1]) {
-    end -= 1;
-    otherEnd -= 1;
-  }
+function changedSpans(content: string, start: number, suffix: number): TextSpan[] {
+  const end = content.length - suffix;
   const parts: TextSpan[] = [];
   if (start > 0) parts.push({ text: content.slice(0, start), changed: false });
   if (end > start) parts.push({ text: content.slice(start, end), changed: true });
   if (end < content.length) parts.push({ text: content.slice(end), changed: false });
   return parts;
-}
-
-function lineBreakOnly(content: string, other: string) {
-  if (content.replace(/\r/g, "") !== other.replace(/\r/g, "")) return false;
-  const internal = (value: string) => value.replace(/\r+$/g, "").includes("\r");
-  return !internal(content) && !internal(other);
 }
 
 /** Approximate monospace width: tabs expand to the next stop of 4, wide CJK characters take two cells. */

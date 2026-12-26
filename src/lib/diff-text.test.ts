@@ -87,6 +87,31 @@ function sharedIndentStaysPlain() {
 }
 
 describe("diffLineSpans", () => {
+  it.each([
+    ["😀", "😁"],
+    ["\u{1f600}", "\u{1f200}"],
+    ["\u{20000}", "\u{20001}"],
+  ])("keeps complete characters when replacing %s with %s", (before, after) => {
+    const spans = diffLineSpans([
+      { kind: "delete", content: `start ${before} end` },
+      { kind: "add", content: `start ${after} end` },
+    ]);
+    for (const [index, character] of [before, after].entries()) {
+      expect(spans[index].map(span => [span.text, span.changed])).toEqual([
+        ["start ", false], [character, true], [" end", false],
+      ]);
+    }
+  });
+
+  it("keeps shared characters whole beside an inserted character", () => {
+    const [before, after] = diffLineSpans([
+      { kind: "delete", content: "😀" },
+      { kind: "add", content: "😁😀" },
+    ]);
+    expect(before).toEqual([{ text: "😀", changed: false }]);
+    expect(after).toEqual([{ text: "😁", changed: true }, { text: "😀", changed: false }]);
+  });
+
   it("keeps a long internal run plain and marks only the spaces and tabs before CR", () => {
     const text = " ".repeat(40_000) + "value";
     const [row] = diffLineSpans([{ kind: "add", content: text + " \t\r" }]);

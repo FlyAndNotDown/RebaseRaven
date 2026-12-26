@@ -1,4 +1,5 @@
-import { commonTextLength, replaceRange } from "./conflict-text";
+import { replaceRange } from "./conflict-text";
+import { commonTextEdges } from "./text-boundary";
 
 interface Replacement {
   start: number;
@@ -31,9 +32,7 @@ export class ConflictHistory {
   edit(text: string) {
     const previous = this.current.text;
     if (text === previous) return this.current;
-    const limit = Math.min(previous.length, text.length);
-    const start = commonTextLength(previous, text, "start");
-    const suffix = commonTextLength(previous, text, "end", limit - start);
+    const { start, suffix } = commonTextEdges(previous, text);
     this.past.push({ start, end: text.length - suffix, value: copyRange(previous, start, previous.length - suffix) });
     if (this.past.length > 200) this.past.shift();
     this.future.length = 0;
