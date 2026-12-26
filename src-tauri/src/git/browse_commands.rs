@@ -99,14 +99,16 @@ pub(crate) async fn get_workdir_diff(
     path: String,
     staged: bool,
     ignore_whitespace: Option<bool>,
+    untracked_hint: Option<bool>,
 ) -> AppResult<git::WorkdirDiff> {
     let processes = webview
         .resources_table()
         .get::<super::ReadProcesses>(rid)
         .map_err(|_| AppError::cancelled())?;
     let ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    let source = git::WorkdirSource::from_status(staged, untracked_hint.unwrap_or(false));
     with_repo_async(repo_path, move |repo| {
-        git::workdir_diff(repo, &path, staged, ignore_whitespace, &processes)
+        git::workdir_diff(repo, &path, source, ignore_whitespace, &processes)
     })
     .await
 }

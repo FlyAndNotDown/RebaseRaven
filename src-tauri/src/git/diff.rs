@@ -46,30 +46,67 @@ pub(super) fn diff_fingerprint(path: &str, staged: bool, bytes: &[u8]) -> String
     format!("{:x}", digest.finalize())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkdirSource {
+    Staged,
+    Unstaged,
+    Untracked,
+}
+
+impl WorkdirSource {
+    pub(super) fn from_status(staged: bool, untracked_hint: bool) -> Self {
+        match (staged, untracked_hint) {
+            (true, _) => Self::Staged,
+            (false, true) => Self::Untracked,
+            (false, false) => Self::Unstaged,
+        }
+    }
+}
+
 pub(super) fn workdir_diff(
     repo: &Repository,
     path: &str,
-    staged: bool,
+    source: WorkdirSource,
     ignore_whitespace: bool,
     processes: &ReadProcesses,
 ) -> AppResult<WorkdirDiff> {
     processes.active()?;
     let rel = to_git_path(path);
-    let mut preview = tracked_diff_preview(repo, &[], staged, ignore_whitespace, &rel, processes)?;
-    if !staged
+    // The snapshot only determines which query runs first. The index may have
+    // changed since selection, so always verify before showing a new file.
+    // Known binary extensions already get an empty binary preview from the
+    // tracked query. Avoid reading the full working file with --no-index.
+    if source == WorkdirSource::Untracked
+        && !looks_binary_path(&rel)
+        && is_untracked(repo, &rel, processes)?
+    {
+        return untracked_diff_preview(repo, &rel, ignore_whitespace, processes);
+    }
+    let staged = source == WorkdirSource::Staged;
+    let preview = tracked_diff_preview(repo, &[], staged, ignore_whitespace, &rel, processes)?;
+    if source == WorkdirSource::Unstaged
         && !preview.diff.truncated
         && !preview.diff.binary
         && preview.diff.lines.is_empty()
         && is_untracked(repo, &rel, processes)?
     {
-        let (bytes, truncated) = untracked_diff_bytes(repo, &rel, ignore_whitespace, processes)?;
-        let mut diff = file_diff_from_parsed(&parse_unified_diff(&bytes, &rel), &rel);
-        diff.truncated |= truncated;
-        let fingerprint =
-            (!ignore_whitespace && !diff.binary).then(|| diff_fingerprint(&rel, false, &bytes));
-        preview = WorkdirDiff { diff, fingerprint };
+        return untracked_diff_preview(repo, &rel, ignore_whitespace, processes);
     }
     Ok(preview)
+}
+
+fn untracked_diff_preview(
+    repo: &Repository,
+    path: &str,
+    ignore_whitespace: bool,
+    processes: &ReadProcesses,
+) -> AppResult<WorkdirDiff> {
+    let (bytes, truncated) = untracked_diff_bytes(repo, path, ignore_whitespace, processes)?;
+    let mut diff = file_diff_from_parsed(&parse_unified_diff(&bytes, path), path);
+    diff.truncated |= truncated;
+    let fingerprint =
+        (!ignore_whitespace && !diff.binary).then(|| diff_fingerprint(path, false, &bytes));
+    Ok(WorkdirDiff { diff, fingerprint })
 }
 
 /// Git normalizes the new file exactly as it will be stored in the index. The

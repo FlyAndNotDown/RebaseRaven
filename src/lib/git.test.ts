@@ -46,7 +46,7 @@ describe("worktree diff reader", () => {
     const close = vi.spyOn(Resource.prototype, "close").mockRejectedValue(new Error("Already closed"));
     await expect(read(new AbortController().signal)).rejects.toThrow("File changed");
     expect(invoke).toHaveBeenLastCalledWith("get_workdir_diff", {
-      repoPath: "/project", path: "note.txt", staged: true, ignoreWhitespace: false, rid: 29,
+      repoPath: "/project", path: "note.txt", staged: true, ignoreWhitespace: false, untrackedHint: false, rid: 29,
     });
     expect(close).toHaveBeenCalledOnce();
   });

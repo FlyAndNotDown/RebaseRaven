@@ -71,13 +71,16 @@ export function useGitRefresh({
     const isCurrent = operations.latestRead(tabId, "change");
     if (sessionsRef.current[tabId]?.changeDiffError) patchSession(tabId, { changeDiffError: null });
     try {
-      const changeDiff = await operations.changePreview(tabId).run(signal => gitApi.getWorkdirDiff(
-        repoPath,
-        selection.path,
-        selection.staged,
-        sessionsRef.current[tabId]?.diffWhitespace ?? prefsRef.current.diffIgnoreWhitespace,
-        signal,
-      ));
+      const changeDiff = await operations.changePreview(tabId).run(signal => {
+        const session = sessionsRef.current[tabId];
+        const untracked = !selection.staged && session?.snapshot?.status.unstaged
+          .find(file => file.path === selection.path)?.kind === "untracked";
+        return gitApi.getWorkdirDiff(
+          repoPath, selection.path, selection.staged,
+          session?.diffWhitespace ?? prefsRef.current.diffIgnoreWhitespace,
+          signal, untracked,
+        );
+      });
       if (!isCurrent() || !changeDiff) return;
       if ((refreshBinary && changeDiff.binary) || !sameDiff(sessionsRef.current[tabId]?.changeDiff ?? null, changeDiff)) {
         patchSession(tabId, { changeDiff });

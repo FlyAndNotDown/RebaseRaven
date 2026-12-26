@@ -1481,7 +1481,7 @@ fn status_and_search_keep_literal_backslashes_through_file_actions() {
     let diff = workdir_diff(
         &repo,
         &selected.path,
-        false,
+        WorkdirSource::Unstaged,
         false,
         &ReadProcesses::default(),
     )
@@ -3026,7 +3026,14 @@ fn pick_lines(
     staged: bool,
     pick: impl Fn(&str) -> bool,
 ) -> (Vec<LineRef>, String) {
-    let review = workdir_diff(repo, path, staged, false, &ReadProcesses::default()).unwrap();
+    let review = workdir_diff(
+        repo,
+        path,
+        WorkdirSource::from_status(staged, false),
+        false,
+        &ReadProcesses::default(),
+    )
+    .unwrap();
     let lines = review
         .diff
         .lines
@@ -3190,6 +3197,63 @@ fn unstaging_and_discarding_selected_lines_touch_only_those_lines() {
 }
 
 #[test]
+fn untracked_preview_keeps_known_binary_files_out_of_the_text_preview() {
+    let (root, repo) = temp_repo();
+    let path = "asset.bin";
+    fs::write(root.join(path), vec![b'x'; MAX_TEXT_BYTES as usize + 1]).unwrap();
+    let preview = workdir_diff(
+        &repo,
+        path,
+        WorkdirSource::Untracked,
+        false,
+        &ReadProcesses::default(),
+    )
+    .unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert!(preview.diff.binary);
+    assert!(!preview.diff.truncated);
+    assert!(preview.fingerprint.is_none());
+}
+
+#[test]
+fn untracked_preview_hints_are_rechecked_against_the_index() {
+    let (root, repo) = temp_repo();
+    let path = "draft.txt";
+    fs::write(root.join(path), "draft\n").unwrap();
+    let preview = |staged, hint| {
+        workdir_diff(
+            &repo,
+            path,
+            WorkdirSource::from_status(staged, hint),
+            false,
+            &ReadProcesses::default(),
+        )
+        .unwrap()
+    };
+    let initial = preview(false, true);
+    let fallback = preview(false, false);
+    stage_paths(&repo, &[path.into()]).unwrap();
+    fs::write(root.join(path), "edited\n").unwrap();
+    let staged = preview(true, true);
+    let working = preview(false, true);
+    let tracked = preview(false, false);
+    fs::remove_dir_all(root).unwrap();
+    assert!(initial
+        .diff
+        .lines
+        .iter()
+        .any(|line| line.content == "draft"));
+    assert_eq!(initial.fingerprint, fallback.fingerprint);
+    assert!(staged.diff.lines.iter().any(|line| line.content == "draft"));
+    assert!(working
+        .diff
+        .lines
+        .iter()
+        .any(|line| line.kind == "delete" && line.content == "draft"));
+    assert_eq!(working.fingerprint, tracked.fingerprint);
+}
+
+#[test]
 fn untracked_preview_matches_status_when_git_hides_new_files() {
     let (root, repo) = temp_repo();
     config_set_local(&repo, "status.showUntrackedFiles", "no").unwrap();
@@ -3199,9 +3263,15 @@ fn untracked_preview_matches_status_when_git_hides_new_files() {
     fs::write(root.join(path), "visible\n").unwrap();
     let status = status_snapshot(&repo).unwrap();
     let preview = |path| {
-        workdir_diff(&repo, path, false, false, &ReadProcesses::default())
-            .unwrap()
-            .diff
+        workdir_diff(
+            &repo,
+            path,
+            WorkdirSource::Unstaged,
+            false,
+            &ReadProcesses::default(),
+        )
+        .unwrap()
+        .diff
     };
     let visible = preview(path);
     let ignored = preview("local.ignored");
@@ -3233,7 +3303,14 @@ fn part_of_a_new_file_can_be_staged() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "base.txt", "base\n", "base");
     fs::write(root.join("new.txt"), "alpha\nbeta\ngamma\n").unwrap();
-    let diff = workdir_diff(&repo, "new.txt", false, false, &ReadProcesses::default()).unwrap();
+    let diff = workdir_diff(
+        &repo,
+        "new.txt",
+        WorkdirSource::Unstaged,
+        false,
+        &ReadProcesses::default(),
+    )
+    .unwrap();
     assert_eq!(diff.diff.lines[0].kind, "hunk");
     assert_eq!(diff.diff.lines.len(), 4);
 
@@ -3303,9 +3380,23 @@ fn hiding_whitespace_drops_indentation_only_changes() {
         "base",
     );
     fs::write(root.join("file.txt"), "fn main() {\n    body();\n}\n").unwrap();
-    let shown = workdir_diff(&repo, "file.txt", false, false, &ReadProcesses::default()).unwrap();
+    let shown = workdir_diff(
+        &repo,
+        "file.txt",
+        WorkdirSource::Unstaged,
+        false,
+        &ReadProcesses::default(),
+    )
+    .unwrap();
     assert!(shown.diff.lines.iter().any(|line| line.kind == "add"));
-    let hidden = workdir_diff(&repo, "file.txt", false, true, &ReadProcesses::default()).unwrap();
+    let hidden = workdir_diff(
+        &repo,
+        "file.txt",
+        WorkdirSource::Unstaged,
+        true,
+        &ReadProcesses::default(),
+    )
+    .unwrap();
     assert!(!hidden
         .diff
         .lines
@@ -4453,9 +4544,11 @@ fn a_closed_diff_reader_does_not_start_another_preview() {
     let (root, repo) = temp_repo();
     let reader = ReadProcesses::default();
     reader.close();
-    assert!(workdir_diff(&repo, "file.txt", false, false, &reader)
-        .unwrap_err()
-        .is_cancelled());
+    assert!(
+        workdir_diff(&repo, "file.txt", WorkdirSource::Unstaged, false, &reader)
+            .unwrap_err()
+            .is_cancelled()
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

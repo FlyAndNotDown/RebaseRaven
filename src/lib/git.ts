@@ -142,7 +142,7 @@ export const gitApi = {
     }
   },
   getBranches: (repoPath: string) => call<BranchList>("get_branches", { repoPath }),
-  getWorkdirDiff: async (repoPath: string, path: string, staged: boolean, ignoreWhitespace: boolean, signal: AbortSignal) => {
+  getWorkdirDiff: async (repoPath: string, path: string, staged: boolean, ignoreWhitespace: boolean, signal: AbortSignal, untrackedHint = false) => {
     signal.throwIfAborted();
     const reader = new Resource(await call<number>("open_git_diff"));
     let closing: Promise<void> | undefined;
@@ -151,7 +151,7 @@ export const gitApi = {
     let diff: FileDiff;
     try {
       signal.throwIfAborted();
-      diff = await call<FileDiff>("get_workdir_diff", { repoPath, path, staged, ignoreWhitespace, rid: reader.rid });
+      diff = await call<FileDiff>("get_workdir_diff", { repoPath, path, staged, ignoreWhitespace, untrackedHint, rid: reader.rid });
     } finally {
       signal.removeEventListener("abort", close);
       close();

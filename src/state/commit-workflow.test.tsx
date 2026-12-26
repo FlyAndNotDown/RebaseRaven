@@ -970,6 +970,21 @@ it("counts a partially staged path once and navigates its two scopes independent
   ]);
 });
 
+it("uses the latest status to hint at untracked previews only on the working side", async () => {
+  const staged = { ...snapshots[A].status.staged[0], kind: "deleted" as const };
+  const untracked = { ...staged, staged: false, kind: "untracked" as const };
+  snapshots[A] = { ...snapshots[A], status: { staged: [staged], unstaged: [untracked] } };
+  const read = vi.spyOn(gitApi, "getWorkdirDiff").mockResolvedValue({
+    path: staged.path, oldPath: null, binary: false, truncated: false, lines: [],
+  });
+  await act(async () => { await model.refreshRepository(); });
+  await act(async () => { await model.selectChange(staged.path, true); });
+  await act(async () => { await model.selectChange(staged.path, false); });
+  snapshots[A] = { ...snapshots[A], status: { staged: [], unstaged: [{ ...untracked, kind: "modified" }] } };
+  await act(async () => { await model.refreshRepository(); });
+  expect(read.mock.calls.map(call => call[5])).toEqual([false, true, false]);
+});
+
 it("lets the same working file be retried after a diff error", async () => {
   const diff = { path: "file.txt", oldPath: null, binary: false, truncated: false, lines: [] };
   vi.spyOn(gitApi, "getWorkdirDiff").mockRejectedValueOnce(new Error("Read failed")).mockResolvedValue(diff);

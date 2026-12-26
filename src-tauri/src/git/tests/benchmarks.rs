@@ -252,7 +252,7 @@ fn bench_workspace_reads() {
     let preview = workdir_diff(
         &opened,
         "large.txt",
-        false,
+        WorkdirSource::Unstaged,
         false,
         &ReadProcesses::default(),
     )
@@ -268,8 +268,14 @@ fn bench_workspace_reads() {
     let start = Instant::now();
     for i in 0..20 {
         let path = format!("item-{i}.txt");
-        let preview =
-            workdir_diff(&opened, &path, false, false, &ReadProcesses::default()).unwrap();
+        let preview = workdir_diff(
+            &opened,
+            &path,
+            WorkdirSource::Untracked,
+            false,
+            &ReadProcesses::default(),
+        )
+        .unwrap();
         assert_eq!(preview.diff.path, path);
         assert!(!preview.diff.lines.is_empty());
     }
