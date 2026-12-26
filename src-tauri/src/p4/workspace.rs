@@ -53,7 +53,7 @@ use crate::p4::cli::{self, P4Env};
 use crate::p4::parse::{
     classic_client_spec, file_type_is_binary, indexed_groups, known_p4_value, normalize_charset,
     parse_p4_set, parse_p4config, parse_ztag, path_is_within, read_description, set_spec_field,
-    valid_client_name, valid_depot_path, IndexedGroup, ZtagRecord,
+    valid_client_name, valid_depot_path, ztag_records, IndexedGroup, ZtagRecord,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -299,7 +299,7 @@ pub fn shelf_diff(
 
     let shelf = format!("{depot_path}@={id}");
     let meta = run_ok(&env, &["-ztag", "files", &shelf], None)?;
-    let record = parse_ztag(&meta).into_iter().next().unwrap_or_default();
+    let record = ztag_records(&meta).next().unwrap_or_default();
     let base = field(&record, "rev");
     let have = format!("{depot_path}#{base}");
     let action = field(&record, "action");
@@ -532,7 +532,7 @@ fn move_file_with(
     let from = workspace_file_spec(&connection.root, &source.to_string_lossy());
     let to = workspace_file_spec(&connection.root, &target.to_string_lossy());
     let meta = run(&["-ztag", "fstat", "-T", "depotFile,action", &from])?;
-    let record = parse_ztag(&meta).into_iter().next().unwrap_or_default();
+    let record = ztag_records(&meta).next().unwrap_or_default();
     if field(&record, "depotFile").is_empty() {
         return Err(AppError::msg("Choose a versioned workspace file."));
     }
@@ -692,7 +692,7 @@ pub fn create_workspace(
 pub fn check_connection(auth: &P4Auth) -> AppResult<P4CheckedConnection> {
     let env = prepare_auth(auth)?;
     let info = run_ok(&env, &["-ztag", "info"], None)?;
-    let record = parse_ztag(&info).into_iter().next().unwrap_or_default();
+    let record = ztag_records(&info).next().unwrap_or_default();
     let server = record
         .get("serverAddress")
         .filter(|value| known_p4_value(value))
@@ -708,7 +708,7 @@ pub fn list_streams(auth: &P4Auth) -> AppResult<Vec<P4StreamOption>> {
     let env = prepare_auth(auth)?;
     let stdout = run_ok(&env, &["-ztag", "streams", "-m", "2000"], None)?;
     let mut streams = Vec::new();
-    for record in parse_ztag(&stdout) {
+    for record in ztag_records(&stdout) {
         let path = field(&record, "Stream");
         if !valid_depot_path(&path) {
             continue;
@@ -729,7 +729,7 @@ pub fn list_depot_dirs(auth: &P4Auth, path: &str) -> AppResult<Vec<P4DepotEntry>
     if path.is_empty() || path == "//" {
         let stdout = run_ok(&env, &["-ztag", "depots"], None)?;
         let mut entries = Vec::new();
-        for record in parse_ztag(&stdout) {
+        for record in ztag_records(&stdout) {
             let name = field(&record, "name");
             if name.is_empty() || name.contains([' ', '*', '?', '#', '@']) {
                 continue;
@@ -750,7 +750,7 @@ pub fn list_depot_dirs(auth: &P4Auth, path: &str) -> AppResult<Vec<P4DepotEntry>
     let spec = format!("{path}/*");
     let stdout = run_ok(&env, &["-ztag", "dirs", &spec], None)?;
     let mut entries = Vec::new();
-    for record in parse_ztag(&stdout) {
+    for record in ztag_records(&stdout) {
         let dir = field(&record, "dir");
         if !valid_depot_path(&dir) {
             continue;
@@ -775,7 +775,7 @@ pub fn prepare_client(auth: &P4Auth, name: &str) -> AppResult<String> {
     let mut env = prepare_auth(auth)?;
     env.client = name.to_string();
     let stdout = run_ok(&env, &["-ztag", "info"], None)?;
-    let record = parse_ztag(&stdout).into_iter().next().unwrap_or_default();
+    let record = ztag_records(&stdout).next().unwrap_or_default();
     let root_text = record
         .get("clientRoot")
         .filter(|value| known_p4_value(value))
@@ -849,7 +849,7 @@ fn sorted_names(stdout: &str, key: &str) -> Vec<String> {
 fn list_clients(env: &P4Env) -> AppResult<Vec<P4ClientOption>> {
     let stdout = run_ok(env, &["-ztag", "clients", "-u", &env.user], None)?;
     let mut clients = Vec::new();
-    for record in parse_ztag(&stdout) {
+    for record in ztag_records(&stdout) {
         let name = field(&record, "client");
         if !valid_client_name(&name) {
             continue;
@@ -887,7 +887,7 @@ pub(super) fn connection_after_create(
     stream: &str,
 ) -> AppResult<P4Connection> {
     let stdout = run_ok(env, &["-ztag", "info"], None).unwrap_or_default();
-    let record = parse_ztag(&stdout).into_iter().next().unwrap_or_default();
+    let record = ztag_records(&stdout).next().unwrap_or_default();
     let reported = record
         .get("clientRoot")
         .map(|value| PathBuf::from(strip_verbatim_prefix(value)));
@@ -977,7 +977,10 @@ pub(super) fn change_from_record(
                 status
             }
         },
-        description: clean_description(&field(record, "desc")).replace("\r\n", "\n"),
+        description: record
+            .get("desc")
+            .map(|value| clean_description(value))
+            .unwrap_or_default(),
         time: field_i64(record, "time"),
         shelved,
         files,
@@ -1014,7 +1017,7 @@ pub fn locate(connection: &P4Connection, path: &str) -> AppResult<P4Location> {
     let stdout = run_ok(&env, &["-ztag", "where", &encoded], None)?;
     let wanted = normalize_location(spec, depot_spec);
     let mut fallback = None;
-    for record in parse_ztag(&stdout) {
+    for record in ztag_records(&stdout) {
         if record.contains_key("unmap") {
             continue;
         }
@@ -1118,7 +1121,7 @@ fn p4_connection_with(
 }
 
 fn connection_from_info(start: &Path, env: &P4Env, stdout: &str) -> Option<P4Connection> {
-    let record = parse_ztag(stdout).into_iter().next()?;
+    let record = ztag_records(stdout).next()?;
     let client = field(&record, "clientName");
     let root = field(&record, "clientRoot");
     if !known_p4_value(&client) || !known_p4_value(&root) {
@@ -1449,6 +1452,8 @@ fn clean_description(text: &str) -> String {
     let text = text.trim();
     if text == "<enter description here>" {
         String::new()
+    } else if text.contains('\r') {
+        text.replace("\r\n", "\n")
     } else {
         text.to_string()
     }

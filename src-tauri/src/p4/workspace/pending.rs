@@ -38,7 +38,7 @@ pub fn pending_files(connection: &P4Connection, paths: &[String]) -> AppResult<V
     let mut rows = Vec::new();
     for chunk in cli::file_batches(paths) {
         let stdout = cli::run_p4_ok_files(&env, &["-ztag", "opened"], chunk)?;
-        for record in parse_ztag(&stdout) {
+        for record in ztag_records(&stdout) {
             if !record.contains_key("depotFile") {
                 continue;
             }
@@ -233,7 +233,7 @@ fn complete_opened(
             for change in pending {
                 let id = require_numbered(&field(change, "change"))?;
                 match read(&id, &[]) {
-                    Ok(text) => rows.extend(parse_ztag(&text)),
+                    Ok(text) => rows.extend(ztag_records(&text)),
                     Err(error) if opened_result_limit(&error) => {
                         let form = numbered_form(&id)?;
                         let paths: Vec<_> = change_file_paths(&form).map(str::to_owned).collect();
@@ -242,7 +242,7 @@ fn complete_opened(
                             return Err(error);
                         }
                         for chunk in cli::file_batches(&paths) {
-                            rows.extend(parse_ztag(&read(&id, chunk)?));
+                            rows.extend(ztag_records(&read(&id, chunk)?));
                         }
                     }
                     Err(error) => return Err(error),
@@ -251,7 +251,7 @@ fn complete_opened(
             if change_file_paths(spec).next().is_none()
                 || spec.lines().any(|line| line.starts_with("Stream:"))
             {
-                rows.extend(parse_ztag(&read("default", &[])?));
+                rows.extend(ztag_records(&read("default", &[])?));
                 return Ok(rows);
             }
             rows
@@ -279,7 +279,7 @@ fn complete_opened(
         extra = parse_ztag(&read("default", &[])?);
     }
     for chunk in cli::file_batches(&missing) {
-        extra.extend(parse_ztag(&read("default", chunk)?));
+        extra.extend(ztag_records(&read("default", chunk)?));
     }
     extra.retain(|row| {
         opened_change(row) == "default"

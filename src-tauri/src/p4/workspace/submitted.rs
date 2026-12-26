@@ -40,7 +40,7 @@ pub fn submitted(
 
 fn change_page(stdout: &str, limit: usize) -> P4ChangePage {
     let mut changes = Vec::new();
-    for record in parse_ztag(stdout) {
+    for record in ztag_records(stdout) {
         changes.push(change_from_record(&record, Vec::new(), false));
     }
     let has_more = changes.len() >= limit;
@@ -256,10 +256,11 @@ fn exact_submitted(
     }
     args.push(format!("@{id},{id}"));
     let stdout = run_owned(&env, &args, None)?;
-    Ok(parse_ztag(&stdout)
-        .into_iter()
-        .map(|record| change_from_record(&record, Vec::new(), false))
-        .find(|change| change.id == id.to_string()))
+    let id = id.to_string();
+    let result = ztag_records(&stdout)
+        .find(|record| record.get("change") == Some(&id))
+        .map(|record| change_from_record(&record, Vec::new(), false));
+    Ok(result)
 }
 
 pub fn describe(connection: &P4Connection, change_id: &str) -> AppResult<P4Describe> {
@@ -269,7 +270,7 @@ pub fn describe(connection: &P4Connection, change_id: &str) -> AppResult<P4Descr
     // before the list can paint, which stalls large submits. Each file's diff
     // is loaded on its own when that file is selected.
     let meta = run_ok(&env, &["-ztag", "describe", "-s", &id], None)?;
-    let record = parse_ztag(&meta).into_iter().next().unwrap_or_default();
+    let record = ztag_records(&meta).next().unwrap_or_default();
     let files = files_from_groups(connection, &indexed_groups(&record), false);
     Ok(P4Describe {
         change: change_from_record(&record, files, false),
@@ -373,7 +374,7 @@ pub fn filelog(
 
 fn revision_page(stdout: &str) -> P4RevisionPage {
     let mut revisions = Vec::new();
-    for record in parse_ztag(stdout) {
+    for record in ztag_records(stdout) {
         let depot_path = field(&record, "depotFile");
         if depot_path.is_empty() {
             continue;

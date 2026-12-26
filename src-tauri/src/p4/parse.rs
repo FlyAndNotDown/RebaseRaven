@@ -17,45 +17,45 @@ pub(super) const MAX_DIFF_LINES: usize = 4000;
 pub type ZtagRecord = BTreeMap<String, String>;
 
 pub fn parse_ztag(text: &str) -> Vec<ZtagRecord> {
-    let mut records = Vec::new();
+    ztag_records(text).collect()
+}
+
+/// Keep only the current record and the first field of the next one while
+/// consuming CLI output. Repeated keys start a record, even without blank lines.
+pub(super) fn ztag_records(text: &str) -> impl Iterator<Item = ZtagRecord> + '_ {
+    let mut lines = text.split('\n');
     let mut current = ZtagRecord::new();
     let mut last_key = None;
-    for raw in text.split('\n') {
-        let line = raw.trim_end_matches('\r');
-        let mut rest = line;
-        let mut tagged = false;
-        while let Some(next) = rest.strip_prefix("... ") {
-            tagged = true;
-            rest = next;
-        }
-        if tagged {
-            let (key, value) = rest.split_once(' ').unwrap_or((rest, ""));
-            if key.is_empty() {
-                continue;
-            }
-            if current.contains_key(key) {
-                records.push(std::mem::take(&mut current));
-            }
-            current.insert(key.to_owned(), value.to_owned());
-            last_key = Some(key);
-            continue;
-        }
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(key) = last_key {
-            if let Some(existing) = current.get_mut(key) {
-                if !existing.is_empty() {
-                    existing.push('\n');
+    std::iter::from_fn(move || {
+        for raw in lines.by_ref() {
+            let line = raw.trim_end_matches('\r');
+            if let Some(mut rest) = line.strip_prefix("... ") {
+                while let Some(next) = rest.strip_prefix("... ") {
+                    rest = next;
                 }
-                existing.push_str(line.trim());
+                let (key, value) = rest.split_once(' ').unwrap_or((rest, ""));
+                if key.is_empty() {
+                    continue;
+                }
+                let completed = current
+                    .contains_key(key)
+                    .then(|| std::mem::take(&mut current));
+                current.insert(key.to_owned(), value.to_owned());
+                last_key = Some(key);
+                if completed.is_some() {
+                    return completed;
+                }
+            } else if !line.is_empty() {
+                if let Some(existing) = last_key.and_then(|key| current.get_mut(key)) {
+                    if !existing.is_empty() {
+                        existing.push('\n');
+                    }
+                    existing.push_str(line.trim());
+                }
             }
         }
-    }
-    if !current.is_empty() {
-        records.push(current);
-    }
-    records
+        (!current.is_empty()).then(|| std::mem::take(&mut current))
+    })
 }
 
 #[derive(Default)]
@@ -665,6 +665,23 @@ and the rest
             Some("Fix it\nand the rest")
         );
         assert_eq!(records[1].get("user").map(String::as_str), Some("bob"));
+    }
+
+    #[test]
+    fn ztag_iterator_preserves_the_next_field_and_final_unterminated_record() {
+        let text = "heading\r\n... change 42\r\n... desc\r\n  one\r\n\r\n  two  \r\n\
+                    ... ... change 41\r\n... desc second\n... change 40";
+        let mut records = ztag_records(text);
+        let first = records.next().unwrap();
+        assert_eq!(first["change"], "42");
+        assert_eq!(first["desc"], "one\ntwo");
+        let second = records.next().unwrap();
+        assert_eq!(second["change"], "41");
+        assert_eq!(second["desc"], "second");
+        assert_eq!(records.next().unwrap()["change"], "40");
+        assert!(records.next().is_none());
+        assert!(records.next().is_none());
+        assert!(ztag_records("\n... \nuntagged\n").next().is_none());
     }
 
     #[test]

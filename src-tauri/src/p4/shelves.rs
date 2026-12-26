@@ -1,7 +1,7 @@
 //! Server-wide shelf discovery and restoration into a workspace.
 
 mod restore;
-use super::parse::{indexed_groups, parse_ztag};
+use super::parse::{indexed_groups, ztag_records};
 use super::review::{allow_empty, number, run};
 use super::workspace::{
     annotate_pending, change_from_record, files_from_groups, P4ChangePage, P4Changelist,
@@ -65,10 +65,9 @@ fn list_shelves_with(
         // File revision ranges only select submitted changes. Shelf pagination
         // scans metadata and filters by the changelist id instead.
         let output = allow_empty(run(&args))?;
-        let records = parse_ztag(&output);
         let mut rows = 0;
         let mut changes = Vec::new();
-        for record in &records {
+        for record in ztag_records(&output) {
             let Some(value) = record.get("change") else {
                 continue;
             };
@@ -76,7 +75,7 @@ fn list_shelves_with(
             if before.is_some_and(|id| value.parse::<u64>().map_or(true, |change| change >= id)) {
                 continue;
             }
-            changes.push(change_from_record(record, Vec::new(), true));
+            changes.push(change_from_record(&record, Vec::new(), true));
             if changes.len() > batch {
                 break;
             }
@@ -103,7 +102,7 @@ fn list_shelves_with(
 fn shelf_record(connection: &P4Connection, change: &str) -> AppResult<(String, P4Changelist)> {
     let id = number(change)?;
     let output = run(connection, &["-ztag", "describe", "-S", "-s", &id])?;
-    let record = parse_ztag(&output).into_iter().next().unwrap_or_default();
+    let record = ztag_records(&output).next().unwrap_or_default();
     let files = files_from_groups(connection, &indexed_groups(&record), true);
     // Never submit an entire shelf after a partial decode of its indexed fields.
     if record
