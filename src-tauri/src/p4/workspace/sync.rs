@@ -282,7 +282,10 @@ fn revision_suffix(mode: &str, value: &str, exact: bool) -> AppResult<String> {
             let change = require_revision_number(value, "Enter a changelist number.")?;
             Ok(format!("@{}", change - 1))
         }
-        "datetime" => Ok(format!("@{}", require_p4_datetime(value)?)),
+        "datetime" if p4_datetime(value).is_some() => Ok(format!("@{value}")),
+        "datetime" => Err(AppError::msg(
+            "Enter a date as yyyy/mm/dd or yyyy/mm/dd:hh:mm:ss.",
+        )),
         "label" => {
             if !valid_label(value) {
                 return Err(AppError::msg("Enter a label name."));
@@ -316,72 +319,27 @@ fn require_revision_number(value: &str, message: &str) -> AppResult<u64> {
     Ok(number)
 }
 
-fn require_p4_datetime(value: &str) -> AppResult<String> {
-    if p4_datetime_ok(value) {
-        Ok(value.to_string())
-    } else {
-        Err(AppError::msg(
-            "Enter a date as yyyy/mm/dd or yyyy/mm/dd:hh:mm:ss.",
-        ))
+fn p4_datetime(value: &str) -> Option<chrono::NaiveDateTime> {
+    fn component(value: &str, width: usize) -> Option<u32> {
+        if value.len() != width || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        value.parse().ok()
     }
-}
 
-fn p4_datetime_ok(value: &str) -> bool {
-    let (date, time) = match value.split_once(':') {
-        Some((date, rest)) => (date, Some(rest)),
-        None => (value, None),
-    };
-    let mut parts = date.split('/');
-    let year = parts.next();
-    let month = parts.next();
-    let day = parts.next();
-    if parts.next().is_some() {
-        return false;
+    let (date, clock) = value.split_once(':').unwrap_or((value, "00:00:00"));
+    let mut date = date.split('/');
+    let mut clock = clock.split(':');
+    let year = component(date.next()?, 4)?;
+    let month = component(date.next()?, 2)?;
+    let day = component(date.next()?, 2)?;
+    let hour = component(clock.next()?, 2)?;
+    let minute = component(clock.next()?, 2)?;
+    let second = component(clock.next()?, 2)?;
+    if year == 0 || date.next().is_some() || clock.next().is_some() {
+        return None;
     }
-    let (Some(year), Some(month), Some(day)) = (year, month, day) else {
-        return false;
-    };
-    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
-        return false;
-    }
-    let Ok(year) = year.parse::<u16>() else {
-        return false;
-    };
-    let Ok(month) = month.parse::<u8>() else {
-        return false;
-    };
-    let Ok(day) = day.parse::<u8>() else {
-        return false;
-    };
-    if year == 0 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return false;
-    }
-    let Some(time) = time else {
-        return true;
-    };
-    let mut clock = time.split(':');
-    let hour = clock.next();
-    let minute = clock.next();
-    let second = clock.next();
-    if clock.next().is_some() {
-        return false;
-    }
-    let (Some(hour), Some(minute), Some(second)) = (hour, minute, second) else {
-        return false;
-    };
-    if hour.len() != 2 || minute.len() != 2 || second.len() != 2 {
-        return false;
-    }
-    let Ok(hour) = hour.parse::<u8>() else {
-        return false;
-    };
-    let Ok(minute) = minute.parse::<u8>() else {
-        return false;
-    };
-    let Ok(second) = second.parse::<u8>() else {
-        return false;
-    };
-    hour <= 23 && minute <= 59 && second <= 59
+    chrono::NaiveDate::from_ymd_opt(year as i32, month, day)?.and_hms_opt(hour, minute, second)
 }
 
 fn valid_label(name: &str) -> bool {
@@ -690,6 +648,36 @@ mod tests {
         assert!(batch_total(&batches, |_| Err(AppError::cancelled()))
             .unwrap_err()
             .is_cancelled());
+    }
+
+    #[test]
+    fn revision_dates_require_real_calendar_days_and_fixed_width_unsigned_fields() {
+        for date in ["2000/02/29", "2024/02/29:00:00:00", "2026/04/30:23:59:59"] {
+            assert_eq!(
+                revision_suffix("datetime", &format!(" {date} "), false).unwrap(),
+                format!("@{date}")
+            );
+        }
+        for date in [
+            "2026/02/31",
+            "1900/02/29",
+            "2025/02/29:12:30:30",
+            "2026/04/31",
+            "0000/01/01",
+            "+026/01/01",
+            "2026/+1/01",
+            "2026/01/+1",
+            "2026/1/01",
+            "2026/01/01:",
+            "2026/01/01:12:30",
+            "2026/01/01:+2:+2:+2",
+            "2026/01/01:24:00:00",
+            "2026/01/01:23:60:00",
+            "2026/01/01:23:59:60",
+            "2026/01/01:23:59:59:00",
+        ] {
+            assert!(revision_suffix("datetime", date, false).is_err(), "{date}");
+        }
     }
 
     #[test]
