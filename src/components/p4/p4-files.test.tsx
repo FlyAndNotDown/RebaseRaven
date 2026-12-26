@@ -103,11 +103,48 @@ it.each([false,true])("keeps containers of versioned files visible (Windows: %s)
   expect(rows(path("cache/local.tmp"))[0].classList.contains("text-muted-foreground")).toBe(true);
 });
 
+async function filterFiles(term: string) {
+  const input = container.querySelector<HTMLInputElement>('input[placeholder="Filter files"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, term);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(250));
+}
+
+it("limits filtered directory reads across searches and skips stale status requests", async () => {
+  vi.useFakeTimers();
+  const folders = Array.from({ length: 7 }, (_, index) => entry(`item-${index}`, true));
+  actions.search
+    .mockResolvedValueOnce({ hits: folders, truncated: false, scope: "" })
+    .mockResolvedValueOnce({ hits: [entry("next", true)], truncated: false, scope: "" });
+  await render();
+  await filterFiles("item");
+  const pending: (() => void)[] = [];
+  actions.listDir.mockClear().mockImplementation((path: string) =>
+    new Promise<P4DirEntry[]>(resolve => pending.push(() => resolve([entry(`${path}/child`)]))));
+  actions.status.mockClear();
+  const expand = (name: string) =>
+    container.querySelector<HTMLButtonElement>(`button[aria-label="Expand ${name}"]`)!.click();
+  await act(async () => { folders.forEach(folder => expand(folder.name)); });
+  expect(actions.listDir).toHaveBeenCalledTimes(4);
+  expect(rows("/workspace/item-6")[0].getAttribute("aria-busy")).toBe("true");
+  await filterFiles("next");
+  await act(async () => expand("next"));
+  expect(actions.listDir).toHaveBeenCalledTimes(4);
+  await act(async () => { pending.splice(0).forEach(finish => finish()); });
+  expect(actions.listDir).toHaveBeenCalledTimes(5);
+  expect(actions.listDir).toHaveBeenLastCalledWith("next");
+  expect(actions.status).not.toHaveBeenCalled();
+  await act(async () => pending[0]());
+  expect(actions.status).toHaveBeenCalledExactlyOnceWith(actions.connection, "/workspace/next", false);
+  expect(rows("/workspace/next/child")).toHaveLength(1);
+});
+
 it("keeps ignored directories, files, and exclusions distinct in filtered results",async()=>{
   vi.useFakeTimers();actions.search.mockResolvedValue({hits:[entry("cache",true,true),entry("cache/output.tmp",false,true),entry("cache/keep.txt")],truncated:false,scope:""});
-  await render();const input=container.querySelector<HTMLInputElement>('input[placeholder="Filter files"]')!;
-  await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,"cache");input.dispatchEvent(new Event("input",{bubbles:true}));});
-  await act(async()=>vi.advanceTimersByTimeAsync(250));
+  await render();
+  await filterFiles("cache");
   expect(rows("/workspace/cache").at(-1)!.classList.contains("text-muted-foreground")).toBe(true);
   expect(rows("/workspace/cache/output.tmp").at(-1)!.classList.contains("text-muted-foreground")).toBe(true);
   expect(rows("/workspace/cache/keep.txt").at(-1)!.classList.contains("text-muted-foreground")).toBe(false);
@@ -122,17 +159,9 @@ it("shows names before status arrives and discards results after a query change"
     return new Promise<P4FileSearch>(resolve => { finish = resolve; });
   }).mockResolvedValueOnce(page("second-hit"));
   await render();
-  const input = container.querySelector<HTMLInputElement>('input[placeholder="Filter files"]')!;
-  async function query(term: string) {
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, term);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => vi.advanceTimersByTimeAsync(250));
-  }
-  await query("first");
+  await filterFiles("first");
   expect(rows("/workspace/first-hit")).toHaveLength(1);
-  await query("second");
+  await filterFiles("second");
   expect(actions.closeSearch).toHaveBeenCalledTimes(2);
   await act(async () => finish(page("stale-hit")));
   expect(rows("/workspace/second-hit")).toHaveLength(1);
@@ -241,12 +270,7 @@ it("keeps filtered matches below the workspace root", async () => {
   vi.useFakeTimers();
   actions.search.mockResolvedValue({ hits: [entry("cache", true), entry("cache/output.tmp")], truncated: false, scope: "" });
   await render();
-  const input = container.querySelector<HTMLInputElement>('input[placeholder="Filter files"]')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "cache");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await act(async () => vi.advanceTimersByTimeAsync(250));
+  await filterFiles("cache");
   const folder = rows("/workspace").at(-1)!;
   expect(folder.closest('[hidden]')).toBeNull();
   expect(rows("/workspace/cache").at(-1)!.style.paddingLeft).toBe("20px");

@@ -75,6 +75,35 @@ export function P4Files() {
   const depotQuery = useFileQuery(connectionKey, mode === "depot" ? query : "", searchFiles, 450);
   const workspaceQuery = useWorkspaceSearch(mode === "workspace" ? connection : null, query);
   const fileQuery = mode === "depot" ? depotQuery : workspaceQuery;
+  const searchKey = JSON.stringify([connectionKey, mode, query.trim()]);
+  // Keep one queue across result trees. Native reads from a previous search
+  // occupy their slots until they settle, even after the tree is unmounted.
+  const [searchReads] = useState(() => new DirectoryQueue<P4TreeEntry[]>());
+  useLayoutEffect(() => () => searchReads.reset(), [searchKey, searchReads]);
+
+  async function loadSearchDirectory(path: string) {
+    if (!connection) return null;
+    const { signal } = searchReads;
+    try {
+      return await searchReads.run(path, async active => {
+        const depot = mode === "depot";
+        const next = depot
+          ? await p4.listDepot(path)
+          : await p4.listDir(relativeToRoot(root, path));
+        active.throwIfAborted();
+        const shown = next.map(presentFile);
+        const statuses = await p4Api.listingStatus(connection, path, depot).catch(() => []);
+        active.throwIfAborted();
+        return mergeListingStatus(shown, statuses, depot);
+      });
+    } catch (caught) {
+      if (signal.aborted || isCancelled(caught)) return null;
+      const message = errorMessage(caught);
+      if (message && message !== "Login cancelled") notifyP4Error(message);
+      return null;
+    }
+  }
+
   useEffect(() => {
     const target = JSON.parse(connectionKey) as P4Connection | null;
     if (!target || mode !== "depot" || !query.trim()) return;
@@ -277,7 +306,7 @@ export function P4Files() {
                         ) : null
                       ) : (
                       <FilteredFileTree
-                        key={JSON.stringify([connectionKey,mode,query.trim()])}
+                        key={searchKey}
                         depth={1}
                         nodes={searchNodes}
                         toPath={searchPath}
@@ -285,26 +314,7 @@ export function P4Files() {
                         onOpenFile={choose}
                         onOpenDirectory={chooseDirectory}
                         decorate={decorateSearchEntry}
-                        onLoadDir={async (path) => {
-                          if (!connection) return null;
-                          try {
-                            const depot = mode === "depot";
-                            const next = depot
-                              ? await p4.listDepot(path)
-                              : await p4.listDir(relativeToRoot(root, path));
-                            const shown = next.map(presentFile);
-                            try {
-                              const statuses = await p4Api.listingStatus(connection, path, depot);
-                              return mergeListingStatus(shown, statuses, depot);
-                            } catch {
-                              return shown;
-                            }
-                          } catch (caught) {
-                            const message = errorMessage(caught);
-                            if (message && message !== "Login cancelled") notifyP4Error(message);
-                            return null;
-                          }
-                        }}
+                        onLoadDir={loadSearchDirectory}
                         menu={fileMenu}
                       />
                       )}
