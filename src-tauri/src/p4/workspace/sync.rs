@@ -150,47 +150,16 @@ pub fn get_revision(
             "Choose either force overwrite or safe update.",
         ));
     }
-    let env = env_for(connection);
-    let targets = if let Some(id) = &request.change_id {
-        if !request.paths.is_empty() || request.recursive || !request.targets.is_empty() {
-            return Err(AppError::msg("Choose paths or a changelist."));
-        }
-        let id = require_revision_number(id, "Choose a numbered changelist.")?.to_string();
-        mapped_change_files(&env, &id)?
-            .into_iter()
-            .map(|path| P4RevisionPath {
-                path,
-                recursive: false,
-            })
-            .collect()
-    } else if !request.targets.is_empty() {
-        if !request.paths.is_empty() || request.recursive {
-            return Err(AppError::msg("Choose one set of files or folders."));
-        }
-        request.targets.clone()
-    } else {
-        request
-            .paths
-            .iter()
-            .map(|path| P4RevisionPath {
-                path: path.clone(),
-                recursive: request.recursive,
-            })
-            .collect::<Vec<_>>()
-    };
-    if targets.is_empty() {
-        return Err(AppError::msg("Choose a file."));
-    }
     let exact = match request.mode.as_str() {
         "changelist" => request.changelist_files_only,
         "label" => !request.remove_not_in_label,
         _ => false,
     };
     let suffix = revision_suffix(&request.mode, &request.value, exact)?;
-    let paths = targets
-        .iter()
-        .map(|target| revision_file_spec(&connection.root, &target.path, target.recursive, &suffix))
-        .collect::<AppResult<Vec<_>>>()?;
+    let paths = revision_paths(request, &connection.root, &suffix, |id| {
+        revision_targets(connection, id)
+    })?;
+    let env = env_for(connection);
     let flags = SyncFlags {
         force: request.force,
         safe: request.safe,
@@ -223,6 +192,42 @@ pub fn get_revision(
         output = "Up to date.".to_string();
     }
     Ok(RevisionOutput::Preview(output))
+}
+
+fn revision_paths(
+    request: &P4GetRevision,
+    root: &str,
+    suffix: &str,
+    map_change: impl FnOnce(&str) -> AppResult<Vec<String>>,
+) -> AppResult<Vec<String>> {
+    let mapped;
+    let paths = if let Some(id) = &request.change_id {
+        if !request.paths.is_empty() || request.recursive || !request.targets.is_empty() {
+            return Err(AppError::msg("Choose paths or a changelist."));
+        }
+        mapped = map_change(id)?;
+        &mapped
+    } else if !request.targets.is_empty() {
+        if !request.paths.is_empty() || request.recursive {
+            return Err(AppError::msg("Choose one set of files or folders."));
+        }
+        return request
+            .targets
+            .iter()
+            .map(|target| revision_file_spec(root, &target.path, target.recursive, suffix))
+            .collect();
+    } else {
+        &request.paths
+    };
+
+    // An empty sync command would apply to the whole workspace.
+    if paths.is_empty() {
+        return Err(AppError::msg("Choose a file."));
+    }
+    paths
+        .iter()
+        .map(|path| revision_file_spec(root, path, request.recursive, suffix))
+        .collect()
 }
 
 pub fn revision_targets(connection: &P4Connection, id: &str) -> AppResult<Vec<String>> {
@@ -597,6 +602,69 @@ fn parallel_rejected(message: &str) -> bool {
 mod tests {
     use super::super::local_unc_path;
     use super::*;
+
+    fn revision_request() -> P4GetRevision {
+        serde_json::from_value(serde_json::json!({
+            "paths": [],
+            "mode": "revision",
+            "value": "12",
+            "force": false,
+            "safe": false,
+            "changelistFilesOnly": false,
+            "removeNotInLabel": true,
+            "preview": true,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn revision_paths_apply_the_suffix_once_to_each_ordered_file_or_folder() {
+        let mut request = revision_request();
+        request.targets = vec![
+            P4RevisionPath {
+                path: "//depot/one%23.txt ".into(),
+                recursive: false,
+            },
+            P4RevisionPath {
+                path: "//depot/docs/".into(),
+                recursive: true,
+            },
+        ];
+        let explicit = |request: &P4GetRevision| {
+            revision_paths(request, "", "#12", |_| panic!("unexpected lookup"))
+        };
+        assert_eq!(
+            explicit(&request).unwrap(),
+            ["//depot/one%23.txt #12", "//depot/docs/...#12"]
+        );
+        request.paths = vec!["//depot/src".into()];
+        assert!(explicit(&request).is_err());
+        request.paths.clear();
+        request.recursive = true;
+        assert!(explicit(&request).is_err());
+        request.targets.clear();
+        request.paths.push("//depot/src".into());
+        assert_eq!(explicit(&request).unwrap(), ["//depot/src/...#12"]);
+        request.paths.push("relative".into());
+        assert!(explicit(&request).is_err());
+    }
+
+    #[test]
+    fn revision_paths_reject_empty_or_mixed_scopes_before_syncing() {
+        let mut request = revision_request();
+        let no_lookup = |_: &str| -> AppResult<Vec<String>> { panic!("unexpected lookup") };
+        assert!(revision_paths(&request, "", "", no_lookup).is_err());
+        request.change_id = Some("42".into());
+        assert!(revision_paths(&request, "", "", |_| Ok(Vec::new())).is_err());
+        let paths = revision_paths(&request, "", "@42", |id| {
+            assert_eq!(id, "42");
+            Ok(vec!["//depot/file".into()])
+        })
+        .unwrap();
+        assert_eq!(paths, ["//depot/file@42"]);
+        request.paths.push("//depot/other".into());
+        assert!(revision_paths(&request, "", "", no_lookup).is_err());
+    }
 
     #[test]
     fn mapped_targets_keep_exact_paths_and_ignore_untagged_notices() {
