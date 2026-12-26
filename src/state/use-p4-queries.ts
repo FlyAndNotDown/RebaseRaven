@@ -1,6 +1,6 @@
 import { useCallback, useMemo, type RefObject } from "react";
 import { t } from "@/i18n";
-import { withP4Read } from "@/lib/p4-workspace-scan";
+import { withCancellableRead } from "@/lib/activity";
 import { p4Api } from "@/lib/p4";
 import type { P4Connection } from "@/types/p4";
 import type { P4ContextValue } from "./p4-context";
@@ -39,7 +39,7 @@ export function useP4Queries(
     annotate: (path, revision) => read(c => p4Api.annotate(c, path, revision)),
     manualResolveView: path => read(c => p4Api.manualResolveView(c, path)),
     listShelves: (user, client, before, loaded, signal) => read(connection =>
-      withP4Read(signal, id => p4Api.listShelves(connection, user, client, before, loaded, id))),
+      withCancellableRead(signal, id => p4Api.listShelves(connection, user, client, before, loaded, id))),
     shelfDetail: id => read(c => p4Api.shelfDetail(c, id)),
     workspaceSettings: () => read(p4Api.workspaceSettings),
     previewUnshelve: request => read(c => p4Api.previewUnshelve(c, request)),

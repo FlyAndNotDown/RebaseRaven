@@ -10,7 +10,7 @@ import { P4DialogContext, type P4Dialogs } from "./p4-dialogs";
 import { t, useTranslation } from "@/i18n";
 import { createContext, useCallback, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { toast } from "sonner";
-import { abortableScan } from "@/lib/p4-workspace-scan";
+import { runAbortableActivity } from "@/lib/activity";
 import type { P4IntegrationInitial, P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";
 import { p4Api } from "@/lib/p4";
 import { sameRepoPath } from "@/lib/format";
@@ -265,7 +265,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     return guard(current.connection, () => {
       if (signal.aborted) throw new Error("Cancelled");
       return runActivity(t("p4.scan.scanning"), current.connection.client,
-        id => abortableScan(signal, id, () => read(current.connection, id)), true, current.tabId);
+        id => runAbortableActivity(signal, id, () => read(current.connection, id)), true, current.tabId);
     });
   }, [guard, runActivity, sessionRef]);
   const previewClean = useCallback((request: P4CleanRequest, signal: AbortSignal, onFolder: (path: string) => void) =>

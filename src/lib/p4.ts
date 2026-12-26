@@ -1,4 +1,4 @@
-import { withP4Read } from "./p4-workspace-scan";
+import { withCancellableRead } from "./activity";
 import { joinRoot } from "./file-search";
 import { compareP4Text } from "./compare-p4-text";
 import type { P4Comparison } from "@/lib/p4-comparison";
@@ -131,10 +131,10 @@ export const p4Api = {
   describe: (connection: P4Connection, changeId: string) =>
     call<P4Describe>("p4_describe", { connection, changeId }),
   openedDiff: (connection: P4Connection, path: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
-    withP4Read(signal, activityId => call<P4OpenedDiff>("p4_opened_diff", { connection, path, ignoreWhitespace, activityId })),
+    withCancellableRead(signal, activityId => call<P4OpenedDiff>("p4_opened_diff", { connection, path, ignoreWhitespace, activityId })),
   revisionTargets: (connection: P4Connection, changeId: string) => call<string[]>("p4_revision_targets", { connection, changeId }),
   shelfDiff: (connection: P4Connection, depotPath: string, changeId: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
-    withP4Read(signal, activityId => call<FileDiff>("p4_shelf_diff", { connection, depotPath, changeId, ignoreWhitespace, activityId })),
+    withCancellableRead(signal, activityId => call<FileDiff>("p4_shelf_diff", { connection, depotPath, changeId, ignoreWhitespace, activityId })),
   imagePair: (connection: P4Connection, source: P4FileSource) => call<ImagePair>("p4_image_pair", {connection, source}),
   annotate: (connection: P4Connection, depotPath: string, revision: string) => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision }),
   compareFiles: (connection: P4Connection, request: P4CompareRequest, ignoreWhitespace = false) =>
@@ -155,7 +155,7 @@ export const p4Api = {
   listingStatus: (connection: P4Connection, directory: string, depot: boolean) =>
     call<P4EntryStatus[]>("p4_listing_status", { connection, directory, depot }),
   searchDepot: (connection: P4Connection, query: string, signal: AbortSignal) =>
-    withP4Read(signal, activityId => call<P4FileSearch>("p4_search_depot", { connection, query, activityId })),
+    withCancellableRead(signal, activityId => call<P4FileSearch>("p4_search_depot", { connection, query, activityId })),
   openWorkspaceSearch: async (connection: P4Connection, query: string) => {
     const rid = await call<number>("p4_open_workspace_search", {connection, query});
     const resource = new Resource(rid);

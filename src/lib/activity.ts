@@ -16,3 +16,25 @@ export async function withActivityReservation<T>(id: string | null, run: () => P
     try { await reservation.close(); } catch { /* Already released or disconnected. */ }
   }
 }
+
+/** Link an existing native activity to the lifetime of its caller. */
+export async function runAbortableActivity<T>(signal: AbortSignal, id: string, read: () => Promise<T>) {
+  signal.throwIfAborted();
+  const abort = () => { void activityApi.cancel(id).catch(() => {}); };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await read();
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+/** Reserve before dispatch so cancellation can win even while the worker is queued. */
+export async function withCancellableRead<T>(signal: AbortSignal, read: (id: string) => Promise<T>) {
+  signal.throwIfAborted();
+  const id = crypto.randomUUID();
+  const result = await withActivityReservation(id, () => runAbortableActivity(signal, id, () => read(id)));
+  // Native completion can race cancellation or the release of the reservation.
+  signal.throwIfAborted();
+  return result;
+}

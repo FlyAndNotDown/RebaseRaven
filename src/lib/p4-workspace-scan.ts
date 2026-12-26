@@ -1,4 +1,3 @@
-import { activityApi, withActivityReservation } from "./activity";
 import { relativeToRepo } from "@/lib/repo-paths";
 
 function hasSelectedParent(path: string, selected: Map<string, string>) {
@@ -25,25 +24,4 @@ export function addScanFolders(root: string, current: string[], chosen: string[]
     if (!hasSelectedParent(key, selected)) folders.push(path);
   }
   return folders;
-}
-
-export async function abortableScan<T>(signal: AbortSignal, id: string, read: () => Promise<T>) {
-  signal.throwIfAborted();
-  const abort = () => { void activityApi.cancel(id).catch(() => {}); };
-  signal.addEventListener("abort", abort, {once: true});
-  try {
-    return await read();
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
-}
-
-/** Reserve before dispatch so cancellation can win even while the worker is queued. */
-export async function withP4Read<T>(signal: AbortSignal, read: (id: string) => Promise<T>) {
-  signal.throwIfAborted();
-  const id = crypto.randomUUID();
-  const result = await withActivityReservation(id, () => abortableScan(signal, id, () => read(id)));
-  // Native completion can race cancellation or the release of the reservation.
-  signal.throwIfAborted();
-  return result;
 }
