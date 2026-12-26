@@ -26,6 +26,23 @@ export function hasConflictMarkers(text: string): boolean {
   return unresolvedMarker.test(text);
 }
 
+// Compare whole stretches at a time. Once a prefix or suffix is known to
+// match, skip it in later comparisons, including on very long lines.
+export function commonTextLength(a: string, b: string, from: "start" | "end", maximum = Infinity) {
+  const suffix = from === "end";
+  let limit = Math.min(a.length, b.length, maximum);
+  let matched = 0;
+  while (matched < limit) {
+    const middle = Math.ceil((matched + limit) / 2);
+    const equal = suffix
+      ? a.slice(a.length - middle, a.length - matched) === b.slice(b.length - middle, b.length - matched)
+      : a.slice(matched, middle) === b.slice(matched, middle);
+    if (equal) matched = middle;
+    else limit = middle - 1;
+  }
+  return matched;
+}
+
 function nextLine(text: string, offset: number): number {
   const end = text.indexOf("\n", offset);
   return end < 0 ? text.length : end + 1;

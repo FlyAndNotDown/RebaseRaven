@@ -1,4 +1,4 @@
-import { replaceRange } from "./conflict-text";
+import { commonTextLength, replaceRange } from "./conflict-text";
 
 interface Replacement {
   start: number;
@@ -12,21 +12,6 @@ function copyRange(text: string, start: number, end: number) {
   // Copy partial deletions without re-encoding UTF-16 selection boundaries.
   if (!value || value.length === text.length || typeof structuredClone !== "function") return value;
   return structuredClone(value);
-}
-
-// Compare whole stretches at a time. Once a prefix or suffix is known to
-// match, skip it in later comparisons, including on very long lines.
-function commonLength(a: string, b: string, limit: number, suffix: boolean) {
-  let matched = 0;
-  while (matched < limit) {
-    const middle = Math.ceil((matched + limit) / 2);
-    const equal = suffix
-      ? a.slice(a.length - middle, a.length - matched) === b.slice(b.length - middle, b.length - matched)
-      : a.slice(matched, middle) === b.slice(matched, middle);
-    if (equal) matched = middle;
-    else limit = middle - 1;
-  }
-  return matched;
 }
 
 /** Retain only the range needed to reverse each edit, including a whole-file replacement. */
@@ -47,8 +32,8 @@ export class ConflictHistory {
     const previous = this.current.text;
     if (text === previous) return this.current;
     const limit = Math.min(previous.length, text.length);
-    const start = commonLength(previous, text, limit, false);
-    const suffix = commonLength(previous, text, limit - start, true);
+    const start = commonTextLength(previous, text, "start");
+    const suffix = commonTextLength(previous, text, "end", limit - start);
     this.past.push({ start, end: text.length - suffix, value: copyRange(previous, start, previous.length - suffix) });
     if (this.past.length > 200) this.past.shift();
     this.future.length = 0;

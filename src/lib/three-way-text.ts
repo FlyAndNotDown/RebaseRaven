@@ -1,9 +1,23 @@
 import { diffArrays } from "diff";
+import { commonTextLength } from "./conflict-text";
 export { hasConflictMarkers } from "./conflict-text";
 
 interface Edit { start: number; end: number; lines: string[]; side: "ours" | "theirs" }
-const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 const normalize = (text: string) => text.replace(/\r\n/g, "\n");
+
+function lines(text: string): string[] {
+  if (!text.includes("\n")) return text ? [text] : [];
+  return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+}
+
+// The diff starts by matching equal lines. Skip that shared prefix before
+// allocating three arrays, keeping the entire first changed line in the diff.
+function sharedLineOffset(base: string, yours: string, theirs: string) {
+  if (!base.includes("\n")) return 0;
+  const local = commonTextLength(base, yours, "start", theirs.length);
+  const shared = commonTextLength(base, theirs, "start", local);
+  return shared ? base.lastIndexOf("\n", shared - 1) + 1 : 0;
+}
 
 function edits(base: string[], next: string[], side: Edit["side"]): Edit[] {
   const changes = diffArrays(base, next, { timeout: 250 });
@@ -55,10 +69,11 @@ export function threeWayText(baseText: string, yoursText: string, theirsText: st
   const base = normalize(baseText), yours = normalize(yoursText), theirs = normalize(theirsText);
   if (yours === theirs || theirs === base) return yours;
   if (yours === base) return theirs;
-  const original = lines(base);
-  const pending = [...edits(original, lines(yours), "ours"), ...edits(original, lines(theirs), "theirs")]
+  const offset = sharedLineOffset(base, yours, theirs);
+  const original = lines(base.slice(offset));
+  const pending = [...edits(original, lines(yours.slice(offset)), "ours"), ...edits(original, lines(theirs.slice(offset)), "theirs")]
     .sort((a, b) => a.start - b.start || a.end - b.end);
-  const result: string[] = [];
+  const result: string[] = [base.slice(0, offset)];
   let cursor = 0, index = 0;
   while (index < pending.length) {
     const first = pending[index++];

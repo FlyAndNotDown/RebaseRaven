@@ -66,6 +66,30 @@ describe("three-way text", () => {
     const theirs = `${original.slice(0, -1).join("")}incoming\n`;
     expect(threeWayText(base, ours, theirs)).toBe(`local\n${original.slice(1, -1).join("")}incoming\n`);
   });
+  it("copies complete shared lines but keeps the full changed line in each alternative", () => {
+    const prefix = "repeated\n\n".repeat(60_000);
+    const base = prefix + "message = base\n";
+    const ours = prefix + "message = local\n";
+    const theirs = prefix + "message = incoming\n";
+    const merged = threeWayText(base, ours, theirs);
+    expect(conflictHunks(merged)).toMatchObject([{
+      start: prefix.length, ours: "message = local\n", base: "message = base\n", theirs: "message = incoming\n",
+    }]);
+    expect(applyConflictChoice(merged, 0, "ours")).toBe(ours);
+  });
+  it("keeps distinct appends after the last complete line and never skips a changed leading blank", () => {
+    const appended = threeWayText("start\r\n", "start\nleft\n", "start\nright\n");
+    expect(conflictHunks(appended)).toMatchObject([{ start: 6, base: "", ours: "left\n", theirs: "right\n" }]);
+    const first = threeWayText("\nend\n", "left\nend\n", "right\nend\n");
+    expect(conflictHunks(first)).toMatchObject([{ start: 0, base: "\n", ours: "left\n", theirs: "right\n" }]);
+  });
+  it("keeps an unterminated shared line intact even when the base is a prefix of both edits", () => {
+    const prefix = "a".repeat(100_000);
+    const merged = threeWayText(prefix, prefix + "1", prefix + "2");
+    expect(conflictHunks(merged)).toMatchObject([{
+      start: 0, base: prefix + "\n", ours: prefix + "1\n", theirs: prefix + "2\n",
+    }]);
+  });
   it("normalizes CRLF and rejects incomplete marker sets as unresolved", () => {
     expect(threeWayText("a\r\nb\r\n", "A\r\nb\r\n", "a\r\nB\r\n")).toBe("A\nB\n");
     expect(hasConflictMarkers("text\n<<<<<<< Yours\nunfinished\n")).toBe(true);
