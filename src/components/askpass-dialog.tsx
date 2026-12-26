@@ -1,7 +1,7 @@
 import { activityApi } from "@/lib/activity";
 import { t, useTranslation } from "@/i18n";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { subscribeNativeEvent } from "@/state/native-events";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -30,17 +30,9 @@ export function AskpassDialog() {
   const prompts = useSyncExternalStore(queue.subscribe, queue.getSnapshot, queue.getSnapshot);
 
   useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen<AskpassPrompt>("askpass-prompt", (event) => {
-      if (!disposed) queue.enqueue(event.payload);
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
+    const unsubscribe = subscribeNativeEvent<AskpassPrompt>("askpass-prompt", queue.enqueue);
     return () => {
-      disposed = true;
-      unlisten?.();
+      unsubscribe();
       queue.dispose();
     };
   }, [queue]);

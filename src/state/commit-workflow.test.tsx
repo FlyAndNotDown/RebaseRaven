@@ -3,6 +3,7 @@ import { WorkspaceNavigationProvider, useWorkspaceNavigation } from "@/state/wor
 import { workspaceApi } from "@/lib/workspace";
 import { WorkspaceProvider } from "@/state/workspace-context";
 import { listen } from "@tauri-apps/api/event";
+import { toast } from "sonner";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -327,6 +328,19 @@ afterEach(async () => {
   });
   container.remove();
   vi.restoreAllMocks();
+});
+
+it("drops late tool errors and progress updates after closing the provider", async () => {
+  const calls = vi.mocked(listen).mock.calls.slice().reverse();
+  const error = calls.find(([name]) => name === "tool-error")![1];
+  const progress = calls.find(([name]) => name === "activity-progress")![1];
+  await act(async () => root.render(null));
+  vi.mocked(toast.error).mockClear();
+  const frame = vi.spyOn(window, "requestAnimationFrame");
+  error({ event: "tool-error", id: 1, payload: { message: "Closed" } });
+  progress({ event: "activity-progress", id: 2, payload: { id: "finished", line: "Done" } });
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(frame).not.toHaveBeenCalled();
 });
 
 it("applies a selected patch to the repository that opened the picker", async () => {

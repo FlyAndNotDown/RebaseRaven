@@ -1,24 +1,13 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { subscribeNativeEvent } from "./native-events";
 import { sameRepoPath } from "@/lib/format";
 
 type RepoChangedPayload = { path: string; paths?: string[]; overflow?: boolean };
 
-/** Registration is async, so a callback can arrive after its owner has gone away. */
 export function subscribeRepoChanges(onChange: (change: RepoChangedPayload) => void) {
-  let disposed = false;
-  let unlisten: (() => void) | undefined;
-  void listen<RepoChangedPayload | string>("repo-changed", ({ payload }) => {
-    if (disposed) return;
+  return subscribeNativeEvent<RepoChangedPayload | string>("repo-changed", payload => {
     onChange(typeof payload === "string" ? { path: payload, overflow: true } : payload);
-  }).then((fn) => {
-    if (disposed) fn();
-    else unlisten = fn;
   });
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
 }
 
 /**

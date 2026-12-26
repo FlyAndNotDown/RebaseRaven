@@ -11,7 +11,7 @@ import { reportError } from "./repository-error";
 import { useActivityActions } from "./activity-context";
 import { usePublishedStore, useStorePick, useStoreSelector, type Store } from "./store";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { subscribeNativeEvent } from "./native-events";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import { t } from "@/i18n";
@@ -574,20 +574,9 @@ export function GitProvider({children}: {children: ReactNode}) {
   const { openRepoFile, revealRepoFile, openInEditor, openDifftool } =
     useMemo(() => createGitFileActions(activeRepoPath), [activeRepoPath]);
 
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen<{ message: string }>("tool-error", (event) => {
-      toast.error(event.payload.message);
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
+  useEffect(() => subscribeNativeEvent<{ message: string }>("tool-error", ({ message }) => {
+    toast.error(message);
+  }), []);
 
   /** Refetches the diffs on screen, e.g. after the whitespace option changes. */
   const reloadDiffs = useCallback(async () => {

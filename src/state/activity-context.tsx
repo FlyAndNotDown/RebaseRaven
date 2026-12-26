@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { subscribeNativeEvent } from "./native-events";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import { activityApi, withActivityReservation } from "@/lib/activity";
@@ -72,8 +72,6 @@ function useActivityController(initialOwner: string) {
   }, []);
 
   useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
     let frame = 0;
     const latest = new Map<string, ProgressEvent>();
     const flush = () => {
@@ -89,20 +87,13 @@ function useActivityController(initialOwner: string) {
         }),
       );
     };
-    void listen<ProgressEvent>("activity-progress", (event) => {
-      queueProgress(latest, event.payload);
+    const unsubscribe = subscribeNativeEvent<ProgressEvent>("activity-progress", progress => {
+      queueProgress(latest, progress);
       if (!frame) frame = requestAnimationFrame(flush);
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-        return;
-      }
-      unlisten = fn;
     });
     return () => {
-      disposed = true;
+      unsubscribe();
       if (frame) cancelAnimationFrame(frame);
-      unlisten?.();
     };
   }, []);
 
