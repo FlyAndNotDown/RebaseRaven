@@ -38,7 +38,8 @@ import { useP4Pick } from "@/state/p4-context";
 import { setAnalyticsP4FilesMode } from "@/state/analytics-screen";
 import type { P4Connection, P4DirEntry, P4EntryStatus } from "@/types/p4";
 
-import { DirectoryQueue, refreshDirectories } from "./directory-queue";
+import { DirectoryQueue } from "@/lib/directory-queue";
+import { refreshDirectories } from "@/lib/p4-directory-refresh";
 import { useTreeCache, type P4TreeEntry } from "./p4-tree-cache";
 
 export function P4Files() {

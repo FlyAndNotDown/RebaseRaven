@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { DirectoryQueue, refreshDirectories } from "./directory-queue";
+import { DirectoryQueue } from "./directory-queue";
 
 it("coalesces reads, drops stale work, and counts obsolete native calls until they settle", async () => {
   const queue = new DirectoryQueue<string>(1);
@@ -24,11 +24,4 @@ it("releases a slot after a failed listing", async () => {
   const next = queue.run("child", async () => "ready");
   await expect(failed).rejects.toThrow("offline");
   expect(await next).toBe("ready");
-});
-
-it("refreshes open ancestors of touched files and falls back for unknown mappings", () => {
-  const open = new Set(["/root/a", "/root/a/sub", "/root/ab"]);
-  expect(refreshDirectories("/root", open, ["/root/a/sub/file"])).toEqual(["", "/root/a", "/root/a/sub"]);
-  expect(refreshDirectories("/root", open, ["/root/a/..."])).toEqual(["", ...open]);
-  expect(refreshDirectories("/root", open, ["/root/a/file", "//depot/other"])).toEqual(["", ...open]);
 });

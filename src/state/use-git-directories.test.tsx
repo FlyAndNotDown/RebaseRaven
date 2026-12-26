@@ -106,3 +106,36 @@ it("keeps an explicit retry available after an initial read error", async () => 
   expect(tree.entries[""]).toEqual([entry("restored")]);
   expect(list).toHaveBeenCalledTimes(2);
 });
+
+it("bounds native directory reads and ignores queued work after closing the tree", async () => {
+  const folders = Array.from({ length: 120 }, (_, i) => "folder-" + i);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const list = vi.spyOn(gitApi, "listDirectory").mockImplementation(async () => {
+    await pending;
+    return [];
+  });
+  await mount(...folders);
+  const started = list.mock.calls.length;
+  await unmount!();
+  unmount = undefined;
+  await act(async () => release());
+  expect(started).toBe(4);
+  expect(list).toHaveBeenCalledTimes(started);
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("does not repeat a queued listing for changes that precede its dispatch", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const list = vi.spyOn(gitApi, "listDirectory").mockImplementation(async (_, dir) => {
+    await pending;
+    return [entry(dir + "/new")];
+  });
+  await mount("a", "b", "c", "d", "e");
+  await act(async () => changed(["/project/e/new"]));
+  await act(async () => release());
+  expect(list.mock.calls.map(call => call[1])).toEqual(["", "a", "b", "c", "d", "e"]);
+  expect(tree.entries.e).toEqual([entry("e/new")]);
+  expect(tree.loadingDirs.size).toBe(0);
+});

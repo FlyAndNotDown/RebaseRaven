@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { errorMessage, gitApi } from "@/lib/git";
+import { DirectoryQueue } from "@/lib/directory-queue";
 import { directoryListing } from "@/lib/file-tree-rows";
 import { errorCode } from "@/lib/native-error";
 import { dirsToReload } from "@/lib/repo-paths";
@@ -10,6 +11,7 @@ import { useRepoChanged } from "./use-repo-changed";
 export function useGitDirectories(repoPath: string, open: ReadonlySet<string>, invalidateSearch: () => void) {
   const [entries, setEntries] = useState<Record<string, DirEntry[]>>({});
   const entriesRef = useRef(entries);
+  const [reads] = useState(() => new DirectoryQueue<DirEntry[]>());
   const directoryLoads = useRef(new Map<string, { refresh: boolean }>());
   const [loadingDirs, setLoadingDirs] = useState<ReadonlySet<string>>(() => new Set([""]));
   useLayoutEffect(() => {
@@ -21,12 +23,15 @@ export function useGitDirectories(repoPath: string, open: ReadonlySet<string>, i
     if (!repoPath || requests.has(dir)) return;
     const read = { refresh: false };
     requests.set(dir, read);
-    setLoadingDirs(current => new Set(current).add(dir));
     try {
       do {
-        read.refresh = false;
         try {
-          const items = await gitApi.listDirectory(repoPath, dir);
+          const items = await reads.run(dir, () => {
+            // An event received in the queue is already covered by this read.
+            read.refresh = false;
+            setLoadingDirs(current => current.has(dir) ? current : new Set(current).add(dir));
+            return gitApi.listDirectory(repoPath, dir);
+          });
           if (requests.get(dir) !== read) return;
           setEntries(current => ({ ...current, [dir]: items }));
         } catch (error) {
@@ -52,14 +57,17 @@ export function useGitDirectories(repoPath: string, open: ReadonlySet<string>, i
         });
       }
     }
-  }, [repoPath]);
+  }, [repoPath, reads]);
 
   // The workspace remounts per repository, so the root is listed once here.
   useEffect(() => {
     const requests = directoryLoads.current;
     void loadDir("");
-    return () => { requests.clear(); };
-  }, [loadDir]);
+    return () => {
+      requests.clear();
+      reads.reset();
+    };
+  }, [loadDir, reads]);
 
   // Folders opened on another view's behalf are listed here.
   useEffect(() => {
