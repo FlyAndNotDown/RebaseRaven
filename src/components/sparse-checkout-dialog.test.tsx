@@ -15,7 +15,11 @@ import type { SparseCheckoutPreview, SparseCheckoutState, SparseCheckoutUpdate }
 import type { Activity } from "@/types/git";
 
 const model = vi.hoisted(() => ({change:vi.fn(), activities:[] as Activity[]}));
-vi.mock("@/state/git-context", () => ({useGitPick:() => ({changeSparseCheckout:model.change, activeTabId:"git:first",cancelActivity:(id:string)=>activityApi.cancel(id)}), useActivities:() => model.activities}));
+vi.mock("@/state/git-context", () => ({useGitPick:() => ({changeSparseCheckout:model.change, activeTabId:"git:first",cancelActivity:(id:string)=>activityApi.cancel(id)})}));
+vi.mock("@/state/activity-context", () => ({
+  useActivity: (id: string) => model.activities.find(item => item.id === id && item.cancellable),
+  useActivitySelector: (select: (items: Activity[]) => boolean) => select(model.activities),
+}));
 let root: Root, container: HTMLDivElement;
 function full(): SparseCheckoutState {return {enabled:false,cone:true,sparseIndex:false,rules:[],patterns:[],fingerprint:"full-checkout"};}
 function partial(): SparseCheckoutState {return {...full(),enabled:true,rules:["src"],patterns:["/*","!/*/","/src/"],fingerprint:"partial-checkout"};}

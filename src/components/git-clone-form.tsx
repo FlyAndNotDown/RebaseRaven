@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label";
 import { gitApi, isCancelled } from "@/lib/git";
 import { createExclusiveAction } from "@/lib/async-scope";
 import { joinRoot } from "@/lib/file-search";
-import { useActivities } from "@/state/git-context";
+import { useActivity } from "@/state/activity-context";
 
 // Only the Git command needs URL credentials and query parameters. Keep
 // local paths (including literal # characters) and scp-style addresses intact.
@@ -188,7 +188,7 @@ function GitCloneActivity({ activityId, cloning, canClone, incomplete, onClose }
   onClose: () => void;
 }) {
   useTranslation();
-  const activity = useActivities().find((item) => item.id === activityId);
+  const activity = useActivity(activityId);
   const latest = useRef(activity);
   const liveId = useRef(activityId);
   const cancellingRequest = useRef<string | null>(null);

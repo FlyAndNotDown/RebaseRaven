@@ -224,7 +224,6 @@ const NO_STASHES: StashInfo[] = [];
 // The value never changes after mount; components subscribe to the store for
 // the fields they read, so an unrelated update does not re-render them.
 const GitContext = createContext<Store<GitContextValue> | null>(null);
-export { useActivities } from "./activity-context";
 
 export function GitProvider({children}: {children: ReactNode}) {
   const {

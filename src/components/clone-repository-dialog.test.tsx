@@ -23,8 +23,7 @@ const workspace = vi.hoisted(() => ({
   endActivity: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: browse }));
-vi.mock("@/state/git-context", async () => ({
-  useActivities: (await import("@/state/activity-context")).useActivities,
+vi.mock("@/state/git-context", () => ({
   useGitPick: () => workspace,
 }));
 vi.mock("@/state/workspace-navigation", () => ({ useWorkspaceNavigation: () => ({ openPath }) }));

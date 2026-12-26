@@ -18,7 +18,7 @@ import { isComposingKey } from "@/lib/shortcuts";
 import { WindowedActionList } from "@/components/windowed-action-list";
 import { errorMessage } from "@/lib/git";
 import { cn } from "@/lib/utils";
-import { useActivities, useActivityActions } from "@/state/activity-context";
+import { useActivity, useActivityActions } from "@/state/activity-context";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4RevisionMode, P4RevisionPath } from "@/types/p4";
 
@@ -105,7 +105,7 @@ function RevisionForm({ target, onClose }: RevisionDialogProps) {
   );
   const busy = action === "paths" ? null : action;
   const [activityId, setActivityId] = useState<string | null>(null);
-  const activity = useActivities().find(item => item.id === activityId && item.cancellable);
+  const activity = useActivity(activityId, true);
   const [adding, setAdding] = useState(false);
   const [newPath, setNewPath] = useState("");
   const [folder, setFolder] = useState(false);

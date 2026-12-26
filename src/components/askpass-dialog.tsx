@@ -14,15 +14,14 @@ import {
 import { Input } from "@/components/ui/input";
 import { gitApi } from "@/lib/git";
 import { createAskpassQueue, type AskpassPrompt } from "@/lib/askpass-queue";
-import { useActivities } from "@/state/git-context";
+import { useActivitySelector } from "@/state/activity-context";
 
 const SECRET = /password|passphrase|token|pin\b|secret/i;
 const YES_NO = /\(yes\/no/i;
+const NO_OWNERS = new Map<string, string>();
 
 /** Answers the username, password, and passphrase prompts git and ssh raise. */
 export function AskpassDialog() {
-
-  const activities = useActivities();
   const [queue] = useState(() => createAskpassQueue(
     (id, answer) => gitApi.answerAskpass(id, answer),
     (activityId) => activityApi.cancel(activityId),
@@ -37,20 +36,24 @@ export function AskpassDialog() {
     };
   }, [queue]);
 
-  const running = (item: AskpassPrompt) =>
-    !item.activityId || activities.some((activity) => activity.id === item.activityId);
+  const owners = useActivitySelector(items => {
+    if (!prompts.length) return NO_OWNERS;
+    const labels = new Map<string, string>();
+    for (const prompt of prompts) {
+      if (!prompt.activityId) continue;
+      const owner = items.find(item => item.id === prompt.activityId);
+      if (owner) labels.set(owner.id, owner.label);
+    }
+    return labels;
+  }, (a, b) => a.size === b.size && [...a].every(([id, label]) => b.get(id) === label));
 
-  // A cancelled or finished activity no longer reads the answer; releasing the
-  // prompt frees the thread waiting on it.
+  // Only the owners of pending prompts matter. Transfer progress in other
+  // activities must not keep rendering the dialog or interrupt text entry.
   useEffect(() => {
-    const live = new Set(activities.map((activity) => activity.id));
-    queue.releaseInactive(live);
-  }, [prompts, activities, queue]);
+    if (prompts.length) queue.releaseInactive(new Set(owners.keys()));
+  }, [prompts, owners, queue]);
 
-  const current = prompts.find(running) ?? null;
-  const activity = current?.activityId
-    ? activities.find((item) => item.id === current.activityId)
-    : undefined;
+  const current = prompts.find(item => !item.activityId || owners.has(item.activityId)) ?? null;
 
   function respond(item: AskpassPrompt, answer: string | null) {
     void queue.respond(item.id, answer);
@@ -68,7 +71,7 @@ export function AskpassDialog() {
           <PromptForm
             key={current.id}
             prompt={current.prompt}
-            context={activity?.label}
+            context={current.activityId ? owners.get(current.activityId) : undefined}
             onAnswer={(answer) => respond(current, answer)}
           />
         ) : null}

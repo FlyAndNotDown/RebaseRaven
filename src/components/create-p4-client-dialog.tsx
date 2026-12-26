@@ -20,7 +20,7 @@ import { p4Api } from "@/lib/p4";
 import { matchingStreams } from "@/lib/p4-options";
 import type { P4Auth, P4CreateRequest, P4DepotEntry, P4StreamOption } from "@/types/p4";
 import { PathLabel } from "@/components/path-label";
-import { useActivities } from "@/state/git-context";
+import { useActivity } from "@/state/activity-context";
 
 interface CreateClientDialogProps {
   activityId: string | null;
@@ -41,7 +41,7 @@ export function CreateClientDialog(props: CreateClientDialogProps) {
 }
 
 function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }: CreateClientDialogProps) {
-  const activity = useActivities().find(item => item.id === activityId);
+  const activity = useActivity(activityId);
   const { pickFolder, picking, isPicking } = useFolderPicker();
   useTranslation();
   const [client, setClient] = useState("");

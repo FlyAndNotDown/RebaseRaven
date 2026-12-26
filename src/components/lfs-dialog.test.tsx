@@ -15,7 +15,11 @@ import type { LfsAction, LfsLocks, LfsState, LfsUpdate } from "@/types/lfs";
 import type { Activity } from "@/types/git";
 
 const model=vi.hoisted(()=>({change:vi.fn(),activities:[] as Activity[]}));
-vi.mock("@/state/git-context",()=>({useGitPick:()=>({changeLfs:model.change,activeTabId:"git:current",cancelActivity:(id:string)=>activityApi.cancel(id)}),useActivities:()=>model.activities}));
+vi.mock("@/state/git-context",()=>({useGitPick:()=>({changeLfs:model.change,activeTabId:"git:current",cancelActivity:(id:string)=>activityApi.cancel(id)})}));
+vi.mock("@/state/activity-context", () => ({
+  useActivity: (id: string) => model.activities.find(item => item.id === id && item.cancellable),
+  useActivitySelector: (select: (items: Activity[]) => boolean) => select(model.activities),
+}));
 let root:Root,container:HTMLDivElement;
 function state():LfsState{return {version:"git-lfs/3.6.0",filtersConfigured:true,remotes:["origin","upstream"],fingerprint:"current-lfs",files:[{name:"assets/model.bin",size:8192,oid:"a".repeat(64),checkout:false,downloaded:true,modified:false}],patterns:[{pattern:"*.bin",source:".gitattributes",tracked:true,lockable:false,editable:true},{pattern:"*.psd",source:"media/.gitattributes",tracked:true,lockable:true,editable:true},{pattern:"*.zip",source:"global attributes",tracked:true,lockable:false,editable:false}]};}
 beforeEach(()=>{
