@@ -1,7 +1,8 @@
 import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { errorCode } from "@/lib/native-error";
 import { t, useTranslation } from "@/i18n";
-import { useRef, useState } from "react";
+import { useState } from "react";
+import { useDialogAction } from "./use-dialog-action";
 import { open as chooseFolder } from "@tauri-apps/plugin-dialog";
 import { FolderOpenIcon, InfoIcon, Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -19,12 +20,14 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { errorMessage, gitApi } from "@/lib/git";
 import { useWorkspacePick } from "@/state/workspace-context";
 
+type InitializeAction = "browse" | "initialize";
+
 export function InitializeRepositoryDialog({ open, onOpenChange }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-
-  const [busy, setBusy] = useState(false);
+  const action = useDialogAction<InitializeAction>(open ? "open" : "closed", !open);
+  const busy = action.busy !== null;
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
       <DialogContent
@@ -33,72 +36,54 @@ export function InitializeRepositoryDialog({ open, onOpenChange }: {
         onEscapeKeyDown={(event) => { if (busy) event.preventDefault(); }}
         onPointerDownOutside={(event) => { if (busy) event.preventDefault(); }}
       >
-        <InitializeForm onOpenChange={onOpenChange} onBusyChange={setBusy} />
+        <InitializeForm onOpenChange={onOpenChange} action={action} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function InitializeForm({ onOpenChange, onBusyChange }: {
+function InitializeForm({ onOpenChange, action }: {
   onOpenChange: (open: boolean) => void;
-  onBusyChange: (busy: boolean) => void;
+  action: ReturnType<typeof useDialogAction<InitializeAction>>;
 }) {
   useTranslation();
   const { openPath } = useWorkspaceNavigation();
   const { setOpenPanel } = useWorkspacePick(["setOpenPanel"]);
   const [path, setPath] = useState("");
   const [branch, setBranch] = useState("main");
-  const [activity, setActivity] = useState<"browse" | "initialize" | null>(null);
   const [error, setError] = useState<{message: string; code?: string} | null>(null);
-  const pending = useRef(false);
-  const busy = activity !== null;
+  const { busy: activity, blocked: busy, run } = action;
 
-  function start(next: "browse" | "initialize") {
-    if (pending.current) return false;
-    pending.current = true;
-    setActivity(next);
-    onBusyChange(true);
-    setError(null);
-    return true;
+  function failed(caught: unknown) {
+    setError({ message: errorMessage(caught), code: errorCode(caught) });
   }
 
-  function finish() {
-    pending.current = false;
-    setActivity(null);
-    onBusyChange(false);
-  }
-
-  async function browse() {
-    if (!start("browse")) return;
-    try {
-      const selected = await chooseFolder({
+  function browse() {
+    void run("browse", () => {
+      setError(null);
+      return chooseFolder({
         directory: true,
         multiple: false,
         title: t("desktop.initializeRepositoryDialog.choose_a_folder_to_initialize"),
       });
+    }, selected => {
       if (typeof selected === "string") setPath(selected);
-    } catch (caught) {
-      setError({message: errorMessage(caught), code: errorCode(caught)});
-    } finally {
-      finish();
-    }
+    }, failed);
   }
 
-  async function initialize() {
-    if (!path.trim() || !branch.trim() || !start("initialize")) return;
-    try {
-      const initialized = await gitApi.initializeRepository(path, branch.trim());
+  function initialize() {
+    if (!path.trim() || !branch.trim()) return;
+    void run("initialize", () => {
+      setError(null);
+      return gitApi.initializeRepository(path, branch.trim());
+    }, initialized => {
       onOpenChange(false);
       void openPath(initialized, "git");
-    } catch (caught) {
-      setError({message: errorMessage(caught), code: errorCode(caught)});
-    } finally {
-      finish();
-    }
+    }, failed);
   }
 
   return (
-    <form aria-busy={busy} onSubmit={(event) => { event.preventDefault(); void initialize(); }}>
+    <form aria-busy={busy} onSubmit={(event) => { event.preventDefault(); initialize(); }}>
       <DialogHeader>
         <DialogTitle>{t("desktop.initializeRepositoryDialog.initialize_git_repository")}</DialogTitle>
         <DialogDescription>{t("desktop.initializeRepositoryDialog.create_a_git_repository_in_an_existing_folder")}</DialogDescription>
@@ -123,7 +108,7 @@ function InitializeForm({ onOpenChange, onBusyChange }: {
               aria-describedby={error ? "initialize-error" : undefined}
               onChange={(event) => { setPath(event.target.value); setError(null); }}
             />
-            <Button variant="outline" disabled={busy} onClick={() => void browse()}>
+            <Button variant="outline" disabled={busy} onClick={browse}>
               <FolderOpenIcon />
               {activity === "browse" ? t("desktop.initializeRepositoryDialog.choosing") : t("desktop.cloneRepositoryDialog.browse")}
             </Button>
