@@ -123,6 +123,41 @@ it("releases the viewport after locating a virtual row and can revisit a single 
   }
 });
 
+it("moves the active highlight between split rows and clears it when the search changes", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const lines = ["first match", "next match"].map((content, index) => ({
+    kind: "context", content, oldLineno: index + 1, newLineno: index + 1,
+  }));
+  const diff = { path: "notes.txt", oldPath: null, binary: false, truncated: false, lines };
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  const align = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: align });
+  try {
+    await act(async () => root.render(<TooltipProvider>
+      <DiffSearchScope lines={diff}><DiffSearchBar /><DiffCode diff={diff} split /></DiffSearchScope>
+    </TooltipProvider>));
+    await key(document.body, "f", { ctrlKey: true });
+    const input = await query("match");
+    const active = () => align.mock.contexts.at(-1) as HTMLElement;
+    const row = (index: number) => container.querySelectorAll("[data-split-row]")[index];
+    expect(row(0).contains(active())).toBe(true);
+    const activeStyle = active().className;
+    expect(row(1).querySelector("mark")?.className).not.toBe(activeStyle);
+    await key(input, "Enter");
+    expect(row(1).contains(active())).toBe(true);
+    for (const mark of row(1).querySelectorAll("mark")) expect(mark.className).toBe(activeStyle);
+    for (const mark of row(0).querySelectorAll("mark")) expect(mark.className).not.toBe(activeStyle);
+    await query("next");
+    expect(row(0).querySelector("mark")).toBeNull();
+    expect([...row(1).querySelectorAll("mark")].map(mark => mark.textContent)).toEqual(["next", "next"]);
+    await key(input, "Escape");
+    expect(container.querySelector("mark")).toBeNull();
+  } finally {
+    if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});
+
 it("reuses measured columns and wraps the wider side of an offscreen pair after resize", async () => {
   const listeners: (() => void)[] = [];
   vi.stubGlobal("ResizeObserver", class {
@@ -135,7 +170,7 @@ it("reuses measured columns and wraps the wider side of an offscreen pair after 
     unobserve() {}
     disconnect() {}
   });
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   const read = vi.fn(() => "\u6587".repeat(80));
   const lines = Array.from({ length: 200 }, (_, index) => ({
     kind: index === 110 ? "delete" : index === 111 ? "add" : "context",
@@ -165,6 +200,7 @@ it("reuses measured columns and wraps the wider side of an offscreen pair after 
   await key(input, "Enter");
   expect(read).not.toHaveBeenCalled();
   expect(scrollTo).toHaveBeenLastCalledWith({ top: (149 + 2) * 20 - 80 });
+  expect(canvas).toHaveBeenCalledOnce();
 });
 
 it("uses the rendered height of wrapped split rows when jumping to a distant match", async () => {

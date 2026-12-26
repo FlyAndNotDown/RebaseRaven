@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { changeRange, hunkChanges, isChange, lineRefs, splitRows, type SplitRow } from "@/lib/diff-select";
-import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, visibleDiffText, type StyledSpan } from "@/lib/diff-text";
+import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, visibleDiffText, type StyledSpan, type TextSpan, type TokenRange } from "@/lib/diff-text";
 import { useVisibleText } from "@/lib/use-visible-text";
 import { lineMatches, searchSpans, type TextIndex, type TextMatch } from "@/lib/text-search";
 import { useSyntax } from "@/lib/use-file-syntax";
@@ -173,13 +173,12 @@ export const DiffCode = memo(function DiffCode({
   useLayoutEffect(() => {
     const node = rows.viewport;
     if (!node || !split) return;
+    const context = document.createElement("canvas").getContext("2d");
     const measure = () => {
       const pre = node.querySelector("pre");
       const width = pre?.clientWidth || node.clientWidth;
       setPaneWidth((current) => (current === width ? current : width));
-      if (!pre) return;
-      const context = document.createElement("canvas").getContext("2d");
-      if (!context) return;
+      if (!pre || !context) return;
       context.font = getComputedStyle(pre).font;
       const measured = context.measureText("0").width;
       if (measured > 0) setCh((current) => (Math.abs(current - measured) < 0.05 ? current : measured));
@@ -276,15 +275,11 @@ export const DiffCode = memo(function DiffCode({
   }
 
   function lineText(index: number, wrap = false) {
-    const spans = styleSpans(lineSpans[index] ?? [], syntax?.at(index));
-    const { kind, content } = diff.lines[index];
     const matches = search?.matches;
-    if (matches && matches.rows[index + 1] - matches.rows[index] > 256) {
-      return <DenseSearchLine spans={spans} kind={kind} wrap={wrap} length={content.length}
-        viewport={viewport} line={index} index={matches} active={search?.active} />;
-    }
-    return <DiffLineText spans={spans} kind={kind} wrap={wrap} active={search?.active?.id}
-      matches={matches?.length ? lineMatches(matches, index) : undefined} />;
+    const count = matches ? matches.rows[index + 1] - matches.rows[index] : 0;
+    return <StyledLine line={diff.lines[index]} index={index} wrap={wrap}
+      text={lineSpans[index]} ranges={syntax?.at(index)} viewport={viewport}
+      matches={count > 0 ? matches : undefined} active={search?.active?.line === index ? search.active : undefined} />;
   }
 
   function hunkActions(index: number) {
@@ -486,6 +481,27 @@ function marker(line: DiffLine) {
   if (line.kind === "delete") return "-";
   return line.kind === "hunk" ? "" : " ";
 }
+
+// Scrolling and gutter selection change the surrounding rows much more often
+// than their syntax or search decorations. Only the active row needs the cursor.
+const StyledLine = memo(function StyledLine({ line, index, wrap, text, ranges, viewport, matches, active }: {
+  line: DiffLine;
+  index: number;
+  wrap: boolean;
+  text: TextSpan[];
+  ranges?: TokenRange[];
+  viewport: HTMLElement | null;
+  matches?: TextIndex;
+  active?: TextMatch;
+}) {
+  const spans = useMemo(() => styleSpans(text, ranges), [text, ranges]);
+  if (matches && matches.rows[index + 1] - matches.rows[index] > 256) {
+    return <DenseSearchLine spans={spans} kind={line.kind} wrap={wrap} length={line.content.length}
+      viewport={viewport} line={index} index={matches} active={active} />;
+  }
+  return <DiffLineText spans={spans} kind={line.kind} wrap={wrap} active={active?.id}
+    matches={matches && lineMatches(matches, index)} />;
+});
 
 interface LineTextProps {
   spans: StyledSpan[];
