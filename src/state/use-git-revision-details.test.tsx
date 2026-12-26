@@ -49,8 +49,9 @@ it("reuses the commit file list and ignores an older text diff after a binary se
     finish = () => resolve({ ...emptyBinaryDiff("scene.txt"), binary: false });
   }));
   const pending = actions.selectCommit(commit.id);
-  await vi.waitFor(() => expect(diff).toHaveBeenCalledWith("/repo", commit.id, "scene.txt", true));
+  await vi.waitFor(() => expect(diff).toHaveBeenCalledWith("/repo", commit.id, "scene.txt", true, expect.any(AbortSignal)));
   await actions.selectCommitFile(commit.id, "cover.png");
+  expect(diff.mock.calls[0][4].aborted).toBe(true);
   finish();
   await pending;
   expect(session.historyDiff).toEqual(emptyBinaryDiff("cover.png", "old.png"));
@@ -68,8 +69,9 @@ it("keeps the stash index and skips binary reads while a previous file is loadin
     finish = () => resolve({ ...emptyBinaryDiff("scene.txt"), binary: false });
   }));
   const pending = actions.selectStash(stash);
-  await vi.waitFor(() => expect(diff).toHaveBeenCalledWith("/repo", stash.id, "scene.txt", true));
+  await vi.waitFor(() => expect(diff).toHaveBeenCalledWith("/repo", stash.id, "scene.txt", true, expect.any(AbortSignal)));
   await actions.selectStashFile(stash.id, "cover.png");
+  expect(diff.mock.calls[0][4].aborted).toBe(true);
   finish();
   await pending;
   expect(session.stashDiff).toEqual(emptyBinaryDiff("cover.png", "old.png"));
@@ -90,6 +92,7 @@ it("rejects a late commit diff after comparing two branches at the same path", a
   const pending = actions.selectCommit(commit.id);
   await vi.waitFor(() => expect(diff).toHaveBeenCalledOnce());
   await actions.loadComparison({ rev: "base", label: "base" }, { rev: "head", label: "head" });
+  expect(diff.mock.calls[0][4].aborted).toBe(true);
   finish();
   await pending;
   expect(session.comparison?.head.rev).toBe("head");
@@ -125,7 +128,7 @@ it("retains both comparison endpoints when reads fail and retries the selected p
   expect(session.historyDiffError).toBe("Diff failed");
   await actions.retryRevision("history");
   expect(list).toHaveBeenCalledTimes(2);
-  expect(diff).toHaveBeenLastCalledWith("/repo", "base", "head", "scene.txt", true, null);
+  expect(diff).toHaveBeenLastCalledWith("/repo", "base", "head", "scene.txt", true, null, expect.any(AbortSignal));
   expect(session.historyDiffError).toBeNull();
 });
 
@@ -135,7 +138,7 @@ it("passes both paths of a renamed text file to the comparison", async () => {
   const preview = { ...emptyBinaryDiff(rename.path, rename.oldPath), binary: false };
   const diff = vi.spyOn(gitApi, "compareFileDiff").mockResolvedValue(preview);
   await actions.loadComparison({ rev: "base", label: "base" }, { rev: "head", label: "head" });
-  expect(diff).toHaveBeenCalledExactlyOnceWith("/repo", "base", "head", rename.path, true, rename.oldPath);
+  expect(diff).toHaveBeenCalledExactlyOnceWith("/repo", "base", "head", rename.path, true, rename.oldPath, expect.any(AbortSignal));
   expect(session.historyDiff).toEqual(preview);
 });
 

@@ -13,7 +13,7 @@ type ReadScope = "workspace" | "commits" | "history" | "stash" | "change";
 // A tab can close and reopen at the same path while a native command is running.
 // Keep its write queue until it drains, but revoke the old tab's publication rights.
 export class RepositoryOperations {
-  private sessions = new Map<string, { revision: number; writing: boolean; preview: LatestPreview; reads: Map<ReadScope, symbol> }>();
+  private sessions = new Map<string, { revision: number; writing: boolean; preview: LatestPreview; reads: Map<ReadScope, AbortController> }>();
   private writes = new Map<string, Promise<void>>();
   private background = new Map<string, AbortController>();
 
@@ -27,8 +27,12 @@ export class RepositoryOperations {
   }
 
   close(id: string) {
-    this.sessions.get(id)?.preview.cancel();
+    const session = this.sessions.get(id);
     this.sessions.delete(id);
+    if (session) {
+      session.preview.cancel();
+      for (const request of session.reads.values()) request.abort();
+    }
     this.background.get(id)?.abort();
   }
 
@@ -39,9 +43,11 @@ export class RepositoryOperations {
 
   latestRead(id: string, scope: ReadScope) {
     const { reads } = this.session(id);
-    const request = Symbol(scope);
+    const previous = reads.get(scope);
+    const request = new AbortController();
     reads.set(scope, request);
-    return () => this.sessions.get(id)?.reads.get(scope) === request;
+    previous?.abort();
+    return request.signal;
   }
 
   changePreview(id: string) {
@@ -50,7 +56,10 @@ export class RepositoryOperations {
 
   invalidateRead(id: string, scope: ReadScope) {
     if (scope === "change") this.sessions.get(id)?.preview.cancel();
-    this.sessions.get(id)?.reads.delete(scope);
+    const reads = this.sessions.get(id)?.reads;
+    const request = reads?.get(scope);
+    reads?.delete(scope);
+    request?.abort();
   }
 
   pendingWrite(id: string) {
@@ -60,12 +69,12 @@ export class RepositoryOperations {
   read(id: string) {
     const session = this.session(id);
     const revision = session.revision;
-    const latest = this.latestRead(id, "workspace");
+    const signal = this.latestRead(id, "workspace");
     // A newer read supersedes this one. A write may update only a subset of
     // the snapshot, so a watcher must retain changes that the write interrupted.
     return {
-      valid: () => latest() && !session.writing && session.revision === revision,
-      interrupted: () => latest() && session.revision !== revision,
+      valid: () => !signal.aborted && !session.writing && session.revision === revision,
+      interrupted: () => !signal.aborted && session.revision !== revision,
     };
   }
 

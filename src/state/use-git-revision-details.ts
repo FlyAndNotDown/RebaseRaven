@@ -45,9 +45,9 @@ export function useGitRevisionDetails({
             (!shown.files.length || (ready && shown.files.some(file => file.path === selected.path)))) return;
       }
 
-      const valid = operations.latestRead(tab, "history");
+      const signal = operations.latestRead(tab, "history");
       const publish = (patch: Partial<RepoSession>) => startTransition(() => {
-        if (valid()) patchSession(tab, patch);
+        if (!signal.aborted) patchSession(tab, patch);
       });
       patchSession(tab, {
         ...(force ? {} : { view: "history" }), historySelection: { type: "commit", id, path: requested },
@@ -55,7 +55,7 @@ export function useGitRevisionDetails({
         ...(requested === undefined ? { commitDetails: null } : {}),
       });
       await afterPaint();
-      if (!valid()) return;
+      if (signal.aborted) return;
 
       const latest = sessionsRef.current[tab];
       const cached = requested !== undefined && latest?.commitDetails?.commit.id === id ? latest.commitDetails : null;
@@ -65,7 +65,7 @@ export function useGitRevisionDetails({
       );
       try {
         const details = cached ?? await gitApi.getCommitDetails(root, id);
-        if (!valid()) return;
+        if (signal.aborted) return;
         const file = requested === undefined ? details.files[0] : details.files.find(item => item.path === requested);
         const target = requested ?? file?.path;
         publish({
@@ -75,13 +75,13 @@ export function useGitRevisionDetails({
         });
         if (target !== undefined && !file?.binary) {
           if (!cached) patchActivity(activity, { label: t("operations.loading_file_diff"), detail: target });
-          const historyDiff = await gitApi.getCommitDiff(root, id, target, prefsRef.current.diffIgnoreWhitespace);
-          if (!valid()) return;
+          const historyDiff = await gitApi.getCommitDiff(root, id, target, prefsRef.current.diffIgnoreWhitespace, signal);
+          if (signal.aborted) return;
           publish({ historyDiff });
         }
         await afterPaint();
       } catch (error) {
-        if (!valid()) return;
+        if (signal.aborted) return;
         patchSession(tab, { historyDiff: null, historyDiffError: errorMessage(error) });
       } finally {
         endActivity(activity);
@@ -93,11 +93,11 @@ export function useGitRevisionDetails({
       const owner = tabsRef.current.find(item => item.id === tab);
       if (owner?.kind !== "repo" || owner.vcs !== "git") return;
       const { base, head, path } = comparison;
-      const valid = operations.latestRead(tab, "history");
+      const signal = operations.latestRead(tab, "history");
       if (!comparison.files) patchSession(tab, { view: "history", comparison, historyDiff: null, historyDiffError: null });
       try {
         const files = comparison.files ?? await gitApi.compareRevisions(owner.path, base.rev, head.rev);
-        if (!valid()) return;
+        if (signal.aborted) return;
         const file = path === null ? files[0] : files.find(item => item.path === path);
         patchSession(tab, {
           comparison: { base, head, files, path: file?.path ?? null }, historyDiffError: null,
@@ -105,11 +105,11 @@ export function useGitRevisionDetails({
         });
         if (!file || file.binary) return;
         const historyDiff = await gitApi.compareFileDiff(
-          owner.path, base.rev, head.rev, file.path, prefsRef.current.diffIgnoreWhitespace, file.oldPath,
+          owner.path, base.rev, head.rev, file.path, prefsRef.current.diffIgnoreWhitespace, file.oldPath, signal,
         );
-        if (valid()) patchSession(tab, { historyDiff });
+        if (!signal.aborted) patchSession(tab, { historyDiff });
       } catch (error) {
-        if (!valid()) return;
+        if (signal.aborted) return;
         patchSession(tab, { historyDiff: null, historyDiffError: errorMessage(error) });
       }
     }
@@ -130,7 +130,7 @@ export function useGitRevisionDetails({
         if (requested !== undefined && ready && selected.path === requested) return;
         if (requested === undefined && cached && (!cached.files.length || ready)) return;
       }
-      const valid = operations.latestRead(tab, "stash");
+      const signal = operations.latestRead(tab, "stash");
       const selection: StashSelection = {
         type: "stash", id, path: requested,
         index: index ?? selected?.index ?? current?.snapshot?.stashes.find(item => item.id === id)?.index ?? 0,
@@ -151,7 +151,7 @@ export function useGitRevisionDetails({
         let path = requested;
         if (path === undefined) {
           const details = await gitApi.getStashDetails(root, id);
-          if (!valid()) return;
+          if (signal.aborted) return;
           const first = details.files[0];
           patchSession(tab, {
             stashDetails: details,
@@ -162,10 +162,10 @@ export function useGitRevisionDetails({
           path = first.path;
           patchActivity(activity, { label: t("operations.loading_file_diff"), detail: path });
         }
-        const stashDiff = await gitApi.getStashDiff(root, id, path, prefsRef.current.diffIgnoreWhitespace);
-        if (valid()) patchSession(tab, { stashDiff });
+        const stashDiff = await gitApi.getStashDiff(root, id, path, prefsRef.current.diffIgnoreWhitespace, signal);
+        if (!signal.aborted) patchSession(tab, { stashDiff });
       } catch (error) {
-        if (!valid()) return;
+        if (signal.aborted) return;
         patchSession(tab, { stashDiff: null, stashDiffError: errorMessage(error) });
       } finally {
         endActivity(activity);

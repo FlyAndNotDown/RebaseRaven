@@ -118,7 +118,7 @@ it.each([
   session.changeSelection = { type: "change", path: "note", staged: false };
   session.changeDiffError = "Previous read failed";
   await checkout();
-  expect(current()).toBe(false);
+  expect(current.aborted).toBe(true);
   expect(sessionsRef.current.tab.changeSelection).toBeNull();
   expect(sessionsRef.current.tab.changeDiffError).toBeNull();
 });
@@ -132,7 +132,7 @@ it("preserves the selection when creating a branch without switching or when che
   runMutation.mockResolvedValueOnce(false);
   await actions.checkoutBranch("refs/heads/topic");
   expect(sessionsRef.current.tab.changeSelection).toBe(selection);
-  expect(current()).toBe(true);
+  expect(current.aborted).toBe(false);
   expect(gitApi.getCommits).toHaveBeenCalledOnce();
 });
 

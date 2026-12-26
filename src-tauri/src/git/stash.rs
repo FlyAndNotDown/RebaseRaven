@@ -136,21 +136,29 @@ fn merge_untracked(files: &mut Vec<CommitFile>, untracked: Vec<CommitFile>) {
     }
 }
 
-pub fn stash_file_diff(
+pub(super) fn stash_file_diff(
     repo: &Repository,
     oid: &str,
     path: &str,
     ignore_whitespace: bool,
+    processes: &ReadProcesses,
 ) -> AppResult<FileDiff> {
+    processes.active()?;
     let info = peel_commit(repo, oid)?;
-    let tracked = commit_file_diff(repo.workdir(), &info.id, path, ignore_whitespace)?;
+    let tracked = commit_file_diff(repo.workdir(), &info.id, path, ignore_whitespace, processes)?;
     if tracked.binary || !tracked.lines.is_empty() {
         return Ok(tracked);
     }
     if let Some(untracked) = info.parents.get(2) {
         // Git stores the untracked files in a root commit. Let diff-tree
         // compare it to the empty tree for the repository's object format.
-        let file_diff = commit_file_diff(repo.workdir(), untracked, path, ignore_whitespace)?;
+        let file_diff = commit_file_diff(
+            repo.workdir(),
+            untracked,
+            path,
+            ignore_whitespace,
+            processes,
+        )?;
         if file_diff.binary || !file_diff.lines.is_empty() {
             return Ok(file_diff);
         }

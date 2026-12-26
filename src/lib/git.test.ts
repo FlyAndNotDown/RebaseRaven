@@ -106,19 +106,35 @@ describe("Git preview readers", () => {
     vi.mocked(invoke).mockResolvedValueOnce(29).mockRejectedValueOnce(new Error("File changed"));
     const close = vi.spyOn(Resource.prototype, "close").mockRejectedValue(new Error("Already closed"));
     await expect(read(new AbortController().signal)).rejects.toThrow("File changed");
-    expect(invoke).toHaveBeenLastCalledWith("get_workdir_diff", {
-      repoPath: "/project", path: "note.txt", staged: true, ignoreWhitespace: false, untrackedHint: false, rid: 29,
+    expect(invoke).toHaveBeenLastCalledWith("get_git_diff", {
+      repoPath: "/project", source: { kind: "workdir", path: "note.txt", staged: true },
+      ignoreWhitespace: false, untrackedHint: false, rid: 29,
     });
     expect(close).toHaveBeenCalledOnce();
   });
-});
 
-it("includes the rename source when requesting a native revision diff", async () => {
-  const result = { ...emptyBinaryDiff("new.txt", "old.txt"), binary: false };
-  vi.mocked(invoke).mockResolvedValueOnce(result);
-  await expect(gitApi.compareFileDiff("/project", "base", "head", "new.txt", true, "old.txt")).resolves.toBe(result);
-  expect(invoke).toHaveBeenLastCalledWith("compare_file_diff", {
-    repoPath: "/project", base: "base", head: "head", path: "new.txt", oldPath: "old.txt", ignoreWhitespace: true,
+  it.each([
+    [{ kind: "commit", oid: "head", path: "new.txt", oldPath: null },
+      (signal: AbortSignal) => gitApi.getCommitDiff("/project", "head", "new.txt", true, signal)],
+    [{ kind: "compare", base: "base", head: "head", path: "new.txt", oldPath: "old.txt" },
+      (signal: AbortSignal) => gitApi.compareFileDiff("/project", "base", "head", "new.txt", true, "old.txt", signal)],
+    [{ kind: "stash", oid: "stash", path: "new.txt" },
+      (signal: AbortSignal) => gitApi.getStashDiff("/project", "stash", "new.txt", true, signal)],
+  ] as const)("passes the exact source and interrupts only its own %j reader", async (source, load) => {
+    const controller = new AbortController();
+    const pending = deferred<unknown>();
+    vi.mocked(invoke).mockResolvedValueOnce(42).mockReturnValueOnce(pending.promise);
+    const close = vi.spyOn(Resource.prototype, "close").mockResolvedValue(undefined);
+    const result = load(controller.signal);
+    await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith("get_git_diff", {
+      repoPath: "/project", source, ignoreWhitespace: true, untrackedHint: false, rid: 42,
+    }));
+    controller.abort();
+    expect(close).toHaveBeenCalledOnce();
+    expect(close.mock.contexts[0]).toMatchObject({ rid: 42 });
+    pending.reject(new Error("Reader closed"));
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(close).toHaveBeenCalledOnce();
   });
 });
 

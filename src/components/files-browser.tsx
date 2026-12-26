@@ -253,7 +253,7 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
   const { commits, loading, error, next, selectedId, setSelectedId, diffPath } = useGitFileHistory(repoPath, path, pin);
   const ignoreWhitespace = useGitSelect((state) => state.prefs.diffIgnoreWhitespace);
   const loadDiff = useMemo(() => selectedId
-    ? () => gitApi.getCommitDiff(repoPath, selectedId, diffPath, ignoreWhitespace)
+    ? (signal: AbortSignal) => gitApi.getCommitDiff(repoPath, selectedId, diffPath, ignoreWhitespace, signal)
     : null, [repoPath, selectedId, diffPath, ignoreWhitespace]);
   const { result, loading: diffLoading, retry } = useReadRequest(loadDiff);
 

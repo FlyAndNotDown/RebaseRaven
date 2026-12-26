@@ -27,7 +27,7 @@ pub(super) struct ParsedLine<'a> {
 }
 
 #[derive(Debug, Serialize)]
-pub struct WorkdirDiff {
+pub struct GitDiff {
     #[serde(flatten)]
     pub diff: FileDiff,
     pub fingerprint: Option<String>,
@@ -69,7 +69,7 @@ pub(super) fn workdir_diff(
     source: WorkdirSource,
     ignore_whitespace: bool,
     processes: &ReadProcesses,
-) -> AppResult<WorkdirDiff> {
+) -> AppResult<GitDiff> {
     processes.active()?;
     let rel = to_git_path(path);
     // The snapshot only determines which query runs first. The index may have
@@ -100,13 +100,13 @@ fn untracked_diff_preview(
     path: &str,
     ignore_whitespace: bool,
     processes: &ReadProcesses,
-) -> AppResult<WorkdirDiff> {
+) -> AppResult<GitDiff> {
     let (bytes, truncated) = untracked_diff_bytes(repo, path, ignore_whitespace, processes)?;
     let mut diff = file_diff_from_parsed(&parse_unified_diff(&bytes, path), path);
     diff.truncated |= truncated;
     let fingerprint =
         (!ignore_whitespace && !diff.binary).then(|| diff_fingerprint(path, false, &bytes));
-    Ok(WorkdirDiff { diff, fingerprint })
+    Ok(GitDiff { diff, fingerprint })
 }
 
 /// Git normalizes the new file exactly as it will be stored in the index. The
@@ -203,17 +203,19 @@ pub(super) fn compare_files_from_git(
     parse_name_status_z(&stdout)
 }
 
-pub fn compare_file_diff(
+pub(super) fn compare_file_diff(
     repo: &Repository,
     base: &str,
     head: &str,
     path: &str,
     old_path: Option<&str>,
     ignore_whitespace: bool,
+    processes: &ReadProcesses,
 ) -> AppResult<FileDiff> {
+    processes.active()?;
     let (base, head) = repo::comparison_commits(repo, base, head)?;
     let Some(old_path) = old_path.filter(|old| !old.is_empty() && *old != path) else {
-        return diff_between(repo, &base, &head, path, ignore_whitespace);
+        return diff_between(repo, &base, &head, path, ignore_whitespace, processes);
     };
     let path = to_git_path(path);
     let source = to_git_path(old_path);
@@ -221,15 +223,7 @@ pub fn compare_file_diff(
     // so the source is available for similarity detection without a tree scan.
     let mut args = diff_args(ignore_whitespace);
     args.extend(["--find-renames", &base, &head, "--", &source, &path]);
-    let diff = patch_preview(
-        repo.workdir(),
-        &args,
-        &path,
-        false,
-        false,
-        &ReadProcesses::default(),
-    )?
-    .diff;
+    let diff = patch_preview(repo.workdir(), &args, &path, false, false, processes)?.diff;
     if diff.path != path || diff.old_path.as_deref() != Some(source.as_str()) {
         return Err(AppError::msg(
             "The rename changed. Refresh the comparison and try again.",
@@ -238,11 +232,12 @@ pub fn compare_file_diff(
     Ok(diff)
 }
 
-pub fn commit_file_diff(
+pub(super) fn commit_file_diff(
     root: &Path,
     oid: &str,
     path: &str,
     ignore_whitespace: bool,
+    processes: &ReadProcesses,
 ) -> AppResult<FileDiff> {
     let path = to_git_path(path);
     let mut args = patch_args("diff-tree", ignore_whitespace);
@@ -257,7 +252,7 @@ pub fn commit_file_diff(
         "--",
         &path,
     ]);
-    Ok(patch_preview(root, &args, &path, false, false, &ReadProcesses::default())?.diff)
+    Ok(patch_preview(root, &args, &path, false, false, processes)?.diff)
 }
 
 pub(super) fn diff_between(
@@ -266,6 +261,7 @@ pub(super) fn diff_between(
     head: &str,
     path: &str,
     ignore_whitespace: bool,
+    processes: &ReadProcesses,
 ) -> AppResult<FileDiff> {
     let rel = to_git_path(path);
     Ok(tracked_diff_preview(
@@ -274,7 +270,7 @@ pub(super) fn diff_between(
         false,
         ignore_whitespace,
         &rel,
-        &ReadProcesses::default(),
+        processes,
     )?
     .diff)
 }
@@ -286,7 +282,7 @@ fn tracked_diff_preview(
     ignore_whitespace: bool,
     path: &str,
     processes: &ReadProcesses,
-) -> AppResult<WorkdirDiff> {
+) -> AppResult<GitDiff> {
     let args = tracked_diff_args(revisions, staged, ignore_whitespace, path);
     patch_preview(
         repo.workdir(),
@@ -305,7 +301,7 @@ fn patch_preview(
     staged: bool,
     fingerprint: bool,
     processes: &ReadProcesses,
-) -> AppResult<WorkdirDiff> {
+) -> AppResult<GitDiff> {
     processes.active()?;
     let (result, _) = read_patch_stream(
         spawn_git_stdout(root, args)?,
@@ -362,7 +358,7 @@ fn read_diff_preview(
     path: &str,
     staged: bool,
     fingerprint: bool,
-) -> AppResult<(WorkdirDiff, bool)> {
+) -> AppResult<(GitDiff, bool)> {
     let mut digest = fingerprint.then(|| fingerprint_hasher(path, staged));
     let (preview, truncated) = read_patch_prefix(reader, digest.as_mut())?;
     let mut diff = file_diff_from_parsed(&parse_unified_diff(&preview, path), path);
@@ -371,7 +367,7 @@ fn read_diff_preview(
     let fingerprint = digest
         .filter(|_| !diff.binary)
         .map(|digest| format!("{:x}", digest.finalize()));
-    Ok((WorkdirDiff { diff, fingerprint }, stopped_early))
+    Ok((GitDiff { diff, fingerprint }, stopped_early))
 }
 
 fn read_patch_prefix(
@@ -748,6 +744,20 @@ pub(super) fn unquote_git_path(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::parse_unified_diff;
+
+    #[test]
+    fn a_closed_commit_reader_cancels_before_starting_git() {
+        let processes = super::ReadProcesses::default();
+        processes.close();
+        let result = super::commit_file_diff(
+            std::path::Path::new("unused"),
+            "HEAD",
+            "file.txt",
+            false,
+            &processes,
+        );
+        assert!(result.unwrap_err().is_cancelled());
+    }
 
     #[cfg(unix)]
     fn patch_helper(script: &str) -> crate::diagnostics::LoggedChild {

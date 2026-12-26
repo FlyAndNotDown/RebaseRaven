@@ -68,7 +68,7 @@ export function useGitRefresh({
   }, [operations, sessionsRef]);
 
   const requestChangeDiff = useCallback(async (tabId: string, repoPath: string, selection: ChangeSelection, quiet = false, refreshBinary = true) => {
-    const isCurrent = operations.latestRead(tabId, "change");
+    const owner = operations.latestRead(tabId, "change");
     if (sessionsRef.current[tabId]?.changeDiffError) patchSession(tabId, { changeDiffError: null });
     try {
       const changeDiff = await operations.changePreview(tabId).run(signal => {
@@ -81,12 +81,12 @@ export function useGitRefresh({
           signal, untracked,
         );
       });
-      if (!isCurrent() || !changeDiff) return;
+      if (owner.aborted || !changeDiff) return;
       if ((refreshBinary && changeDiff.binary) || !sameDiff(sessionsRef.current[tabId]?.changeDiff ?? null, changeDiff)) {
         patchSession(tabId, { changeDiff });
       }
     } catch (error) {
-      if (!isCurrent()) return;
+      if (owner.aborted) return;
       if (quiet && sessionsRef.current[tabId]?.changeDiff) return;
       patchSession(tabId, { changeDiff: null, changeDiffError: errorMessage(error) });
     }

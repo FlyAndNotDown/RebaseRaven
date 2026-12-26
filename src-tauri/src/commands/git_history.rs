@@ -1,5 +1,4 @@
 use super::{progress_sink, with_repo_async};
-use crate::diff::FileDiff;
 use crate::error::AppResult;
 use crate::git::{RebaseCommit, RebaseStep, RemoteProbe, StashDetails, WorkspaceSnapshot};
 use crate::{activity, git};
@@ -475,18 +474,4 @@ pub(crate) async fn stash_drop(repo_path: String, id: String) -> AppResult<Works
 #[tauri::command]
 pub(crate) async fn get_stash_details(repo_path: String, oid: String) -> AppResult<StashDetails> {
     with_repo_async(repo_path, move |repo| git::stash_details(repo, &oid)).await
-}
-
-#[tauri::command]
-pub(crate) async fn get_stash_diff(
-    repo_path: String,
-    oid: String,
-    path: String,
-    ignore_whitespace: Option<bool>,
-) -> AppResult<FileDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
-    with_repo_async(repo_path, move |repo| {
-        git::stash_file_diff(repo, &oid, &path, ignore_whitespace)
-    })
-    .await
 }

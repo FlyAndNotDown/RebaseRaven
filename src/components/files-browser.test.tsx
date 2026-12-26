@@ -171,7 +171,7 @@ it("opens the historical name from blame and keeps keyboard focus on the selecte
   expect(host.querySelectorAll("[data-block] button")).toHaveLength(1);
   await click("[data-block] button");
   expect(page).toHaveBeenCalledWith(80, 0, "older");
-  expect(diff).toHaveBeenCalledWith("/project", "older", "old.txt", false);
+  expect(diff).toHaveBeenCalledWith("/project", "older", "old.txt", false, expect.any(AbortSignal));
   expect(host.textContent).toContain("content of older");
   const selected = () => host.querySelector<HTMLButtonElement>('button[aria-pressed="true"][type="button"] span[title]')!.parentElement!;
   await act(async () => {
@@ -179,7 +179,9 @@ it("opens the historical name from blame and keeps keyboard focus on the selecte
   });
   expect(selected().textContent).toContain("After rename");
   expect(document.activeElement).toBe(selected());
-  expect(diff).toHaveBeenLastCalledWith("/project", "recent", "src/note.txt", false);
+  expect(diff).toHaveBeenLastCalledWith("/project", "recent", "src/note.txt", false, expect.any(AbortSignal));
+  expect(diff.mock.calls[0][4].aborted).toBe(true);
+  expect(diff.mock.lastCall![4].aborted).toBe(false);
   expect(host.textContent).toContain("content of recent");
   await click('[aria-label="Close"]');
   expect(close).toHaveBeenCalledOnce();

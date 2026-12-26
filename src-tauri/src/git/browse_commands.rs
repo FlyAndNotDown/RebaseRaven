@@ -7,7 +7,6 @@ use crate::{
     blocking,
     commands::{with_repo_async, with_repo_diagnostic, with_workdir},
     diagnostics, diff,
-    diff::FileDiff,
     error::{AppError, AppResult},
     git,
 };
@@ -92,25 +91,63 @@ pub(crate) fn open_git_diff(webview: tauri::Webview) -> tauri::ResourceId {
 }
 
 #[tauri::command]
-pub(crate) async fn get_workdir_diff(
+pub(crate) async fn get_git_diff(
     webview: tauri::Webview,
     rid: tauri::ResourceId,
     repo_path: String,
-    path: String,
-    staged: bool,
-    ignore_whitespace: Option<bool>,
+    source: git::FileSource,
+    ignore_whitespace: bool,
     untracked_hint: Option<bool>,
-) -> AppResult<git::WorkdirDiff> {
+) -> AppResult<git::GitDiff> {
+    use git::FileSource;
     let processes = webview
         .resources_table()
         .get::<super::ReadProcesses>(rid)
         .map_err(|_| AppError::cancelled())?;
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
-    let source = git::WorkdirSource::from_status(staged, untracked_hint.unwrap_or(false));
-    with_repo_async(repo_path, move |repo| {
-        git::workdir_diff(repo, &path, source, ignore_whitespace, &processes)
+    let diff = match source {
+        FileSource::Workdir { path, staged } => {
+            let source = git::WorkdirSource::from_status(staged, untracked_hint.unwrap_or(false));
+            return with_repo_async(repo_path, move |repo| {
+                git::workdir_diff(repo, &path, source, ignore_whitespace, &processes)
+            })
+            .await;
+        }
+        FileSource::Commit { oid, path, .. } => {
+            with_workdir(repo_path, move |root| {
+                git::commit_file_diff(root, &oid, &path, ignore_whitespace, &processes)
+            })
+            .await?
+        }
+        FileSource::Compare {
+            base,
+            head,
+            path,
+            old_path,
+        } => {
+            with_repo_async(repo_path, move |repo| {
+                git::compare_file_diff(
+                    repo,
+                    &base,
+                    &head,
+                    &path,
+                    old_path.as_deref(),
+                    ignore_whitespace,
+                    &processes,
+                )
+            })
+            .await?
+        }
+        FileSource::Stash { oid, path } => {
+            with_repo_async(repo_path, move |repo| {
+                git::stash_file_diff(repo, &oid, &path, ignore_whitespace, &processes)
+            })
+            .await?
+        }
+    };
+    Ok(git::GitDiff {
+        diff,
+        fingerprint: None,
     })
-    .await
 }
 
 #[tauri::command]
@@ -207,20 +244,6 @@ pub(crate) async fn get_commit_message(repo_path: String, oid: String) -> AppRes
 }
 
 #[tauri::command]
-pub(crate) async fn get_commit_diff(
-    repo_path: String,
-    oid: String,
-    path: String,
-    ignore_whitespace: Option<bool>,
-) -> AppResult<FileDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
-    with_workdir(repo_path, move |root| {
-        git::commit_file_diff(root, &oid, &path, ignore_whitespace)
-    })
-    .await
-}
-
-#[tauri::command]
 pub(crate) async fn get_image_pair(
     repo_path: String,
     source: git::FileSource,
@@ -236,29 +259,6 @@ pub(crate) async fn compare_revisions(
 ) -> AppResult<Vec<CommitFile>> {
     with_repo_async(repo_path, move |repo| {
         git::compare_files(repo, &base, &head)
-    })
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn compare_file_diff(
-    repo_path: String,
-    base: String,
-    head: String,
-    path: String,
-    old_path: Option<String>,
-    ignore_whitespace: Option<bool>,
-) -> AppResult<FileDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
-    with_repo_async(repo_path, move |repo| {
-        git::compare_file_diff(
-            repo,
-            &base,
-            &head,
-            &path,
-            old_path.as_deref(),
-            ignore_whitespace,
-        )
     })
     .await
 }

@@ -97,6 +97,25 @@ function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   return tauriInvoke<T>(command, args).catch(reportGitError);
 }
 
+/** One native reader owns every Git process spawned for this preview. */
+async function readGitDiff(
+  repoPath: string, source: FileSource, ignoreWhitespace: boolean, signal: AbortSignal, untrackedHint = false,
+) {
+  signal.throwIfAborted();
+  const reader = new Resource(await call<number>("open_git_diff"));
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= reader.close().catch(() => {});
+  signal.addEventListener("abort", close, { once: true });
+  try {
+    signal.throwIfAborted();
+    return await call<FileDiff>("get_git_diff", { repoPath, source, ignoreWhitespace, untrackedHint, rid: reader.rid });
+  } finally {
+    signal.removeEventListener("abort", close);
+    await close();
+    signal.throwIfAborted();
+  }
+}
+
 export const gitApi = {
   getRepositorySettings: (repoPath: string) => call<GitRepositorySettings>("get_git_repository_settings", {repoPath}),
   setRepositorySettings: (repoPath: string, changes: GitRepositoryChange[], fingerprint: string) => call<GitRepositorySettings>("set_git_repository_settings", {repoPath, changes, fingerprint}),
@@ -138,24 +157,8 @@ export const gitApi = {
     }
   },
   getBranches: (repoPath: string) => call<BranchList>("get_branches", { repoPath }),
-  getWorkdirDiff: async (repoPath: string, path: string, staged: boolean, ignoreWhitespace: boolean, signal: AbortSignal, untrackedHint = false) => {
-    signal.throwIfAborted();
-    const reader = new Resource(await call<number>("open_git_diff"));
-    let closing: Promise<void> | undefined;
-    const close = () => { closing ??= reader.close().catch(() => {}); };
-    signal.addEventListener("abort", close, { once: true });
-    let diff: FileDiff;
-    try {
-      signal.throwIfAborted();
-      diff = await call<FileDiff>("get_workdir_diff", { repoPath, path, staged, ignoreWhitespace, untrackedHint, rid: reader.rid });
-    } finally {
-      signal.removeEventListener("abort", close);
-      close();
-      await closing;
-    }
-    signal.throwIfAborted();
-    return diff;
-  },
+  getWorkdirDiff: (repoPath: string, path: string, staged: boolean, ignoreWhitespace: boolean, signal: AbortSignal, untrackedHint = false) =>
+    readGitDiff(repoPath, { kind: "workdir", path, staged }, ignoreWhitespace, signal, untrackedHint),
   listDirectory: (repoPath: string, path: string) =>
     call<DirEntry[]>("list_directory", { repoPath, path }),
   openFileSearch: async (repoPath: string) => {
@@ -189,14 +192,14 @@ export const gitApi = {
     call<CommitDetails>("get_commit_details", { repoPath, oid }),
   getCommitMessage: (repoPath: string, oid: string) =>
     call<string>("get_commit_message", {repoPath, oid}),
-  getCommitDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("get_commit_diff", { repoPath, oid, path, ignoreWhitespace }),
+  getCommitDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
+    readGitDiff(repoPath, { kind: "commit", oid, path, oldPath: null }, ignoreWhitespace, signal),
   getImagePair: (repoPath: string, source: FileSource) =>
     call<ImagePair>("get_image_pair", { repoPath, source }),
   compareRevisions: (repoPath: string, base: string, head: string) =>
     call<CommitFile[]>("compare_revisions", { repoPath, base, head }),
-  compareFileDiff: (repoPath: string, base: string, head: string, path: string, ignoreWhitespace = false, oldPath: string | null = null) =>
-    call<FileDiff>("compare_file_diff", { repoPath, base, head, path, oldPath, ignoreWhitespace }),
+  compareFileDiff: (repoPath: string, base: string, head: string, path: string, ignoreWhitespace: boolean, oldPath: string | null, signal: AbortSignal) =>
+    readGitDiff(repoPath, { kind: "compare", base, head, path, oldPath }, ignoreWhitespace, signal),
   stagePaths: (repoPath: string, paths: string[]) =>
     call<StatusSnapshot>("stage_paths", { repoPath, paths }),
   unstagePaths: (repoPath: string, paths: string[]) =>
@@ -379,8 +382,8 @@ export const gitApi = {
     call<WorkspaceSnapshot>("stash_drop", { repoPath, id }),
   getStashDetails: (repoPath: string, oid: string) =>
     call<StashDetails>("get_stash_details", { repoPath, oid }),
-  getStashDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("get_stash_diff", { repoPath, oid, path, ignoreWhitespace }),
+  getStashDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
+    readGitDiff(repoPath, { kind: "stash", oid, path }, ignoreWhitespace, signal),
   getGitIdentity: () => call<GitIdentity>("get_git_identity"),
   setGitIdentity: (identity: GitIdentity) =>
     call<GitIdentity>("set_git_identity", { identity }),

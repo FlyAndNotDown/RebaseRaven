@@ -292,12 +292,13 @@ fn stash_diff_includes_tracked_and_untracked_files() {
     assert_eq!(kind("gone.txt"), Some("deleted"), "{:?}", details.files);
     assert_eq!(kind("extra.txt"), Some("untracked"), "{:?}", details.files);
 
-    let tracked = stash_file_diff(&repo, &id, "tracked.txt", false).unwrap();
+    let tracked =
+        stash_file_diff(&repo, &id, "tracked.txt", false, &ReadProcesses::default()).unwrap();
     assert!(tracked
         .lines
         .iter()
         .any(|line| line.content.contains("changed")));
-    let extra = stash_file_diff(&repo, &id, "extra.txt", false).unwrap();
+    let extra = stash_file_diff(&repo, &id, "extra.txt", false, &ReadProcesses::default()).unwrap();
     assert!(
         extra
             .lines
@@ -996,17 +997,28 @@ fn merge_commit_lists_files_against_first_parent() {
         .map(|file| file.path.as_str())
         .collect();
     assert_eq!(paths, vec!["side.txt"]);
-    let patch = commit_file_diff(repo.workdir(), &head.id, "side.txt", false).unwrap();
+    let patch = commit_file_diff(
+        repo.workdir(),
+        &head.id,
+        "side.txt",
+        false,
+        &ReadProcesses::default(),
+    )
+    .unwrap();
     assert!(patch
         .lines
         .iter()
         .any(|line| line.kind == "add" && line.content == "side"));
-    assert!(
-        commit_file_diff(repo.workdir(), &head.id, "main.txt", false)
-            .unwrap()
-            .lines
-            .is_empty()
-    );
+    assert!(commit_file_diff(
+        repo.workdir(),
+        &head.id,
+        "main.txt",
+        false,
+        &ReadProcesses::default()
+    )
+    .unwrap()
+    .lines
+    .is_empty());
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1017,7 +1029,14 @@ fn commit_details_preserve_wrapped_subjects_and_message_paragraphs() {
     commit_file(&repo, &root, "navigation.txt", "routes\n", message);
     let details = commit_details(repo.workdir(), "HEAD").unwrap();
     assert_eq!(details.message, message);
-    let patch = commit_file_diff(repo.workdir(), "HEAD", "navigation.txt", false).unwrap();
+    let patch = commit_file_diff(
+        repo.workdir(),
+        "HEAD",
+        "navigation.txt",
+        false,
+        &ReadProcesses::default(),
+    )
+    .unwrap();
     assert!(patch
         .lines
         .iter()
@@ -1716,6 +1735,7 @@ fn revision_comparison_shows_only_the_edit_inside_a_rename() {
         &file.path,
         file.old_path.as_deref(),
         false,
+        &ReadProcesses::default(),
     );
     let stale = compare_file_diff(
         &repo,
@@ -1724,6 +1744,7 @@ fn revision_comparison_shows_only_the_edit_inside_a_rename() {
         &file.path,
         Some("obsolete.txt"),
         false,
+        &ReadProcesses::default(),
     );
     fs::remove_dir_all(root).unwrap();
     assert!(stale.is_err());
@@ -1792,7 +1813,7 @@ fn blame_recovers_the_historical_filename_for_disjoint_lines_after_a_rename() {
         .map(|hunk| hunk.path.as_deref())
         .collect::<Vec<_>>();
     let lookup = names.first().copied().flatten().unwrap_or(current);
-    let diff = commit_file_diff(&root, &id, lookup, false).unwrap();
+    let diff = commit_file_diff(&root, &id, lookup, false, &ReadProcesses::default()).unwrap();
     fs::remove_dir_all(root).unwrap();
     assert_eq!(names, [Some(original), None, Some(original)]);
     assert_eq!(hunks[2].commit_id, id);
@@ -4368,7 +4389,8 @@ fn sha256_stash_previews_and_external_diffs_read_the_untracked_parent() {
     stash_save(&mut repo, "review", true, &[]).unwrap();
     let oid = list_stashes(&repo).unwrap()[0].id.clone();
     let info = commit_info(&repo, &oid).unwrap();
-    let extra = stash_file_diff(&repo, &oid, "extra.txt", false).unwrap();
+    let extra =
+        stash_file_diff(&repo, &oid, "extra.txt", false, &ReadProcesses::default()).unwrap();
     assert!(extra
         .lines
         .iter()

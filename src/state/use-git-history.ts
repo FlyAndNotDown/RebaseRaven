@@ -57,7 +57,7 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
         return;
       }
 
-      const isCurrent = operations.latestRead(tabId, "commits");
+      const owner = operations.latestRead(tabId, "commits");
       const skip = reset ? 0 : current.commits.length;
       const revs = expandHistoryRevs(current.historyRevs, current.snapshot?.branches);
       patchSession(tabId, { commitsLoading: true, commitsError: undefined });
@@ -66,9 +66,9 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
           reset ? t("operations.loading_history") : t("operations.loading_earlier_history"),
           current.snapshot?.repo.name,
           () => gitApi.getCommits(repoPath, COMMIT_PAGE, skip, undefined, revs, reset ? (commits) => {
-            if (isCurrent()) patchSession(tabId, { commits });
+            if (!owner.aborted) patchSession(tabId, { commits });
           } : undefined, reset ? (branches) => {
-            if (!isCurrent() || branchReads.current.get(tabId)?.isCurrent()) return;
+            if (owner.aborted || branchReads.current.get(tabId)?.isCurrent()) return;
             const snapshot = sessionsRef.current[tabId]?.snapshot;
             if (snapshot && snapshot.branches === current.snapshot?.branches) {
               patchSession(tabId, { snapshot: { ...snapshot, branches } });
@@ -77,7 +77,7 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
           false,
           tabId,
         );
-        if (!isCurrent()) return;
+        if (owner.aborted) return;
         const previous = sessionsRef.current[tabId]?.commits ?? [];
         patchSession(tabId, {
           commits: reset ? page : page.length ? previous.concat(page) : previous,
@@ -86,7 +86,7 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
           commitsLoading: false,
         });
       } catch (error) {
-        if (!isCurrent()) return;
+        if (owner.aborted) return;
         // A preview is not a complete page and must never advance the cursor.
         patchSession(tabId, {
           commitsLoading: false,

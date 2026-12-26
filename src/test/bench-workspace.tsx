@@ -10,7 +10,7 @@ import { GitProvider, useGitPick } from "@/state/git-context";
 import { snapshot } from "@/state/snapshot-fixture";
 import { WorkspaceProvider } from "@/state/workspace-context";
 import { WorkspaceNavigationProvider } from "@/state/workspace-navigation";
-import type { CommitSummary } from "@/types/git";
+import type { CommitSummary, FileSource } from "@/types/git";
 import "@/index.css";
 
 const paths = ["/sample/first", "/sample/second"];
@@ -44,10 +44,13 @@ mockIPC((command, args) => {
       return data;
     }
     case "open_git_diff": return 1;
-    case "get_workdir_diff": return {
-      path, oldPath: null, binary: false, truncated: true,
-      lines: [{ ...lines[0], content: `Preview of ${path}` }, ...lines.slice(1)],
-    };
+    case "get_git_diff": {
+      const { source } = args as { source: FileSource };
+      return {
+        path: source.path, oldPath: null, binary: false, truncated: true,
+        lines: [{ ...lines[0], content: `Preview of ${source.path}` }, ...lines.slice(1)],
+      };
+    }
     case "get_branches": return snapshot().branches;
     case "get_commits": return commits;
   }
