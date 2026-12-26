@@ -12,26 +12,15 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import type { P4Dialogs } from "@/state/p4-dialogs";
 
-export function P4LoginDialog({
-  open,
-  client,
-  port,
-  onCancel,
-  onSubmit,
-}: {
-  open: boolean;
-  client: string;
-  port: string;
-  onCancel: () => void;
-  onSubmit: (password: string) => void;
-}) {
-  useTranslation();
+export function P4LoginDialog({ open, id, client, port, finish }: P4Dialogs["login"]) {
+  const cancel = () => finish(null);
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onCancel()}>
+    <Dialog open={open} onOpenChange={(next) => !next && cancel()}>
       <DialogContent className="sm:max-w-md">
         {open ? (
-          <LoginForm client={client} port={port} onCancel={onCancel} onSubmit={onSubmit} />
+          <LoginForm key={id} client={client} port={port} onCancel={cancel} onSubmit={finish} />
         ) : null}
       </DialogContent>
     </Dialog>

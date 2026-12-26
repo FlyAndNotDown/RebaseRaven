@@ -19,9 +19,10 @@ import {
   usableP4Session,
   type P4Session as Session,
 } from "@/state/p4-session";
-import { LoginCancelled, withP4Login } from "@/state/p4-requests";
+import { useP4Login } from "./use-p4-login";
+import { LoginCancelled } from "@/state/p4-requests";
 import { acquireP4Mutation } from "@/state/p4-mutations";
-import type { P4Connection, P4OpenResult } from "@/types/p4";
+import type { P4OpenResult } from "@/types/p4";
 
 const OPEN_SETTINGS_EVENT = "rebaseraven-open-settings";
 
@@ -62,17 +63,14 @@ export function useP4Workspace() {
     }
   }, [lockMutation, runActivity]);
 
-  const [loginOpen, setLoginOpen] = useState(false);
   const cache = useRef(new Map<string, Session>());
   const generation = useRef(0);
   const sessionRef = useRef(session);
-  const loginRef = useRef<{ resolve: (value: string | null) => void } | null>(null);
   const activeTabRef = useRef(activeTab);
   const reconnectTabs = useRef(new Set<string>());
   const activePerforceId = activeTab.kind === "repo" && activeTab.vcs === "perforce" ? activeTab.id : "";
   const visibleSession = usableP4Session(session, activePerforceId, loading, error?.message ?? null);
   const [attempt, setAttempt] = useState(0);
-  const [loginTarget, setLoginTarget] = useState({ client: "", port: "" });
   const reconnect = useCallback(() => {
     reconnectTabs.current.add(activeTabRef.current.id);
     sessionRef.current = null;
@@ -87,37 +85,7 @@ export function useP4Workspace() {
     sessionRef.current = usableP4Session(candidate, activePerforceId, loading, error?.message ?? null);
   }, [activePerforceId, activeTab, error, loading, session]);
 
-  const askPassword = useCallback((connection: P4Connection) => {
-    setLoginTarget({ client: connection.client, port: connection.port });
-    return new Promise<string | null>((resolve) => {
-      loginRef.current?.resolve(null);
-      loginRef.current = { resolve };
-      setLoginOpen(true);
-    });
-  }, []);
-
-  const finishLogin = useCallback((password: string | null) => {
-    const pending = loginRef.current;
-    loginRef.current = null;
-    setLoginOpen(false);
-    pending?.resolve(password);
-  }, []);
-
-  const guard = useCallback(
-    async <T,>(connection: P4Connection, fn: () => Promise<T>): Promise<T> => {
-      return withP4Login(fn, async () => {
-        const current = sessionRef.current;
-        if (current?.connection !== connection) throw new LoginCancelled();
-        const password = await askPassword(connection);
-        if (!password || sessionRef.current?.connection !== connection) throw new LoginCancelled();
-        await p4Api.login(connection, password);
-        // A reopened workspace may have identical settings but cannot own
-        // the previous session's retry, which can itself be a write.
-        if (cache.current.get(current.tabId)?.connection !== connection) throw new LoginCancelled();
-      });
-    },
-    [askPassword],
-  );
+  const { login, askPassword, cancelLogin, guard } = useP4Login(sessionRef, cache);
 
   const report = useCallback((caught: unknown) => {
     if (caught instanceof LoginCancelled) return;
@@ -230,6 +198,7 @@ export function useP4Workspace() {
             return;
           }
           await p4Api.login(opened.connection, password);
+          if (generation.current !== current) return;
           opened = await p4Api.open(opened.connection.root || target.path, onPreview);
           if (generation.current !== current) return;
           if (opened.status !== "ready") throw new Error(t("p4.perforceRejectedThatPassword"));
@@ -299,9 +268,9 @@ export function useP4Workspace() {
     }
     return () => {
       generation.current += 1;
-      finishLogin(null);
+      cancelLogin();
     };
-  }, [activePerforceId, attempt, askPassword, finishLogin, invalidatePending, invalidateSubmitted, refresh, refreshRecents, remember, report, requestDiff, retargetRepoTab, setTabMeta]);
+  }, [activePerforceId, attempt, askPassword, cancelLogin, invalidatePending, invalidateSubmitted, refresh, refreshRecents, remember, report, requestDiff, retargetRepoTab, setTabMeta]);
 
   useEffect(() => {
     const minutes = prefs.p4RefreshMinutes;
@@ -321,7 +290,7 @@ export function useP4Workspace() {
 
   return {
     activePerforceId, activeTabRef, reconnectTabs, cache, sessionRef, visibleSession, loading, error, busyTabs, lockMutation,
-    ignoreWhitespace, guard, mutate, report, bumpFiles, updateSession, patch, reconnect, finishLogin, loginTarget, loginOpen,
+    ignoreWhitespace, guard, mutate, report, bumpFiles, updateSession, patch, reconnect, login,
     ...pendingState, loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, submittedDescribing,
   };
 }

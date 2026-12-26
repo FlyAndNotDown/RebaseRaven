@@ -218,6 +218,63 @@ it("finishes the activity without showing a closed workspace's pending refresh e
   expect(toast.error).not.toHaveBeenCalled();
 });
 
+it("shares an expired ticket prompt and in-flight login across concurrent workspace reads", async () => {
+  const list = vi.spyOn(p4Api, "listUsers")
+    .mockRejectedValueOnce(P4_LOGIN).mockRejectedValueOnce(P4_LOGIN).mockRejectedValueOnce(P4_LOGIN)
+    .mockResolvedValue(["example"]);
+  const signedIn = deferred<void>();
+  const login = vi.spyOn(p4Api, "login").mockReturnValueOnce(signedIn.promise);
+  const reads: Promise<unknown>[] = [];
+  const request = () => { reads.push(state.listUsers().catch(error => error)); };
+  await act(async () => { request(); request(); });
+  expect(loginDialog.open).toBe(true);
+  await act(async () => loginDialog.finish("example"));
+  expect(login).toHaveBeenCalledOnce();
+  await act(async () => request());
+  expect(loginDialog.open).toBe(false);
+  expect(list).toHaveBeenCalledTimes(3);
+  await act(async () => {
+    signedIn.resolve();
+    expect(await Promise.all(reads)).toEqual([["example"], ["example"], ["example"]]);
+  });
+  expect(list).toHaveBeenCalledTimes(6);
+  expect(login).toHaveBeenCalledOnce();
+});
+
+it("rejects all waiters on cancellation and ignores a response from the previous prompt", async () => {
+  vi.spyOn(p4Api, "listUsers").mockRejectedValue(P4_LOGIN);
+  const login = vi.spyOn(p4Api, "login").mockResolvedValue(undefined);
+  const request = () => state.listUsers().catch(error => error);
+  let reads!: Promise<unknown>[];
+  await act(async () => { reads = [request(), request()]; });
+  const previous = loginDialog;
+  await act(async () => {
+    previous.finish(null);
+    for (const error of await Promise.all(reads)) expect(error).toBeInstanceOf(LoginCancelled);
+  });
+  let next!: Promise<unknown>;
+  await act(async () => { next = request(); });
+  expect(loginDialog.open).toBe(true);
+  await act(async () => previous.finish("example"));
+  expect(login).not.toHaveBeenCalled();
+  expect(loginDialog.open).toBe(true);
+  await act(async () => { loginDialog.finish(null); expect(await next).toBeInstanceOf(LoginCancelled); });
+});
+
+it("does not restart workspace discovery after the opening login outlives its tab", async () => {
+  const connection = state.connection!;
+  await closeWorkspace();
+  const open = vi.mocked(p4Api.open).mockResolvedValueOnce({ status: "login", connection });
+  const pending = deferred<void>();
+  vi.spyOn(p4Api, "login").mockReturnValueOnce(pending.promise);
+  await activate(tab, [tab]);
+  expect(loginDialog.open).toBe(true);
+  await act(async () => loginDialog.finish("example"));
+  await closeWorkspace();
+  await act(async () => pending.resolve());
+  expect(open).toHaveBeenCalledTimes(2);
+});
+
 it("does not retry a command when login completes after close and reopen", async () => {
   const list = vi.spyOn(p4Api, "listUsers").mockRejectedValueOnce(P4_LOGIN).mockResolvedValue(["alice"]);
   let finish!: () => void;

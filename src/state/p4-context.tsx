@@ -185,7 +185,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const workspace = useP4Workspace();
   const {
     activePerforceId, activeTabRef, reconnectTabs, cache, sessionRef, visibleSession, loading, error, busyTabs,
-    ignoreWhitespace, guard, mutate, report, bumpFiles, patch, reconnect, finishLogin, loginTarget, loginOpen,
+    ignoreWhitespace, guard, mutate, report, bumpFiles, patch, reconnect, login,
     selectedFile, selectedShelved, selectedChange, connection, diffKey, diffLoading, retryDiff, requestDiff,
     refresh, reloadPending, refreshFiles, loadSubmitted, selectSubmitted, setSubmittedFilter, submittedLoading, submittedDescribing,
   } = workspace;
@@ -487,8 +487,8 @@ export function P4Provider({ children }: { children: ReactNode }) {
         void sync();
       },
     } : null,
-    login: {open: loginOpen, ...loginTarget, finish: finishLogin},
-  }), [integrationInitial, closeIntegration, streamOpen, closeStream, scanTarget, closeScan, activePerforceId, switchTarget, closeSwitch, switchOutcome, connection, loading, busyTabs, loginOpen, loginTarget, finishLogin, sessionRef, setView, sync]);
+    login,
+  }), [integrationInitial, closeIntegration, streamOpen, closeStream, scanTarget, closeScan, activePerforceId, switchTarget, closeSwitch, switchOutcome, connection, loading, busyTabs, login, sessionRef, setView, sync]);
 
   return <P4Context.Provider value={store}>
     <P4DialogContext.Provider value={dialogs}>{children}</P4DialogContext.Provider>

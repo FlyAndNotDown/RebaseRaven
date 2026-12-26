@@ -25,6 +25,6 @@ export function P4DialogHost() {
     </Suspense>
     {switchStream && <P4SwitchDialog key={JSON.stringify([connection,switchStream.target])} initialTarget={switchStream.target} onClose={switchStream.close} />}
     {update && <P4SwitchUpdateDialog stream={update.stream} disabled={update.disabled} onClose={update.close} onUpdate={update.apply} />}
-    <P4LoginDialog open={login.open} client={login.client} port={login.port} onCancel={() => login.finish(null)} onSubmit={login.finish} />
+    <P4LoginDialog {...login} />
   </>;
 }
