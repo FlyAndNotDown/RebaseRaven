@@ -71,6 +71,76 @@ fn commit_parent(repo: &Repository) {
 }
 
 #[test]
+fn status_prefers_the_longest_literal_path_over_a_description_or_newline() {
+    let oid = "1".repeat(64);
+    let paths = ["lib", "lib (release)", "lib\nmodule", "lib 🐦"];
+    let text =
+        format!("+{oid} lib (release) (heads/main)\n-{oid} lib\nmodule\nU{oid} lib 🐦\n {oid} lib");
+    let parsed = parse_submodule_status(&text, paths);
+    let expected = [
+        ("modified", "lib (release)"),
+        ("uninitialized", "lib\nmodule"),
+        ("conflicted", "lib 🐦"),
+        ("clean", "lib"),
+    ];
+    assert_eq!(parsed.len(), expected.len());
+    for ((state, commit, path), (kind, literal)) in parsed.iter().zip(expected) {
+        assert_eq!(state, kind);
+        assert_eq!(commit, &oid);
+        assert_eq!(path, literal);
+    }
+}
+
+#[test]
+fn definitions_keep_dotted_names_and_multiline_values_separate() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repository(&temp.path().join("parent"));
+    fs::write(
+        repo.workdir().join(".gitmodules"),
+        "[submodule \"lib.path.part\"]\npath = \"lib\\npart\"\nurl = ../first\nurl = ../second\nbranch = feature/main\nignore = dirty\n",
+    ).unwrap();
+    let definitions = submodule_definitions(&repo).unwrap();
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0].name, "lib.path.part");
+    assert_eq!(definitions[0].path, "lib\npart");
+    assert_eq!(definitions[0].url.as_deref(), Some("../second"));
+    assert_eq!(definitions[0].branch.as_deref(), Some("feature/main"));
+}
+
+#[test]
+#[ignore = "reads and matches a large synthetic submodule catalog"]
+fn bench_submodule_catalog() {
+    use std::fmt::Write;
+
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repository(&temp.path().join("parent"));
+    let mut settings = String::new();
+    let mut status = String::new();
+    for i in 0..1000 {
+        let path = format!("libs/component-{i:04}");
+        writeln!(
+            settings,
+            "[submodule \"unit.{i}\"]\npath = {path}\nurl = ../unit-{i}\nbranch = main"
+        )
+        .unwrap();
+        writeln!(status, "-{i:040x} {path}").unwrap();
+    }
+    fs::write(repo.workdir().join(".gitmodules"), settings).unwrap();
+    for _ in 0..5 {
+        let start = Instant::now();
+        let definitions = submodule_definitions(&repo).unwrap();
+        let read = start.elapsed();
+        assert_eq!(definitions.len(), 1000);
+        let paths = definitions.iter().map(|module| module.path.as_str());
+        let start = Instant::now();
+        let parsed = parse_submodule_status(&status, paths);
+        let matched = start.elapsed();
+        assert_eq!(parsed.len(), 1000);
+        println!("1,000 submodules: config {read:?}, status {matched:?}");
+    }
+}
+
+#[test]
 fn submodule_configuration_preserves_custom_names_fields_and_staging() {
     if isolated("submodule_configuration_preserves_custom_names_fields_and_staging") {
         return;

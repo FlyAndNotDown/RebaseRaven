@@ -17,10 +17,14 @@ pub struct SubmoduleInfo {
 
 /// Status output has no NUL mode. Match its paths against the NUL-delimited
 /// configuration instead of treating newlines inside a path as record separators.
-pub(super) fn parse_submodule_status(
+pub(super) fn parse_submodule_status<'a>(
     text: &str,
-    paths: &[String],
+    paths: impl IntoIterator<Item = &'a str>,
 ) -> Vec<(String, String, String)> {
+    let paths: HashSet<_> = paths.into_iter().collect();
+    let mut lengths: Vec<_> = paths.iter().map(|path| path.len()).collect();
+    lengths.sort_unstable();
+    lengths.dedup();
     let mut items = Vec::new();
     let mut rest = text;
     while let Some(flag) = rest.chars().next() {
@@ -30,15 +34,16 @@ pub(super) fn parse_submodule_status(
         if !matches!(flag, ' ' | '-' | '+' | 'U') || !is_full_oid(commit) {
             break;
         }
-        let Some(path) = paths
-            .iter()
-            .filter(|path| {
-                after.strip_prefix(path.as_str()).is_some_and(|tail| {
-                    tail.is_empty() || tail.starts_with('\n') || tail.starts_with(" (")
-                })
-            })
-            .max_by_key(|path| path.len())
-        else {
+        // A newline or description can itself be part of a configured path.
+        // Try only valid boundaries, longest first, without scanning every module.
+        let Some(path) = lengths.iter().rev().find_map(|&length| {
+            let (path, tail) = after.split_at_checked(length)?;
+            if tail.is_empty() || tail.starts_with('\n') || tail.starts_with(" (") {
+                paths.get(path).copied()
+            } else {
+                None
+            }
+        }) else {
             break;
         };
         let tail = &after[path.len()..];
@@ -52,7 +57,7 @@ pub(super) fn parse_submodule_status(
             'U' => "conflicted",
             _ => "clean",
         };
-        items.push((state.into(), commit.into(), path.clone()));
+        items.push((state.into(), commit.into(), path.to_owned()));
     }
     items
 }
@@ -63,23 +68,21 @@ pub fn list_submodules(repo: &Repository) -> AppResult<Vec<SubmoduleInfo>> {
         return Ok(Vec::new());
     }
     let definitions = submodule_definitions(repo)?;
-    let paths = definitions
-        .iter()
-        .map(|module| module.path.clone())
-        .collect::<Vec<_>>();
+    let paths = definitions.iter().map(|module| module.path.as_str());
     let stdout = run_git_stdout(root, &["-c", "core.quotePath=off", "submodule", "status"])?;
     Ok(
-        parse_submodule_status(&String::from_utf8_lossy(&stdout), &paths)
+        parse_submodule_status(&String::from_utf8_lossy(&stdout), paths)
             .into_iter()
             .filter_map(|(state, commit, path)| {
                 definitions
-                    .iter()
-                    .find(|module| module.path == path)
+                    .binary_search_by(|module| module.path.cmp(&path))
+                    .ok()
+                    .map(|index| &definitions[index])
                     .map(|module| SubmoduleInfo {
                         name: module.name.clone(),
                         url: module.url.clone(),
                         branch: module.branch.clone(),
-                        commit: Some(commit).filter(|commit| !commit.is_empty()),
+                        commit: Some(commit),
                         state,
                         path,
                     })
@@ -92,48 +95,30 @@ fn submodule_definitions(repo: &Repository) -> AppResult<Vec<SubmoduleInfo>> {
     if !repo.workdir().join(".gitmodules").is_file() {
         return Ok(Vec::new());
     }
-    let options = ["config", "--null", "--file", ".gitmodules"];
-    let mut names_args = options.to_vec();
-    names_args.extend(["--name-only", "--get-regexp", r"^submodule\."]);
-    let names_output = run_git(repo.workdir(), &names_args)?;
-    if !names_output.status.success() && names_output.status.code() != Some(1) {
-        return Err(git_output_error(names_output));
-    }
-    let names = names_output.stdout;
-    let mut values_args = options.to_vec();
-    values_args.extend(["--get-regexp", r"^submodule\."]);
-    let values_output = run_git(repo.workdir(), &values_args)?;
-    if !values_output.status.success() && values_output.status.code() != Some(1) {
-        return Err(git_output_error(values_output));
-    }
-    let values = values_output.stdout;
-    let names: Vec<_> = names
-        .split(|byte| *byte == 0)
-        .filter(|key| !key.is_empty())
-        .collect();
+    let values = repo::config_matches(
+        repo,
+        &["--file", ".gitmodules"],
+        r"^submodule\..*\.(path|url|branch)$",
+    )?;
     let mut paths = HashMap::new();
     let mut urls = HashMap::new();
     let mut branches = HashMap::new();
     for record in values.split(|byte| *byte == 0) {
-        // Match complete keys so a newline inside a path remains part of its value.
-        let Some(key) = names
-            .iter()
-            .filter(|key| record.starts_with(key) && record.get(key.len()) == Some(&b'\n'))
-            .max_by_key(|key| key.len())
-        else {
+        // Git separates the key with one LF. Further newlines belong to the value.
+        let Some(separator) = record.iter().position(|byte| *byte == b'\n') else {
             continue;
         };
-        let key_text = String::from_utf8_lossy(key);
-        let Some(name) = key_text.strip_prefix("submodule.") else {
+        let key = String::from_utf8_lossy(&record[..separator]);
+        let Some(name) = key.strip_prefix("submodule.") else {
             continue;
         };
-        let value = String::from_utf8_lossy(&record[key.len() + 1..]).into_owned();
+        let value = String::from_utf8_lossy(&record[separator + 1..]);
         if let Some(name) = name.strip_suffix(".path") {
             paths.insert(name.to_string(), to_git_path(&value));
         } else if let Some(name) = name.strip_suffix(".url") {
-            urls.insert(name.to_string(), value);
+            urls.insert(name.to_string(), value.into_owned());
         } else if let Some(name) = name.strip_suffix(".branch") {
-            branches.insert(name.to_string(), value);
+            branches.insert(name.to_string(), value.into_owned());
         }
     }
     let mut modules: Vec<_> = paths
@@ -346,7 +331,10 @@ fn selected_paths(repo: &Repository, paths: &[String]) -> AppResult<Vec<String>>
         .iter()
         .map(|path| {
             let path = module_path(repo, path)?;
-            if definitions.iter().any(|module| module.path == path) {
+            if definitions
+                .binary_search_by(|module| module.path.cmp(&path))
+                .is_ok()
+            {
                 Ok(path)
             } else {
                 Err(AppError::msg(format!(
