@@ -47,7 +47,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { errorMessage, gitApi } from "@/lib/git";
 import { createExclusiveAction } from "@/lib/async-scope";
-import { pathsIgnoreCase } from "@/lib/format";
+import { joinRoot, trimRootSeparators } from "@/lib/file-search";
 import { cn } from "@/lib/utils";
 import { useGitPick } from "@/state/git-context";
 import { WorktreeDialog, type WorktreeDialogAction } from "@/components/worktree-dialog";
@@ -59,10 +59,6 @@ const STATE_LABEL: Record<string, string> = {
   modified: "git.submodule.moved",
   conflicted: "git.submodule.conflicted",
 };
-
-function joinPath(root: string, relative: string) {
-  return `${root.replace(pathsIgnoreCase() ? /[\\/]+$/ : /\/+$/, "")}/${relative}`;
-}
 
 /** Submodule and worktree sections for the branches sidebar. */
 export function RepoStructure() {
@@ -224,7 +220,7 @@ export function RepoStructure() {
                       type="button"
                       className="flex h-7 w-full items-center gap-1.5 pr-2 pl-7 text-left text-xs hover:bg-muted/70"
                       onDoubleClick={() => {
-                        if (module.state !== "uninitialized") void openPath(joinPath(repoPath, module.path), "git");
+                        if (module.state !== "uninitialized") void openPath(joinRoot(repoPath, module.path), "git");
                       }}
                     >
                       <BoxIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -248,7 +244,7 @@ export function RepoStructure() {
                   </HoverTip>
                   <ContextMenuContent className="min-w-48">
                     {module.state !== "uninitialized" ? (
-                      <ContextMenuItem onClick={() => void openPath(joinPath(repoPath, module.path), "git")}>
+                      <ContextMenuItem onClick={() => void openPath(joinRoot(repoPath, module.path), "git")}>
                         <AppWindowIcon />{t("git.ui.open_in_a_new_tab")}</ContextMenuItem>
                     ) : null}
                     <ContextMenuItem disabled={busy} onClick={() => void update([module.path])}>
@@ -444,7 +440,7 @@ function AddWorktreeForm({ mutation, onClose, onCreated }: { mutation: ReturnTyp
   const pickPath = usePathPicker();
   const repoPath = snapshot?.repo.path ?? "";
   const branches = (snapshot?.branches.local ?? []).filter((branch) => !branch.isHead);
-  const [folder, setFolder] = useState(() => `${repoPath.replace(/[\\/]+$/, "")}-worktree`);
+  const [folder, setFolder] = useState(() => `${trimRootSeparators(repoPath)}-worktree`);
   const [mode, setMode] = useState<"new" | "existing">(branches.length ? "existing" : "new");
   const [branch, setBranch] = useState(branches[0]?.name ?? "");
   const [newBranch, setNewBranch] = useState("");

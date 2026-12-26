@@ -10,9 +10,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { HoverTip } from "@/components/ui/tooltip";
-import { createExclusiveAction, createLatestRequest } from "@/lib/async-scope";
+import { createExclusiveAction } from "@/lib/async-scope";
 import { errorMessage, gitApi } from "@/lib/git";
 import { useGitPick } from "@/state/git-context";
+import { useGitPreview } from "@/state/use-git-preview";
 import type { SubmoduleInfo, SubmoduleRemovalKind, SubmoduleUpdateOptions } from "@/types/git";
 
 export type SubmoduleDialogAction =
@@ -20,18 +21,6 @@ export type SubmoduleDialogAction =
   | { kind: "update"; paths: string[]; remote: boolean }
   | { kind: "remove"; module: SubmoduleInfo; mode: SubmoduleRemovalKind };
 type Mutation = ReturnType<typeof createExclusiveAction>;
-
-function useResource<T>(key: string, load: () => Promise<T>) {
-  const [request] = useState(createLatestRequest);
-  const [epoch, setEpoch] = useState(0);
-  const current = `${key}:${epoch}`;
-  const [data, setData] = useState<{ key: string; value: T } | null>(null);
-  const [failure, setFailure] = useState<{ key: string; value: string } | null>(null);
-  useEffect(() => request.run(load, value => setData({ key: current, value }), error => setFailure({ key: current, value: errorMessage(error) })), [current, load, request]);
-  const value = data?.key === current ? data.value : null;
-  const error = failure?.key === current ? failure.value : null;
-  return { value, error, loading: !value && !error, reload: () => setEpoch(value => value + 1) };
-}
 
 function useSave(mutation: Mutation, onClose: () => void) {
   const { t } = useTranslation();
@@ -88,7 +77,7 @@ function AddForm({ repoPath, mutation, onClose }: { repoPath: string; mutation: 
   const { t } = useTranslation();
   const { changeSubmodule } = useGitPick(["changeSubmodule"]);
   const load = useCallback(() => gitApi.submoduleCatalog(repoPath), [repoPath]);
-  const resource = useResource(repoPath, load);
+  const resource = useGitPreview(load);
   const save = useSave(mutation, onClose);
   const [url, setUrl] = useState(""); const [path, setPath] = useState(""); const [branch, setBranch] = useState("");
   const [name, setName] = useState(""); const [depth, setDepth] = useState(""); const [force, setForce] = useState(false);
@@ -124,7 +113,7 @@ function EditForm({ repoPath, path, mutation, onClose }: { repoPath: string; pat
   const { t } = useTranslation();
   const { changeSubmodule } = useGitPick(["changeSubmodule"]);
   const load = useCallback(() => gitApi.submoduleSettings(repoPath, path), [repoPath, path]);
-  const resource = useResource(JSON.stringify([repoPath, path]), load);
+  const resource = useGitPreview(load);
   const save = useSave(mutation, onClose);
   const [draft, setDraft] = useState<{ fingerprint: string; url: string; branch: string } | null>(null);
   const settings = resource.value;
@@ -163,7 +152,7 @@ function RemoveForm({ repoPath, path, mode, mutation, onClose }: { repoPath: str
   const { changeSubmodule } = useGitPick(["changeSubmodule"]);
   const [force, setForce] = useState(false);
   const load = useCallback(() => gitApi.previewSubmoduleRemoval(repoPath, path, mode, force), [repoPath, path, mode, force]);
-  const resource = useResource(JSON.stringify([repoPath, path, mode, force]), load);
+  const resource = useGitPreview(load);
   const save = useSave(mutation, onClose);
   const preview = resource.value;
   return <Frame title={t(mode === "deinit" ? "git.submodule.deinitTitle" : "git.submodule.removeTitle")} description={t(mode === "deinit" ? "git.submodule.deinitDescription" : "git.submodule.removeDescription")} busy={save.busy} error={save.error ?? resource.error} onClose={onClose} reload={() => { save.clearError(); resource.reload(); }} footer={<Button variant="destructive" disabled={save.busy || !preview || Boolean(resource.error) || (preview.dirty && !force)} onClick={() => { if (preview) save.run(() => changeSubmodule({ kind: "remove", path, mode, force, fingerprint: preview.fingerprint })); }}>{save.busy ? <Loader2Icon className="animate-spin motion-reduce:animate-none" /> : null}{t(mode === "deinit" ? "git.submodule.deinit" : "git.submodule.remove")}</Button>}>

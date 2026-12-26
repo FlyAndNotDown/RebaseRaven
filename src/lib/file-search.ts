@@ -90,10 +90,20 @@ export function nestSearchNodes(nodes: SearchNode[]): {
   return { entries, open: [...open] };
 }
 
+// A POSIX absolute root may contain backslashes, even as its final character.
+export function trimRootSeparators(root: string) {
+  return root.replace(root.startsWith("/") ? /\/+$/ : /[/\\]+$/, "");
+}
+
+export function rootFolderName(root: string) {
+  const path = trimRootSeparators(root);
+  const separator = path.startsWith("/") ? path.lastIndexOf("/") : Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return path.slice(separator + 1);
+}
+
 export function joinRoot(root: string, relative: string) {
   if (!relative) return root;
-  // A POSIX absolute root may contain backslashes, even as its final character.
-  const windows = !root.startsWith("/") && root.includes("\\");
-  if (windows) return `${root.replace(/[/\\]+$/, "")}\\${relative.replace(/\//g, "\\")}`;
-  return `${root.replace(/\/+$/, "")}/${relative}`;
+  const base = trimRootSeparators(root);
+  if (!root.startsWith("/") && root.includes("\\")) return `${base}\\${relative.replace(/\//g, "\\")}`;
+  return `${base}/${relative}`;
 }

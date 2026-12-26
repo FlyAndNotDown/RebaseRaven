@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { joinRoot, nestSearchNodes, type SearchNode } from "@/lib/file-search";
+import { joinRoot, nestSearchNodes, rootFolderName, trimRootSeparators, type SearchNode } from "@/lib/file-search";
 
 function names(nodes: SearchNode[] | undefined) {
   return (nodes ?? []).map((node) => node.relative.split("/").pop());
@@ -128,6 +128,18 @@ describe("nestSearchNodes", () => {
 });
 
 describe("joinRoot", () => {
+  it("uses the final folder name across native and mixed Windows separators", () => {
+    expect(rootFolderName("C:\\work/mixed\\topic\\")).toBe("topic");
+    expect(rootFolderName("\\\\share\\work\\topic//")).toBe("topic");
+    expect(trimRootSeparators("D:/work\\topic/\\")).toBe("D:/work\\topic");
+  });
+
+  it("preserves trailing backslashes in POSIX folder names", () => {
+    expect(trimRootSeparators("/work/name\\")).toBe("/work/name\\");
+    expect(rootFolderName("/work/name\\///")).toBe("name\\");
+    expect(rootFolderName("/")).toBe("");
+  });
+
   it("joins a Windows workspace root with a relative filter path", () => {
     expect(joinRoot("E:\\work\\client", "src/app.ts")).toBe("E:\\work\\client\\src\\app.ts");
     expect(joinRoot("E:\\work\\client", "")).toBe("E:\\work\\client");
