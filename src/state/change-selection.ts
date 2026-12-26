@@ -1,9 +1,7 @@
-import type { FileStatus, WorkspaceSnapshot } from "@/types/git";
+import type { FileStatus, ReviewedFile, WorkspaceSnapshot } from "@/types/git";
 import type { ChangeSelection } from "./session";
 
 type FilesByPath = Record<"staged" | "unstaged", ReadonlyMap<string, FileStatus>>;
-
-export type ReviewedFile = { unstaged: FileStatus; staged: FileStatus | null };
 
 /** Both discard and stash can change the index as well as the working tree. */
 export function reviewFiles(paths: string[], byPath: FilesByPath) {

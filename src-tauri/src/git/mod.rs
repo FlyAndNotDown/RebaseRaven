@@ -17,6 +17,7 @@ use crate::error::{AppError, AppResult};
 
 // Submodules share this module's imports and helpers through `use super::*`.
 pub(crate) mod browse_commands;
+mod change_review;
 mod changes;
 mod cli;
 mod config;
@@ -55,6 +56,7 @@ mod submodules;
 mod tests;
 mod tools;
 
+pub use change_review::ReviewedChanges;
 pub use changes::*;
 use cli::*;
 pub use cli::{
@@ -153,7 +155,7 @@ pub struct RebaseStep {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileStatus {
     pub path: String,

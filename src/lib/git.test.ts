@@ -38,6 +38,24 @@ describe("Git preview readers", () => {
     });
   });
 
+  it("distinguishes a selected stash from stash all and sends both sides of reviewed files", async () => {
+    const unstaged = { path: "new.txt", oldPath: null, kind: "modified", staged: false };
+    const staged = { ...unstaged, kind: "renamed", oldPath: "old.txt", staged: true };
+    const expected = { branch: null, headId: "b".repeat(40), files: [{ unstaged, staged }] };
+    const repoPath = "/project";
+    vi.mocked(invoke).mockResolvedValue({});
+    await gitApi.discardPaths(repoPath, expected);
+    expect(invoke).toHaveBeenLastCalledWith("discard_paths", { repoPath, expected });
+    await gitApi.stashSave(repoPath, "one", false, expected);
+    expect(invoke).toHaveBeenLastCalledWith("stash_save", {
+      repoPath, message: "one", includeUntracked: false, scope: { kind: "selected", expected },
+    });
+    await gitApi.stashSave(repoPath, "everything", true);
+    expect(invoke).toHaveBeenLastCalledWith("stash_save", {
+      repoPath, message: "everything", includeUntracked: true, scope: { kind: "all" },
+    });
+  });
+
   it("sends the exact branch and commit to undo", async () => {
     const expected = { branch: "review/main", headId: "b".repeat(64) };
     vi.mocked(invoke).mockResolvedValueOnce({});

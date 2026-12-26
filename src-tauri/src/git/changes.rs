@@ -178,7 +178,21 @@ fn reject_case_aliases(root: &Path, head: Option<&str>, paths: &[String]) -> App
     Ok(())
 }
 
-pub fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
+pub fn discard_reviewed(repo: &Repository, expected: &ReviewedChanges) -> AppResult<()> {
+    let paths = expected.verify(repo)?;
+    discard_paths_at(repo, &paths, expected.head_id.as_deref())
+}
+
+#[cfg(test)]
+pub(super) fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
+    discard_paths_at(
+        repo,
+        paths,
+        repo::checked_revision(repo, "HEAD")?.as_deref(),
+    )
+}
+
+fn discard_paths_at(repo: &Repository, paths: &[String], head: Option<&str>) -> AppResult<()> {
     let paths = selected_repo_paths(paths)?;
     if paths.is_empty() {
         return Ok(());
@@ -189,11 +203,9 @@ pub fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
         .iter()
         .map(|rel| discard_entry_path(&canonical_root, rel))
         .collect::<AppResult<Vec<_>>>()?;
-    let head = repo::checked_revision(repo, "HEAD")?;
-
     // ls-tree includes tree entries (-t), so selecting a tracked directory
     // restores its tracked contents even if it also contains untracked files.
-    let tracked = match &head {
+    let tracked = match head {
         Some(head) => paths_in_head(root, head, &paths)?,
         None => HashSet::new(),
     };
@@ -216,8 +228,8 @@ pub fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
     }
 
     if !not_in_head.is_empty() {
-        reject_case_aliases(root, head.as_deref(), &not_in_head)?;
-        if let Some(head) = &head {
+        reject_case_aliases(root, head, &not_in_head)?;
+        if let Some(head) = head {
             run_git_pathspecs(root, &["reset", "-q", head], &not_in_head)?;
         } else {
             run_git_pathspecs(
@@ -240,7 +252,7 @@ pub fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
     // which stays listed with an empty diff.
     if let Some(head) = head {
         if !in_head.is_empty() {
-            run_git_pathspecs(root, &["checkout", &head], &in_head)?;
+            run_git_pathspecs(root, &["checkout", head], &in_head)?;
         }
     }
     Ok(())

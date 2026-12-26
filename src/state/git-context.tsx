@@ -5,7 +5,7 @@ import { captureHead, reviewedHead, type HeadScope } from "./use-head-scope";
 import { useGitRevisionDetails } from "./use-git-revision-details";
 import { useGitRefresh } from "./use-git-refresh";
 import { useGitRemotes } from "./use-git-remotes";
-import { createGitFileActions, useGitMutations, useGitReplay, type GitMutation } from "./git-mutations";
+import { createGitFileActions, reviewedWrite, useGitMutations, useGitReplay, type GitMutation } from "./git-mutations";
 import { useGitHistory } from "./use-git-history";
 import { type Panel } from "./workspace-context";
 import { reportError } from "./repository-error";
@@ -55,6 +55,7 @@ import type {
   RecentRepo,
   PushOptions,
   RebaseStep,
+  ReviewedChanges,
   StashDetails,
   StashInfo,
   SubmoduleChange,
@@ -157,7 +158,7 @@ interface GitContextValue {
   closeCommit: () => void;
   stage: (paths: string[]) => Promise<void>;
   unstage: (paths: string[]) => Promise<void>;
-  discard: (paths: string[]) => Promise<void>;
+  discard: (expected: ReviewedChanges) => Promise<void>;
   applyLines: (path: string, staged: boolean, action: LineAction, lines: LineRef[], fingerprint: string) => Promise<boolean>;
   commit: (message: string, amend?: boolean) => Promise<boolean>;
   commitAndPush: (message: string, amend?: boolean) => Promise<boolean>;
@@ -202,7 +203,7 @@ interface GitContextValue {
   renameRemote: (name: string, newName: string) => Promise<boolean>;
   setRemotePushUrls: (name: string, urls: string[], fingerprint: string) => Promise<boolean>;
   deleteRemote: (name: string, owner?: RefDeletionOwner) => Promise<boolean>;
-  stashSave: (message: string, includeUntracked: boolean, paths?: string[]) => Promise<boolean>;
+  stashSave: (message: string, includeUntracked: boolean, expected?: ReviewedChanges) => Promise<boolean>;
   stashApply: (entryId: string) => Promise<void>;
   stashPop: (entryId: string) => Promise<void>;
   stashDrop: (entryId: string) => Promise<void>;
@@ -371,12 +372,13 @@ export function GitProvider({children}: {children: ReactNode}) {
   );
 
   const discard = useCallback(
-    async (paths: string[]) => {
+    async (expected: ReviewedChanges) => {
+      const paths = expected.files.map(file => file.unstaged.path);
       const tabId = activeTabIdRef.current;
       const ownsSession = operations.owner(tabId);
       const ok = await runMutation(
         t("operations.discarding_changes"),
-        (repoPath) => gitApi.discardPaths(repoPath, paths),
+        (repoPath) => reviewedWrite(gitApi.discardPaths(repoPath, expected)),
         t("operations.discarded_changes"),
         { paths },
       );

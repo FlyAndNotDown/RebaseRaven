@@ -134,7 +134,9 @@ it("only submits the selected files once and allows a failed stash to be retried
   await fileAction("Stash changes…");
   await fillText(dialog().querySelector("input")!, "  Save  ");
   await submitTwice(dialog());
-  expect(model.stashSave).toHaveBeenCalledExactlyOnceWith("Save", true, [added.path]);
+  expect(model.stashSave).toHaveBeenCalledExactlyOnceWith("Save", true, {
+    branch: "main", headId: "a1", files: [{ unstaged: added, staged: null }],
+  });
   await act(async () => pending.resolve(false));
   expect(dialog().querySelector("input")!.value).toBe("  Save  ");
   await click("Stash");
@@ -188,7 +190,9 @@ it("keeps unaffected files selected across refresh and ignores new files during 
   model.snapshot.status.staged.push({ ...added, staged: true });
   await render();
   await click("Discard");
-  expect(model.discard).toHaveBeenCalledExactlyOnceWith([edited.path]);
+  expect(model.discard).toHaveBeenCalledExactlyOnceWith({
+    branch: "main", headId: "a1", files: [{ unstaged: edited, staged: null }],
+  });
 });
 
 it("keeps a stash draft across equivalent refreshes and closes it if a selected file is staged", async () => {

@@ -16,6 +16,13 @@ export type GitMutation = (
   options?: { cancellable?: boolean; tabId?: string; onActivity?: (id: string) => void; paths?: string[] },
 ) => Promise<boolean>;
 
+export function reviewedWrite<T>(write: Promise<T>, message = "operations.selected_changes_changed") {
+  return write.catch((error: unknown) => {
+    if (errorCode(error) === "staleReview") throw new Error(t(message));
+    throw error;
+  });
+}
+
 type Mutations = Pick<GitActions,
   | "stage" | "unstage" | "applyLines" | "ignorePaths" | "resolveConflict" | "saveConflict" | "runMergetool"
   | "createTag" | "pushTag" | "setRemoteUrl" | "setRemotePushUrls"
@@ -43,10 +50,8 @@ export function useGitMutations(run: GitMutation): Mutations {
     resolveConflict: (path, side) => run(t("operations.resolving_conflict"),
       repo => gitApi.resolveConflict(repo, path, side), t("operations.conflict_resolved")),
     saveConflict: (path, text, fingerprint) => run(t("operations.saving_resolution"),
-      repo => gitApi.saveConflict(repo, path, text, fingerprint).catch((error: unknown) => {
-        if (errorCode(error) === "staleReview") throw new Error(t("git-files.conflictChanged"));
-        throw error;
-      }), t("operations.conflict_resolved")),
+      repo => reviewedWrite(gitApi.saveConflict(repo, path, text, fingerprint), "git-files.conflictChanged"),
+      t("operations.conflict_resolved")),
     runMergetool: path => run(t("operations.waiting_for_the_merge_tool", { value: path }), repo => gitApi.runMergetool(repo, path)),
     createTag: (name, message, target) => run(t("operations.creating_tag", { value: name }),
       repo => gitApi.createTag(repo, name, message, target), t("operations.created_tag", { value: name })),
@@ -56,8 +61,8 @@ export function useGitMutations(run: GitMutation): Mutations {
       repo => gitApi.setRemoteUrl(repo, name, url), t("git.remote.updated", { name })),
     setRemotePushUrls: (name, urls, fingerprint) => run(t("git.remote.updatingPush", { name }),
       repo => gitApi.setRemotePushUrls(repo, name, urls, fingerprint), t("git.remote.pushUpdated", { name })),
-    stashSave: (message, untracked, paths) => run(t("operations.saving_stash"),
-      repo => gitApi.stashSave(repo, message, untracked, paths), t("operations.saved_stash")),
+    stashSave: (message, untracked, expected) => run(t("operations.saving_stash"),
+      repo => reviewedWrite(gitApi.stashSave(repo, message, untracked, expected)), t("operations.saved_stash")),
     async stashApply(entryId) {
       await run(t("operations.applying_stash"), repo => gitApi.stashApply(repo, entryId), t("operations.applied_stash"));
     },

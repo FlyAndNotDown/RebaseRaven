@@ -76,6 +76,17 @@ export interface StatusSnapshot {
   unstaged: FileStatus[];
 }
 
+export interface ReviewedFile {
+  unstaged: FileStatus;
+  staged: FileStatus | null;
+}
+
+export interface ReviewedChanges {
+  branch: string | null;
+  headId: string | null;
+  files: ReviewedFile[];
+}
+
 export interface CommitRef {
   name: string;
   kind: "head" | "branch" | "tag" | string;

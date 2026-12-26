@@ -432,15 +432,10 @@ pub(crate) async fn stash_save(
     repo_path: String,
     message: String,
     include_untracked: bool,
-    paths: Option<Vec<String>>,
+    scope: git::StashScope,
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::stash_save(
-            repo,
-            &message,
-            include_untracked,
-            paths.as_deref().unwrap_or(&[]),
-        )?;
+        scope.save(repo, &message, include_untracked)?;
         git::snapshot(repo)
     })
     .await

@@ -68,6 +68,29 @@ fn top_stash(repo: &Repository) -> Option<String> {
     rev_parse(repo, "refs/stash")
 }
 
+// A missing or empty selection must never be interpreted as "stash everything".
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum StashScope {
+    All,
+    Selected { expected: ReviewedChanges },
+}
+
+impl StashScope {
+    pub fn save(
+        &self,
+        repo: &mut Repository,
+        message: &str,
+        include_untracked: bool,
+    ) -> AppResult<()> {
+        let paths = match self {
+            Self::All => Vec::new(),
+            Self::Selected { expected } => expected.verify(repo)?,
+        };
+        stash_save(repo, message, include_untracked, &paths)
+    }
+}
+
 /// Stashing goes through `git stash` so clean and smudge filters such as Git LFS
 /// run on the way in and out. An empty `paths` stashes every change.
 pub fn stash_save(

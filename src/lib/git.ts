@@ -31,6 +31,7 @@ import type {
   LineRef,
   PushOptions,
   ReflogEntry,
+  ReviewedChanges,
   ReviewedHead,
   RemoteProbe,
   RemotePushSettings,
@@ -207,8 +208,8 @@ export const gitApi = {
     call<StatusSnapshot>("unstage_paths", { repoPath, paths }),
   applyLines: (repoPath: string, path: string, staged: boolean, action: LineAction, lines: LineRef[], fingerprint: string) =>
     call<StatusSnapshot>("apply_lines", { repoPath, path, staged, action, lines, fingerprint }),
-  discardPaths: (repoPath: string, paths: string[]) =>
-    call<StatusSnapshot>("discard_paths", { repoPath, paths }),
+  discardPaths: (repoPath: string, expected: ReviewedChanges) =>
+    call<StatusSnapshot>("discard_paths", { repoPath, expected }),
   commit: (repoPath: string, message: string, amend = false) =>
     call<WorkspaceSnapshot>("commit_changes", { repoPath, message, amend }),
   checkoutBranch: (repoPath: string, fullRef: string) =>
@@ -368,12 +369,12 @@ export const gitApi = {
     call<void>("write_commit_patch", { repoPath, oid, dest }),
   applyPatch: (repoPath: string, patchPath: string) =>
     call<WorkspaceSnapshot>("apply_patch", { repoPath, patchPath }),
-  stashSave: (repoPath: string, message: string, includeUntracked: boolean, paths?: string[]) =>
+  stashSave: (repoPath: string, message: string, includeUntracked: boolean, expected?: ReviewedChanges) =>
     call<WorkspaceSnapshot>("stash_save", {
       repoPath,
       message,
       includeUntracked,
-      paths: paths?.length ? paths : null,
+      scope: expected ? { kind: "selected", expected } : { kind: "all" },
     }),
   stashApply: (repoPath: string, entryId: string) =>
     call<WorkspaceSnapshot>("stash_apply", { repoPath, entryId }),

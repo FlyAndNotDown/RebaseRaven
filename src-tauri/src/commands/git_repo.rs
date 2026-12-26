@@ -152,10 +152,10 @@ pub(crate) async fn apply_lines(
 #[tauri::command]
 pub(crate) async fn discard_paths(
     repo_path: String,
-    paths: Vec<String>,
+    expected: git::ReviewedChanges,
 ) -> AppResult<git::StatusSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::discard_paths(repo, &paths)?;
+        git::discard_reviewed(repo, &expected)?;
         git::status_snapshot(repo)
     })
     .await

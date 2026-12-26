@@ -119,6 +119,8 @@ function useModel() {
     "setCommitEditor",
     "commit",
     "stage",
+    "discard",
+    "stashSave",
     "saveConflict",
     "deleteBranch",
     "deleteTag",
@@ -1185,6 +1187,28 @@ it("reloads visible history after deleting an unfiltered branch", async () => {
   vi.mocked(gitApi.getCommits).mockClear();
   await act(async () => {expect(await model.deleteBranch("refs/heads/reviewed")).toBe(true);});
   expect(gitApi.getCommits).toHaveBeenCalledWith(A,expect.any(Number),0,undefined,[],expect.any(Function),expect.any(Function));
+});
+
+it.each(["discard", "stash"] as const)("reports a stale %s without replacing the snapshot or claiming success", async action => {
+  const before = model.snapshot;
+  const expected = {
+    branch: "main", headId: "a1",
+    files: [{ unstaged: { path: "note", kind: "modified", staged: false, oldPath: null }, staged: null }],
+  };
+  const failed = { code: "staleReview", message: "Changed" };
+  const discard = vi.spyOn(gitApi, "discardPaths").mockRejectedValue(failed);
+  const stash = vi.spyOn(gitApi, "stashSave").mockRejectedValue(failed);
+  vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.error).mockClear();
+  await act(async () => {
+    if (action === "discard") await model.discard(expected);
+    else expect(await model.stashSave("Save", false, expected)).toBe(false);
+  });
+  if (action === "discard") expect(discard).toHaveBeenCalledExactlyOnceWith(A, expected);
+  else expect(stash).toHaveBeenCalledExactlyOnceWith(A, "Save", false, expected);
+  expect(model.snapshot).toBe(before);
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("The selected files or HEAD changed. Refresh and review the changes again.");
+  expect(toast.success).not.toHaveBeenCalled();
 });
 
 it("reports a stale Git conflict without replacing the snapshot or claiming success", async () => {

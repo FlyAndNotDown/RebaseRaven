@@ -74,11 +74,11 @@ import { fileKindClass, fileKindLabel } from "@/lib/file-kind";
 import { fileName, parentPath } from "@/lib/format";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
-import { filesStillMatch, reviewFiles, stagingPaths, type ReviewedFile } from "@/state/change-selection";
+import { filesStillMatch, reviewFiles, stagingPaths } from "@/state/change-selection";
 import { useHeadScope, type HeadScope } from "@/state/use-head-scope";
 import { useGitPick } from "@/state/git-context";
 import { resolveCommitEditor } from "@/state/commit-editor";
-import type { FileStatus, WorkspaceSnapshot } from "@/types/git";
+import type { FileStatus, ReviewedChanges, WorkspaceSnapshot } from "@/types/git";
 import { useDialogSave } from "./use-dialog-save";
 
 const ROW_HEIGHT = 28;
@@ -95,8 +95,7 @@ type ChangeListSelection = { section: ChangeSection; paths: ReadonlySet<string>;
 type FileReview = {
   action: "discard" | "stash";
   owner: HeadScope;
-  paths: string[];
-  files: ReviewedFile[];
+  expected: ReviewedChanges;
   includesUntracked: boolean;
 };
 
@@ -217,14 +216,19 @@ export function ChangesPane() {
 
   function confirmFiles(action: FileReview["action"], paths: string[]) {
     const files = reviewFiles(paths, byPath);
-    if (files) setReview({ action, owner, paths, files, includesUntracked: files.some(file => file.unstaged.kind === "untracked") });
+    if (!files || !snapshot) return;
+    setReview({
+      action, owner,
+      expected: { branch: owner.branch, headId: snapshot.repo.headId, files },
+      includesUntracked: files.some(file => file.unstaged.kind === "untracked"),
+    });
   }
 
-  const current = useMemo(() => review && review.owner === owner && filesStillMatch(review.files, byPath)
+  const current = useMemo(() => review && review.owner === owner && filesStillMatch(review.expected.files, byPath)
     ? review : null, [review, owner, byPath]);
   if (review && !current) setReview(null);
-  const discardTarget = current?.action === "discard" ? current.paths : null;
-  const stashTarget = current?.action === "stash" ? current.paths : null;
+  const discardTarget = current?.action === "discard" ? current.expected : null;
+  const stashTarget = current?.action === "stash" ? current.expected : null;
   const stashUntracked = current?.includesUntracked ?? false;
 
   const sources = useMemo(() => tree ? {
@@ -790,9 +794,9 @@ export function ChangesPane() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {discardTarget && discardTarget.length === 1
-                ? t("git.dynamic.discardFile", { name: fileName(discardTarget[0]) })
-                : t("git.dynamic.discardFiles", { count: discardTarget?.length ?? 0 })}
+              {discardTarget?.files.length === 1
+                ? t("git.dynamic.discardFile", { name: fileName(discardTarget.files[0].unstaged.path) })
+                : t("git.dynamic.discardFiles", { count: discardTarget?.files.length ?? 0 })}
             </DialogTitle>
             <DialogDescription>{t("git.ui.this_restores_the_selected_files_to_head_and_deletes_untracked_files_this_cannot_be_undone")}</DialogDescription>
           </DialogHeader>
@@ -813,7 +817,7 @@ export function ChangesPane() {
         <DialogContent className="sm:max-w-md">
           {stashTarget ? (
             <StashPathsForm
-              paths={stashTarget}
+              target={stashTarget}
               includesUntracked={stashUntracked}
               onCancel={() => setReview(null)}
               onStash={message => stashSave(message, stashUntracked, stashTarget)}
@@ -826,19 +830,19 @@ export function ChangesPane() {
 }
 
 function StashPathsForm({
-  paths,
+  target,
   includesUntracked,
   onCancel,
   onStash,
 }: {
-  paths: string[];
+  target: ReviewedChanges;
   includesUntracked: boolean;
   onCancel: () => void;
   onStash: (message: string) => Promise<boolean>;
 }) {
   useTranslation();
   const [stashMessage, setStashMessage] = useState("");
-  const { busy: saving, save } = useDialogSave(onCancel, paths);
+  const { busy: saving, save } = useDialogSave(onCancel, target);
   return (
     <form
       onSubmit={(event) => {
@@ -847,7 +851,7 @@ function StashPathsForm({
       }}
     >
       <DialogHeader>
-        <DialogTitle>{t("git.dynamic.stashFilesTitle", { count: paths.length })}</DialogTitle>
+        <DialogTitle>{t("git.dynamic.stashFilesTitle", { count: target.files.length })}</DialogTitle>
         <DialogDescription>{t("git.ui.saves_the_changes_to_these_files_in_a_new_stash_and_restores_them_to_head")}{includesUntracked ? t("git.dynamic.untrackedIncluded") : ""}
         </DialogDescription>
       </DialogHeader>
