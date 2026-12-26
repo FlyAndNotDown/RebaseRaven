@@ -27,10 +27,7 @@ pub(super) fn parse_submodule_status(
         let Some((commit, after)) = rest[flag.len_utf8()..].split_once(' ') else {
             break;
         };
-        if !matches!(flag, ' ' | '-' | '+' | 'U')
-            || !matches!(commit.len(), 40 | 64)
-            || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
+        if !matches!(flag, ' ' | '-' | '+' | 'U') || !is_full_oid(commit) {
             break;
         }
         let Some(path) = paths

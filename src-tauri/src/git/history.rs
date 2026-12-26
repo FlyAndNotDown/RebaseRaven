@@ -2,7 +2,7 @@ use super::*;
 
 /// Reads the complete message rather than reconstructing it from a folded subject.
 pub fn commit_message(repo: &Repository, oid: &str) -> AppResult<String> {
-    if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !is_full_oid(oid) {
         return Err(AppError::msg("Choose one commit from history."));
     }
     let resolved = run_git_stdout(
@@ -336,12 +336,9 @@ pub(super) fn parse_search_record(bytes: &[u8]) -> Option<CommitSummary> {
 
 pub(super) fn normalize_oid(value: &str) -> Option<String> {
     let value = value.trim();
-    let len = value.len();
-    if (4..=40).contains(&len) && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        Some(value.to_string())
-    } else {
-        None
-    }
+    // Git permits abbreviated object names in either object format.
+    ((4..=64).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| value.to_owned())
 }
 
 pub(super) fn commit_matches(

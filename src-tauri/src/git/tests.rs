@@ -2932,22 +2932,62 @@ fn reusable_message_rejects_options_and_non_commit_objects_and_handles_empty_mes
     fs::remove_dir_all(root).unwrap();
 }
 
-#[test]
-fn reusable_message_supports_sha256_commit_ids() {
+fn sha256_repo() -> (tempfile::TempDir, Repository) {
     let root = tempfile::tempdir().unwrap();
     run_git_stdout(root.path(), &["init", "--object-format=sha256"]).unwrap();
     run_git_stdout(root.path(), &["config", "user.name", "Example Author"]).unwrap();
     run_git_stdout(root.path(), &["config", "user.email", "author@example.com"]).unwrap();
+    let repo = open_at(root.path()).unwrap();
+    (root, repo)
+}
+
+#[test]
+fn reusable_message_supports_sha256_commit_ids() {
+    let (root, repo) = sha256_repo();
     run_git_input(
         root.path(),
         &["commit", "--allow-empty", "--file=-"],
         b"SHA-256 message\n",
     )
     .unwrap();
-    let repo = open_at(root.path()).unwrap();
     let oid = head_id(&repo);
     assert_eq!(oid.len(), 64);
     assert_eq!(commit_message(&repo, &oid).unwrap(), "SHA-256 message\n");
+}
+
+#[test]
+fn sha256_history_search_and_file_history_keep_parents() {
+    let (root, repo) = sha256_repo();
+    commit_file(&repo, root.path(), "file.txt", "first\n", "initial");
+    let parent = head_id(&repo);
+    commit_file(&repo, root.path(), "file.txt", "second\n", "revision");
+    let head = head_id(&repo);
+    let hits = commits(&repo, 10, 0, Some("revision"), &[], |_| {}).unwrap();
+    assert_eq!(hits.len(), 1);
+    let history = FileHistory::open(&repo, "file.txt").unwrap();
+    let page = history.page(1, 0).unwrap();
+    for commit in [&hits[0], &page[0]] {
+        assert_eq!(commit.id, head);
+        assert_eq!(commit.parents, [parent.as_str()]);
+    }
+    assert_eq!(history.page(1, 1).unwrap()[0].id, parent);
+}
+
+#[test]
+fn sha256_blame_skips_worktree_edits_and_reuses_commit_metadata() {
+    let (root, repo) = sha256_repo();
+    commit_file(&repo, root.path(), "file.txt", "a\nb\nc\n", "initial");
+    let head = head_id(&repo);
+    fs::write(root.path().join("file.txt"), "a\nchanged\nc\n").unwrap();
+    let (_, reader) = FileBlame::preview(&repo, "file.txt").unwrap();
+    let hunks = reader.unwrap().read().unwrap();
+    assert_eq!(hunks.len(), 2);
+    assert_eq!((hunks[0].start, hunks[1].start), (0, 2));
+    for hunk in hunks {
+        assert_eq!(hunk.count, 1);
+        assert_eq!(hunk.commit_id, head);
+        assert_eq!(hunk.author, "Example Author");
+    }
 }
 
 #[test]

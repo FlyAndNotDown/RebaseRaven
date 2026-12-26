@@ -312,7 +312,7 @@ pub(super) fn parse_blame_porcelain(mut reader: impl BufRead) -> AppResult<Vec<B
         let text = String::from_utf8_lossy(&bytes);
         let line = text.as_ref();
         if let Some(header) = blame_header(line) {
-            oid = header;
+            header.clone_into(&mut oid);
             described = false;
             author.clear();
             time = 0;
@@ -362,10 +362,7 @@ pub(super) fn parse_blame_porcelain(mut reader: impl BufRead) -> AppResult<Vec<B
     Ok(hunks)
 }
 
-pub(super) fn blame_header(line: &str) -> Option<String> {
-    let oid = line.get(..40)?;
-    if !oid.chars().all(|ch| ch.is_ascii_hexdigit()) || !line[40..].starts_with(' ') {
-        return None;
-    }
-    Some(oid.to_string())
+fn blame_header(line: &str) -> Option<&str> {
+    let (oid, _) = line.split_once(' ')?;
+    is_full_oid(oid).then_some(oid)
 }

@@ -396,6 +396,10 @@ fn safe_repo_path(path: &str) -> AppResult<String> {
     Ok(path.to_string())
 }
 
+fn is_full_oid(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn short_id(id: &str) -> String {
     id.chars().take(7).collect()
 }
