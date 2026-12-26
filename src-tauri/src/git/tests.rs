@@ -1806,6 +1806,91 @@ fn continuing_a_cherry_pick_with_an_edited_message_keeps_the_author() {
 }
 
 #[test]
+fn patch_export_matches_git_and_mail_import_preserves_the_commit() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "README", "base\n", "base");
+    branch_here(&repo, "receiver");
+    commit_file(&repo, &root, "note", "content\n", "Add a note");
+    let target = head_id(&repo);
+    let expected = run_git_stdout(&root, &["format-patch", "-1", "--stdout", &target]).unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let patch = files.path().join("change with spaces.patch");
+    let dest = patch.to_str().unwrap();
+    write_commit_patch(&repo, &target, dest).unwrap();
+    assert_eq!(fs::read(&patch).unwrap(), expected);
+    assert!(write_commit_patch(&repo, "missing-revision", dest).is_err());
+    assert_eq!(fs::read(&patch).unwrap(), expected);
+
+    switch_to(&repo, "receiver");
+    let result = apply_patch(&mut repo, dest).unwrap();
+    assert_eq!(result.head_commit.unwrap().summary, "Add a note");
+    assert_eq!(
+        fs::read_to_string(root.join("note")).unwrap().trim(),
+        "content"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn merge_patch_exports_the_selected_commit_against_its_first_parent() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "base", "base\n", "base");
+    branch_here(&repo, "first");
+    commit_file(&repo, &root, "side", "side\n", "side edit");
+    let side = head_id(&repo);
+    switch_to(&repo, "first");
+    commit_file(&repo, &root, "local", "local\n", "local edit");
+    branch_here(&repo, "receiver");
+    run_git_stdout(&root, &["merge", "-m", "Combine edits", &side]).unwrap();
+    let merge = head_id(&repo);
+    let files = tempfile::tempdir().unwrap();
+    let patch = files.path().join("combine.patch");
+    let dest = patch.to_str().unwrap();
+    write_commit_patch(&repo, &merge, dest).unwrap();
+    let content = fs::read_to_string(&patch).unwrap();
+
+    switch_to(&repo, "receiver");
+    let result = apply_patch(&mut repo, dest);
+    let added = root.join("side").is_file();
+    fs::remove_dir_all(root).unwrap();
+    assert!(content.starts_with(&format!("From {merge} ")));
+    assert!(content.contains("diff --git a/side b/side"));
+    assert!(!content.contains("diff --git a/local b/local"));
+    assert_eq!(
+        result.unwrap().head_commit.unwrap().summary,
+        "Combine edits"
+    );
+    assert!(added);
+}
+
+#[test]
+fn applying_plain_and_empty_patches_preserves_head() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "note", "before\n", "base");
+    let initial = head_id(&repo);
+    let files = tempfile::tempdir().unwrap();
+    let patch = files.path().join("plain.patch");
+    let dest = patch.to_str().unwrap();
+    fs::write(&patch, []).unwrap();
+    assert!(apply_patch(&mut repo, dest)
+        .unwrap_err()
+        .to_string()
+        .contains("empty"));
+    fs::write(root.join("note"), "after\n").unwrap();
+    let bytes = run_git_stdout(&root, &["diff", "--", "note"]).unwrap();
+    fs::write(&patch, bytes).unwrap();
+    fs::write(root.join("note"), "before\n").unwrap();
+    let result = apply_patch(&mut repo, dest).unwrap();
+    assert_eq!(result.repo.head_id, Some(initial));
+    assert_eq!(result.status.staged[0].path, "note");
+    assert_eq!(
+        fs::read_to_string(root.join("note")).unwrap().trim(),
+        "after"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_stopped_mail_patch_is_not_a_rebase() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "shared", "base\n", "base");

@@ -566,43 +566,59 @@ pub(super) fn operation_stop_error(repo: &Repository, err: AppError) -> AppError
 }
 
 pub fn write_commit_patch(repo: &Repository, spec: &str, dest: &str) -> AppResult<()> {
-    let oid = peel_commit(repo, spec)?.id().to_string();
-    let dest = dest.trim();
-    if dest.is_empty() {
+    use std::io::Seek;
+
+    if dest.trim().is_empty() {
         return Err(AppError::msg("A patch path is required"));
     }
-    let bytes = run_git_stdout(workdir(repo)?, &["format-patch", "-1", "--stdout", &oid])?;
-    if bytes.is_empty() {
+    let commit = peel_commit(repo, spec)?;
+    // By default format-patch skips merges and walks back to a different commit.
+    // Match the first-parent comparison used by the commit details view.
+    let mut args = vec!["format-patch", "-1", "--stdout", "--no-walk"];
+    if commit.parent_count() > 1 {
+        args.extend(["--no-max-parents", "--diff-merges=first-parent"]);
+    }
+    args.extend([commit.id(), "--"]);
+
+    // Keep large patches out of memory and leave the destination intact if Git fails.
+    let mut patch = tempfile::tempfile()?;
+    run_git_progress_output(workdir(repo)?, &args, patch.try_clone()?, |_| {})?;
+    if patch.metadata()?.len() == 0 {
         return Err(AppError::msg("Git produced an empty patch"));
     }
-    fs::write(dest, bytes)?;
+    patch.rewind()?;
+    std::io::copy(&mut patch, &mut fs::File::create(dest)?)?;
     Ok(())
 }
 
 pub fn apply_patch(repo: &mut Repository, patch_path: &str) -> AppResult<WorkspaceSnapshot> {
-    let path = PathBuf::from(patch_path.trim());
+    let path = Path::new(patch_path);
     if !path.is_file() {
         return Err(AppError::msg("Patch file was not found"));
     }
-    let bytes = fs::read(&path)?;
-    if bytes.is_empty() {
-        return Err(AppError::msg("Patch file is empty"));
-    }
+    let path = std::path::absolute(path)?;
+    let mail = is_mail_patch(fs::File::open(&path)?)?;
     let root = workdir(repo)?;
-    let path = path.to_string_lossy().into_owned();
-    if looks_like_mbox(&bytes) {
+    let path = path.to_string_lossy();
+    if mail {
         ensure_clean_for_replay(repo)?;
-        run_git_stdout(root, &["am", "--3way", &path])?;
+        run_git_stdout(root, &["am", "--3way", "--", &path])?;
     } else {
         run_git_stdout(root, &["apply", "--3way", "--", &path])?;
     }
     snapshot(repo)
 }
 
-pub(super) fn looks_like_mbox(bytes: &[u8]) -> bool {
-    let preview = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
-    let start = preview.trim_start_matches('\u{feff}');
-    start.starts_with("From ") || preview.contains("\nFrom ")
+fn is_mail_patch(input: impl Read) -> AppResult<bool> {
+    let mut header = Vec::new();
+    input.take(2048).read_to_end(&mut header)?;
+    if header.is_empty() {
+        return Err(AppError::msg("Patch file is empty"));
+    }
+    let header = header.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&header);
+    Ok(header
+        .split(|&byte| byte == b'\n')
+        .any(|line| line.starts_with(b"From ")))
 }
 
 pub(super) fn ensure_clean_for_replay(repo: &Repository) -> AppResult<()> {
@@ -616,6 +632,17 @@ pub(super) fn ensure_clean_for_replay(repo: &Repository) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn mail_patch_detection_reads_only_the_header() {
+        let bytes = [b'x'; 8192];
+        let mut input = &bytes[..];
+        assert!(!super::is_mail_patch(&mut input).unwrap());
+        assert_eq!(input.len(), bytes.len() - 2048);
+        assert!(super::is_mail_patch(&b"\xef\xbb\xbfFrom abc\n"[..]).unwrap());
+        assert!(super::is_mail_patch(&b"preamble\nFrom abc\n"[..]).unwrap());
+        assert!(!super::is_mail_patch(&b"diff --git a/x b/x\n+From abc\n"[..]).unwrap());
+    }
 
     #[test]
     fn runs_editor_scripts_through_the_shell() {
