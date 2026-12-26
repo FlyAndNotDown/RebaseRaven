@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { LoaderCircleIcon } from "lucide-react";
 import { ChangeBadge } from "@/components/p4/change-badge";
 import { Button } from "@/components/ui/button";
@@ -30,22 +30,26 @@ async function loadPage(connection: P4Connection, kind: Kind, query: string, bef
       cursor: null,
     };
   }
-  const clients = await p4Api.listClients(connection, "");
-  const needle = query.toLowerCase();
+  const clients = await p4Api.listClients(connection, connection.user);
   return {
-    items: clients.filter(name => name.toLowerCase().includes(needle)).map(value => ({ value, detail: "" })),
+    items: clients.map(value => ({ value, detail: "" })),
     cursor: null,
   };
 }
 
-function RevisionResults({ kind, connection, query, onPick }: {
+function RevisionResults({ kind, connection, query, localFilter, onPick }: {
   kind: Kind;
   connection: P4Connection;
   query: string;
+  localFilter: string;
   onPick: (value: string) => void;
 }) {
   const { t } = useTranslation();
   const [page, setPage] = useState<Page>({ items: [], cursor: null });
+  const items = useMemo(() => {
+    const needle = localFilter.toLowerCase();
+    return needle ? page.items.filter(item => item.value.toLowerCase().includes(needle)) : page.items;
+  }, [localFilter, page.items]);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -77,7 +81,7 @@ function RevisionResults({ kind, connection, query, onPick }: {
 
   return <>
     <div className="min-h-24 overflow-auto rounded-lg border">
-      {page.items.map(item => (
+      {items.map(item => (
         <button
           type="button"
           key={item.value}
@@ -95,7 +99,7 @@ function RevisionResults({ kind, connection, query, onPick }: {
           <p role="alert" className="text-xs text-destructive">{error}</p>
           <Button size="sm" variant="outline" onClick={requestPage}>{t("common.retry")}</Button>
         </div>
-      ) : !page.items.length ? (
+      ) : !items.length ? (
         <p className="p-4 text-center text-sm text-muted-foreground">{t("p4.noRevisionMatches")}</p>
       ) : null}
     </div>
@@ -111,6 +115,8 @@ export function P4RevisionPicker({ kind, onSelect, onClose }: {
   const { t } = useTranslation();
   const { connection } = useP4Pick(["connection"]);
   const [query, setQuery] = useState("");
+  // The client list is scoped to the connected owner, independent of the filter.
+  const serverQuery = kind === "workspace" ? "" : query;
   const searchLabel = t("p4.revisionBrowseSearch");
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="flex max-h-[75vh] flex-col sm:max-w-xl">
@@ -120,10 +126,11 @@ export function P4RevisionPicker({ kind, onSelect, onClose }: {
       </DialogHeader>
       <Input autoFocus value={query} placeholder={searchLabel} aria-label={searchLabel} onChange={event => setQuery(event.target.value)} />
       {connection && <RevisionResults
-        key={JSON.stringify([connection, kind, query])}
+        key={JSON.stringify([connection, kind, serverQuery])}
         kind={kind}
         connection={connection}
-        query={query}
+        query={serverQuery}
+        localFilter={kind === "workspace" ? query : ""}
         onPick={value => { onSelect(value); onClose(); }}
       />}
     </DialogContent>

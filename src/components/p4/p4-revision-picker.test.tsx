@@ -8,7 +8,7 @@ import { fillText } from "@/test/input";
 import { P4RevisionPicker } from "./p4-revision-picker";
 
 const actions = vi.hoisted(() => ({
-  connection: { client: "studio" },
+  connection: { client: "studio", user: "alice" },
   api: { searchSubmitted: vi.fn(), listSpecs: vi.fn(), listClients: vi.fn() },
   select: vi.fn(),
   close: vi.fn(),
@@ -25,7 +25,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   setLanguagePreference("en");
-  actions.connection = { client: "studio" };
+  actions.connection = { client: "studio", user: "alice" };
   root = createRoot(document.createElement("div"));
 });
 afterEach(async () => {
@@ -125,7 +125,7 @@ it("never offers a stale selection from another connection or revision kind", as
   actions.api.listSpecs.mockResolvedValueOnce({ items: [{ name: "release", description: "\nShipped\nFull notes" }] });
   await render();
   await advance();
-  actions.connection = { client: "next" };
+  actions.connection = { client: "next", user: "alice" };
   await render();
   expect(button("#30Change 30")).toBeUndefined();
   await advance();
@@ -137,13 +137,38 @@ it("never offers a stale selection from another connection or revision kind", as
   expect(actions.select).toHaveBeenCalledExactlyOnceWith("release");
 });
 
-it("filters workspace names without changing their spelling", async () => {
-  actions.api.listClients.mockResolvedValue(["Artist", "Code"]);
+it("filters the connected user's workspaces locally and keeps the selected spelling", async () => {
+  const clients = deferred<string[]>();
+  actions.api.listClients.mockReturnValueOnce(clients.promise);
   await render("workspace");
   await advance();
   await search("ART");
   await advance();
+  expect(actions.api.listClients).toHaveBeenCalledExactlyOnceWith(actions.connection, "alice");
+  await act(async () => clients.resolve(["Artist", "Code"]));
+  expect(button("Code")).toBeUndefined();
+  await search("unmatched");
+  expect(document.body.textContent).toContain("No matches");
+  await search("art");
+  await advance();
+  expect(actions.api.listClients).toHaveBeenCalledOnce();
   expect(button("Code")).toBeUndefined();
   await click("Artist");
   expect(actions.select).toHaveBeenCalledExactlyOnceWith("Artist");
+});
+
+it("retries workspace lookup and reloads names when the owner changes", async () => {
+  actions.api.listClients.mockRejectedValueOnce(new Error("Offline"))
+    .mockResolvedValueOnce(["Artist"]).mockResolvedValueOnce(["Engineer"]);
+  await render("workspace");
+  await advance();
+  await click("Retry");
+  await advance();
+  expect(button("Artist")).toBeDefined();
+  actions.connection = { ...actions.connection, user: "bob" };
+  await render("workspace");
+  expect(button("Artist")).toBeUndefined();
+  await advance();
+  expect(actions.api.listClients).toHaveBeenLastCalledWith(actions.connection, "bob");
+  expect(button("Engineer")).toBeDefined();
 });
