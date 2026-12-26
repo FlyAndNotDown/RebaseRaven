@@ -68,14 +68,16 @@ pub fn list_submodules(repo: &Repository) -> AppResult<Vec<SubmoduleInfo>> {
         return Ok(Vec::new());
     }
     let definitions = submodule_definitions(repo)?;
-    let paths = definitions.iter().map(|module| module.path.as_str());
+    let paths = definitions
+        .iter()
+        .filter_map(|module| module.path.as_deref());
     let stdout = run_git_stdout(root, &["-c", "core.quotePath=off", "submodule", "status"])?;
     Ok(
         parse_submodule_status(&String::from_utf8_lossy(&stdout), paths)
             .into_iter()
             .filter_map(|(state, commit, path)| {
                 definitions
-                    .binary_search_by(|module| module.path.cmp(&path))
+                    .binary_search_by_key(&Some(path.as_str()), |module| module.path.as_deref())
                     .ok()
                     .map(|index| &definitions[index])
                     .map(|module| SubmoduleInfo {
@@ -91,46 +93,67 @@ pub fn list_submodules(repo: &Repository) -> AppResult<Vec<SubmoduleInfo>> {
     )
 }
 
-fn submodule_definitions(repo: &Repository) -> AppResult<Vec<SubmoduleInfo>> {
+// Even an incomplete section reserves its name. The add dialog only needs
+// names and paths. Keep repository URLs and branches out of its catalog.
+#[derive(Debug, Clone, Default, Serialize)]
+struct SubmoduleDefinition {
+    name: String,
+    path: Option<String>,
+    #[serde(skip)]
+    url: Option<String>,
+    #[serde(skip)]
+    branch: Option<String>,
+}
+
+// Compare declarations with the repository-relative paths recorded in the index.
+fn definition_path(path: &str) -> String {
+    to_git_path(path)
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn submodule_definitions(repo: &Repository) -> AppResult<Vec<SubmoduleDefinition>> {
     let file = repo.workdir().join(".gitmodules");
     if !file.is_file() {
         return Ok(Vec::new());
     }
-    let values = Config::File(&file).matching(&[], r"^submodule\..*\.(path|url|branch)$")?;
-    let mut paths = HashMap::new();
-    let mut urls = HashMap::new();
-    let mut branches = HashMap::new();
-    for record in values.split(|byte| *byte == 0) {
-        // Git separates the key with one LF. Further newlines belong to the value.
-        let Some(separator) = record.iter().position(|byte| *byte == b'\n') else {
+    let values = Config::File(&file).matching(&[], r"^submodule\..*\.")?;
+    let text = String::from_utf8_lossy(&values);
+    let mut definitions = HashMap::new();
+    for record in text.split_terminator('\0') {
+        // Git separates the key with one LF. A bare key has no LF.
+        let (key, value) = record.split_once('\n').unwrap_or((record, ""));
+        let Some((name, field)) = key
+            .strip_prefix("submodule.")
+            .and_then(|key| key.rsplit_once('.'))
+        else {
             continue;
         };
-        let key = String::from_utf8_lossy(&record[..separator]);
-        let Some(name) = key.strip_prefix("submodule.") else {
-            continue;
-        };
-        let value = String::from_utf8_lossy(&record[separator + 1..]);
-        if let Some(name) = name.strip_suffix(".path") {
-            paths.insert(name.to_string(), to_git_path(&value));
-        } else if let Some(name) = name.strip_suffix(".url") {
-            urls.insert(name.to_string(), value.into_owned());
-        } else if let Some(name) = name.strip_suffix(".branch") {
-            branches.insert(name.to_string(), value.into_owned());
+        let module = definitions
+            .entry(name)
+            .or_insert_with(|| SubmoduleDefinition {
+                name: name.to_owned(),
+                ..Default::default()
+            });
+        match field {
+            "path" => module.path = Some(definition_path(value)),
+            "url" => module.url = Some(value.to_owned()),
+            "branch" => module.branch = Some(value.to_owned()),
+            _ => {}
         }
     }
-    let mut modules: Vec<_> = paths
-        .into_iter()
-        .map(|(name, path)| SubmoduleInfo {
-            url: urls.remove(&name),
-            branch: branches.remove(&name),
-            name,
-            path,
-            state: "uninitialized".into(),
-            commit: None,
-        })
-        .collect();
-    modules.sort_by(|left, right| left.path.cmp(&right.path));
-    if modules.windows(2).any(|pair| pair[0].path == pair[1].path) {
+    let mut modules: Vec<_> = definitions.into_values().collect();
+    modules.sort_unstable_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    if modules
+        .windows(2)
+        .any(|pair| pair[0].path.is_some() && pair[0].path == pair[1].path)
+    {
         return Err(AppError::msg(
             "Multiple submodule names map to the same path",
         ));
@@ -217,7 +240,7 @@ pub struct SubmoduleSettings {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmoduleCatalog {
-    pub modules: Vec<SubmoduleInfo>,
+    modules: Vec<SubmoduleDefinition>,
     pub fingerprint: String,
 }
 
@@ -266,7 +289,7 @@ fn catalog_hash(repo: &Repository) -> AppResult<std::collections::hash_map::Defa
 pub fn submodule_catalog(repo: &Repository) -> AppResult<SubmoduleCatalog> {
     let hash = catalog_hash(repo)?;
     Ok(SubmoduleCatalog {
-        modules: list_submodules(repo)?,
+        modules: submodule_definitions(repo)?,
         fingerprint: format!("{:016x}", hash.finish()),
     })
 }
@@ -324,7 +347,7 @@ fn selected_paths(repo: &Repository, paths: &[String]) -> AppResult<Vec<String>>
         .map(|path| {
             let path = module_path(repo, path)?;
             if definitions
-                .binary_search_by(|module| module.path.cmp(&path))
+                .binary_search_by_key(&Some(path.as_str()), |module| module.path.as_deref())
                 .is_ok()
             {
                 Ok(path)
@@ -521,7 +544,7 @@ pub fn add_submodule(
     if catalog
         .modules
         .iter()
-        .any(|module| module.path == path || name.unwrap_or(&path) == module.name)
+        .any(|module| module.path.as_deref() == Some(&path) || name.unwrap_or(&path) == module.name)
     {
         return Err(AppError::msg("That submodule path or name already exists"));
     }

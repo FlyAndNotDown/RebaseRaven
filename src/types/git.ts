@@ -266,7 +266,7 @@ export interface SubmoduleInfo {
 }
 
 export interface SubmoduleSettings { module: SubmoduleInfo; fingerprint: string }
-export interface SubmoduleCatalog { modules: SubmoduleInfo[]; fingerprint: string }
+export interface SubmoduleCatalog { modules: { name: string; path: string | null }[]; fingerprint: string }
 export interface SubmoduleAdd { url: string; path: string; name: string | null; branch: string | null; depth: number | null; force: boolean }
 export type SubmoduleRemovalKind = "deinit" | "remove";
 export interface SubmoduleRemovalPreview { module: SubmoduleInfo; files: number; bytes: number; dirty: boolean; fingerprint: string }

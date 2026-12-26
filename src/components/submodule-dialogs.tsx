@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { HoverTip } from "@/components/ui/tooltip";
 import { createExclusiveAction } from "@/lib/async-scope";
+import { pathsIgnoreCase } from "@/lib/format";
 import { errorMessage, gitApi } from "@/lib/git";
 import { useGitPick } from "@/state/git-context";
 import { useGitPreview } from "@/state/use-git-preview";
@@ -124,10 +125,27 @@ export function SubmoduleDialogs({ repoPath, action, onClose }: { repoPath: stri
   }
 }
 
+// Match the relative path Git receives, keeping literal backslashes on POSIX.
+function checkoutPath(path: string) {
+  const parts = path.split(pathsIgnoreCase() ? /[/\\]/ : "/");
+  return parts.filter(part => part && part !== ".").join("/");
+}
+
+async function loadCatalog(repoPath: string) {
+  const { modules, fingerprint } = await gitApi.submoduleCatalog(repoPath);
+  const names = new Set<string>();
+  const paths = new Set<string>();
+  for (const module of modules) {
+    names.add(module.name);
+    if (module.path) paths.add(module.path);
+  }
+  return { names, paths, fingerprint };
+}
+
 function AddForm({ repoPath, onClose }: { repoPath: string; onClose: () => void }) {
   const { t } = useTranslation();
   const { changeSubmodule } = useGitPick(["changeSubmodule"]);
-  const load = useCallback(() => gitApi.submoduleCatalog(repoPath), [repoPath]);
+  const load = useCallback(() => loadCatalog(repoPath), [repoPath]);
   const resource = useGitPreview(load);
   const save = useSave(onClose);
   const [url, setUrl] = useState("");
@@ -137,11 +155,11 @@ function AddForm({ repoPath, onClose }: { repoPath: string; onClose: () => void 
   const [depth, setDepth] = useState("");
   const [force, setForce] = useState(false);
   const catalog = resource.value;
-  const requestedName = name.trim() || path;
+  const checkout = checkoutPath(path);
   const inheritedBranch = branch.trim() === ".";
   const validDepth = !depth || (/^[1-9]\d*$/.test(depth) && Number(depth) <= 2147483647);
   const blocked = save.busy || resource.loading;
-  const duplicate = catalog?.modules.some(module => module.path === path || module.name === requestedName);
+  const duplicate = catalog && (catalog.paths.has(checkout) || catalog.names.has(name.trim() || checkout));
   const ready = Boolean(catalog && url.trim() && path && validDepth && !inheritedBranch && !duplicate && !blocked);
 
   function submit() {

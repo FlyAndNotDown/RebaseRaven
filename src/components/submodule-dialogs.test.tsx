@@ -50,7 +50,10 @@ beforeEach(() => {
   updateSubmodules.mockResolvedValue(true);
   vi.spyOn(gitApi, "previewSubmoduleRemoval").mockResolvedValue(preview);
   vi.spyOn(gitApi, "submoduleSettings").mockResolvedValue({ module: moduleInfo, fingerprint: "settings" });
-  vi.spyOn(gitApi, "submoduleCatalog").mockResolvedValue({ modules: [moduleInfo], fingerprint: "catalog" });
+  vi.spyOn(gitApi, "submoduleCatalog").mockResolvedValue({
+    modules: [{ name: moduleInfo.name, path: moduleInfo.path }, { name: "libs/reserved", path: null }],
+    fingerprint: "catalog",
+  });
   root = createRoot(document.createElement("div"));
 });
 
@@ -127,6 +130,10 @@ it("blocks duplicate paths, duplicate names, inherited branches and invalid clon
   await renderAdd();
   await input("add-submodule-url", url);
   await input("submodule-path", moduleInfo.path);
+  expect(button("Add").disabled).toBe(true);
+  await input("submodule-path", "libs/reserved");
+  expect(button("Add").disabled).toBe(true);
+  await input("submodule-path", "./libs//library/");
   expect(button("Add").disabled).toBe(true);
   await input("submodule-path", "libs/widget");
   expect(button("Add").disabled).toBe(false);
