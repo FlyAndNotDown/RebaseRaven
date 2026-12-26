@@ -2006,6 +2006,68 @@ fn continuing_a_cherry_pick_with_an_edited_message_keeps_the_author() {
 }
 
 #[test]
+fn editing_the_first_conflict_resumes_remaining_cherry_picks() {
+    continue_sequence_with_edited_message("cherry-pick");
+}
+
+#[test]
+fn editing_the_first_conflict_resumes_remaining_reverts() {
+    continue_sequence_with_edited_message("revert");
+}
+
+#[test]
+fn edited_cherry_pick_stops_at_the_next_conflict_and_can_still_abort() {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "shared", "base\n", "base");
+    branch_here(&repo, "target");
+    commit_file(&repo, &root, "shared", "first\n", "first");
+    let first = head_id(&repo);
+    commit_file(&repo, &root, "shared", "second\n", "second");
+    let second = head_id(&repo);
+    switch_to(&repo, "target");
+    commit_file(&repo, &root, "shared", "local\n", "local");
+    let original = head_id(&repo);
+    assert!(run_git_stdout(&root, &["cherry-pick", &first, &second]).is_err());
+    fs::write(root.join("shared"), "combined\n").unwrap();
+    stage_paths(&repo, &["shared".into()]).unwrap();
+    let result = operation_continue(&mut repo, Some("resolved first"));
+    let operation = git_operation(&repo);
+    let edited = head_summary(&repo);
+    let aborted = operation_abort(&mut repo);
+    fs::remove_dir_all(root).unwrap();
+    assert!(result.is_err());
+    assert_eq!(operation.unwrap().message.as_deref(), Some("second"));
+    assert_eq!(edited, "resolved first");
+    assert_eq!(aborted.unwrap().repo.head_id, Some(original));
+}
+
+fn continue_sequence_with_edited_message(command: &str) {
+    let (root, mut repo) = temp_repo();
+    commit_file(&repo, &root, "shared", "base\n", "base");
+    branch_here(&repo, "target");
+    commit_file(&repo, &root, "shared", "incoming\n", "first");
+    let first = head_id(&repo);
+    commit_file(&repo, &root, "sibling", "content\n", "second");
+    let second = head_id(&repo);
+    if command == "cherry-pick" {
+        switch_to(&repo, "target");
+    }
+    commit_file(&repo, &root, "shared", "local\n", "local");
+    assert!(run_git_stdout(&root, &[command, "--no-edit", &first, &second]).is_err());
+    assert_eq!(git_operation(&repo).unwrap().kind, command);
+    resolve_conflict(&mut repo, "shared", "theirs").unwrap();
+    let result = operation_continue(&mut repo, Some("resolved first"));
+    let sequencer = repo.path().join("sequencer").exists();
+    let sibling = root.join("sibling").exists();
+    let previous = commit_info(&repo, "HEAD^").unwrap().summary;
+    fs::remove_dir_all(root).unwrap();
+    assert!(result.unwrap().repo.operation.is_none());
+    assert!(!sequencer);
+    assert_eq!(sibling, command == "cherry-pick");
+    assert_eq!(previous, "resolved first");
+}
+
+#[test]
 fn patch_export_matches_git_and_mail_import_preserves_the_commit() {
     let (root, mut repo) = temp_repo();
     commit_file(&repo, &root, "README", "base\n", "base");

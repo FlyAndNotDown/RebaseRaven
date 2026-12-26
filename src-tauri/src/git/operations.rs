@@ -163,10 +163,13 @@ pub fn operation_continue(
                 return Err(AppError::msg("No rebase is in progress"));
             }
         } else {
-            // A plain `git commit` finishes a single merge, cherry-pick, or
-            // revert, keeping the extra parent or original author.
+            // Commit the edited message with the original parent or author.
+            // A multi-commit cherry-pick or revert still needs Git to advance
+            // the sequencer, just as it would for an unedited continuation.
             commit(repo, message, false)?;
-            return snapshot(repo);
+            if command == "merge" || !repo.path().join("sequencer/todo").is_file() {
+                return snapshot(repo);
+            }
         }
     }
     run_operation(repo, &[command, "--continue"])
