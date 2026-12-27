@@ -371,11 +371,13 @@ fn message_editor(scratch: &Path, messages: &[String]) -> AppResult<String> {
 case "$n" in ''|*[!0-9]*) exit 1;; esac
 cp "$dir/msg-$n" "$1"
 echo $((n + 1)) > "$dir/counter""#,
-        r#"$counter = Join-Path $PSScriptRoot 'counter'
-$n = Get-Content -LiteralPath $counter -Raw
-if ($n -notmatch '^[0-9]+$') { exit 1 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot "msg-$n") -Destination $dest -Force
-Set-Content -LiteralPath $counter -Value ([int]$n + 1) -NoNewline -Encoding ASCII"#,
+        // Use literal filesystem paths even when the scratch directory
+        // contains PowerShell wildcard characters such as brackets.
+        r#"$counter = [IO.Path]::Combine($PSScriptRoot, 'counter')
+$n = [IO.File]::ReadAllText($counter)
+if ($n -notmatch '^[0-9]+\z') { exit 1 }
+[IO.File]::Copy([IO.Path]::Combine($PSScriptRoot, "msg-$n"), $dest, $true)
+[IO.File]::WriteAllText($counter, ([int]$n + 1).ToString())"#,
     )
 }
 
@@ -730,14 +732,14 @@ mod tests {
         let dir = scratch.path();
         let editor = super::message_editor(dir, &["first".into(), "second".into()]).unwrap();
         assert!(run_editor(dir, &editor));
+        let counter = || std::fs::read_to_string(dir.join("counter")).unwrap();
+        assert_eq!(counter().trim(), "1");
         std::fs::remove_file(dir.join("msg-1")).unwrap();
         assert!(!run_editor(dir, &editor));
-        assert_eq!(
-            std::fs::read_to_string(dir.join("counter")).unwrap().trim(),
-            "1"
-        );
+        assert_eq!(counter().trim(), "1");
         std::fs::write(dir.join("msg-1"), "second\n").unwrap();
         assert!(run_editor(dir, &editor));
+        assert_eq!(counter().trim(), "2");
         let log = super::run_git_stdout(dir, &["log", "--format=%s"]).unwrap();
         assert_eq!(
             String::from_utf8_lossy(&log).lines().collect::<Vec<_>>(),
