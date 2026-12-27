@@ -3929,16 +3929,31 @@ fn untracked_preview_supports_partial_staging_after_a_staged_removal() {
 
 #[test]
 fn untracked_previews_limit_short_lines_and_still_check_the_hidden_tail() {
+    use std::io::{Seek, SeekFrom, Write};
+
     let (root, mut repo) = temp_repo();
     let path = "many.txt";
-    let text = format!("first\n{}last\n", "x\n".repeat(100_000));
-    fs::write(root.join(path), &text).unwrap();
+    fs::write(
+        root.join(path),
+        format!("first\n{}last\n", "x\n".repeat(100_000)),
+    )
+    .unwrap();
+    // Change only the hidden line. Windows can reject truncation while
+    // a Git for Windows helper is releasing a memory mapping.
+    let overwrite_tail = |line: &[u8; 5]| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(path))
+            .unwrap();
+        file.seek(SeekFrom::End(-(line.len() as i64))).unwrap();
+        file.write_all(line).unwrap();
+    };
     let (bytes, truncated) =
         untracked_diff_bytes(&repo, path, false, &ReadProcesses::default()).unwrap();
     let (picked, fingerprint) = pick_lines(&repo, path, false, |line| line == "first");
-    fs::write(root.join(path), text.replace("last", "tail")).unwrap();
+    overwrite_tail(b"tail\n");
     let stale = apply_lines(&mut repo, path, false, "stage", &picked, &fingerprint);
-    fs::write(root.join(path), &text).unwrap();
+    overwrite_tail(b"last\n");
     let staged = apply_lines(&mut repo, path, false, "stage", &picked, &fingerprint)
         .map(|_| blob_text(&repo, ":many.txt"));
     fs::remove_dir_all(root).unwrap();
