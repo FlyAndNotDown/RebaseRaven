@@ -5,7 +5,7 @@ import { RepositoryOperations } from "./repository-operations";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "@/i18n";
 import { gitApi } from "@/lib/git";
-import { normalizeRepoPath } from "@/lib/format";
+import { sameRepoPath } from "@/lib/format";
 import { canClearCommitEditor, commitEditorSubmission, editCommitEditor, type CommitEditorState } from "@/state/commit-editor";
 import {
   WELCOME_TAB_ID,
@@ -30,7 +30,7 @@ export function useGitWorkspace() {
   const [sessions, setSessions] = useState<Record<string, RepoSession>>({});
   const sessionsRef = useRef(sessions);
   const [operations] = useState(() => new RepositoryOperations());
-  const openingPathsRef = useRef(new Set<string>());
+  const initialReads = useRef(new Map<string, () => boolean>());
   const [publishPrompt, setPublishPrompt] = useState<PublishPrompt | null>(null);
   // The refs are the source of truth for callbacks. Every update is computed
   // from them and handed to React as a plain value, so a render that skips a
@@ -65,13 +65,15 @@ export function useGitWorkspace() {
 
   const retargetRepoTab = useCallback((id: string, path: string, name: string, preserveSession = false) => {
     const moved = retargetTab(id, path, name, preserveSession);
-    if (!moved || id === moved.replacement.id) return;
+    if (!moved || id === moved.targetId) return id;
     operations.close(id);
     setPublishPrompt(prompt => prompt?.tabId === id ? null : prompt);
     const { [id]: previous, ...rest } = sessionsRef.current;
-    if (!previous) return;
-    if (preserveSession && !moved.duplicate) rest[moved.replacement.id] = relocatedSession(previous, path, name);
-    commitSessions(rest);
+    if (previous) {
+      if (preserveSession && !moved.duplicate) rest[moved.targetId] = relocatedSession(previous, path, name);
+      commitSessions(rest);
+    }
+    return moved.targetId;
   }, [commitSessions, operations, retargetTab]);
 
   const newSession = useCallback((path: string) => {
@@ -122,16 +124,28 @@ export function useGitWorkspace() {
     return tab?.kind === "repo" ? tab.path : null;
   }, [activeTabIdRef, tabsRef]);
 
+  const initializeTab = useCallback((tabId: string, snapshot: WorkspaceSnapshot) => {
+    const current = sessionsRef.current;
+    // Opening a nested folder can resolve to a tab that has already moved on.
+    // Only refreshes and mutations replace an initialized snapshot.
+    if (current[tabId]?.snapshot) return;
+    commitSessions({
+      ...current,
+      [tabId]: { ...(current[tabId] ?? newSession(snapshot.repo.path)), snapshot },
+    });
+    syncTabMeta(tabId, snapshot);
+  }, [commitSessions, newSession, syncTabMeta]);
+
   const hydrateRepo = useCallback(
     async (tabId: string) => {
       const tab = tabsRef.current.find((item) => item.id === tabId);
       if (!tab || tab.kind !== "repo" || tab.vcs === "perforce") return;
       if (sessionsRef.current[tabId]?.snapshot) return;
 
-      const pendingKey = normalizeRepoPath(tab.path);
-      if (openingPathsRef.current.has(pendingKey)) return;
-      openingPathsRef.current.add(pendingKey);
-      const valid = operations.read(tabId);
+      const pending = initialReads.current;
+      if (pending.get(tabId)?.()) return;
+      const { valid } = operations.read(tabId);
+      pending.set(tabId, valid);
       try {
         const snapshot = await runActivity(
           t("operations.opening_repository"),
@@ -141,24 +155,17 @@ export function useGitWorkspace() {
           tabId,
         );
         if (!valid() || !tabsRef.current.some((item) => item.id === tabId)) return;
-        const current = sessionsRef.current;
-        commitSessions({
-          ...current,
-          [tabId]: {
-            ...(current[tabId] ??
-              newSession(snapshot.repo.path)),
-            snapshot,
-          },
-        });
-        syncTabMeta(tabId, snapshot);
+        const { path, name } = snapshot.repo;
+        const targetId = sameRepoPath(tab.path, path) ? tabId : retargetRepoTab(tabId, path, name, true);
+        initializeTab(targetId, snapshot);
         await refreshRecents();
       } catch (error) {
-        reportError(error);
+        if (valid() && !sessionsRef.current[tabId]?.snapshot) reportError(error);
       } finally {
-        openingPathsRef.current.delete(pendingKey);
+        if (pending.get(tabId) === valid) pending.delete(tabId);
       }
     },
-    [commitSessions, newSession, operations, refreshRecents, runActivity, syncTabMeta, tabsRef],
+    [initializeTab, operations, refreshRecents, retargetRepoTab, runActivity, tabsRef],
   );
 
   const setActiveTab = useCallback(
@@ -179,17 +186,9 @@ export function useGitWorkspace() {
       gitApi.openRepository(path),
     );
     const tab = findRepoTab(tabsRef.current, snapshot.repo.path, "git") ?? tabFromSnapshot(snapshot);
-    const current = sessionsRef.current;
-    commitSessions({
-      ...current,
-      [tab.id]: {
-        ...(current[tab.id] ??
-          newSession(snapshot.repo.path)),
-        snapshot,
-      },
-    });
+    initializeTab(tab.id, snapshot);
     return tab;
-  }, [commitSessions, newSession, runActivity, tabsRef]);
+  }, [initializeTab, runActivity, tabsRef]);
 
   const reorderTabs = useCallback(
     (fromId: string, toId: string, place: "before" | "after") => {
@@ -200,30 +199,29 @@ export function useGitWorkspace() {
   );
 
   const openWelcomeTab = useCallback(() => {
-    const next = tabsRef.current.filter((tab) => tab.kind !== "welcome");
-    if (next.length !== tabsRef.current.length) commitTabs(next);
-    setActiveTab(WELCOME_TAB_ID);
-  }, [commitTabs, setActiveTab, tabsRef]);
+    const current = tabsRef.current;
+    const next = current.filter((tab) => tab.kind !== "welcome");
+    commitTabs(next.length === current.length ? current : next, WELCOME_TAB_ID);
+  }, [commitTabs, tabsRef]);
 
   const closeTab = useCallback(
     (id: string) => {
       setPublishPrompt((prompt) => prompt?.tabId === id ? null : prompt);
       const current = tabsRef.current.filter((tab) => tab.kind !== "welcome");
-      const closing = current.find((tab) => tab.id === id);
-      if (!closing || closing.kind !== "repo") return;
-      operations.close(id);
       const index = current.findIndex((tab) => tab.id === id);
+      const closing = current[index];
+      if (!closing) return;
+      operations.close(id);
       const next = current.filter((tab) => tab.id !== id);
-      if (activeTabIdRef.current === id) {
-        commitActiveTabId(next[Math.max(0, index - 1)]?.id ?? WELCOME_TAB_ID);
-      }
-      commitTabs(next);
-      if (closing.kind === "repo") {
-        const { [id]: _dropped, ...rest } = sessionsRef.current;
-        commitSessions(rest);
-      }
+      const active = activeTabIdRef.current === id
+        ? next[Math.max(0, index - 1)]?.id ?? WELCOME_TAB_ID
+        : activeTabIdRef.current;
+      commitTabs(next, active);
+      if (closing.vcs !== "git") return;
+      const { [id]: _dropped, ...rest } = sessionsRef.current;
+      commitSessions(rest);
     },
-    [activeTabIdRef, commitActiveTabId, commitSessions, commitTabs, operations, tabsRef],
+    [activeTabIdRef, commitSessions, commitTabs, operations, tabsRef],
   );
 
   const closeRepo = useCallback(() => {

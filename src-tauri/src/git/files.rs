@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::*;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GitFileKind {
     #[default]
@@ -37,15 +37,25 @@ pub struct BlameHunk {
     pub commit_id: String,
     pub author: String,
     pub time: i64,
+    /// Name at the blamed commit, omitted when unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 pub fn list_directory(repo: &Repository, path: &str) -> AppResult<Vec<DirEntry>> {
     let rel = safe_repo_path(path)?;
     let dir = ensure_inside_workdir(repo, &rel)?;
-    let mut pending = Vec::new();
-    for item in std::fs::read_dir(&dir).map_err(|_| AppError::msg("Folder not found"))? {
+    let mut entries = Vec::new();
+    let mut queries = Vec::new();
+    let listing = std::fs::read_dir(&dir).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => AppError::FolderMissing,
+        _ => AppError::Io(error),
+    })?;
+    for item in listing {
         let item = item?;
-        let name = item.file_name().to_string_lossy().to_string();
+        let Ok(name) = item.file_name().into_string() else {
+            continue;
+        };
         if name == ".git" {
             continue;
         }
@@ -62,30 +72,28 @@ pub fn list_directory(repo: &Repository, path: &str) -> AppResult<Vec<DirEntry>>
         // A trailing slash lets directory-only patterns such as `out/` match.
         // `git check-ignore` also keeps a tracked path visible and refuses to
         // re-include anything inside an excluded directory.
-        let query = if dir {
+        queries.push(if dir {
             format!("{path}/")
         } else {
             path.clone()
-        };
-        pending.push((name, path, dir, query));
-    }
-    let queries: Vec<String> = pending.iter().map(|item| item.3.clone()).collect();
-    let ignored = ignored_queries(repo, &queries).unwrap_or_default();
-    let mut entries = Vec::new();
-    for (name, path, dir, query) in pending {
+        });
         entries.push(DirEntry {
             kind: GitFileKind::Regular,
-            ignored: ignored.contains(&query),
+            ignored: false,
             name,
             path,
             dir,
         });
     }
+    let ignored = ignored_queries(repo, &queries).unwrap_or_default();
+    for (entry, query) in entries.iter_mut().zip(queries) {
+        entry.ignored = ignored.contains(&query);
+    }
     let paths = entries
         .iter()
         .map(|entry| (entry.path.as_str(), entry.dir))
         .collect::<Vec<_>>();
-    let kinds = file_kinds(repo, &paths).unwrap_or_default();
+    let kinds = file_kinds(repo, &paths, &|| Ok(())).unwrap_or_default();
     for entry in &mut entries {
         entry.kind = kinds.get(&entry.path).copied().unwrap_or_default();
     }
@@ -107,60 +115,71 @@ pub struct FileSearchHit {
 #[serde(rename_all = "camelCase")]
 pub struct FileSearch {
     pub hits: Vec<FileSearchHit>,
+    pub cursor: String,
+    pub resumed: bool,
     pub truncated: bool,
+}
+
+fn directory_pattern(parent: &str) -> String {
+    let mut pattern = String::with_capacity(parent.len() + 14);
+    pattern.push_str(":(top,glob)");
+    if !parent.is_empty() {
+        for ch in parent.chars() {
+            if matches!(ch, '\\' | '[' | ']' | '*' | '?') {
+                pattern.push('\\');
+            }
+            pattern.push(ch);
+        }
+        pattern.push('/');
+    }
+    pattern.push('*');
+    pattern
+}
+
+fn indexed_submodules(
+    repo: &Repository,
+    paths: &[(&str, bool)],
+    active: &impl Fn() -> AppResult<()>,
+) -> AppResult<HashMap<String, GitFileKind>> {
+    let mut kinds = HashMap::new();
+    let parents = paths
+        .iter()
+        .map(|(path, _)| path.rsplit_once('/').map_or("", |(parent, _)| parent))
+        .collect::<BTreeSet<_>>();
+    let patterns: Vec<_> = parents.into_iter().map(directory_pattern).collect();
+    // Match just the visible directory levels. Size batches by argument length
+    // and stream the records so a wide directory cannot fill an output buffer.
+    let mut record = Vec::new();
+    for chunk in pathspec_chunks(&patterns) {
+        active()?;
+        let args = ["ls-files", "--stage", "-z", "--"]
+            .into_iter()
+            .chain(chunk.iter().map(String::as_str))
+            .collect::<Vec<_>>();
+        let mut child = spawn_git_stdout(repo.workdir(), &args)?;
+        let mut reader = BufReader::new(child.stdout.take().expect("piped Git output"));
+        while read_git_field(&mut reader, &mut record)? {
+            active()?;
+            if !record.starts_with(b"160000 ") {
+                continue;
+            }
+            if let Some(tab) = record.iter().position(|byte| *byte == b'\t') {
+                if let Ok(path) = std::str::from_utf8(&record[tab + 1..]) {
+                    kinds.insert(path.to_owned(), GitFileKind::Submodule);
+                }
+            }
+        }
+        child.wait_checked("Could not list indexed submodules")?;
+    }
+    Ok(kinds)
 }
 
 pub(super) fn file_kinds(
     repo: &Repository,
     paths: &[(&str, bool)],
+    active: &impl Fn() -> AppResult<()>,
 ) -> AppResult<HashMap<String, GitFileKind>> {
-    let mut kinds = HashMap::new();
-    if paths.is_empty() {
-        return Ok(kinds);
-    }
-    let parents = paths
-        .iter()
-        .map(|(path, _)| path.rsplit_once('/').map_or("", |(parent, _)| parent))
-        .collect::<BTreeSet<_>>();
-    let patterns = parents
-        .into_iter()
-        .map(|parent| {
-            let escaped = parent
-                .chars()
-                .flat_map(|ch| {
-                    if matches!(ch, '\\' | '[' | ']' | '*' | '?') {
-                        vec!['\\', ch]
-                    } else {
-                        vec![ch]
-                    }
-                })
-                .collect::<String>();
-            if parent.is_empty() {
-                ":(top,glob)*".to_string()
-            } else {
-                format!(":(top,glob){escaped}/*")
-            }
-        })
-        .collect::<Vec<_>>();
-    // Glob pathspecs restrict output to the visible directory levels, rather than exporting the full index.
-    for chunk in patterns.chunks(40) {
-        let args = ["ls-files", "--stage", "-z", "--"]
-            .into_iter()
-            .chain(chunk.iter().map(String::as_str))
-            .collect::<Vec<_>>();
-        let output = run_git_stdout(repo.workdir(), &args)?;
-        for record in output.split(|byte| *byte == 0) {
-            if !record.starts_with(b"160000 ") {
-                continue;
-            }
-            if let Some(tab) = record.iter().position(|byte| *byte == b'\t') {
-                kinds.insert(
-                    String::from_utf8_lossy(&record[tab + 1..]).into_owned(),
-                    GitFileKind::Submodule,
-                );
-            }
-        }
-    }
+    let mut kinds = indexed_submodules(repo, paths, active)?;
     let mut input = Vec::new();
     for (path, dir) in paths {
         if !dir && !kinds.contains_key(*path) {
@@ -169,18 +188,18 @@ pub(super) fn file_kinds(
         }
     }
     if !input.is_empty() {
+        active()?;
         let output = run_git_input(
             repo.workdir(),
             &["check-attr", "-z", "--stdin", "filter"],
             &input,
         )?;
-        let fields = output.split(|byte| *byte == 0).collect::<Vec<_>>();
-        for record in fields.as_chunks::<3>().0 {
-            if record[1] == b"filter" && record[2] == b"lfs" {
-                kinds.insert(
-                    String::from_utf8_lossy(record[0]).into_owned(),
-                    GitFileKind::Lfs,
-                );
+        let mut fields = output.split(|byte| *byte == 0);
+        while let (Some(path), Some(attribute), Some(value)) =
+            (fields.next(), fields.next(), fields.next())
+        {
+            if attribute == b"filter" && value == b"lfs" {
+                kinds.insert(status_path(Some(path))?.to_owned(), GitFileKind::Lfs);
             }
         }
     }
@@ -189,22 +208,15 @@ pub(super) fn file_kinds(
 
 pub fn read_file(repo: &Repository, path: &str) -> AppResult<FileText> {
     let full = work_file_path(repo, path)?;
-    let too_large = fs::metadata(&full)
-        .map_err(|_| AppError::msg("File not found"))?
-        .len()
-        > MAX_TEXT_BYTES;
-    let (bytes, grew_too_large) = if too_large {
-        (Vec::new(), false)
-    } else {
-        read_text_prefix(&full).map_err(|_| AppError::msg("File not found"))?
-    };
-    if too_large || grew_too_large || bytes.iter().take(8192).any(|byte| *byte == 0) {
+    let bytes = read_text_bytes(&full).map_err(|_| AppError::msg("File not found"))?;
+    let Some(bytes) = bytes.filter(|bytes| !bytes.iter().take(8192).any(|byte| *byte == 0)) else {
         return Ok(FileText {
             binary: true,
             text: String::new(),
         });
-    }
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    };
+    let mut text = String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
     if text.ends_with('\n') {
         text.pop();
         if text.ends_with('\r') {
@@ -245,12 +257,10 @@ impl FileBlame {
         )?;
         let stdout = child.stdout.take().expect("piped Git output");
         let child = self.processes.track(child)?;
-        let hunks = parse_blame_porcelain(BufReader::new(stdout))?;
-        self.processes.active()?;
-        let result = child
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .wait_checked("Could not read Git blame");
+        let hunks = parse_blame_porcelain(BufReader::new(stdout), &self.path)?;
+        let result = self
+            .processes
+            .wait_checked(&child, "Could not read Git blame");
         self.processes.active()?;
         match result {
             Ok(()) => Ok(hunks),
@@ -278,85 +288,103 @@ pub(super) fn work_file_path(repo: &Repository, path: &str) -> AppResult<PathBuf
     ensure_inside_workdir(repo, &rel)
 }
 
-/// Reads at most `MAX_TEXT_BYTES`; the flag reports whether the file was longer.
-pub(super) fn read_text_prefix(path: &Path) -> AppResult<(Vec<u8>, bool)> {
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(MAX_TEXT_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    let truncated = bytes.len() as u64 > MAX_TEXT_BYTES;
-    bytes.truncate(MAX_TEXT_BYTES as usize);
-    Ok((bytes, truncated))
+pub(super) fn read_text_bytes(path: &Path) -> AppResult<Option<Vec<u8>>> {
+    Ok(crate::fsutil::read_regular_file(
+        path,
+        MAX_TEXT_BYTES as usize,
+    )?)
 }
 
-pub(super) fn parse_blame_porcelain(mut reader: impl BufRead) -> AppResult<Vec<BlameHunk>> {
+pub(super) fn parse_blame_porcelain(
+    mut reader: impl BufRead,
+    current_path: &str,
+) -> AppResult<Vec<BlameHunk>> {
     let mut bytes = Vec::new();
-    let mut known: std::collections::HashMap<String, (String, i64)> =
-        std::collections::HashMap::new();
+    let mut known = HashMap::new();
     let mut hunks: Vec<BlameHunk> = Vec::new();
     let mut oid = String::new();
-    let mut author = String::new();
+    let mut author = None;
+    let mut path = None;
     let mut time = 0_i64;
-    let mut described = false;
     let mut line_no = 0_u32;
     while read_git_line(&mut reader, &mut bytes)? {
-        let text = String::from_utf8_lossy(&bytes);
-        let line = text.as_ref();
-        if let Some(header) = blame_header(line) {
-            oid = header;
-            described = false;
-            author.clear();
-            time = 0;
+        // The tab marks a source line. Only the preceding metadata needs
+        // decoding, even when the file contains non-UTF-8 text.
+        if !bytes.starts_with(b"\t") {
+            if let Some(value) = bytes.strip_prefix(b"filename ") {
+                let name = unquote_git_path(value)?;
+                path = (name != current_path).then_some(name);
+                continue;
+            }
+            let line = String::from_utf8_lossy(&bytes);
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            match key {
+                "author" => author = Some(value.to_owned()),
+                "author-time" => time = value.trim().parse().unwrap_or(0),
+                id if id == oid || is_full_oid(id) => {
+                    id.clone_into(&mut oid);
+                    author = None;
+                    path = None;
+                    time = 0;
+                }
+                _ => {}
+            }
             continue;
         }
-        if let Some(name) = line.strip_prefix("author ") {
-            author = name.to_string();
-            described = true;
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("author-time ") {
-            time = value.trim().parse().unwrap_or(0);
-            continue;
-        }
-        if !line.starts_with('\t') {
-            continue;
-        }
-        if oid.is_empty() || oid.chars().all(|ch| ch == '0') {
-            line_no += 1;
-            continue;
-        }
-        let (author, time) = if described {
-            known.insert(oid.clone(), (author.clone(), time));
-            (author.clone(), time)
-        } else {
-            known
-                .get(&oid)
-                .map(|(name, when)| (name.clone(), *when))
-                .unwrap_or_else(|| (String::new(), 0))
-        };
+        let start = line_no;
+        line_no += 1;
         if let Some(last) = hunks.last_mut() {
-            if last.commit_id == oid && last.start + last.count == line_no {
+            if last.commit_id == oid && last.start + last.count == start {
                 last.count += 1;
-                line_no += 1;
                 continue;
             }
         }
+        if oid.is_empty() || oid.bytes().all(|byte| byte == b'0') {
+            continue;
+        }
+        // Porcelain describes each commit once, even across disjoint ranges.
+        if let Some(name) = author.take() {
+            known.insert(oid.clone(), (name, time, path.take()));
+        }
+        let (author, time, path) = known.get(&oid).cloned().unwrap_or_default();
         hunks.push(BlameHunk {
-            start: line_no,
+            start,
             count: 1,
             commit_id: oid.clone(),
             author,
             time,
+            path,
         });
-        line_no += 1;
     }
     Ok(hunks)
 }
 
-pub(super) fn blame_header(line: &str) -> Option<String> {
-    let oid = line.get(..40)?;
-    if !oid.chars().all(|ch| ch.is_ascii_hexdigit()) || !line[40..].starts_with(' ') {
-        return None;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_text_previews_keep_lossy_decoding_and_trim_one_line_ending() {
+        let dir = tempfile::tempdir().unwrap();
+        run_git_stdout(dir.path(), &["init", "-q"]).unwrap();
+        let repo = open_at(dir.path()).unwrap();
+        let path = dir.path().join("notes.txt");
+        for (content, expected) in [
+            (b"line\r\n\r\n".as_slice(), "line\r\n"),
+            (b"line\n", "line"),
+            (b"bad\xff\n", "bad\u{fffd}"),
+            ("café".as_bytes(), "café"),
+            (b"", ""),
+        ] {
+            fs::write(&path, content).unwrap();
+            let preview = read_file(&repo, "notes.txt").unwrap();
+            assert!(!preview.binary);
+            assert_eq!(preview.text, expected);
+        }
+        fs::write(&path, b"binary\0file").unwrap();
+        let binary = read_file(&repo, "notes.txt").unwrap();
+        assert!(binary.binary && binary.text.is_empty());
     }
-    Some(oid.to_string())
 }

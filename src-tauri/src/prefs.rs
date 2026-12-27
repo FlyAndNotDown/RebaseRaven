@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 use tauri::AppHandle;
 
@@ -209,35 +208,24 @@ pub fn load_prefs(app: &AppHandle) -> AppResult<AppPrefs> {
 }
 
 fn load_prefs_file(path: &Path) -> AppResult<AppPrefs> {
-    let data = match fs::read_to_string(path) {
-        Ok(data) => data,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(AppPrefs::default())
-        }
-        Err(error) => return Err(error.into()),
-    };
-    Ok(serde_json::from_str(&data).unwrap_or_else(|_| AppPrefs {
+    crate::persistence::read_json(path, || AppPrefs {
         // Corrupt saved data cannot establish that an earlier opt-out is absent.
         analytics_enabled: false,
         ..AppPrefs::default()
-    }))
+    })
 }
 
 pub fn save_prefs(app: &AppHandle, mut prefs: AppPrefs) -> AppResult<AppPrefs> {
     prefs.http_proxy = crate::network::normalize_proxy(prefs.http_proxy)?;
     let path = crate::persistence::data_file(app, "prefs.json")?;
-    crate::fsutil::write_atomic(
-        &path,
-        serde_json::to_string_pretty(&prefs)
-            .unwrap_or_else(|_| "{}".into())
-            .as_bytes(),
-    )?;
+    crate::persistence::write_json(&path, &prefs)?;
     Ok(prefs)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn sidebar_orders_are_saved_independently_and_missing_perforce_order_uses_defaults() {

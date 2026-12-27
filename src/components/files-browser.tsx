@@ -3,7 +3,7 @@ import { HistoryFooter } from "@/components/history-footer";
 import { FileViewSwitch, type FileView } from "@/components/file-view-switch";
 import { PathLabel } from "@/components/path-label";
 import { DiffReadError } from "@/components/diff-read-error";
-import { useDiffRequest } from "@/state/use-diff-request";
+import { useReadRequest } from "@/state/use-read-request";
 import { SyntaxLine } from "@/components/syntax-text";
 import { useFileSyntax } from "@/lib/use-file-syntax";
 import { DiffToolbar } from "@/components/diff-toolbar";
@@ -11,7 +11,6 @@ import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
 import { t, useTranslation } from "@/i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FolderOpenIcon, SquarePenIcon, XIcon } from "lucide-react";
-import { toast } from "sonner";
 import { HistoryMetadata } from "@/components/revision-meta";
 import { BuiltinAvatar } from "@/components/builtin-avatar";
 import { DiffLines } from "@/components/diff-viewer";
@@ -25,21 +24,21 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { textColumns, type TokenRange } from "@/lib/diff-text";
-import { formatAbsoluteTime, formatBlameWhen } from "@/lib/format";
+import { blameRows, type BlameRow } from "@/lib/blame-rows";
 import { errorMessage, gitApi } from "@/lib/git";
 import { directoryListing } from "@/lib/file-tree-rows";
 import { type SearchNode } from "@/lib/file-search";
 import { useGitFileHistory } from "@/state/use-git-file-history";
 import { useGitFilePreview } from "@/state/use-git-file-preview";
-import { dirsToReload } from "@/lib/repo-paths";
+import { ListReadError } from "./list-read-error";
 import { useGitFileSearch } from "@/state/use-git-file-search";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { useGitPick, useGitSelect } from "@/state/git-context";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
-import { useRepoChanged } from "@/state/use-repo-changed";
+import { useGitDirectories } from "@/state/use-git-directories";
 import type { FileDiff } from "@/types/diff";
-import type { BlameHunk, CommitSummary, DirEntry } from "@/types/git";
+import type { BlameHunk, CommitSummary } from "@/types/git";
 
 const relativePath = (relative: string) => relative;
 
@@ -54,7 +53,6 @@ export function FilesBrowser() {
   const repoPath = useGitSelect((state) => state.snapshot?.repo.path ?? "");
   const { openInEditor, revealRepoFile } = useGitPick(["openInEditor", "revealRepoFile"]);
   const fileFocus = useGitSelect((state) => state.fileFocus);
-  const [entries, setEntries] = useState<Record<string, DirEntry[]>>({});
   const [open, setOpen] = useState<Set<string>>(
     () => new Set(fileFocus ? ancestorDirs(fileFocus.path) : []),
   );
@@ -67,7 +65,7 @@ export function FilesBrowser() {
   );
   const [mode, setMode] = useState<FileView>(fileFocus?.mode ?? "browse");
   // A commit picked from blame, to select when the history opens.
-  const [pin, setPin] = useState<string | null>(null);
+  const [pin, setPin] = useState<BlameHunk | null>(null);
   const [shownFocus, setShownFocus] = useState(fileFocus?.nonce ?? 0);
   if (fileFocus && fileFocus.nonce !== shownFocus) {
     setShownFocus(fileFocus.nonce);
@@ -76,80 +74,8 @@ export function FilesBrowser() {
     setPin(null);
     setOpen((current) => new Set([...current, ...ancestorDirs(fileFocus.path)]));
   }
-  const entriesRef = useRef(entries);
-  const directoryLoads = useRef(new Map<string, Promise<void>>());
-  const directoryGeneration = useRef(0);
-  const [loadingDirs, setLoadingDirs] = useState<ReadonlySet<string>>(() => new Set([""]));
-  useLayoutEffect(() => {
-    entriesRef.current = entries;
-  });
-
-  const loadDir = useCallback(
-    (dir: string, quiet = false): Promise<void> => {
-      if (!repoPath) return Promise.resolve();
-      const pending = directoryLoads.current.get(dir);
-      if (pending) return pending;
-      const generation = directoryGeneration.current;
-      setLoadingDirs((current) => new Set(current).add(dir));
-      const request = gitApi.listDirectory(repoPath, dir).then((items) => {
-        if (generation !== directoryGeneration.current) return;
-        setEntries((current) => ({ ...current, [dir]: items }));
-      }).catch((error) => {
-        if (generation !== directoryGeneration.current) return;
-        if (!quiet) {
-          toast.error(errorMessage(error));
-          return;
-        }
-        // The folder was deleted while it was expanded.
-        setEntries((current) => {
-          const { [dir]: _gone, ...rest } = current;
-          return rest;
-        });
-      }).finally(() => {
-        if (generation !== directoryGeneration.current) return;
-        directoryLoads.current.delete(dir);
-        setLoadingDirs((current) => {
-          const next = new Set(current);
-          next.delete(dir);
-          return next;
-        });
-      });
-      directoryLoads.current.set(dir, request);
-      return request;
-    },
-    [repoPath],
-  );
-
-  // The workspace remounts per repository, so the root is listed once here.
-  useEffect(() => {
-    const requests = directoryLoads.current;
-    void loadDir("");
-    return () => {
-      directoryGeneration.current += 1;
-      requests.clear();
-    };
-  }, [loadDir]);
-
-  // Folders opened on another view's behalf are listed here.
-  useEffect(() => {
-    for (const dir of open) {
-      if (dir && !directoryListing(entriesRef.current, dir)) void loadDir(dir, true);
-    }
-  }, [loadDir, open]);
-
-  useRepoChanged(repoPath, (changed) => {
-    fileQuery.invalidate();
-    for (const dir of dirsToReload(repoPath, changed, Object.keys(entriesRef.current))) {
-      const pending = directoryLoads.current.get(dir);
-      // A watcher event can arrive while a listing is in flight. Refresh once
-      // afterwards so the first response cannot hide a newly created entry.
-      const generation = directoryGeneration.current;
-      if (pending) void pending.then(() => {
-        if (generation === directoryGeneration.current) void loadDir(dir, true);
-      });
-      else void loadDir(dir, true);
-    }
-  });
+  const directories = useGitDirectories(repoPath, open, fileQuery.invalidate);
+  const { entries, loadingDirs, loadDir } = directories;
 
   const fileMenu = (entry: FileTreeEntry) => (
     <ContextMenuContent>
@@ -159,8 +85,8 @@ export function FilesBrowser() {
     </ContextMenuContent>
   );
 
-  const openBlameCommit = useCallback((commitId: string) => {
-    setPin(commitId);
+  const openBlameCommit = useCallback((hunk: BlameHunk) => {
+    setPin(hunk);
     setMode("history");
   }, []);
 
@@ -213,7 +139,7 @@ export function FilesBrowser() {
             {fileQuery.active ? (
               fileQuery.searching ? (
                 <FileTreeSkeleton />
-              ) : (
+              ) : fileQuery.result ? (
                 <>
                   <FilteredFileTree
                     key={JSON.stringify([repoPath, query.trim()])}
@@ -225,30 +151,18 @@ export function FilesBrowser() {
                       setPath(next);
                       setPin(null);
                     }}
-                    onLoadDir={async (dir) => {
-                      try {
-                        const items = await gitApi.listDirectory(repoPath, dir);
-                        return items.map((item) => ({
-                          path: item.path,
-                          name: item.name,
-                          dir: item.dir,
-                          ignored: item.ignored,
-                          kind: item.kind,
-                        }));
-                      } catch (error) {
-                        toast.error(errorMessage(error));
-                        return null;
-                      }
-                    }}
+                    directories={directories}
                   />
-                  {fileQuery.result?.truncated && (
+                  {fileQuery.result.truncated && !fileQuery.error && (
                     <Button size="xs" variant="ghost" disabled={!fileQuery.next} onClick={fileQuery.next}>
                       {t("common.loadMore")}
                     </Button>
                   )}
                 </>
-              )
+              ) : null
             ) : null}
+            {fileQuery.error && <ListReadError compact={!!fileQuery.result} title={t("git-files.searchFailed")}
+              message={fileQuery.error} retry={fileQuery.next ?? fileQuery.invalidate} />}
           </div>
         </div>
       </ResizablePanel>
@@ -295,7 +209,7 @@ export function FilesBrowser() {
             {mode === "browse" ? (
               <FileBrowsePane key={path} repoPath={repoPath} path={path} onOpenCommit={openBlameCommit} />
             ) : (
-              <FileHistoryPane key={`${path}\0${pin ?? ""}`} repoPath={repoPath} path={path} pin={pin} />
+              <FileHistoryPane key={`${path}\0${pin?.commitId ?? ""}`} repoPath={repoPath} path={path} pin={pin} />
             )}
           </div>
         )}
@@ -312,7 +226,7 @@ function FileBrowsePane({
 }: {
   repoPath: string;
   path: string;
-  onOpenCommit: (commitId: string) => void;
+  onOpenCommit: (hunk: BlameHunk) => void;
 }) {
   const { preview, retry } = useGitFilePreview(repoPath, path);
   if (preview.status === "error") {
@@ -333,18 +247,15 @@ function FileBrowsePane({
 }
 
 /** One file's commit history and the selected commit's diff. Keyed by path and pin. */
-function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: string; pin: string | null }) {
+function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: string; pin: BlameHunk | null }) {
   useTranslation();
   const layout = usePanelGroupLayout("fileHistory");
-  const { commits, loading, error, next, selectedId, setSelectedId } = useGitFileHistory(repoPath, path, pin);
-
-  // Before a rename the file had another name, and its diff lives under that one.
-  const diffPath = commits.find((commit) => commit.id === selectedId)?.path ?? path;
+  const { commits, loading, error, next, selectedId, setSelectedId, diffPath } = useGitFileHistory(repoPath, path, pin);
   const ignoreWhitespace = useGitSelect((state) => state.prefs.diffIgnoreWhitespace);
   const loadDiff = useMemo(() => selectedId
-    ? () => gitApi.getCommitDiff(repoPath, selectedId, diffPath, ignoreWhitespace)
+    ? (signal: AbortSignal) => gitApi.getCommitDiff(repoPath, selectedId, diffPath, ignoreWhitespace, signal)
     : null, [repoPath, selectedId, diffPath, ignoreWhitespace]);
-  const { result, loading: diffLoading, retry } = useDiffRequest(loadDiff);
+  const { result, loading: diffLoading, retry } = useReadRequest(loadDiff);
 
   return (
     <ResizablePanelGroup
@@ -370,7 +281,7 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
         {result?.status === "error" ? (
           <DiffReadError message={errorMessage(result.error)} retry={retry} />
         ) : (
-          <FileCommitDiff repoPath={repoPath} diff={result?.diff ?? null} commitId={selectedId} loading={diffLoading} />
+          <FileCommitDiff repoPath={repoPath} diff={result?.value ?? null} commitId={selectedId} loading={diffLoading} />
         )}
       </ResizablePanel>
     </ResizablePanelGroup>
@@ -382,70 +293,6 @@ const BLAME_GUTTER = "14rem";
 const BLAME_FILL = "color-mix(in oklch, var(--foreground) 5%, var(--background))";
 const BLAME_HOT = "color-mix(in oklch, var(--foreground) 16%, var(--background))";
 
-/** Recent commits stay solid. Years-old lines fade back, like a GitLens heatmap. */
-function blameHeat(timestamp: number): number {
-  const days = Math.max(0, (Date.now() - timestamp * 1000) / 86_400_000);
-  if (days <= 14) return 1;
-  if (days <= 90) return 0.78;
-  if (days <= 365) return 0.55;
-  if (days <= 365 * 4) return 0.4;
-  return 0.32;
-}
-
-interface BlameRow {
-  text: string;
-  hunk: BlameHunk | null;
-  /** First line of a commit, or the first line of an uncommitted run. */
-  label: boolean;
-  /** No commit covers this line. */
-  dirty: boolean;
-  /** One contiguous run of the same commit, or one uncommitted run. */
-  block: number;
-  /** Shared by every line of the block. 0 when the line has no commit. */
-  heat: number;
-  /** Shared by every line of the block. */
-  tip: string | undefined;
-  /** Set on the first line of a commit. */
-  when: string | null;
-}
-
-function blameRows(lines: string[], hunks: BlameHunk[] | null, blameLoading: boolean, language: string): BlameRow[] {
-  let hunkIndex = 0;
-  let previousId: string | null | undefined;
-  let block = -1;
-  let heat = 0;
-  let tip: string | undefined;
-  let when: string | null = null;
-  return lines.map((line, index) => {
-    while (hunks && hunkIndex < hunks.length && hunks[hunkIndex].start + hunks[hunkIndex].count <= index) {
-      hunkIndex += 1;
-    }
-    const hunk =
-      hunks && hunkIndex < hunks.length && hunks[hunkIndex].start <= index ? hunks[hunkIndex] : null;
-    const id = hunk?.commitId ?? null;
-    const starts = id !== previousId;
-    if (starts) block += 1;
-    const dirty = !blameLoading && hunks != null && hunk == null;
-    if (starts) {
-      if (hunk) {
-        heat = blameHeat(hunk.time);
-        when = formatBlameWhen(hunk.time);
-        tip = `${hunk.author}\n${formatAbsoluteTime(hunk.time)}\n${hunk.commitId.slice(0, 7)}`;
-      } else if (dirty) {
-        heat = 0;
-        when = null;
-        tip = t("git-files.notCommitted", { lng: language });
-      } else {
-        heat = 0;
-        when = null;
-        tip = undefined;
-      }
-    }
-    previousId = id;
-    return { text: line, hunk, label: starts && (hunk != null || dirty), dirty, block, heat, tip, when };
-  });
-}
-
 function BlameMargin({
   row,
   divided,
@@ -455,7 +302,7 @@ function BlameMargin({
   row: BlameRow;
   divided: boolean;
   hot: boolean;
-  onOpenCommit: (commitId: string) => void;
+  onOpenCommit: (hunk: BlameHunk) => void;
 }) {
   useTranslation();
   const { hunk, dirty, label } = row;
@@ -501,7 +348,7 @@ function BlameMargin({
       </HoverTip>
     );
   }
-  const open = () => onOpenCommit(hunk.commitId);
+  const open = () => onOpenCommit(hunk);
   if (!label) {
     return (
       <HoverTip label={row.tip}>
@@ -545,19 +392,18 @@ function blockFromEvent(event: { target: EventTarget | null }): number | null {
 const FILE_COLUMNS = `${BLAME_GUTTER} 2.75rem minmax(0,1fr)`;
 
 const FileLine = memo(function FileLine({
-  row,
   index,
   hot,
   ranges,
   blameLoading,
   onOpenCommit,
-}: {
-  row: BlameRow;
+  ...row
+}: BlameRow & {
   index: number;
   hot: boolean;
   ranges: TokenRange[] | undefined;
   blameLoading: boolean;
-  onOpenCommit: (commitId: string) => void;
+  onOpenCommit: (hunk: BlameHunk) => void;
 }) {
   return (
     <div
@@ -582,7 +428,7 @@ const FileLine = memo(function FileLine({
         {index + 1}
       </span>
       <span className="whitespace-pre pr-4">
-        <HighlightedLine text={row.text} ranges={ranges} />
+        <SyntaxLine text={row.text} ranges={ranges} />
       </span>
     </div>
   );
@@ -603,15 +449,16 @@ const FileBrowse = memo(function FileBrowse({
   binary: boolean;
   text: string | null;
   hunks: BlameHunk[] | null;
-  onOpenCommit: (commitId: string) => void;
+  onOpenCommit: (hunk: BlameHunk) => void;
 }) {
-  const { i18n } = useTranslation();
-  const language = i18n.resolvedLanguage ?? "en";
+  useTranslation();
   const lines = useMemo(() => (text == null || text.length === 0 ? [] : text.split("\n")), [text]);
-  const rows = useMemo(() => blameRows(lines, hunks, blameLoading, language), [blameLoading, hunks, language, lines]);
   const syntax = useFileSyntax(path, binary || text == null ? null : lines);
   const widest = useMemo(() => lines.reduce((max, line) => Math.max(max, textColumns(line)), 0), [lines]);
-  const visibleRows = useWindowedRows(rows.length, FILE_ROW_HEIGHT, 12, 640);
+  const visibleRows = useWindowedRows(lines.length, FILE_ROW_HEIGHT, 12, 640);
+  const { start, end } = visibleRows;
+  const rows = useMemo(() => blameRows(lines, hunks, blameLoading, start, end),
+    [lines, hunks, blameLoading, start, end]);
   const [activeBlock, setActiveBlock] = useState<number | null>(null);
   const [paintedHunks, setPaintedHunks] = useState(hunks);
   if (paintedHunks !== hunks) {
@@ -649,16 +496,16 @@ const FileBrowse = memo(function FileBrowse({
         onMouseLeave={() => setActiveBlock(null)}
       >
         <div style={{ height: visibleRows.before }} />
-        {rows.slice(visibleRows.start, visibleRows.end).map((row, offset) => {
-          const index = visibleRows.start + offset;
+        {rows.map((row, offset) => {
+          const index = start + offset;
           const hot = activeBlock === row.block && (row.hunk != null || row.dirty);
           return (
             <FileLine
               key={index}
-              row={row}
+              {...row}
               index={index}
               hot={hot}
-              ranges={syntax?.[index]}
+              ranges={syntax?.at(index)}
               blameLoading={blameLoading}
               onOpenCommit={onOpenCommit}
             />
@@ -669,10 +516,6 @@ const FileBrowse = memo(function FileBrowse({
     </ScrollArea>
   );
 });
-
-function HighlightedLine({ text, ranges }: { text: string; ranges: TokenRange[] | undefined }) {
-  return <SyntaxLine text={text} ranges={ranges} />;
-}
 
 function FileHistory({
   commits,
@@ -777,7 +620,7 @@ function FileCommitDiff({
     <DiffSearchScope lines={diff} enabled={textual} className="absolute inset-0">
       <div className="flex h-10 shrink-0 items-center justify-end border-b px-2"><DiffToolbar textual={Boolean(textual)} source={source ? {kind:"git", repoPath, source} : null} line={diff.lines.find(line => line.newLineno)?.newLineno ?? null} /></div>
       <DiffSearchBar />
-      {image ? <ImageDiff repoPath={repoPath} source={source} refreshIdentity={diff} /> : diff.binary ? <p className="p-4 text-sm text-muted-foreground">{t("git-files.binaryFile")}</p> : diff.lines.length === 0 ? <p className="p-4 text-sm text-muted-foreground">{t("git-files.noTextDiff")}</p> : <DiffLines diff={diff} />}
+      {image ? <ImageDiff repoPath={repoPath} source={source} refreshIdentity={diff} /> : diff.binary ? <p className="p-4 text-sm text-muted-foreground">{t("git-files.binaryFile")}</p> : <DiffLines diff={diff} />}
     </DiffSearchScope>
   );
 }

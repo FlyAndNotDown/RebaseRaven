@@ -9,6 +9,11 @@ export type FileKind =
   | "typechange"
   | "copied";
 
+export interface ReviewedHead {
+  branch: string;
+  headId: string;
+}
+
 export interface RepoInfo {
   path: string;
   name: string;
@@ -54,11 +59,10 @@ export interface RebaseStep {
   message: string;
 }
 
-export interface ConflictView {
+export type ConflictView = {
   path: string;
-  binary: boolean;
   text: string;
-}
+} & ({ binary: true; fingerprint: null } | { binary: false; fingerprint: string });
 
 export interface FileStatus {
   path: string;
@@ -70,6 +74,22 @@ export interface FileStatus {
 export interface StatusSnapshot {
   staged: FileStatus[];
   unstaged: FileStatus[];
+}
+
+export interface ReviewedFile {
+  unstaged: FileStatus;
+  staged: FileStatus | null;
+}
+
+export type ReplayAction = "cherry-pick" | "revert";
+
+export interface ReviewedCheckout {
+  branch: string | null;
+  headId: string | null;
+}
+
+export interface ReviewedChanges extends ReviewedCheckout {
+  files: ReviewedFile[];
 }
 
 export interface CommitRef {
@@ -91,6 +111,12 @@ export interface CommitSummary {
   onTrackingBranch: boolean | null;
   /** The file's name at this commit; only set by per-file history. */
   path?: string;
+}
+
+export interface FileHistoryPage {
+  commits: CommitSummary[];
+  /** A blame selection outside the first page does not count towards the cursor. */
+  pinned: CommitSummary | null;
 }
 
 /** A changed line picked for staging: an addition by its new number, a removal by its old one. */
@@ -223,7 +249,15 @@ export interface FileSearchHit {
   dir: boolean;
 }
 
+export interface FileSearchResume {
+  count: number;
+  cursor: string;
+  refreshOnly: boolean;
+}
+
 export interface FileSearch {
+  cursor: string;
+  resumed: boolean;
   hits: FileSearchHit[];
   truncated: boolean;
 }
@@ -239,6 +273,8 @@ export interface BlameHunk {
   commitId: string;
   author: string;
   time: number;
+  /** Historical filename when the line predates a rename. */
+  path?: string;
 }
 
 export interface SubmoduleInfo {
@@ -251,7 +287,7 @@ export interface SubmoduleInfo {
 }
 
 export interface SubmoduleSettings { module: SubmoduleInfo; fingerprint: string }
-export interface SubmoduleCatalog { modules: SubmoduleInfo[]; fingerprint: string }
+export interface SubmoduleCatalog { modules: { name: string; path: string | null }[]; fingerprint: string }
 export interface SubmoduleAdd { url: string; path: string; name: string | null; branch: string | null; depth: number | null; force: boolean }
 export type SubmoduleRemovalKind = "deinit" | "remove";
 export interface SubmoduleRemovalPreview { module: SubmoduleInfo; files: number; bytes: number; dirty: boolean; fingerprint: string }
@@ -378,7 +414,10 @@ export interface RemoteProbe {
 export interface StashInfo {
   index: number;
   message: string;
+  /** Commit used to read files. Several reflog entries can share it. */
   id: string;
+  /** Identifies the listed entry for selection, apply, pop and drop. */
+  entryId: string;
 }
 
 export interface StashDetails {
@@ -407,6 +446,8 @@ export interface Activity {
   cancellable?: boolean;
   cancelling?: boolean;
 }
+
+export type VcsKind = "git" | "perforce";
 
 export interface RecentRepo {
   path: string;

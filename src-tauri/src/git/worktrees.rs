@@ -61,11 +61,12 @@ impl Drop for WorktreeLock {
     }
 }
 
-fn hash_path(path: &Path, hash: &mut DefaultHasher, contents: bool) -> AppResult<()> {
+fn hash_metadata_file(path: &Path, hash: &mut DefaultHasher) -> AppResult<()> {
+    const MAX_BYTES: u64 = 64 * 1024;
     path.hash(hash);
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if contents && meta.is_dir() {
+            if meta.is_dir() {
                 "directory".hash(hash);
                 return Ok(());
             }
@@ -76,15 +77,15 @@ fn hash_path(path: &Path, hash: &mut DefaultHasher, contents: bool) -> AppResult
                 meta.file_type().is_symlink(),
             )
                 .hash(hash);
-            if contents && meta.is_file() {
-                if meta.len() > 64 * 1024 {
+            if meta.is_file() {
+                if meta.len() > MAX_BYTES {
                     return Err(AppError::msg("Worktree metadata is too large to inspect."));
                 }
-                let mut bytes = Vec::new();
+                let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
                 fs::File::open(path)?
-                    .take(64 * 1024 + 1)
+                    .take(MAX_BYTES + 1)
                     .read_to_end(&mut bytes)?;
-                if bytes.len() > 64 * 1024 {
+                if bytes.len() > MAX_BYTES as usize {
                     return Err(AppError::msg("Worktree metadata changed while reading."));
                 }
                 bytes.hash(hash);
@@ -143,18 +144,19 @@ pub(super) fn catalog_fingerprint(
     repo.workdir().hash(&mut hash);
     output.hash(&mut hash);
     for tree in trees {
-        hash_path(&Path::new(&tree.path).join(".git"), &mut hash, true)?;
+        hash_metadata_file(&Path::new(&tree.path).join(".git"), &mut hash)?;
     }
     let directory = repo.commondir().join("worktrees");
     if directory.is_dir() {
         let mut entries = fs::read_dir(&directory)?.collect::<Result<Vec<_>, _>>()?;
-        entries.sort_by_key(|entry| entry.file_name());
+        entries.sort_by_cached_key(|entry| entry.file_name());
         for entry in entries {
             if !entry.file_type()?.is_dir() {
                 continue;
             }
+            let path = entry.path();
             for name in ["gitdir", "commondir", "HEAD", "locked", "config.worktree"] {
-                hash_path(&entry.path().join(name), &mut hash, true)?;
+                hash_metadata_file(&path.join(name), &mut hash)?;
             }
         }
     }
@@ -213,6 +215,7 @@ fn read_link(file: &Path, prefix: &str) -> AppResult<PathBuf> {
 
 fn administrative_path(repo: &Repository, tree: &WorktreeInfo) -> AppResult<PathBuf> {
     let directory = repo.commondir().join("worktrees");
+    let expected = folder_key(Path::new(&tree.path));
     let mut found = None;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -222,7 +225,7 @@ fn administrative_path(repo: &Repository, tree: &WorktreeInfo) -> AppResult<Path
         let Ok(link) = read_link(&entry.path().join("gitdir"), "") else {
             continue;
         };
-        if same_folder(&tree.path, link.parent().unwrap_or(&link)) {
+        if folder_key(link.parent().unwrap_or(&link)) == expected {
             if found.is_some() {
                 return Err(AppError::msg(
                     "Worktree records are ambiguous. Repair the repository first.",
@@ -234,11 +237,37 @@ fn administrative_path(repo: &Repository, tree: &WorktreeInfo) -> AppResult<Path
     found.ok_or_else(|| AppError::msg("The worktree record is missing. Reload before continuing."))
 }
 
+pub(super) fn validate_removal(repo: &Repository, path: &str, fingerprint: &str) -> AppResult<()> {
+    let trees = list_worktrees(repo)?;
+    let tree = trees
+        .iter()
+        .find(|tree| tree.path == path)
+        .filter(|tree| {
+            tree.fingerprint == fingerprint && !tree.main && !tree.current && !tree.locked
+        })
+        .ok_or_else(|| AppError::msg(STALE))?;
+
+    // A retained record can point at a folder reused before the list was opened.
+    // Only remove a live directory if both sides of its Git connection agree.
+    let source = Path::new(path);
+    match fs::symlink_metadata(source) {
+        Ok(meta) if meta.is_dir() => {
+            let pointer = read_link(&source.join(".git"), "gitdir: ")?;
+            if !same_folder(&pointer, &administrative_path(repo, tree)?) {
+                return Err(AppError::msg(STALE));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && tree.missing => {}
+        _ => return Err(AppError::msg(STALE)),
+    }
+    Ok(())
+}
+
 fn repair_target(repo: &Repository, tree: &WorktreeInfo, destination: &Path) -> AppResult<()> {
     let administrative = administrative_path(repo, tree)?;
     let pointer = read_link(&destination.join(".git"), "gitdir: ")?;
     if pointer.exists() {
-        if !same_folder(&pointer.to_string_lossy(), &administrative) {
+        if !same_folder(&pointer, &administrative) {
             return Err(AppError::msg(
                 "That folder belongs to another worktree or repository.",
             ));
@@ -259,7 +288,7 @@ fn repair_target(repo: &Repository, tree: &WorktreeInfo, destination: &Path) -> 
         }
     }
     if !same_folder(
-        &read_link(&administrative.join("commondir"), "")?.to_string_lossy(),
+        &read_link(&administrative.join("commondir"), "")?,
         repo.commondir(),
     ) {
         return Err(AppError::msg(
@@ -320,7 +349,7 @@ pub fn preview_worktree_change(
                 ));
             }
             let linked = open_at(source)?;
-            if !same_folder(&linked.commondir().to_string_lossy(), repo.commondir()) {
+            if !same_folder(linked.commondir(), repo.commondir()) {
                 return Err(AppError::msg(
                     "The worktree folder now belongs to another repository.",
                 ));
@@ -354,7 +383,7 @@ pub fn preview_worktree_change(
             }
             hash_directory(source, &mut hash)?;
             hash_directory(&parent, &mut hash)?;
-            destination = strip_verbatim_prefix(&target.to_string_lossy());
+            destination = git_path_string(&target)?;
         }
         WorktreeAction::Repair => {
             let tree = tree.as_ref().unwrap();
@@ -381,9 +410,9 @@ pub fn preview_worktree_change(
                 ));
             }
             repair_target(repo, tree, &target)?;
-            hash_path(&target.join(".git"), &mut hash, true)?;
+            hash_metadata_file(&target.join(".git"), &mut hash)?;
             hash_directory(&target, &mut hash)?;
-            destination = strip_verbatim_prefix(&target.to_string_lossy());
+            destination = git_path_string(&target)?;
         }
         WorktreeAction::RepairAll => {
             for tree in trees.iter().filter(|tree| !tree.main && !tree.missing) {
@@ -478,8 +507,7 @@ pub fn change_worktree(
 
 fn verify_connection(repo: &Repository, target: &str) -> AppResult<()> {
     let linked = open_at(Path::new(target))?;
-    if !same_folder(&linked.commondir().to_string_lossy(), repo.commondir())
-        || !same_folder(target, linked.workdir())
+    if !same_folder(linked.commondir(), repo.commondir()) || !same_folder(target, linked.workdir())
     {
         return Err(AppError::msg(
             "The repaired worktree points to another repository.",

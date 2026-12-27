@@ -1,4 +1,6 @@
+use serde::{de::DeserializeOwned, Serialize};
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -12,6 +14,25 @@ pub(crate) fn data_file(app: &tauri::AppHandle, name: &str) -> AppResult<std::pa
         .map_err(|err| AppError::msg(format!("Could not resolve app data directory: {err}")))?;
     std::fs::create_dir_all(&dir)?;
     Ok(dir.join(name))
+}
+
+/// Missing files mean first use. A corrupt file may need a more conservative
+/// fallback, and other read failures should reach the caller.
+pub(crate) fn read_json<T: DeserializeOwned + Default>(
+    path: &Path,
+    on_invalid: impl FnOnce() -> T,
+) -> AppResult<T> {
+    match std::fs::read_to_string(path) {
+        Ok(data) => Ok(serde_json::from_str(&data).unwrap_or_else(|_| on_invalid())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> AppResult<()> {
+    let data = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    crate::fsutil::write_atomic(path, &data)?;
+    Ok(())
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -105,7 +126,39 @@ impl Drop for SaveQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn missing_invalid_and_unreadable_snapshots_are_distinct() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.json");
+        assert_eq!(read_json(&path, || 42).unwrap(), 0);
+        assert!(!path.exists());
+        fs::write(&path, "invalid").unwrap();
+        assert_eq!(read_json(&path, || 42).unwrap(), 42);
+        fs::write(&path, [0xff]).unwrap();
+        assert!(read_json(&path, || 42).is_err());
+        assert!(read_json(directory.path(), || 42).is_err());
+    }
+
+    #[test]
+    fn serialization_failure_neither_creates_nor_replaces_a_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.json");
+        let invalid = std::collections::HashMap::from([((1, 2), true)]);
+        assert!(write_json(&path, &invalid).is_err());
+        assert!(!path.exists());
+
+        let values = ["first", "second"];
+        write_json(&path, &values[..]).unwrap();
+        assert!(write_json(&path, &invalid).is_err());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            serde_json::to_vec_pretty(&values).unwrap()
+        );
+        assert_eq!(read_json(&path, Vec::<String>::new).unwrap(), values);
+    }
 
     #[test]
     fn shutdown_drains_latest_snapshots_and_preserves_explicit_saves_in_order() {

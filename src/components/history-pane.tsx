@@ -1,10 +1,12 @@
+import { ListReadError } from "./list-read-error";
 import { HistoryFooter } from "@/components/history-footer";
 import { useHistoryPaging } from "@/lib/use-history-paging";
 import { CommitList, ROW_HEIGHT, type CommitRowAction } from "./history-commit-list";
+import { useHistorySelection } from "./use-history-selection";
 import { useHistorySearch } from "./use-history-search";
 import { t, useTranslation } from "@/i18n";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { FileClockIcon, SearchIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FileClockIcon } from "lucide-react";
 import { CommitLine, CreateBranchDialog, CreateTagDialog } from "@/components/create-ref-dialogs";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -16,7 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { HistoryFilter, type HistoryFilterHandle } from "./history-filter";
 import { InteractiveRebaseDialog } from "@/components/lazy-dialogs";
 import { MergeDialog, RebaseOntoDialog } from "@/components/rebase-dialog";
 import { HistorySkeleton } from "@/components/skeletons";
@@ -26,7 +28,8 @@ import { updateCommitGraph } from "@/lib/commit-graph";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { useGitPick, type ResetMode } from "@/state/git-context";
-import { orderReplayCommits, replayCommitBatch } from "@/state/repository-actions";
+import { useHeadConfirmation, useHeadScope } from "@/state/use-head-scope";
+import { comparisonPair, orderReplayCommits } from "@/state/repository-actions";
 import type { CommitSummary } from "@/types/git";
 import { toast } from "sonner";
 
@@ -60,6 +63,11 @@ const RESET_MODES: { id: ResetMode; labelKey: string; detailKey: string }[] = [
 
 const NO_COMMITS: CommitSummary[] = [];
 
+type HeadConfirmation =
+  | { kind: "reset" | "merge" | "rebase"; commit: CommitSummary }
+  | { kind: "revert" | "cherry-pick"; commits: CommitSummary[] }
+  | { kind: "undo" };
+
 export function HistoryPane() {
   useTranslation();
   const {
@@ -67,14 +75,15 @@ export function HistoryPane() {
     commits,
     commitsHasMore,
     commitsLoading,
+    commitsError,
     historySelection,
     selectCommit,
+    closeCommit,
     ensureHistory,
     loadMoreCommits,
     historyRevs,
     snapshot,
-    revertCommit,
-    cherryPickCommit,
+    replayCommits,
     resetCommit,
     createPatch,
     openComparison,
@@ -86,14 +95,15 @@ export function HistoryPane() {
     "commits",
     "commitsHasMore",
     "commitsLoading",
+    "commitsError",
     "historySelection",
     "selectCommit",
+    "closeCommit",
     "ensureHistory",
     "loadMoreCommits",
     "historyRevs",
     "snapshot",
-    "revertCommit",
-    "cherryPickCommit",
+    "replayCommits",
     "resetCommit",
     "createPatch",
     "openComparison",
@@ -101,43 +111,35 @@ export function HistoryPane() {
     "setView",
     "undoLastCommit",
   ]);
-  const [query, setQuery] = useState("");
+  const filter = useRef<HistoryFilterHandle>(null);
   const [branchCommit, setBranchCommit] = useState<CommitSummary | null>(null);
   const [tagCommit, setTagCommit] = useState<CommitSummary | null>(null);
-  const [confirm, setConfirm] = useState<{ kind: "revert" | "cherry-pick"; commits: CommitSummary[] } | null>(
-    null,
-  );
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const selectAnchor = useRef<string | null>(null);
-  const [resetTarget, setResetTarget] = useState<CommitSummary | null>(null);
+  const scope = useHeadScope(activeTabId, snapshot);
+  const [reviewed, setPendingHead] = useHeadConfirmation<HeadConfirmation>(scope);
+  const confirm = reviewed?.kind === "revert" || reviewed?.kind === "cherry-pick" ? reviewed : null;
+  const resetTarget = reviewed?.kind === "reset" ? reviewed.commit : null;
   const [resetMode, setResetMode] = useState<ResetMode>("mixed");
-  const [rebaseTarget, setRebaseTarget] = useState<CommitSummary | null>(null);
-  const [mergeTarget, setMergeTarget] = useState<CommitSummary | null>(null);
+  const rebaseTarget = reviewed?.kind === "rebase" ? reviewed.commit : null;
+  const mergeTarget = reviewed?.kind === "merge" ? reviewed.commit : null;
   const [interactiveTarget, setInteractiveTarget] = useState<CommitSummary | null>(null);
-  const [confirmUndo, setConfirmUndo] = useState(false);
   const headPushed = Boolean(snapshot?.repo.upstream) && snapshot?.repo.ahead === 0;
   const canResetBranch = Boolean(snapshot?.repo.currentBranch) && !snapshot?.repo.isDetached;
   const canRebase = canResetBranch && !snapshot?.repo.operation;
   const currentBranch = snapshot?.repo.currentBranch;
   const selectedId = historySelection?.id ?? null;
   const repoPath = snapshot?.repo.path;
-  const { setApplied, searchingMode, searching, results, searchHasMore, loadMoreSearch } =
-    useHistorySearch(repoPath, historyRevs, snapshot?.branches);
+  const { setApplied, selectionScope, searchingMode, searching, results, searchHasMore, loadMoreSearch, searchError, retry } =
+    useHistorySearch(repoPath, historyRevs, snapshot?.branches, snapshot?.repo.headId);
   const visible = searchingMode ? (results ?? NO_COMMITS) : commits;
   const graphSource = searchingMode || !visible.length ? NO_COMMITS : visible;
   const [layout, setLayout] = useState(() => updateCommitGraph(graphSource));
   if (layout.commits !== graphSource) setLayout(updateCommitGraph(graphSource, layout));
   const graph = layout.rows;
   const loading = searchingMode ? searching : commitsLoading;
+  const readError = searchingMode ? undefined : commitsError;
   const hasMore = searchingMode ? searchHasMore : commitsHasMore;
-  const effectiveSelection = useMemo(
-    () => (selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : []),
-    [selectedId, selectedIds],
-  );
-  const selectionRef = useRef({ visible, effectiveSelection, selectedId });
-  useLayoutEffect(() => {
-    selectionRef.current = { visible, effectiveSelection, selectedId };
-  });
+  const { effectiveSelection, selectRows, selectedCommits } =
+    useHistorySelection(visible, historyRevs, selectedId, selectCommit, closeCommit, selectionScope);
   const rows = useWindowedRows(visible.length, ROW_HEIGHT);
   const onRowAction = useCallback(
     (action: CommitRowAction) => {
@@ -159,32 +161,24 @@ export function HistoryPane() {
           }).catch(() => toast.error(t("git.ui.could_not_copy")));
           break;
         case "compare": {
-          const [older, newer] = [...action.commits].sort((left, right) => left.timestamp - right.timestamp);
-          if (!older || !newer) break;
+          const { base, head } = comparisonPair(action.commits);
+          if (!base || !head) break;
           openComparison(
-            { rev: older.id, label: older.shortId },
-            { rev: newer.id, label: newer.shortId },
+            { rev: base.id, label: base.shortId },
+            { rev: head.id, label: head.shortId },
           );
           break;
         }
         case "revert":
-          setConfirm({ kind: "revert", commits: [action.commit] });
+        case "cherry-pick":
+          setPendingHead({ kind: action.type, commits: [action.commit] });
           break;
         case "revert-many":
-          setConfirm({
-            kind: "revert",
-            commits: orderReplayCommits(action.commits, "revert"),
-          });
+        case "cherry-pick-many": {
+          const kind = action.type === "revert-many" ? "revert" : "cherry-pick";
+          setPendingHead({ kind, commits: orderReplayCommits(action.commits, kind) });
           break;
-        case "cherry-pick":
-          setConfirm({ kind: "cherry-pick", commits: [action.commit] });
-          break;
-        case "cherry-pick-many":
-          setConfirm({
-            kind: "cherry-pick",
-            commits: orderReplayCommits(action.commits, "cherry-pick"),
-          });
-          break;
+        }
         case "copy-hashes":
           void navigator.clipboard.writeText(action.commits.map((commit) => commit.id).join("\n")).then(
             () => toast.success(action.commits.length === 1 ? t("git.ui.copied_commit_hash") : t("git.ui.copied_commit_hashes")),
@@ -193,104 +187,47 @@ export function HistoryPane() {
           break;
         case "reset":
           setResetMode("mixed");
-          setResetTarget(action.commit);
+          setPendingHead({ kind: "reset", commit: action.commit });
           break;
         case "patch":
           void createPatch(action.commit);
           break;
         case "rebase":
-          setRebaseTarget(action.commit);
-          break;
         case "merge":
-          setMergeTarget(action.commit);
+          setPendingHead({ kind: action.type, commit: action.commit });
           break;
         case "interactive":
           setInteractiveTarget(action.commit);
           break;
         case "undo":
-          if (headPushed) setConfirmUndo(true);
-          else void undoLastCommit();
+          if (action.id !== scope.headId) return;
+          if (headPushed) setPendingHead({ kind: "undo" });
+          else void undoLastCommit(scope);
           break;
       }
     },
-    [repoPath, createPatch, headPushed, openComparison, selectCommit, undoLastCommit],
+    [repoPath, createPatch, headPushed, openComparison, selectCommit, undoLastCommit, scope, setPendingHead],
   );
-
-  const selectRows = useCallback(
-    (id: string, mode: "single" | "toggle" | "range") => {
-      const { visible, effectiveSelection: base, selectedId } = selectionRef.current;
-      const ids = visible.map((commit) => commit.id);
-      if (mode === "toggle") {
-        const next = base.includes(id) ? base.filter((item) => item !== id) : [...base, id];
-        setSelectedIds(next);
-        if (next.length === 1) {
-          const only = next[0];
-          if (only) void selectCommit(only);
-        }
-        selectAnchor.current = id;
-        return;
-      }
-      const anchor = selectAnchor.current ?? selectedId;
-      if (mode === "range" && anchor) {
-        const start = ids.indexOf(anchor);
-        const end = ids.indexOf(id);
-        if (start >= 0 && end >= 0) {
-          const [from, to] = start < end ? [start, end] : [end, start];
-          setSelectedIds(ids.slice(from, to + 1));
-          return;
-        }
-      }
-      setSelectedIds([id]);
-      selectAnchor.current = id;
-      void selectCommit(id);
-    },
-    [selectCommit],
-  );
-
-  const selectedCommits = useCallback(() => {
-    const { visible, effectiveSelection } = selectionRef.current;
-    const chosen = new Set(effectiveSelection);
-    return visible.filter((commit) => chosen.has(commit.id));
-  }, []);
 
   useEffect(() => {
-    void ensureHistory();
-  }, [ensureHistory]);
+    if (!commitsError) void ensureHistory();
+  }, [commitsError, ensureHistory]);
 
   const loadMore = searchingMode ? loadMoreSearch : loadMoreCommits;
-  useHistoryPaging(rows.viewport, visible, visible.length > 0 && hasMore && !loading, loadMore);
+  useHistoryPaging(rows.viewport, visible, visible.length > 0 && hasMore && !loading && !searchError && !readError, loadMore);
 
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
-        <div className="relative min-w-0 flex-1">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <HoverTip
-            label={
-              t("git.dynamic.searchHelp") + "\n" +
-              "author:name  path:src/file.cs  content:\"text added or removed\"\n" +
-              "regex:pattern  since:2.weeks  until:2026-01-01"
-            }
-          >
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  setApplied(query.trim());
-                }
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  setQuery("");
-                  setApplied("");
-                }
-              }}
-              placeholder={t("git.ui.search_commits_author_path_content_since")}
-              className="h-7 pl-7"
-            />
-          </HoverTip>
-        </div>
+        <HistoryFilter
+          ref={filter}
+          className="min-w-0 flex-1"
+          placeholder={t("git.ui.search_commits_author_path_content_since")}
+          help={t("git.dynamic.searchHelp") + "\n" +
+            "author:name  path:src/file.cs  content:\"text added or removed\"\n" +
+            "regex:pattern  since:2.weeks  until:2026-01-01"}
+          onApply={setApplied}
+        />
         <HoverTip label={t("git.ui.reflog")}>
           <Button
             type="button"
@@ -303,15 +240,25 @@ export function HistoryPane() {
           </Button>
         </HoverTip>
       </div>
-      <ScrollArea className="@container min-h-0 flex-1" viewportRef={rows.viewportRef}>
+      <ScrollArea className="@container min-h-0 flex-1" viewportRef={rows.viewportRef}
+        viewportClassName={readError && !visible.length ? "[&>div]:h-full" : undefined}>
         {visible.length === 0 ? (
           loading ? (
             <HistorySkeleton fill label={searchingMode ? t("git.ui.searching") : t("git.ui.loading_history")} />
+          ) : readError ? (
+            <ListReadError title={t("git-files.historyFailed")} message={readError} retry={ensureHistory} />
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
-              <p role="status">{searchingMode ? t("git.ui.no_matching_commits") : t("git.ui.no_commits_yet")}</p>
+              {searchError ? (
+                <p role="alert" className="max-w-full break-words text-destructive">{searchError}</p>
+              ) : (
+                <p role="status">{searchingMode ? t("git.ui.no_matching_commits") : t("git.ui.no_commits_yet")}</p>
+              )}
               {searchingMode ? (
-                <Button variant="outline" size="sm" onClick={() => { setQuery(""); setApplied(""); }}>{t("git.ui.clear_filter")}</Button>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {searchError && retry ? <Button variant="outline" size="sm" onClick={retry}>{t("common.retry")}</Button> : null}
+                  <Button variant="outline" size="sm" onClick={() => filter.current?.clear()}>{t("git.ui.clear_filter")}</Button>
+                </div>
               ) : (
                 <Button variant="outline" size="sm" onClick={() => setView("changes")}>{t("git.ui.review_changes")}</Button>
               )}
@@ -334,7 +281,9 @@ export function HistoryPane() {
               onAction={onRowAction}
               getSelectedCommits={selectedCommits}
             />
-            <HistoryFooter loading={loading} hasMore={hasMore} />
+            {searchError ? <p role="alert" className="px-3 pt-2 text-xs break-words text-destructive">{searchError}</p> : null}
+            {readError ? <ListReadError compact title={t("git-files.historyFailed")} message={readError} retry={loadMoreCommits} /> :
+              <HistoryFooter loading={loading} hasMore={hasMore} onRetry={searchError ? loadMoreSearch : undefined} />}
           </>
         )}
       </ScrollArea>
@@ -352,7 +301,7 @@ export function HistoryPane() {
           if (!open) setBranchCommit(null);
         }}
       />
-      <Dialog open={confirmUndo} onOpenChange={setConfirmUndo}>
+      <Dialog open={reviewed?.kind === "undo"} onOpenChange={open => { if (!open) setPendingHead(null); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("git.ui.undo_a_pushed_commit")}</DialogTitle>
@@ -361,18 +310,19 @@ export function HistoryPane() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmUndo(false)}>{t("git.ui.cancel")}</Button>
+            <Button variant="outline" onClick={() => setPendingHead(null)}>{t("git.ui.cancel")}</Button>
             <Button
               variant="destructive"
               onClick={() => {
-                setConfirmUndo(false);
-                void undoLastCommit();
+                if (reviewed?.kind !== "undo") return;
+                setPendingHead(null);
+                void undoLastCommit(scope);
               }}
             >{t("git.ui.undo_commit")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <Dialog open={Boolean(confirm)} onOpenChange={(open) => !open && setConfirm(null)}>
+      <Dialog open={Boolean(confirm)} onOpenChange={(open) => !open && setPendingHead(null)}>
         <DialogContent>
           <DialogHeader className="min-w-0">
             <DialogTitle>
@@ -404,19 +354,15 @@ export function HistoryPane() {
             <CommitLine commit={confirm?.commits[0]} />
           )}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setConfirm(null)}>{t("git.ui.cancel")}</Button>
+            <Button type="button" variant="outline" onClick={() => setPendingHead(null)}>{t("git.ui.cancel")}</Button>
             <Button
               type="button"
               variant={confirm?.kind === "revert" ? "destructive" : "default"}
               onClick={() => {
                 const next = confirm;
                 if (!next) return;
-                setConfirm(null);
-                void replayCommitBatch(
-                  activeTabId,
-                  next.commits,
-                  next.kind === "revert" ? revertCommit : cherryPickCommit,
-                );
+                setPendingHead(null);
+                void replayCommits(next.kind, next.commits, scope);
               }}
             >
               {confirm?.kind === "revert" ? t("git.ui.revert") : t("git.ui.cherry_pick")}
@@ -427,7 +373,7 @@ export function HistoryPane() {
       <Dialog
         open={Boolean(resetTarget)}
         onOpenChange={(open) => {
-          if (!open) setResetTarget(null);
+          if (!open) setPendingHead(null);
         }}
       >
         <DialogContent className="overflow-hidden sm:max-w-md">
@@ -437,8 +383,8 @@ export function HistoryPane() {
               event.preventDefault();
               const commit = resetTarget;
               if (!commit) return;
-              setResetTarget(null);
-              void resetCommit(commit.id, resetMode);
+              setPendingHead(null);
+              void resetCommit(commit.id, resetMode, scope);
             }}
           >
             <DialogHeader className="min-w-0 pr-6">
@@ -469,7 +415,7 @@ export function HistoryPane() {
               })}
             </div>
             <DialogFooter className="mt-4">
-              <Button type="button" variant="outline" onClick={() => setResetTarget(null)}>{t("git.ui.cancel")}</Button>
+              <Button type="button" variant="outline" onClick={() => setPendingHead(null)}>{t("git.ui.cancel")}</Button>
               <Button type="submit" variant={resetMode === "hard" ? "destructive" : "default"}>
                 {resetMode === "hard" ? t("git.ui.hard_reset") : t("git.ui.reset")}
               </Button>
@@ -480,7 +426,7 @@ export function HistoryPane() {
       <MergeDialog
         target={mergeTarget ? { onto: mergeTarget.id, label: mergeTarget.shortId } : null}
         onOpenChange={(open) => {
-          if (!open) setMergeTarget(null);
+          if (!open) setPendingHead(null);
         }}
       />
       <RebaseOntoDialog
@@ -490,7 +436,7 @@ export function HistoryPane() {
             : null
         }
         onOpenChange={(open) => {
-          if (!open) setRebaseTarget(null);
+          if (!open) setPendingHead(null);
         }}
       />
       <InteractiveRebaseDialog

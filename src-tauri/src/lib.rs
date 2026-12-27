@@ -3,6 +3,7 @@ mod askpass;
 mod avatars;
 mod command_io;
 mod commands;
+mod conflict_markers;
 mod diagnostics;
 mod diff;
 mod editor;
@@ -269,7 +270,9 @@ pub fn run() {
             git::browse_commands::open_git_history_search,
             git::browse_commands::get_commits,
             git::browse_commands::get_branches,
-            git::browse_commands::get_workdir_diff,
+            git::browse_commands::open_git_reader,
+            git::browse_commands::rebase_plan,
+            git::browse_commands::get_git_diff,
             git::browse_commands::get_commit_details,
             git::browse_commands::get_commit_message,
             commands::git_repo::get_git_repository_settings,
@@ -281,9 +284,7 @@ pub fn run() {
             git::browse_commands::file_blame,
             git::browse_commands::open_git_file_history,
             git::browse_commands::file_commits,
-            git::browse_commands::get_commit_diff,
             git::browse_commands::compare_revisions,
-            git::browse_commands::compare_file_diff,
             git::browse_commands::get_image_pair,
             commands::git_repo::stage_paths,
             commands::git_repo::unstage_paths,
@@ -321,9 +322,7 @@ pub fn run() {
             commands::git_history::push_tag,
             commands::git_history::delete_remote_tag,
             commands::git_history::delete_branch,
-            commands::git_history::revert_commit,
-            commands::git_history::cherry_pick_commit,
-            commands::git_history::rebase_plan,
+            commands::git_history::replay_commit,
             commands::git_history::rebase_onto,
             commands::git_history::rebase_interactive,
             commands::git_history::rebase_continue,
@@ -355,7 +354,6 @@ pub fn run() {
             commands::git_history::stash_pop,
             commands::git_history::stash_drop,
             commands::git_history::get_stash_details,
-            commands::git_history::get_stash_diff,
             commands::settings::get_git_identity,
             commands::settings::set_git_identity,
             commands::tools::open_in_file_manager,
@@ -388,7 +386,6 @@ pub fn run() {
             p4::shelves_commands::p4_shelf_diff,
             commands::perforce::p4_revision_diff,
             commands::perforce::p4_filelog,
-            commands::perforce::p4_path_history,
             commands::perforce::p4_compare_files,
             commands::perforce::p4_annotate,
             commands::perforce::p4_image_pair,
@@ -397,10 +394,8 @@ pub fn run() {
             commands::perforce::p4_list_depot,
             commands::perforce::p4_listing_status,
             commands::perforce::p4_search_depot,
-            commands::perforce::p4_cancel_depot_search,
             commands::perforce::p4_open_workspace_search,
             commands::perforce::p4_search_files,
-            commands::perforce::p4_search_submitted,
             commands::perforce::p4_save_workspace,
             commands::perforce::p4_workspace_settings,
             commands::perforce::p4_preview_integration,

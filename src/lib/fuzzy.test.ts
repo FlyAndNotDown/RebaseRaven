@@ -1,19 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { fuzzyScore } from "./fuzzy";
+import { fuzzyMatcher } from "./fuzzy";
 import { formatCombo, matchesCombo } from "./shortcuts";
 
-describe("fuzzyScore", () => {
+describe("fuzzyMatcher", () => {
   it("prefers word-start substrings over scattered letters", () => {
-    const direct = fuzzyScore("push", "Push to origin")!;
-    const scattered = fuzzyScore("psh", "Push to origin")!;
+    const direct = fuzzyMatcher("push")("Push to origin")!;
+    const scattered = fuzzyMatcher("psh")("Push to origin")!;
     expect(direct).toBeGreaterThan(scattered);
-    expect(fuzzyScore("pull", "Pull with rebase")!).toBeGreaterThan(fuzzyScore("pull", "Undo pulling")!);
+    const score = fuzzyMatcher("pull");
+    expect(score("Pull with rebase")!).toBeGreaterThan(score("Undo pulling")!);
   });
 
   it("needs every word and returns null otherwise", () => {
-    expect(fuzzyScore("branch main", "Switch to branch main")).not.toBeNull();
-    expect(fuzzyScore("branch zzz", "Switch to branch main")).toBeNull();
-    expect(fuzzyScore("", "anything")).toBe(0);
+    const score = fuzzyMatcher("  branch   MAIN ");
+    expect(score("Switch to branch main")).not.toBeNull();
+    expect(score("Switch to branch zzz")).toBeNull();
+    expect(score("main")).toBeNull();
+    expect(fuzzyMatcher("")("anything")).toBe(0);
   });
 });
 

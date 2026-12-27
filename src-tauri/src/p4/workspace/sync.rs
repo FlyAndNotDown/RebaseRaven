@@ -3,13 +3,12 @@
 mod locked;
 
 use super::{
-    env_for, field, file_spec, revision_file_spec, run_ok, run_owned, workspace_file_spec,
-    P4Connection,
+    env_for, file_spec, revision_file_spec, run_ok, run_owned, workspace_file_spec, P4Connection,
 };
 use crate::diagnostics::{record, Code, Status};
 use crate::error::{AppError, AppResult};
 use crate::p4::cli::{self, P4Env};
-use crate::p4::parse::{parse_ztag, sync_estimate_files, valid_client_name};
+use crate::p4::parse::{sync_estimate_files, valid_client_name, ztag_values};
 use crate::p4::sync_output::{SyncOutput, TransferProgress};
 use crate::p4::SyncSummary;
 use serde::{Deserialize, Serialize};
@@ -64,9 +63,8 @@ pub struct P4SyncResult {
 
 fn unresolved_files(env: &P4Env, scope: &str) -> AppResult<BTreeSet<String>> {
     match run_ok(env, &["-ztag", "resolve", "-n", "-o", scope], None) {
-        Ok(text) => Ok(parse_ztag(&text)
-            .iter()
-            .filter_map(|record| record.get("clientFile").cloned())
+        Ok(text) => Ok(ztag_values(&text, "clientFile")
+            .map(str::to_owned)
             .collect()),
         Err(error)
             if error
@@ -152,47 +150,16 @@ pub fn get_revision(
             "Choose either force overwrite or safe update.",
         ));
     }
-    let env = env_for(connection);
-    let targets = if let Some(id) = &request.change_id {
-        if !request.paths.is_empty() || request.recursive || !request.targets.is_empty() {
-            return Err(AppError::msg("Choose paths or a changelist."));
-        }
-        let id = require_revision_number(id, "Choose a numbered changelist.")?.to_string();
-        mapped_change_files(&env, &id)?
-            .into_iter()
-            .map(|path| P4RevisionPath {
-                path,
-                recursive: false,
-            })
-            .collect()
-    } else if !request.targets.is_empty() {
-        if !request.paths.is_empty() || request.recursive {
-            return Err(AppError::msg("Choose one set of files or folders."));
-        }
-        request.targets.clone()
-    } else {
-        request
-            .paths
-            .iter()
-            .map(|path| P4RevisionPath {
-                path: path.clone(),
-                recursive: request.recursive,
-            })
-            .collect::<Vec<_>>()
-    };
-    if targets.is_empty() {
-        return Err(AppError::msg("Choose a file."));
-    }
     let exact = match request.mode.as_str() {
         "changelist" => request.changelist_files_only,
         "label" => !request.remove_not_in_label,
         _ => false,
     };
     let suffix = revision_suffix(&request.mode, &request.value, exact)?;
-    let paths = targets
-        .iter()
-        .map(|target| revision_file_spec(&connection.root, &target.path, target.recursive, &suffix))
-        .collect::<AppResult<Vec<_>>>()?;
+    let paths = revision_paths(request, &connection.root, &suffix, |id| {
+        revision_targets(connection, id)
+    })?;
+    let env = env_for(connection);
     let flags = SyncFlags {
         force: request.force,
         safe: request.safe,
@@ -227,6 +194,42 @@ pub fn get_revision(
     Ok(RevisionOutput::Preview(output))
 }
 
+fn revision_paths(
+    request: &P4GetRevision,
+    root: &str,
+    suffix: &str,
+    map_change: impl FnOnce(&str) -> AppResult<Vec<String>>,
+) -> AppResult<Vec<String>> {
+    let mapped;
+    let paths = if let Some(id) = &request.change_id {
+        if !request.paths.is_empty() || request.recursive || !request.targets.is_empty() {
+            return Err(AppError::msg("Choose paths or a changelist."));
+        }
+        mapped = map_change(id)?;
+        &mapped
+    } else if !request.targets.is_empty() {
+        if !request.paths.is_empty() || request.recursive {
+            return Err(AppError::msg("Choose one set of files or folders."));
+        }
+        return request
+            .targets
+            .iter()
+            .map(|target| revision_file_spec(root, &target.path, target.recursive, suffix))
+            .collect();
+    } else {
+        &request.paths
+    };
+
+    // An empty sync command would apply to the whole workspace.
+    if paths.is_empty() {
+        return Err(AppError::msg("Choose a file."));
+    }
+    paths
+        .iter()
+        .map(|path| revision_file_spec(root, path, request.recursive, suffix))
+        .collect()
+}
+
 pub fn revision_targets(connection: &P4Connection, id: &str) -> AppResult<Vec<String>> {
     let id = require_revision_number(id, "Choose a numbered changelist.")?;
     mapped_change_files(&env_for(connection), &id.to_string())
@@ -247,10 +250,13 @@ fn mapped_change_files(env: &P4Env, id: &str) -> AppResult<Vec<String>> {
         ],
         None,
     )?;
-    let files: Vec<_> = parse_ztag(&text)
-        .into_iter()
-        .map(|record| field(&record, "depotFile"))
+    mapped_depot_paths(&text)
+}
+
+fn mapped_depot_paths(text: &str) -> AppResult<Vec<String>> {
+    let files: Vec<_> = ztag_values(text, "depotFile")
         .filter(|path| path.starts_with("//"))
+        .map(str::to_owned)
         .collect();
     if files.is_empty() {
         return Err(AppError::msg(
@@ -282,7 +288,10 @@ fn revision_suffix(mode: &str, value: &str, exact: bool) -> AppResult<String> {
             let change = require_revision_number(value, "Enter a changelist number.")?;
             Ok(format!("@{}", change - 1))
         }
-        "datetime" => Ok(format!("@{}", require_p4_datetime(value)?)),
+        "datetime" if p4_datetime(value).is_some() => Ok(format!("@{value}")),
+        "datetime" => Err(AppError::msg(
+            "Enter a date as yyyy/mm/dd or yyyy/mm/dd:hh:mm:ss.",
+        )),
         "label" => {
             if !valid_label(value) {
                 return Err(AppError::msg("Enter a label name."));
@@ -316,72 +325,27 @@ fn require_revision_number(value: &str, message: &str) -> AppResult<u64> {
     Ok(number)
 }
 
-fn require_p4_datetime(value: &str) -> AppResult<String> {
-    if p4_datetime_ok(value) {
-        Ok(value.to_string())
-    } else {
-        Err(AppError::msg(
-            "Enter a date as yyyy/mm/dd or yyyy/mm/dd:hh:mm:ss.",
-        ))
+fn p4_datetime(value: &str) -> Option<chrono::NaiveDateTime> {
+    fn component(value: &str, width: usize) -> Option<u32> {
+        if value.len() != width || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        value.parse().ok()
     }
-}
 
-fn p4_datetime_ok(value: &str) -> bool {
-    let (date, time) = match value.split_once(':') {
-        Some((date, rest)) => (date, Some(rest)),
-        None => (value, None),
-    };
-    let mut parts = date.split('/');
-    let year = parts.next();
-    let month = parts.next();
-    let day = parts.next();
-    if parts.next().is_some() {
-        return false;
+    let (date, clock) = value.split_once(':').unwrap_or((value, "00:00:00"));
+    let mut date = date.split('/');
+    let mut clock = clock.split(':');
+    let year = component(date.next()?, 4)?;
+    let month = component(date.next()?, 2)?;
+    let day = component(date.next()?, 2)?;
+    let hour = component(clock.next()?, 2)?;
+    let minute = component(clock.next()?, 2)?;
+    let second = component(clock.next()?, 2)?;
+    if year == 0 || date.next().is_some() || clock.next().is_some() {
+        return None;
     }
-    let (Some(year), Some(month), Some(day)) = (year, month, day) else {
-        return false;
-    };
-    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
-        return false;
-    }
-    let Ok(year) = year.parse::<u16>() else {
-        return false;
-    };
-    let Ok(month) = month.parse::<u8>() else {
-        return false;
-    };
-    let Ok(day) = day.parse::<u8>() else {
-        return false;
-    };
-    if year == 0 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return false;
-    }
-    let Some(time) = time else {
-        return true;
-    };
-    let mut clock = time.split(':');
-    let hour = clock.next();
-    let minute = clock.next();
-    let second = clock.next();
-    if clock.next().is_some() {
-        return false;
-    }
-    let (Some(hour), Some(minute), Some(second)) = (hour, minute, second) else {
-        return false;
-    };
-    if hour.len() != 2 || minute.len() != 2 || second.len() != 2 {
-        return false;
-    }
-    let Ok(hour) = hour.parse::<u8>() else {
-        return false;
-    };
-    let Ok(minute) = minute.parse::<u8>() else {
-        return false;
-    };
-    let Ok(second) = second.parse::<u8>() else {
-        return false;
-    };
-    hour <= 23 && minute <= 59 && second <= 59
+    chrono::NaiveDate::from_ymd_opt(year as i32, month, day)?.and_hms_opt(hour, minute, second)
 }
 
 fn valid_label(name: &str) -> bool {
@@ -638,6 +602,88 @@ fn parallel_rejected(message: &str) -> bool {
 mod tests {
     use super::super::local_unc_path;
     use super::*;
+
+    fn revision_request() -> P4GetRevision {
+        serde_json::from_value(serde_json::json!({
+            "paths": [],
+            "mode": "revision",
+            "value": "12",
+            "force": false,
+            "safe": false,
+            "changelistFilesOnly": false,
+            "removeNotInLabel": true,
+            "preview": true,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn revision_paths_apply_the_suffix_once_to_each_ordered_file_or_folder() {
+        let mut request = revision_request();
+        request.targets = vec![
+            P4RevisionPath {
+                path: "//depot/one%23.txt ".into(),
+                recursive: false,
+            },
+            P4RevisionPath {
+                path: "//depot/docs/".into(),
+                recursive: true,
+            },
+        ];
+        let explicit = |request: &P4GetRevision| {
+            revision_paths(request, "", "#12", |_| panic!("unexpected lookup"))
+        };
+        assert_eq!(
+            explicit(&request).unwrap(),
+            ["//depot/one%23.txt #12", "//depot/docs/...#12"]
+        );
+        request.paths = vec!["//depot/src".into()];
+        assert!(explicit(&request).is_err());
+        request.paths.clear();
+        request.recursive = true;
+        assert!(explicit(&request).is_err());
+        request.targets.clear();
+        request.paths.push("//depot/src".into());
+        assert_eq!(explicit(&request).unwrap(), ["//depot/src/...#12"]);
+        request.paths.push("relative".into());
+        assert!(explicit(&request).is_err());
+    }
+
+    #[test]
+    fn revision_paths_reject_empty_or_mixed_scopes_before_syncing() {
+        let mut request = revision_request();
+        let no_lookup = |_: &str| -> AppResult<Vec<String>> { panic!("unexpected lookup") };
+        assert!(revision_paths(&request, "", "", no_lookup).is_err());
+        request.change_id = Some("42".into());
+        assert!(revision_paths(&request, "", "", |_| Ok(Vec::new())).is_err());
+        let paths = revision_paths(&request, "", "@42", |id| {
+            assert_eq!(id, "42");
+            Ok(vec!["//depot/file".into()])
+        })
+        .unwrap();
+        assert_eq!(paths, ["//depot/file@42"]);
+        request.paths.push("//depot/other".into());
+        assert!(revision_paths(&request, "", "", no_lookup).is_err());
+    }
+
+    #[test]
+    fn mapped_targets_keep_exact_paths_and_ignore_untagged_notices() {
+        let text = "... depotFile //depot/one%23.txt \r\n\
+                    notice after the first file\r\n\
+                    ... ... depotFile //depot/two%40.txt\n\
+                    ... depotFile relative.txt\n... depotFile0 //depot/skip\n\
+                    ... depotFile //depot/three.txt";
+        assert_eq!(
+            mapped_depot_paths(text).unwrap(),
+            [
+                "//depot/one%23.txt ",
+                "//depot/two%40.txt",
+                "//depot/three.txt"
+            ]
+        );
+        assert!(mapped_depot_paths("... depotFile not-mapped\n... clientFile //ws/a").is_err());
+    }
+
     #[test]
     fn tagged_preview_reads_the_scope_total_instead_of_counting_preview_rows() {
         assert_eq!(
@@ -690,6 +736,36 @@ mod tests {
         assert!(batch_total(&batches, |_| Err(AppError::cancelled()))
             .unwrap_err()
             .is_cancelled());
+    }
+
+    #[test]
+    fn revision_dates_require_real_calendar_days_and_fixed_width_unsigned_fields() {
+        for date in ["2000/02/29", "2024/02/29:00:00:00", "2026/04/30:23:59:59"] {
+            assert_eq!(
+                revision_suffix("datetime", &format!(" {date} "), false).unwrap(),
+                format!("@{date}")
+            );
+        }
+        for date in [
+            "2026/02/31",
+            "1900/02/29",
+            "2025/02/29:12:30:30",
+            "2026/04/31",
+            "0000/01/01",
+            "+026/01/01",
+            "2026/+1/01",
+            "2026/01/+1",
+            "2026/1/01",
+            "2026/01/01:",
+            "2026/01/01:12:30",
+            "2026/01/01:+2:+2:+2",
+            "2026/01/01:24:00:00",
+            "2026/01/01:23:60:00",
+            "2026/01/01:23:59:60",
+            "2026/01/01:23:59:59:00",
+        ] {
+            assert!(revision_suffix("datetime", date, false).is_err(), "{date}");
+        }
     }
 
     #[test]

@@ -1,15 +1,22 @@
 export interface GraphLine {
-  from: number;
-  to: number;
-  color: number;
+  readonly from: number;
+  readonly to: number;
+  readonly color: number;
 }
 
 export interface GraphRow {
-  lane: number;
-  laneCount: number;
-  lines: GraphLine[];
-  merges: GraphLine[];
+  readonly lane: number;
+  readonly laneCount: number;
+  readonly lines: readonly GraphLine[];
+  readonly merges: readonly GraphLine[];
 }
+
+const linearRow: GraphRow = Object.freeze({
+  lane: 0,
+  laneCount: 1,
+  lines: Object.freeze([Object.freeze({ from: 0, to: 0, color: 0 })]),
+  merges: Object.freeze([]),
+});
 
 interface GraphCommit { id: string; parents: string[] }
 
@@ -17,11 +24,19 @@ interface GraphLayout {
   commits: GraphCommit[];
   rows: GraphRow[];
   lanes: (string | null)[];
-  seen: Set<string>;
+  seen: ReadonlySet<string>[];
 }
 
 export function layoutCommitGraph(commits: GraphCommit[]): GraphRow[] {
   return updateCommitGraph(commits).rows;
+}
+
+function hasPrefix(commits: GraphCommit[], previous: GraphCommit[]) {
+  if (previous.length > commits.length) return false;
+  for (let index = 0; index < previous.length; index++) {
+    if (previous[index] !== commits[index]) return false;
+  }
+  return true;
 }
 
 // Commits must be newest-first and already constrained so every parent appears
@@ -31,20 +46,32 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
   // Pagination preserves object identity. Replacements, reorders and shorter
   // histories must start fresh. Never mutate a prior render's frontier.
   if (previous?.commits === commits) return previous;
-  const prefix = previous && previous.commits.length <= commits.length &&
-    previous.commits.every((commit, index) => commit === commits[index]) ? previous : undefined;
+  const prefix = previous && hasPrefix(commits, previous.commits) ? previous : undefined;
   if (prefix?.commits.length === commits.length) return { ...prefix, commits };
-  const rows = prefix?.rows.slice() ?? [];
+  const rows: GraphRow[] = [];
   let lanes = prefix?.lanes.slice() ?? [];
-  const seen = new Set(prefix?.seen);
+  const seen = prefix?.seen.slice() ?? [];
+  const added = new Set<string>();
+  // Every pass-through in the same lane has identical geometry. Keep this
+  // cache local to the new page so previous layouts stay immutable.
+  const straight: GraphLine[] = [linearRow.lines[0]];
+  function straightLine(lane: number) {
+    return straight[lane] ??= Object.freeze({ from: lane, to: lane, color: lane });
+  }
+  function visited(id: string) {
+    if (added.has(id)) return true;
+    for (const chunk of seen) if (chunk.has(id)) return true;
+    return false;
+  }
 
-  for (let i = rows.length; i < commits.length; i++) {
+  for (let i = prefix?.rows.length ?? 0; i < commits.length; i++) {
     const commit = commits[i];
     // A linear continuation has neither pass-through lanes nor merge edges.
-    if (lanes.length === 1 && lanes[0] === commit.id && commit.parents.length === 1 && !seen.has(commit.parents[0])) {
+    if ((lanes.length === 0 || (lanes.length === 1 && lanes[0] === commit.id)) &&
+        commit.parents.length === 1 && !visited(commit.parents[0])) {
       lanes[0] = commit.parents[0];
-      rows.push({ lane: 0, laneCount: 1, lines: [{ from: 0, to: 0, color: 0 }], merges: [] });
-      seen.add(commit.id);
+      rows.push(linearRow);
+      added.add(commit.id);
       continue;
     }
     const reserved: number[] = [];
@@ -83,10 +110,10 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
     let reuse = 1;
 
     commit.parents.forEach((parent, parentIndex) => {
-      if (seen.has(parent)) return;
+      if (visited(parent)) return;
       if (parentIndex === 0) {
         next[lane] = parent;
-        lines.push({ from: lane, to: lane, color: lane });
+        lines.push(straightLine(lane));
         return;
       }
 
@@ -116,7 +143,7 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
     if (next !== lanes) lanes.forEach((id, index) => {
       if (!id || id === commit.id) return;
       if (next[index] === id) {
-        lines.push({ from: index, to: index, color: index });
+        lines.push(straightLine(index));
       }
     });
 
@@ -129,10 +156,16 @@ export function updateCommitGraph(commits: GraphCommit[], previous?: GraphLayout
       merges,
     });
     lanes = next;
-    seen.add(commit.id);
+    added.add(commit.id);
   }
 
-  return { commits, rows, lanes, seen };
+  // Share earlier sets across renders. With fixed-size pages, merging equal
+  // chunks keeps logarithmically many lookups without copying all IDs per page.
+  while (seen.length && seen[seen.length - 1].size <= added.size) {
+    for (const id of seen.pop()!) added.add(id);
+  }
+  if (added.size) seen.push(added);
+  return { commits, rows: prefix ? prefix.rows.concat(rows) : rows, lanes, seen };
 }
 
 function firstEmpty(lanes: (string | null)[]): number {

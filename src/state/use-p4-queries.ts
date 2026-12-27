@@ -1,12 +1,13 @@
 import { useCallback, useMemo, type RefObject } from "react";
 import { t } from "@/i18n";
+import { withCancellableRead } from "@/lib/activity";
 import { p4Api } from "@/lib/p4";
 import type { P4Connection } from "@/types/p4";
 import type { P4ContextValue } from "./p4-context";
 import type { P4Session } from "./p4-session";
 
 type Queries = Pick<P4ContextValue,
-  | "listUsers" | "listClients" | "listStreams" | "listDir" | "listDepot" | "searchDepot"
+  | "listUsers" | "listClients" | "listStreams" | "listDir" | "listDepot"
   | "filelog" | "pathHistory" | "describeSubmitted" | "annotate" | "manualResolveView"
   | "listShelves" | "shelfDetail" | "workspaceSettings" | "previewUnshelve"
   | "previewIntegrate" | "previewUndo" | "previewStream" | "previewIntegration"
@@ -32,13 +33,13 @@ export function useP4Queries(
     listStreams: () => read(({ port, user, charset }) => p4Api.listStreams({ port, user, charset, password: "" }), []),
     listDir: (relative, onNames) => read(c => p4Api.listDir(c, relative, onNames), []),
     listDepot: path => read(c => p4Api.listDepot(c, path), []),
-    searchDepot: query => read(c => p4Api.searchDepot(c, query), null),
-    filelog: (path, cursor = null) => read(c => p4Api.filelog(c, path, cursor)),
-    pathHistory: (path, request) => read(c => p4Api.pathHistory(c, path, request)),
-    describeSubmitted: async id => (await read(c => p4Api.describe(c, id))).change,
-    annotate: (path, revision) => read(c => p4Api.annotate(c, path, revision)),
+    filelog: (path, cursor, signal) => read(c => p4Api.filelog(c, path, cursor, signal)),
+    pathHistory: (path, request, signal) => read(c => p4Api.submitted(c, path, request, signal)),
+    describeSubmitted: async (id, signal) => (await read(c => p4Api.describe(c, id, signal))).change,
+    annotate: (path, revision, signal) => read(c => p4Api.annotate(c, path, revision, signal)),
     manualResolveView: path => read(c => p4Api.manualResolveView(c, path)),
-    listShelves: (user, client, before) => read(c => p4Api.listShelves(c, user, client, before)),
+    listShelves: (user, client, before, loaded, signal) => read(connection =>
+      withCancellableRead(signal, id => p4Api.listShelves(connection, user, client, before, loaded, id))),
     shelfDetail: id => read(c => p4Api.shelfDetail(c, id)),
     workspaceSettings: () => read(p4Api.workspaceSettings),
     previewUnshelve: request => read(c => p4Api.previewUnshelve(c, request)),
@@ -50,9 +51,9 @@ export function useP4Queries(
 
   const diffQueries = useMemo<DiffQueries>(() => ({
     compareFiles: request => read(c => p4Api.compareFiles(c, request, ignoreWhitespace)),
-    revisionDiff: (path, rev) => read(c => p4Api.revisionDiff(c, path, rev, ignoreWhitespace), null),
+    revisionDiff: (path, rev, signal) => read(c => p4Api.revisionDiff(c, path, rev, ignoreWhitespace, signal), null),
     resolveView: path => read(c => p4Api.resolveView(c, path, ignoreWhitespace), null),
-    shelfDiff: (path, id) => read(c => p4Api.shelfDiff(c, path, id, ignoreWhitespace)),
+    shelfDiff: (path, id, signal) => read(c => p4Api.shelfDiff(c, path, id, ignoreWhitespace, signal)),
   }), [read, ignoreWhitespace]);
 
   return { read, queries, diffQueries };

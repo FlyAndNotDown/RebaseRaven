@@ -1,4 +1,5 @@
 import { reportGitError } from "./executable-availability";
+import { withCancellableRead } from "./activity";
 import { Channel, Resource, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { LfsState, LfsAction, LfsOutcome } from "@/types/lfs";
 import type { SparseCheckoutState, SparseCheckoutRequest, SparseCheckoutPreview, SparseCheckoutOutcome } from "@/types/sparse-checkout";
@@ -10,8 +11,10 @@ import type {
   GitRepositoryChange,
   CommitFile,
   CommitSummary,
+  FileHistoryPage,
   DirEntry,
   FileSearch,
+  FileSearchResume,
   FileText,
   BlameHunk,
   ConflictView,
@@ -28,6 +31,10 @@ import type {
   LineRef,
   PushOptions,
   ReflogEntry,
+  ReplayAction,
+  ReviewedChanges,
+  ReviewedCheckout,
+  ReviewedHead,
   RemoteProbe,
   RemotePushSettings,
   SubmoduleInfo,
@@ -49,12 +56,6 @@ import type {
   SshKeyPreview,
   WorkspaceSnapshot,
 } from "@/types/git";
-
-export function isRemoteTrackingBranch(name: string, remotes: string[] = []) {
-  const trimmed = name.trim();
-  if (!trimmed.includes("/") || /(?:^|\/)HEAD$/i.test(trimmed)) return false;
-  return !remotes.some((remote) => remote.toLowerCase() === trimmed.toLowerCase());
-}
 
 // Older preferences contain short names, including Git's disambiguated
 // "heads/topic" form. New selections always store the exact ref.
@@ -100,6 +101,30 @@ function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   return tauriInvoke<T>(command, args).catch(reportGitError);
 }
 
+function readGitDiff(
+  repoPath: string, source: FileSource, ignoreWhitespace: boolean, signal: AbortSignal, untrackedHint = false,
+) {
+  return withGitReader(signal, rid =>
+    call<FileDiff>("get_git_diff", { repoPath, source, ignoreWhitespace, untrackedHint, rid }));
+}
+
+/** Release every Git process for this read, including when the view closes during startup. */
+async function withGitReader<T>(signal: AbortSignal, read: (rid: number) => Promise<T>) {
+  signal.throwIfAborted();
+  const reader = new Resource(await call<number>("open_git_reader"));
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= reader.close().catch(() => {});
+  signal.addEventListener("abort", close, { once: true });
+  try {
+    signal.throwIfAborted();
+    return await read(reader.rid);
+  } finally {
+    signal.removeEventListener("abort", close);
+    await close();
+    signal.throwIfAborted();
+  }
+}
+
 export const gitApi = {
   getRepositorySettings: (repoPath: string) => call<GitRepositorySettings>("get_git_repository_settings", {repoPath}),
   setRepositorySettings: (repoPath: string, changes: GitRepositoryChange[], fingerprint: string) => call<GitRepositorySettings>("set_git_repository_settings", {repoPath, changes, fingerprint}),
@@ -141,15 +166,16 @@ export const gitApi = {
     }
   },
   getBranches: (repoPath: string) => call<BranchList>("get_branches", { repoPath }),
-  getWorkdirDiff: (repoPath: string, path: string, staged: boolean, ignoreWhitespace = false) =>
-    call<FileDiff>("get_workdir_diff", { repoPath, path, staged, ignoreWhitespace }),
+  getWorkdirDiff: (repoPath: string, path: string, staged: boolean, ignoreWhitespace: boolean, signal: AbortSignal, untrackedHint = false) =>
+    readGitDiff(repoPath, { kind: "workdir", path, staged }, ignoreWhitespace, signal, untrackedHint),
   listDirectory: (repoPath: string, path: string) =>
     call<DirEntry[]>("list_directory", { repoPath, path }),
   openFileSearch: async (repoPath: string) => {
     const rid = await call<number>("open_git_file_search", { repoPath });
     const resource = new Resource(rid);
     return {
-      page: (query: string, generation: number) => call<FileSearch>("search_files", { rid, query, generation }),
+      page: (query: string, generation: number, resume?: FileSearchResume) =>
+        call<FileSearch>("search_files", { rid, query, generation, resume }),
       close: () => resource.close(),
     };
   },
@@ -166,7 +192,8 @@ export const gitApi = {
     const rid = await call<number>("open_git_file_history", { repoPath, path });
     const resource = new Resource(rid);
     return {
-      page: (limit: number, skip: number) => call<CommitSummary[]>("file_commits", { rid, limit, skip }),
+      page: (limit: number, skip: number, pin: string | null) =>
+        call<FileHistoryPage>("file_commits", { rid, limit, skip, pin }),
       close: () => resource.close(),
     };
   },
@@ -174,22 +201,22 @@ export const gitApi = {
     call<CommitDetails>("get_commit_details", { repoPath, oid }),
   getCommitMessage: (repoPath: string, oid: string) =>
     call<string>("get_commit_message", {repoPath, oid}),
-  getCommitDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("get_commit_diff", { repoPath, oid, path, ignoreWhitespace }),
+  getCommitDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
+    readGitDiff(repoPath, { kind: "commit", oid, path, oldPath: null }, ignoreWhitespace, signal),
   getImagePair: (repoPath: string, source: FileSource) =>
     call<ImagePair>("get_image_pair", { repoPath, source }),
   compareRevisions: (repoPath: string, base: string, head: string) =>
     call<CommitFile[]>("compare_revisions", { repoPath, base, head }),
-  compareFileDiff: (repoPath: string, base: string, head: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("compare_file_diff", { repoPath, base, head, path, ignoreWhitespace }),
+  compareFileDiff: (repoPath: string, base: string, head: string, path: string, ignoreWhitespace: boolean, oldPath: string | null, signal: AbortSignal) =>
+    readGitDiff(repoPath, { kind: "compare", base, head, path, oldPath }, ignoreWhitespace, signal),
   stagePaths: (repoPath: string, paths: string[]) =>
     call<StatusSnapshot>("stage_paths", { repoPath, paths }),
   unstagePaths: (repoPath: string, paths: string[]) =>
     call<StatusSnapshot>("unstage_paths", { repoPath, paths }),
   applyLines: (repoPath: string, path: string, staged: boolean, action: LineAction, lines: LineRef[], fingerprint: string) =>
     call<StatusSnapshot>("apply_lines", { repoPath, path, staged, action, lines, fingerprint }),
-  discardPaths: (repoPath: string, paths: string[]) =>
-    call<StatusSnapshot>("discard_paths", { repoPath, paths }),
+  discardPaths: (repoPath: string, expected: ReviewedChanges) =>
+    call<StatusSnapshot>("discard_paths", { repoPath, expected }),
   commit: (repoPath: string, message: string, amend = false) =>
     call<WorkspaceSnapshot>("commit_changes", { repoPath, message, amend }),
   checkoutBranch: (repoPath: string, fullRef: string) =>
@@ -227,10 +254,10 @@ export const gitApi = {
       newBranch: options.newBranch || null,
       start: options.start || null,
     }),
-  removeWorktree: (repoPath: string, path: string, force = false) =>
-    call<void>("remove_worktree", { repoPath, path, force }),
+  removeWorktree: (repoPath: string, path: string, force: boolean, fingerprint: string) =>
+    call<void>("remove_worktree", { repoPath, path, force, fingerprint }),
   pruneWorktrees: (repoPath: string) => call<void>("prune_worktrees", { repoPath }),
-  undoLastCommit: (repoPath: string) => call<UndoneCommit>("undo_last_commit", { repoPath }),
+  undoLastCommit: (repoPath: string, expected: ReviewedHead) => call<UndoneCommit>("undo_last_commit", { repoPath, expected }),
   fetchRemote: (
     repoPath: string,
     activityId?: string,
@@ -261,8 +288,8 @@ export const gitApi = {
     call<RemotePushSettings>("remote_push_settings", {repoPath, name}),
   setRemotePushUrls: (repoPath: string, name: string, urls: string[], fingerprint: string) =>
     call<WorkspaceSnapshot>("set_remote_push_urls", {repoPath, name, urls, fingerprint}),
-  probeRemoteUrl: (repoPath: string, url: string) =>
-    call<RemoteProbe>("probe_remote_url", { repoPath, url }),
+  probeRemoteUrl: (repoPath: string, url: string, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<RemoteProbe>("probe_remote_url", { repoPath, url, activityId })),
   pullRemote: (repoPath: string, activityId?: string, remote?: string, rebase = false) =>
     call<WorkspaceSnapshot>("pull_remote", {
       repoPath,
@@ -317,22 +344,20 @@ export const gitApi = {
     call<WorkspaceSnapshot>("rename_branch", { repoPath, name, newName }),
   setBranchUpstream: (repoPath: string, name: string, upstream: string | null) =>
     call<WorkspaceSnapshot>("set_branch_upstream", { repoPath, name, upstream }),
-  revertCommit: (repoPath: string, oid: string) =>
-    call<WorkspaceSnapshot>("revert_commit", { repoPath, oid }),
-  cherryPickCommit: (repoPath: string, oid: string) =>
-    call<WorkspaceSnapshot>("cherry_pick_commit", { repoPath, oid }),
-  rebasePlan: (repoPath: string, onto: string) =>
-    call<RebaseCommit[]>("rebase_plan", { repoPath, onto }),
-  rebaseOnto: (repoPath: string, onto: string, upstream?: string) =>
-    call<WorkspaceSnapshot>("rebase_onto", { repoPath, onto, upstream }),
-  rebaseInteractive: (repoPath: string, onto: string, steps: RebaseStep[]) =>
-    call<WorkspaceSnapshot>("rebase_interactive", { repoPath, onto, steps }),
+  replayCommit: (repoPath: string, oid: string, action: ReplayAction, expected: ReviewedCheckout) =>
+    call<WorkspaceSnapshot>("replay_commit", { repoPath, oid, action, expected }),
+  rebasePlan: (repoPath: string, onto: string, signal: AbortSignal) =>
+    withGitReader(signal, rid => call<RebaseCommit[]>("rebase_plan", { repoPath, onto, rid })),
+  rebaseOnto: (repoPath: string, onto: string, upstream: string | undefined, expected: ReviewedHead) =>
+    call<WorkspaceSnapshot>("rebase_onto", { repoPath, onto, upstream, expected }),
+  rebaseInteractive: (repoPath: string, onto: string, steps: RebaseStep[], expected: ReviewedHead) =>
+    call<WorkspaceSnapshot>("rebase_interactive", { repoPath, onto, steps, expected }),
   rebaseContinue: (repoPath: string) =>
     call<WorkspaceSnapshot>("rebase_continue", { repoPath }),
   rebaseSkip: (repoPath: string) => call<WorkspaceSnapshot>("rebase_skip", { repoPath }),
   rebaseAbort: (repoPath: string) => call<WorkspaceSnapshot>("rebase_abort", { repoPath }),
-  mergeRef: (repoPath: string, onto: string) =>
-    call<WorkspaceSnapshot>("merge_ref", { repoPath, onto }),
+  mergeRef: (repoPath: string, onto: string, expected: ReviewedHead) =>
+    call<WorkspaceSnapshot>("merge_ref", { repoPath, onto, expected }),
   operationContinue: (repoPath: string, message?: string) =>
     call<WorkspaceSnapshot>("operation_continue", { repoPath, message: message || null }),
   operationAbort: (repoPath: string) =>
@@ -341,31 +366,31 @@ export const gitApi = {
     call<WorkspaceSnapshot>("resolve_conflict", { repoPath, path, side }),
   conflictView: (repoPath: string, path: string) =>
     call<ConflictView>("conflict_view", { repoPath, path }),
-  saveConflict: (repoPath: string, path: string, text: string) =>
-    call<WorkspaceSnapshot>("save_conflict", { repoPath, path, text }),
-  resetToCommit: (repoPath: string, oid: string, mode: string) =>
-    call<WorkspaceSnapshot>("reset_to_commit", { repoPath, oid, mode }),
+  saveConflict: (repoPath: string, path: string, text: string, fingerprint: string) =>
+    call<WorkspaceSnapshot>("save_conflict", { repoPath, path, text, fingerprint }),
+  resetToCommit: (repoPath: string, oid: string, mode: string, expected: ReviewedHead) =>
+    call<WorkspaceSnapshot>("reset_to_commit", { repoPath, oid, mode, expected }),
   writeCommitPatch: (repoPath: string, oid: string, dest: string) =>
     call<void>("write_commit_patch", { repoPath, oid, dest }),
   applyPatch: (repoPath: string, patchPath: string) =>
     call<WorkspaceSnapshot>("apply_patch", { repoPath, patchPath }),
-  stashSave: (repoPath: string, message: string, includeUntracked: boolean, paths?: string[]) =>
+  stashSave: (repoPath: string, message: string, includeUntracked: boolean, expected?: ReviewedChanges) =>
     call<WorkspaceSnapshot>("stash_save", {
       repoPath,
       message,
       includeUntracked,
-      paths: paths?.length ? paths : null,
+      scope: expected ? { kind: "selected", expected } : { kind: "all" },
     }),
-  stashApply: (repoPath: string, id: string) =>
-    call<WorkspaceSnapshot>("stash_apply", { repoPath, id }),
-  stashPop: (repoPath: string, id: string) =>
-    call<WorkspaceSnapshot>("stash_pop", { repoPath, id }),
-  stashDrop: (repoPath: string, id: string) =>
-    call<WorkspaceSnapshot>("stash_drop", { repoPath, id }),
+  stashApply: (repoPath: string, entryId: string) =>
+    call<WorkspaceSnapshot>("stash_apply", { repoPath, entryId }),
+  stashPop: (repoPath: string, entryId: string) =>
+    call<WorkspaceSnapshot>("stash_pop", { repoPath, entryId }),
+  stashDrop: (repoPath: string, entryId: string) =>
+    call<WorkspaceSnapshot>("stash_drop", { repoPath, entryId }),
   getStashDetails: (repoPath: string, oid: string) =>
     call<StashDetails>("get_stash_details", { repoPath, oid }),
-  getStashDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace = false) =>
-    call<FileDiff>("get_stash_diff", { repoPath, oid, path, ignoreWhitespace }),
+  getStashDiff: (repoPath: string, oid: string, path: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
+    readGitDiff(repoPath, { kind: "stash", oid, path }, ignoreWhitespace, signal),
   getGitIdentity: () => call<GitIdentity>("get_git_identity"),
   setGitIdentity: (identity: GitIdentity) =>
     call<GitIdentity>("set_git_identity", { identity }),

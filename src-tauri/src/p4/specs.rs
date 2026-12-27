@@ -5,8 +5,10 @@ use std::hash::{Hash, Hasher};
 use serde::{Deserialize, Serialize};
 
 use super::cli;
-use super::client::{block, set_block, stable_spec};
-use super::parse::{parse_ztag, read_description, set_description, set_spec_field, spec_field};
+use super::parse::{
+    block, block_lines, parse_ztag, read_description, spec_field, stable_spec, update_form,
+    FormEdit,
+};
 use super::review::{allow_empty, number, run, STALE};
 use super::workspace::{env_for, P4Connection};
 use crate::error::{AppError, AppResult};
@@ -188,13 +190,10 @@ fn label_revision(spec: &str) -> String {
         return inline.trim_matches('"').to_string();
     }
     // A revision such as #1 is a value, whereas View treats # as a comment.
-    spec.lines()
-        .skip_while(|line| !line.starts_with("Revision:"))
-        .skip(1)
-        .take_while(|line| line.is_empty() || line.starts_with(char::is_whitespace))
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("")
+    block_lines(spec, "Revision")
+        .next()
+        .unwrap_or_default()
+        .trim_end()
         .trim_matches('"')
         .to_string()
 }
@@ -248,23 +247,27 @@ fn edited_spec(spec: &str, edit: &P4SpecEdit) -> AppResult<String> {
             "Enter a label revision beginning with @ or #, or leave it empty.",
         ));
     }
-    let mut spec = set_spec_field(spec, edit.kind.field(), &edit.name);
-    spec = set_spec_field(&spec, "Owner", &edit.owner);
-    spec = set_description(&spec, &edit.description);
-    let options = spec_field(&spec, "Options");
+    let options = spec_field(spec, "Options");
     let mut flags: Vec<_> = options
         .split_whitespace()
         .filter(|flag| !matches!(*flag, "locked" | "unlocked"))
         .collect();
     flags.insert(0, if edit.locked { "locked" } else { "unlocked" });
-    spec = set_spec_field(&spec, "Options", &flags.join(" "));
-    spec = set_block(&spec, "View", &edit.view);
+    let flags = flags.join(" ");
+    let mut edits = vec![
+        FormEdit::Value(edit.kind.field(), &edit.name),
+        FormEdit::Value("Owner", &edit.owner),
+        FormEdit::Description(&edit.description),
+        FormEdit::Value("Options", &flags),
+        FormEdit::Block("View", &edit.view),
+    ];
+    let revision;
     if edit.kind == P4SpecKind::Label {
         // P4 form parsing treats an unquoted #revision as a comment.
-        spec = set_block(&spec, "Revision", &[]);
-        spec = set_spec_field(&spec, "Revision", &format!("\"{}\"", edit.revision));
+        revision = format!("\"{}\"", edit.revision);
+        edits.push(FormEdit::Value("Revision", &revision));
     }
-    Ok(spec)
+    Ok(update_form(spec, &edits))
 }
 
 pub fn save_spec(
@@ -461,6 +464,10 @@ mod tests {
     #[test]
     fn automatic_label_revision_is_not_a_view_comment() {
         assert_eq!(
+            label_revision("REVISION:\r\n\t\r\n  \"#2\"  \r\nView:\r\n\t//depot/...\r\n"),
+            "#2"
+        );
+        assert_eq!(
             label_revision("Revision:\n\t#1\nView:\n\t//depot/...\n"),
             "#1"
         );
@@ -476,13 +483,32 @@ mod tests {
     }
 
     #[test]
+    fn label_updates_replace_the_whole_revision_without_moving_adjacent_fields() {
+        let spec =
+            "Label: release\r\nRevision:\r\n\t#1\r\nView:\r\n\t//old/...\r\nExtra:\r\n\tcustom\r\n";
+        let edit = P4SpecEdit {
+            kind: P4SpecKind::Label,
+            name: "release".into(),
+            owner: "editor".into(),
+            description: "Next release".into(),
+            view: vec!["//project/...".into()],
+            locked: false,
+            revision: "#3".into(),
+        };
+        let updated = edited_spec(spec, &edit).unwrap();
+        assert!(updated.contains("Revision:\t\"#3\"\nView:\n\t//project/...\nExtra:\n\tcustom\n"));
+        assert_eq!(label_revision(&updated), "#3");
+        assert_eq!(edited_spec(&updated, &edit).unwrap(), updated);
+    }
+
+    #[test]
     fn form_edits_preserve_unexposed_options_and_fields() {
         let spec = "Label: release\nOwner: alice\nDescription:\n\tOld description\nOptions: unlocked autoreload\nServerID: edge\nRevision: @42\nView:\n\t//depot/...\n";
         let edit = P4SpecEdit {
             kind: P4SpecKind::Label,
             name: "release".into(),
             owner: "bob".into(),
-            description: "New\nSecond line".into(),
+            description: "New\nOptions: example\nRevision: release notes\nSecond line".into(),
             view: vec!["//depot/main/...".into()],
             locked: true,
             revision: String::new(),
@@ -490,7 +516,7 @@ mod tests {
         let output = edited_spec(spec, &edit).unwrap();
         assert_eq!(spec_field(&output, "Options"), "locked autoreload");
         assert_eq!(spec_field(&output, "ServerID"), "edge");
-        assert_eq!(read_description(&output), "New\nSecond line");
+        assert_eq!(read_description(&output), edit.description);
         assert!(label_revision(&output).is_empty());
         assert_eq!(block(&output, "View"), edit.view);
     }

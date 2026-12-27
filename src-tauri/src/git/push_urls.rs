@@ -1,6 +1,6 @@
 //! Push URL lists are edited atomically under Git's normal configuration lock.
+use super::config_file::own_origin;
 use std::hash::{Hash, Hasher};
-use std::io::Write;
 
 use super::*;
 
@@ -47,31 +47,10 @@ fn config_path(repo: &Repository) -> PathBuf {
     repo.commondir().join("config")
 }
 
-fn own_origin(repo: &Repository, origin: &str, config: &Path) -> bool {
-    let Some(origin) = origin.strip_prefix("file:") else {
-        return false;
-    };
-    let origin = Path::new(origin);
-    let origin = if origin.is_absolute() {
-        origin.to_path_buf()
-    } else {
-        repo.workdir().join(origin)
-    };
-    match (origin.canonicalize(), config.canonicalize()) {
-        (Ok(origin), Ok(config)) => origin == config,
-        _ => false,
-    }
-}
-
 pub fn remote_push_settings(repo: &Repository, name: &str) -> AppResult<RemotePushSettings> {
     remote_exists(repo, name)?;
     let config = config_path(repo);
-    let bytes = fs::read(&config)?;
-    if bytes.len() > 4_194_304 {
-        return Err(AppError::msg(
-            "Repository configuration is too large to edit here.",
-        ));
-    }
+    let bytes = config_file::read(&config)?;
     let records = config_values(repo, &format!("remote.{name}.pushurl"), true)?;
     if records.len() % 2 != 0 {
         return Err(AppError::msg(
@@ -104,13 +83,6 @@ pub fn remote_push_settings(repo: &Repository, name: &str) -> AppResult<RemotePu
     })
 }
 
-struct ConfigLock(PathBuf);
-impl Drop for ConfigLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 pub fn set_remote_push_urls(
     repo: &Repository,
     name: &str,
@@ -126,42 +98,25 @@ pub fn set_remote_push_urls(
             "Enter at most 64 non-empty push URLs, one per line.",
         ));
     }
-    let settings = remote_push_settings(repo, name)?;
-    if settings.inherited {
-        return Err(AppError::msg("Push URLs are defined outside the repository configuration. Edit their source configuration instead."));
-    }
-    if settings.fingerprint != fingerprint {
-        return Err(AppError::msg(
-            "Remote configuration changed. Reload it before saving.",
-        ));
-    }
-    let config = config_path(repo);
-    let original = fs::read(&config)?;
-    let lock_path = config.with_extension("lock");
-    let lock_file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock_path)
-        .map_err(|_| {
-            AppError::msg(
-                "Repository configuration is locked. Finish the other Git operation and retry.",
-            )
-        })?;
-    let _lock = ConfigLock(lock_path);
-    drop(lock_file);
-    // Other Git writers honor config.lock. Recheck changes made while acquiring it.
-    if remote_push_settings(repo, name)?.fingerprint != fingerprint {
-        return Err(AppError::msg(
-            "Remote configuration changed. Reload it before saving.",
-        ));
-    }
-    let mut temporary = tempfile::NamedTempFile::new_in(repo.commondir())?;
-    temporary.write_all(&original)?;
-    temporary.as_file().sync_all()?;
-    let temporary = temporary.into_temp_path();
-    let file = temporary
-        .to_str()
-        .ok_or_else(|| AppError::msg("Repository configuration requires a UTF-8 path."))?;
+    config_file::edit(
+        &config_path(repo),
+        || {
+            let settings = remote_push_settings(repo, name)?;
+            if settings.inherited {
+                return Err(AppError::msg("Push URLs are defined outside the repository configuration. Edit their source configuration instead."));
+            }
+            if settings.fingerprint != fingerprint {
+                return Err(AppError::msg(
+                    "Remote configuration changed. Reload it before saving.",
+                ));
+            }
+            Ok(())
+        },
+        |file| update_urls(repo, file, name, urls),
+    )
+}
+
+fn update_urls(repo: &Repository, file: &str, name: &str, urls: &[String]) -> AppResult<()> {
     let key = format!("remote.{name}.pushurl");
     if let Some(first) = urls.first() {
         run_git_stdout(
@@ -183,28 +138,13 @@ pub fn set_remote_push_urls(
             return Err(git_output_error(output));
         }
     }
-    if fs::read(&config)? != original {
-        return Err(AppError::msg(
-            "Remote configuration changed. Reload it before saving.",
-        ));
-    }
-    {
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&temporary)?;
-        file.set_permissions(fs::metadata(&config)?.permissions())?;
-        file.sync_all()?;
-    }
-    temporary
-        .persist(&config)
-        .map_err(|error| AppError::Io(error.error))?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn repository() -> (tempfile::TempDir, Repository) {
         let temp = tempfile::tempdir().unwrap();
@@ -290,6 +230,23 @@ mod tests {
                 .map(String::as_str)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_push_url_that_would_exceed_the_edit_limit_leaves_the_config_intact() {
+        let (_temp, repo) = repository();
+        let path = config_path(&repo);
+        let mut original = fs::read(&path).unwrap();
+        original.extend_from_slice(b"\n#");
+        original.resize(config_file::LIMIT as usize - 1, b'x');
+        original.push(b'\n');
+        fs::write(&path, &original).unwrap();
+        let settings = remote_push_settings(&repo, "origin").unwrap();
+        let urls = vec!["https://git.example.com/write/project.git".into()];
+        let err = set_remote_push_urls(&repo, "origin", &urls, &settings.fingerprint).unwrap_err();
+        assert!(err.to_string().contains("too large"));
+        assert!(fs::read(&path).unwrap() == original);
+        assert!(!path.with_extension("lock").exists());
     }
 
     #[test]

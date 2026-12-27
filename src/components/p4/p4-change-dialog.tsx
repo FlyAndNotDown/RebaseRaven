@@ -45,7 +45,7 @@ export function P4ChangeDialog({
   const submitting = request.mode !== "edit";
   const submittingShelf = request.mode === "submitShelf";
   const blocked = busy || working;
-  // Freeze the reviewed paths when the list first loads. Refreshes must never add files to a submit.
+  // Freeze the reviewed files when the list first loads. Refreshes must never add files to a submit.
   const [review, setReview] = useState(source);
   const [picked, setPicked] = useState(() => new Set(source?.files.map(file => file.depotPath)));
   if (!review && source) {
@@ -65,7 +65,11 @@ export function P4ChangeDialog({
     setFailed(false);
     try {
       const accepted = review
-        ? await onConfirm(description, { paths: [...picked], total: review.files.length, stream: review.stream })
+        ? await onConfirm(description, {
+          files: review.files.filter(file => picked.has(file.depotPath))
+            .map(({ depotPath, action, rev, digest, fileSize }) => ({ depotPath, action, rev, digest, fileSize })),
+          total: review.files.length, stream: review.stream,
+        })
         : await onConfirm(description);
       if (accepted) onClose();
       else setFailed(true);

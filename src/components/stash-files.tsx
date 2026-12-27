@@ -9,7 +9,8 @@ import { useGitPick } from "@/state/git-context";
 
 export function StashFiles() {
   useTranslation();
-  const { stashSelection, stashDetails, stashes, selectStashFile, stashApply, stashPop, closeStash } = useGitPick([
+  const { stashDiffError, stashSelection, stashDetails, stashes, selectStashFile, stashApply, stashPop, closeStash } = useGitPick([
+    "stashDiffError",
     "stashSelection",
     "stashDetails",
     "stashes",
@@ -21,7 +22,7 @@ export function StashFiles() {
   const onSelect = useCallback(
     (path: string) => {
       if (!stashSelection) return;
-      void selectStashFile(stashSelection.id, path);
+      void selectStashFile(stashSelection.entryId, path);
     },
     [selectStashFile, stashSelection],
   );
@@ -35,8 +36,8 @@ export function StashFiles() {
   }
 
   const ready = stashDetails?.id === stashSelection.id ? stashDetails : null;
-  const listed = stashes.find((stash) => stash.id === stashSelection.id);
-  const message = ready?.message || listed?.message || t("git-files.noMessage");
+  const listed = stashes.find(stash => stash.entryId === stashSelection.entryId);
+  const message = listed?.message || ready?.message || t("git-files.noMessage");
   const count = ready?.files.length;
   const reference = `stash@{${stashSelection.index}}`;
 
@@ -59,7 +60,7 @@ export function StashFiles() {
             size="icon-xs"
             variant="ghost"
             aria-label={t("git-files.apply")}
-            onClick={() => void stashApply(stashSelection.id)}
+            onClick={() => void stashApply(stashSelection.entryId)}
           >
             <LayersArrowDownIcon />
           </Button>
@@ -70,7 +71,7 @@ export function StashFiles() {
             size="icon-xs"
             variant="ghost"
             aria-label={t("git-files.pop")}
-            onClick={() => void stashPop(stashSelection.id)}
+            onClick={() => void stashPop(stashSelection.entryId)}
           >
             <LayersArrowUpIcon />
           </Button>
@@ -82,7 +83,7 @@ export function StashFiles() {
         </HoverTip>
       </div>
       {!ready ? (
-        <FileRowsSkeleton label={t("git-files.loadingStash")} />
+        stashDiffError != null ? null : <FileRowsSkeleton label={t("git-files.loadingStash")} />
       ) : ready.files.length === 0 ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-4 text-center text-sm text-muted-foreground">
           {t("git-files.emptyStash")}

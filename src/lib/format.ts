@@ -1,7 +1,11 @@
 import { formatDate, t } from "@/i18n";
 
 function formatCalendarDate(date: Date, withYear: boolean): string {
-  return formatDate(date, { month: "short", day: "numeric", ...(withYear ? { year: "numeric" } as const : {}) });
+  // Read the local calendar day first, then reuse the same formatter even
+  // if the system time zone changes while the app is running.
+  const day = new Date(0);
+  day.setUTCFullYear(date.getFullYear(), date.getMonth(), date.getDate());
+  return formatDate(day, { timeZone: "UTC", month: "short", day: "numeric", ...(withYear ? { year: "numeric" } as const : {}) });
 }
 
 export function formatRelativeTime(timestamp: number): string {
@@ -11,8 +15,6 @@ export function formatRelativeTime(timestamp: number): string {
   const minute = 60_000;
   const hour = 60 * minute;
   const day = 24 * hour;
-  const date = new Date(then);
-
   if (delta < minute) return t("time.now");
   if (delta < hour) {
     const value = Math.floor(delta / minute);
@@ -26,38 +28,41 @@ export function formatRelativeTime(timestamp: number): string {
     const value = Math.floor(delta / day);
     return t("time.days", { count: value });
   }
-  return formatCalendarDate(date, date.getFullYear() !== new Date().getFullYear());
+  const date = new Date(then);
+  return formatCalendarDate(date, date.getFullYear() !== new Date(now).getFullYear());
 }
 
-/** Calendar date for the blame gutter, zero-padded so columns line up: 2014-03-16. */
-export function formatBlameWhen(timestamp: number): string {
-  const date = new Date(timestamp * 1000);
+function localDate(date: Date): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
 
-export function formatAbsoluteTime(timestamp: number): string {
-  const date = new Date(timestamp * 1000);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
+function localMinute(date: Date): string {
   const hours = String(date.getHours()).padStart(2, "0");
   const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${year}-${month}-${day} ${hours}:${minutes}`;
+  return `${localDate(date)} ${hours}:${minutes}`;
+}
+
+/** Calendar date for the blame gutter, zero-padded so columns line up: 2014-03-16. */
+export function formatBlameWhen(timestamp: number): string {
+  return localDate(new Date(timestamp * 1000));
+}
+
+export function formatAbsoluteTime(timestamp: number): string {
+  return localMinute(new Date(timestamp * 1000));
 }
 
 /** Absolute time with seconds, for a tooltip beside the minute-precision label. */
 export function formatExactTime(timestamp: number): string {
   const date = new Date(timestamp * 1000);
   const seconds = String(date.getSeconds()).padStart(2, "0");
-  return `${formatAbsoluteTime(timestamp)}:${seconds}`;
+  return `${localMinute(date)}:${seconds}`;
 }
 
 export function fileName(path: string): string {
-  const parts = path.split("/");
-  return parts[parts.length - 1] || path;
+  return path.slice(path.lastIndexOf("/") + 1) || path;
 }
 
 export function parentPath(path: string): string {
@@ -65,14 +70,13 @@ export function parentPath(path: string): string {
   return idx === -1 ? "" : path.slice(0, idx);
 }
 
+export function stripWindowsPrefix(path: string): string {
+  if (path.startsWith("\\\\?\\UNC\\")) return `\\\\${path.slice(8)}`;
+  return path.startsWith("\\\\?\\") ? path.slice(4) : path;
+}
+
 export function displayPath(path: string): string {
-  let text = path;
-  if (path.startsWith("\\\\?\\UNC\\")) {
-    text = `\\\\${path.slice(8)}`;
-  } else if (path.startsWith("\\\\?\\")) {
-    text = path.slice(4);
-  }
-  return text.normalize("NFC");
+  return stripWindowsPrefix(path).normalize("NFC");
 }
 
 function runtimePlatform(): string {
@@ -91,8 +95,7 @@ export function pathsIgnoreCase(): boolean {
 
 export function foldRepoPath(path: string, ignoreCase: boolean): string {
   if (ignoreCase) {
-    const plain = path.startsWith("\\\\?\\UNC\\") ? `\\\\${path.slice(8)}` : path.startsWith("\\\\?\\") ? path.slice(4) : path;
-    return plain.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+    return stripWindowsPrefix(path).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
   }
   return path === "/" ? path : path.replace(/\/+$/, "");
 }
@@ -112,11 +115,11 @@ export function pathSegments(path: string): string[] {
     .filter(Boolean);
 }
 
-export function disambiguateRepoLabels(repos: { path: string; name: string }[]): Map<string, string> {
+export function disambiguateRepoLabels(repos: readonly { id?: string; path: string; name: string }[]): Map<string, string> {
   const items = repos.map((repo) => {
     const segments = pathSegments(repo.path);
     return {
-      path: repo.path,
+      id: repo.id ?? repo.path,
       name: repo.name || segments[segments.length - 1] || "repository",
       segments,
     };
@@ -132,15 +135,14 @@ export function disambiguateRepoLabels(repos: { path: string; name: string }[]):
 
   for (const group of groups.values()) {
     if (group.length === 1) {
-      labels.set(group[0].path, group[0].name);
+      labels.set(group[0].id, group[0].name);
       continue;
     }
 
     const maxDepth = Math.max(...group.map((item) => item.segments.length), 2);
-    let assigned = false;
     for (let depth = 2; depth <= maxDepth; depth += 1) {
       const next = group.map((item) => ({
-        path: item.path,
+        id: item.id,
         label: repoLabelAtDepth(item.name, item.segments, depth),
       }));
       const counts = new Map<string, number>();
@@ -149,13 +151,9 @@ export function disambiguateRepoLabels(repos: { path: string; name: string }[]):
         counts.set(key, (counts.get(key) ?? 0) + 1);
       }
       if (next.every((item) => counts.get(item.label.toLowerCase()) === 1) || depth === maxDepth) {
-        for (const item of next) labels.set(item.path, item.label);
-        assigned = true;
+        for (const item of next) labels.set(item.id, item.label);
         break;
       }
-    }
-    if (!assigned) {
-      for (const item of group) labels.set(item.path, item.name);
     }
   }
   return labels;

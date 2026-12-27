@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
-import { errorMessage, gitApi, isCancelled } from "@/lib/git";
+import { errorMessage, gitApi } from "@/lib/git";
 import type { FileSearch } from "@/types/git";
 
 type Index = Awaited<ReturnType<typeof gitApi.openFileSearch>>;
-type View = { key: string; result: FileSearch; next?: () => void };
+type View = { key: string; revision: number; error?: string; result?: FileSearch; next?: () => void };
 
 export function useGitFileSearch(repoPath: string, query: string) {
   const term = query.trim();
@@ -13,7 +12,10 @@ export function useGitFileSearch(repoPath: string, query: string) {
   const [view, setView] = useState<View | null>(null);
   const index = useRef<Promise<Index> | null>(null);
   const generation = useRef(0);
-  const key = JSON.stringify([repoPath, term, revision]);
+  const key = JSON.stringify([repoPath, term]);
+  const retained = useRef<{ key: string; result: FileSearch } | null>(null);
+  // Only revalidation of the same query may retain hits during the debounce.
+  if (view && view.key !== key) setView(null);
   const invalidate = useCallback(() => {
     if (active) setRevision(value => value + 1);
   }, [active, setRevision]);
@@ -30,36 +32,55 @@ export function useGitFileSearch(repoPath: string, query: string) {
   }, [repoPath, active, revision, invalidate]);
 
   useEffect(() => {
+    if (retained.current?.key !== key) retained.current = null;
     if (!active) return;
     let live = true;
     let busy = false;
     const token = ++generation.current;
-    let hits: FileSearch["hits"] = [];
+    let result = retained.current?.result;
+    let restart = Boolean(result);
+    let refreshOnly = result?.truncated ?? false;
     async function next() {
       if (!live || busy) return;
       busy = true;
-      setView(previous => previous?.key === key ? { ...previous, next: undefined } : previous);
+      setView(previous => previous?.key === key ? { ...previous, error: undefined, next: undefined } : previous);
       const resource = index.current ??= gitApi.openFileSearch(repoPath);
+      let handle: Index | undefined;
       try {
-        const handle = await resource;
+        handle = await resource;
         if (!live) return;
-        const page = await handle.page(term, token);
+        const resume = restart && result
+          ? { count: result.hits.length, cursor: result.cursor, refreshOnly } : undefined;
+        const page = await handle.page(term, token, resume);
         if (!live) return;
-        hits = hits.concat(page.hits);
-        setView({ key, result: { ...page, hits }, next: page.truncated ? next : undefined });
-      } catch (error) {
-        if (!live) return;
-        if (index.current === resource) {
-          index.current = null;
-          void resource.then(handle => handle.close()).catch(() => {});
+        if (result && (!restart || page.resumed)) {
+          if (page.hits.length || result.truncated !== page.truncated) {
+            result = { ...page, hits: result.hits.concat(page.hits) };
+          }
+        } else {
+          result = page;
         }
-        if (!isCancelled(error)) toast.error(errorMessage(error));
-        setView({ key, result: { hits, truncated: false } });
+        retained.current = { key, result };
+        restart = false;
+        refreshOnly = false;
+        setView({ key, revision, result, next: result.truncated ? next : undefined });
+      } catch (error) {
+        // A failed open cannot be reused. A superseded page, however, can
+        // fail because the next query is already reading the same handle.
+        if (index.current === resource && (live || !handle)) {
+          index.current = null;
+          void handle?.close().catch(() => {});
+        }
+        if (!live) return;
+        const message = errorMessage(error);
+        restart = true;
+        setView({ key, revision, error: message, result, next });
       } finally { busy = false; }
     }
     const timer = window.setTimeout(next, 200);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [active, repoPath, term, key]);
+  }, [active, repoPath, term, key, revision]);
   const current = active && view?.key === key ? view : null;
-  return { active, searching: active && !current, result: current?.result, next: current?.next, invalidate };
+  const ready = current?.revision === revision ? current : null;
+  return { active, searching: active && !current?.result && !ready?.error, error: ready?.error, result: current?.result, next: ready?.next, invalidate };
 }

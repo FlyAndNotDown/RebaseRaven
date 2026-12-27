@@ -1,4 +1,6 @@
 use super::*;
+use crate::command_io::CommandProbe;
+use std::time::Instant;
 
 pub fn fetch_remote(
     repo: &mut Repository,
@@ -73,9 +75,7 @@ pub fn pull_remote(
         if rebase { "--rebase" } else { "--no-rebase" }.to_string(),
     ];
     if let Some(remote) = remote.map(str::trim).filter(|name| !name.is_empty()) {
-        let branch = repo_info(repo)?
-            .current_branch
-            .filter(|name| !name.is_empty())
+        let branch = symbolic_branch(repo)
             .ok_or_else(|| AppError::msg("Cannot pull while HEAD is detached"))?;
         let source = tracked_ref_on(repo, &branch, remote).unwrap_or(branch);
         args.push("--".to_string());
@@ -97,10 +97,8 @@ pub fn push_remote(
     expected_branch: Option<&str>,
     on_progress: impl FnMut(&str) + Send,
 ) -> AppResult<WorkspaceSnapshot> {
-    let branch = repo_info(repo)?
-        .current_branch
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| AppError::msg("Cannot push while HEAD is detached"))?;
+    let branch =
+        symbolic_branch(repo).ok_or_else(|| AppError::msg("Cannot push while HEAD is detached"))?;
     if expected_branch.is_some_and(|expected| expected != branch) {
         return Err(AppError::msg(
             "The checked-out branch changed. Review it before pushing.",
@@ -136,7 +134,8 @@ pub fn clone_repository(
     if url.is_empty() {
         return Err(AppError::msg("A repository URL is required"));
     }
-    let dest = PathBuf::from(destination.trim());
+    let destination = destination.trim();
+    let dest = Path::new(destination);
     if dest.as_os_str().is_empty() {
         return Err(AppError::msg("A destination folder is required"));
     }
@@ -147,79 +146,80 @@ pub fn clone_repository(
     if !parent.is_dir() {
         return Err(AppError::msg("The parent folder does not exist"));
     }
-    let existed = dest.exists();
-    if existed {
+    if dest.exists() {
         if !dest.is_dir() {
             return Err(AppError::msg("Destination already exists"));
         }
-        let mut entries = fs::read_dir(&dest).map_err(|err| AppError::msg(err.to_string()))?;
+        let mut entries = fs::read_dir(dest).map_err(|err| AppError::msg(err.to_string()))?;
         if entries.next().is_some() {
             return Err(AppError::msg("Destination already exists and is not empty"));
         }
     }
-    let dest_arg = dest.to_string_lossy().into_owned();
-    if let Err(err) = run_git_progress(
+    check_git_destination(dest)?;
+    // Let Git clean up its own interrupted clone. By the time we see a
+    // cancellation, the destination may already contain another writer's files.
+    run_git_progress(
         None,
-        &["clone", "--progress", "--", url, &dest_arg],
+        &["clone", "--progress", "--", url, destination],
         on_progress,
-    ) {
-        // A killed clone cannot clean up after itself.
-        if err.is_cancelled() {
-            let _ = fs::remove_dir_all(&dest);
-            if existed {
-                let _ = fs::create_dir(&dest);
-            }
-        }
-        return Err(err);
-    }
-    let canonical = dest.canonicalize().unwrap_or(dest);
-    Ok(strip_verbatim_prefix(&canonical.to_string_lossy()))
+    )?;
+    let canonical = dest.canonicalize().unwrap_or_else(|_| dest.to_owned());
+    git_path_string(&canonical)
 }
 
 pub fn list_remotes(repo: &Repository) -> AppResult<Vec<RemoteInfo>> {
     let stdout = run_git_stdout(workdir(repo)?, &["remote", "-v"])?;
-    let mut by_name: Vec<(String, Option<String>, Option<String>)> = Vec::new();
-    for line in String::from_utf8_lossy(&stdout).lines() {
+    Ok(parse_remotes(&String::from_utf8_lossy(&stdout)))
+}
+
+fn parse_remotes(output: &str) -> Vec<RemoteInfo> {
+    let mut remotes = Vec::new();
+    let mut positions = HashMap::new();
+    for line in output.lines() {
         let Some((name, rest)) = line.split_once('\t') else {
             continue;
         };
-        let Some((url, kind)) = rest.rsplit_once(' ') else {
+        let (url, push) = if let Some(url) = rest.strip_suffix(" (fetch)") {
+            (url, false)
+        } else if let Some(url) = rest.strip_suffix(" (push)") {
+            (url, true)
+        } else if let Some((url, _)) = rest
+            .strip_suffix(']')
+            .and_then(|line| line.rsplit_once(" (fetch) ["))
+        {
+            // Partial clones append the active filter, e.g. (fetch) [blob:none].
+            (url, false)
+        } else {
             continue;
         };
-        let entry = if let Some(found) = by_name.iter_mut().find(|item| item.0 == name) {
-            found
-        } else {
-            by_name.push((name.to_string(), None, None));
-            by_name.last_mut().expect("just pushed")
-        };
-        match kind {
-            "(fetch)" if entry.1.is_none() => entry.1 = Some(url.to_string()),
-            "(push)" if entry.2.is_none() => entry.2 = Some(url.to_string()),
-            _ => {}
-        }
-    }
-    let mut remotes = Vec::new();
-    for (name, url, push) in by_name {
-        let push_url = push.filter(|value| url.as_ref() != Some(value));
-        remotes.push(RemoteInfo {
-            name,
-            url,
-            push_url,
+        let position = *positions.entry(name).or_insert_with(|| {
+            remotes.push(RemoteInfo {
+                name: name.to_owned(),
+                url: None,
+                push_url: None,
+            });
+            remotes.len() - 1
         });
+        let remote = &mut remotes[position];
+        let target = if push {
+            &mut remote.push_url
+        } else {
+            &mut remote.url
+        };
+        target.get_or_insert_with(|| url.to_owned());
     }
-    remotes.sort_by(|left, right| {
-        fn rank(name: &str) -> u8 {
-            if name.eq_ignore_ascii_case("origin") {
-                0
-            } else {
-                1
-            }
+    for remote in &mut remotes {
+        if remote.push_url == remote.url {
+            remote.push_url = None;
         }
-        rank(&left.name)
-            .cmp(&rank(&right.name))
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    }
+    remotes.sort_by_cached_key(|remote| {
+        (
+            !remote.name.eq_ignore_ascii_case("origin"),
+            remote.name.to_lowercase(),
+        )
     });
-    Ok(remotes)
+    remotes
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -251,28 +251,43 @@ pub fn probe_remote_url(repo: &Repository, url: &str) -> AppResult<RemoteProbe> 
         "GIT_SSH_COMMAND",
         "ssh -o BatchMode=yes -o ConnectTimeout=15",
     );
-    let output = command
-        .output()
-        .map_err(|err| AppError::msg(err.to_string()))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let message = [stderr.trim(), stdout.trim()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Err(AppError::msg(if message.is_empty() {
-            "Could not reach this remote".to_string()
-        } else {
-            message
-        }));
+    run_remote_probe(&mut command)
+}
+
+fn run_remote_probe(command: &mut Command) -> AppResult<RemoteProbe> {
+    let probe = CommandProbe {
+        deadline: Instant::now() + Duration::from_secs(60),
+        timeout: "Remote connection test timed out.",
+        cancel: crate::activity::current_cancel().map(|(_, flag)| flag),
+    };
+    let (status, (heads, stdout), (_, stderr)) =
+        probe.run(command, git_start_error, read_probe_output)?;
+    if !status.success() {
+        return Err(git_diagnostic_error(
+            &stderr,
+            &stdout,
+            "Could not reach this remote",
+        ));
     }
-    let heads = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .count();
     Ok(RemoteProbe { heads })
+}
+
+/// A successful ls-remote prints one hash and ref per line. Count the first
+/// non-whitespace byte of each record, even across reads or without a final LF.
+fn read_probe_output(mut pipe: impl Read) -> AppResult<(usize, Vec<u8>)> {
+    let mut count = 0;
+    let mut in_record = false;
+    let diagnostic = read_diagnostic(&mut pipe, |chunk| {
+        for &byte in chunk {
+            if byte == b'\n' {
+                in_record = false;
+            } else if !in_record && !byte.is_ascii_whitespace() {
+                count += 1;
+                in_record = true;
+            }
+        }
+    })?;
+    Ok((count, diagnostic))
 }
 
 pub fn add_remote(repo: &Repository, name: &str, url: &str) -> AppResult<()> {
@@ -338,4 +353,117 @@ pub fn rename_remote(repo: &Repository, name: &str, new_name: &str) -> AppResult
 pub fn delete_remote(repo: &Repository, name: &str) -> AppResult<()> {
     run_git_stdout(workdir(repo)?, &["remote", "remove", "--", name])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probing_a_local_repository_counts_branches_and_excludes_tags() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        run_git_stdout(path, &["init", "-q", "-b", "main"]).unwrap();
+        let repo = open_at(path).unwrap();
+        assert_eq!(probe_remote_url(&repo, " . ").unwrap().heads, 0);
+        crate::git::tests::initial_commit(path);
+        run_git_stdout(path, &["branch", "topic/nested"]).unwrap();
+        run_git_stdout(path, &["tag", "--no-sign", "example"]).unwrap();
+        assert_eq!(probe_remote_url(&repo, ".").unwrap().heads, 2);
+        assert!(probe_remote_url(&repo, "  ").is_err());
+        assert!(probe_remote_url(&repo, "./missing").is_err());
+    }
+
+    #[test]
+    fn probing_counts_every_branch_without_retaining_the_entire_listing() {
+        let line = b"0123456789abcdef\trefs/heads/branch\r\n \t\n";
+        let mut data = line.repeat(100_000);
+        data.extend_from_slice(b"abcdef\trefs/heads/");
+        data.extend(std::iter::repeat_n(b'x', 30_000));
+        data.extend_from_slice(b"\xff");
+        let (count, diagnostic) = read_probe_output(data.as_slice()).unwrap();
+        assert_eq!(count, 100_001);
+        assert!(diagnostic.len() < 300_000);
+        assert!(diagnostic.starts_with(line));
+        assert!(diagnostic.ends_with(b"x\xff"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_remote_probes_preserve_the_command_diagnostic_or_fallback() {
+        for (script, expected) in [
+            ("echo details; echo failure >&2; exit 3", "failure\ndetails"),
+            ("exit 2", "Could not reach this remote"),
+        ] {
+            let mut command = git_command("/bin/sh");
+            command.args(["-c", script]);
+            assert_eq!(
+                run_remote_probe(&mut command).unwrap_err().to_string(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_cancelled_remote_probe_never_starts_a_command() {
+        let id = "cancelled-remote-probe";
+        let error = with_cancel(Some(id), || {
+            assert!(cancel_activity(id));
+            run_remote_probe(&mut git_command("missing-remote-probe-program"))
+        })
+        .unwrap_err();
+        assert!(error.is_cancelled());
+    }
+
+    #[test]
+    fn partial_clone_filters_do_not_hide_fetch_urls_or_replace_the_first_push_url() {
+        let root = tempfile::tempdir().unwrap();
+        run_git_stdout(root.path(), &["init", "-q"]).unwrap();
+        let repo = open_at(root.path()).unwrap();
+        let address = "https://git.example.invalid/group/project.git";
+        add_remote(&repo, "origin", address).unwrap();
+        config_set_local(&repo, "remote.origin.promisor", "true").unwrap();
+        config_set_local(&repo, "remote.origin.partialclonefilter", "blob:none").unwrap();
+        for target in ["first destination", "second destination"] {
+            run_git_stdout(
+                root.path(),
+                &["config", "--add", "remote.origin.pushurl", target],
+            )
+            .unwrap();
+        }
+        let remotes = list_remotes(&repo).unwrap();
+        assert_eq!(remotes.len(), 1);
+        assert_eq!(remotes[0].url.as_deref(), Some(address));
+        assert_eq!(remotes[0].push_url.as_deref(), Some("first destination"));
+    }
+
+    #[test]
+    fn remote_labels_respect_case_and_ignore_only_the_trailing_fetch_annotation() {
+        let remotes = parse_remotes(
+            "work\tone (fetch) [saved] (fetch) [tree:0]\r\n\
+             Work\tfolder (push) (fetch)\r\n\
+             origin\tbare name (fetch) [blob:none]\r\n\
+             Work\tfolder (push) (push)\r\n\
+             work\tdestination (push)\r\n\
+             origin\tbare name (push)\r\n",
+        );
+        let entries: Vec<_> = remotes
+            .iter()
+            .map(|item| {
+                (
+                    item.name.as_str(),
+                    item.url.as_deref(),
+                    item.push_url.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("origin", Some("bare name"), None),
+                ("work", Some("one (fetch) [saved]"), Some("destination")),
+                ("Work", Some("folder (push)"), None),
+            ]
+        );
+    }
 }

@@ -3,11 +3,7 @@ use super::*;
 /// Staging goes through `git add` so clean filters such as Git LFS store a
 /// pointer instead of the file contents.
 pub fn stage_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
-    let specs: Vec<String> = paths
-        .iter()
-        .map(|path| to_git_path(path))
-        .filter(|path| !path.is_empty())
-        .collect();
+    let specs = selected_repo_paths(paths)?;
     if specs.is_empty() {
         return Ok(());
     }
@@ -16,17 +12,13 @@ pub fn stage_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
 }
 
 pub fn unstage_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
-    let specs: Vec<String> = paths
-        .iter()
-        .map(|path| to_git_path(path))
-        .filter(|path| !path.is_empty())
-        .collect();
+    let specs = selected_repo_paths(paths)?;
     if specs.is_empty() {
         return Ok(());
     }
     let root = workdir(repo)?;
-    if head_oid(repo).is_some() {
-        run_git_pathspecs(root, &["reset", "-q", "HEAD"], &specs)?;
+    if let Some(head) = repo::checked_revision(repo, "HEAD")? {
+        run_git_pathspecs(root, &["reset", "-q", &head], &specs)?;
     } else {
         run_git_pathspecs(
             root,
@@ -37,28 +29,34 @@ pub fn unstage_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
     Ok(())
 }
 
-pub(super) fn is_untracked(repo: &Repository, rel: &str) -> bool {
-    let Ok(output) = run_git(
+/// Query the index directly. A staged removal can precede the untracked entry
+/// in porcelain status, and status.showUntrackedFiles can hide it entirely.
+pub(super) fn is_untracked(
+    repo: &Repository,
+    rel: &str,
+    processes: &ReadProcesses,
+) -> AppResult<bool> {
+    // A directory pathspec can match arbitrarily many descendants.
+    let entry = processes.read_bounded(
         repo.workdir(),
         &[
             "--literal-pathspecs",
-            "status",
-            "--porcelain=v1",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
             "-z",
-            "--ignored=no",
             "--",
             rel,
         ],
-    ) else {
-        return false;
-    };
-    output.status.success() && output.stdout.starts_with(b"??")
+        rel.len() as u64 + 1,
+        "Could not check the file's Git status",
+    )?;
+    Ok(entry.as_deref().and_then(|bytes| bytes.strip_suffix(&[0])) == Some(rel.as_bytes()))
 }
 
 /// Resolve parent directories for containment, but preserve the final entry so
 /// discarding a symlink removes the link instead of the file it points to.
 fn discard_entry_path(root: &Path, relative: &str) -> AppResult<PathBuf> {
-    safe_repo_path(relative)?;
     let candidate = root.join(relative);
     let mut parent = candidate.parent();
     while let Some(path) = parent {
@@ -164,13 +162,13 @@ fn reject_case_aliases(root: &Path, head: Option<&str>, paths: &[String]) -> App
             .split(|byte| *byte == 0)
             .filter(|entry| !entry.is_empty())
         {
-            let entry = String::from_utf8_lossy(entry);
+            let entry = status_path(Some(entry))?;
             // Git matched this entry case-insensitively. It must also be
             // inside one of the requested paths with its exact spelling.
             if !entry
                 .match_indices('/')
                 .map(|(i, _)| &entry[..i])
-                .chain([entry.as_ref()])
+                .chain([entry])
                 .any(|part| requested.contains(part))
             {
                 return Err(AppError::msg("A selected path differs in case from a tracked path. Refresh before discarding changes."));
@@ -180,12 +178,22 @@ fn reject_case_aliases(root: &Path, head: Option<&str>, paths: &[String]) -> App
     Ok(())
 }
 
-pub fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
-    let paths: Vec<String> = paths
-        .iter()
-        .map(|path| to_git_path(path))
-        .filter(|path| !path.is_empty())
-        .collect();
+pub fn discard_reviewed(repo: &Repository, expected: &ReviewedChanges) -> AppResult<()> {
+    let paths = expected.verify(repo)?;
+    discard_paths_at(repo, &paths, expected.head_id.as_deref())
+}
+
+#[cfg(test)]
+pub(super) fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
+    discard_paths_at(
+        repo,
+        paths,
+        repo::checked_revision(repo, "HEAD")?.as_deref(),
+    )
+}
+
+fn discard_paths_at(repo: &Repository, paths: &[String], head: Option<&str>) -> AppResult<()> {
+    let paths = selected_repo_paths(paths)?;
     if paths.is_empty() {
         return Ok(());
     }
@@ -195,16 +203,9 @@ pub fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
         .iter()
         .map(|rel| discard_entry_path(&canonical_root, rel))
         .collect::<AppResult<Vec<_>>>()?;
-    let output = run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
-    let head = match output.status.code() {
-        Some(0) => Some(String::from_utf8_lossy(&output.stdout).trim().to_owned()),
-        Some(1) if output.stderr.is_empty() => None,
-        _ => return Err(git_output_error(output)),
-    };
-
     // ls-tree includes tree entries (-t), so selecting a tracked directory
     // restores its tracked contents even if it also contains untracked files.
-    let tracked = match &head {
+    let tracked = match head {
         Some(head) => paths_in_head(root, head, &paths)?,
         None => HashSet::new(),
     };
@@ -227,8 +228,8 @@ pub fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
     }
 
     if !not_in_head.is_empty() {
-        reject_case_aliases(root, head.as_deref(), &not_in_head)?;
-        if let Some(head) = &head {
+        reject_case_aliases(root, head, &not_in_head)?;
+        if let Some(head) = head {
             run_git_pathspecs(root, &["reset", "-q", head], &not_in_head)?;
         } else {
             run_git_pathspecs(
@@ -251,7 +252,7 @@ pub fn discard_paths(repo: &Repository, paths: &[String]) -> AppResult<()> {
     // which stays listed with an empty diff.
     if let Some(head) = head {
         if !in_head.is_empty() {
-            run_git_pathspecs(root, &["checkout", &head], &in_head)?;
+            run_git_pathspecs(root, &["checkout", head], &in_head)?;
         }
     }
     Ok(())

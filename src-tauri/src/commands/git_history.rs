@@ -1,7 +1,6 @@
 use super::{progress_sink, with_repo_async};
-use crate::diff::FileDiff;
 use crate::error::AppResult;
-use crate::git::{RebaseCommit, RebaseStep, RemoteProbe, StashDetails, WorkspaceSnapshot};
+use crate::git::{RebaseStep, RemoteProbe, StashDetails, WorkspaceSnapshot};
 use crate::{activity, git};
 use tauri::AppHandle;
 
@@ -134,21 +133,16 @@ pub(crate) async fn delete_branch(
 }
 
 #[tauri::command]
-pub(crate) async fn revert_commit(repo_path: String, oid: String) -> AppResult<WorkspaceSnapshot> {
-    with_repo_async(repo_path, move |repo| git::revert_commit(repo, &oid)).await
-}
-
-#[tauri::command]
-pub(crate) async fn cherry_pick_commit(
+pub(crate) async fn replay_commit(
     repo_path: String,
     oid: String,
+    action: git::ReplayAction,
+    expected: git::ReviewedCheckout,
 ) -> AppResult<WorkspaceSnapshot> {
-    with_repo_async(repo_path, move |repo| git::cherry_pick_commit(repo, &oid)).await
-}
-
-#[tauri::command]
-pub(crate) async fn rebase_plan(repo_path: String, onto: String) -> AppResult<Vec<RebaseCommit>> {
-    with_repo_async(repo_path, move |repo| git::rebase_plan(repo, &onto)).await
+    with_repo_async(repo_path, move |repo| {
+        git::replay_commit(repo, &oid, action, &expected)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -156,9 +150,10 @@ pub(crate) async fn rebase_onto(
     repo_path: String,
     onto: String,
     upstream: Option<String>,
+    expected: git::ReviewedHead,
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::rebase_onto(repo, &onto, upstream.as_deref())
+        expected.rebase_onto(repo, &onto, upstream.as_deref())
     })
     .await
 }
@@ -168,9 +163,10 @@ pub(crate) async fn rebase_interactive(
     repo_path: String,
     onto: String,
     steps: Vec<RebaseStep>,
+    expected: git::ReviewedHead,
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::rebase_interactive(repo, &onto, &steps)
+        expected.rebase_interactive(repo, &onto, &steps)
     })
     .await
 }
@@ -191,8 +187,12 @@ pub(crate) async fn rebase_abort(repo_path: String) -> AppResult<WorkspaceSnapsh
 }
 
 #[tauri::command]
-pub(crate) async fn merge_ref(repo_path: String, onto: String) -> AppResult<WorkspaceSnapshot> {
-    with_repo_async(repo_path, move |repo| git::merge_ref(repo, &onto)).await
+pub(crate) async fn merge_ref(
+    repo_path: String,
+    onto: String,
+    expected: git::ReviewedHead,
+) -> AppResult<WorkspaceSnapshot> {
+    with_repo_async(repo_path, move |repo| expected.merge_ref(repo, &onto)).await
 }
 
 #[tauri::command]
@@ -301,9 +301,10 @@ pub(crate) async fn save_conflict(
     repo_path: String,
     path: String,
     text: String,
+    fingerprint: String,
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::save_conflict(repo, &path, &text)
+        git::save_conflict(repo, &path, &text, &fingerprint)
     })
     .await
 }
@@ -313,9 +314,10 @@ pub(crate) async fn reset_to_commit(
     repo_path: String,
     oid: String,
     mode: String,
+    expected: git::ReviewedHead,
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::reset_to_commit(repo, &oid, &mode)
+        git::reset_to_commit(repo, &oid, &mode, &expected)
     })
     .await
 }
@@ -354,8 +356,15 @@ pub(crate) async fn add_remote(
 }
 
 #[tauri::command]
-pub(crate) async fn probe_remote_url(repo_path: String, url: String) -> AppResult<RemoteProbe> {
-    with_repo_async(repo_path, move |repo| git::probe_remote_url(repo, &url)).await
+pub(crate) async fn probe_remote_url(
+    repo_path: String,
+    url: String,
+    activity_id: Option<String>,
+) -> AppResult<RemoteProbe> {
+    with_repo_async(repo_path, move |repo| {
+        activity::with_cancel(activity_id.as_deref(), || git::probe_remote_url(repo, &url))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -404,7 +413,7 @@ pub(crate) async fn rename_remote(
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
         git::rename_remote(repo, &name, &new_name)?;
-        git::snapshot(repo)
+        git::snapshot_with_refs(repo, true)
     })
     .await
 }
@@ -413,7 +422,8 @@ pub(crate) async fn rename_remote(
 pub(crate) async fn delete_remote(repo_path: String, name: String) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
         git::delete_remote(repo, &name)?;
-        git::snapshot(repo)
+        // A tracking ref may still be covered by another remote's fetch spec.
+        git::snapshot_with_refs(repo, true)
     })
     .await
 }
@@ -423,42 +433,43 @@ pub(crate) async fn stash_save(
     repo_path: String,
     message: String,
     include_untracked: bool,
-    paths: Option<Vec<String>>,
+    scope: git::StashScope,
 ) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::stash_save(
-            repo,
-            &message,
-            include_untracked,
-            paths.as_deref().unwrap_or(&[]),
-        )?;
+        scope.save(repo, &message, include_untracked)?;
         git::snapshot(repo)
     })
     .await
 }
 
 #[tauri::command]
-pub(crate) async fn stash_apply(repo_path: String, id: String) -> AppResult<WorkspaceSnapshot> {
+pub(crate) async fn stash_apply(
+    repo_path: String,
+    entry_id: String,
+) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::stash_apply(repo, &id)?;
+        git::stash_apply(repo, &entry_id)?;
         git::snapshot(repo)
     })
     .await
 }
 
 #[tauri::command]
-pub(crate) async fn stash_pop(repo_path: String, id: String) -> AppResult<WorkspaceSnapshot> {
+pub(crate) async fn stash_pop(repo_path: String, entry_id: String) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::stash_pop(repo, &id)?;
+        git::stash_pop(repo, &entry_id)?;
         git::snapshot(repo)
     })
     .await
 }
 
 #[tauri::command]
-pub(crate) async fn stash_drop(repo_path: String, id: String) -> AppResult<WorkspaceSnapshot> {
+pub(crate) async fn stash_drop(
+    repo_path: String,
+    entry_id: String,
+) -> AppResult<WorkspaceSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::stash_drop(repo, &id)?;
+        git::stash_drop(repo, &entry_id)?;
         git::snapshot(repo)
     })
     .await
@@ -467,18 +478,4 @@ pub(crate) async fn stash_drop(repo_path: String, id: String) -> AppResult<Works
 #[tauri::command]
 pub(crate) async fn get_stash_details(repo_path: String, oid: String) -> AppResult<StashDetails> {
     with_repo_async(repo_path, move |repo| git::stash_details(repo, &oid)).await
-}
-
-#[tauri::command]
-pub(crate) async fn get_stash_diff(
-    repo_path: String,
-    oid: String,
-    path: String,
-    ignore_whitespace: Option<bool>,
-) -> AppResult<FileDiff> {
-    let ignore_whitespace = ignore_whitespace.unwrap_or(false);
-    with_repo_async(repo_path, move |repo| {
-        git::stash_file_diff(repo, &oid, &path, ignore_whitespace)
-    })
-    .await
 }

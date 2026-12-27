@@ -1,14 +1,18 @@
-import { pathSegments, sameRepoPath } from "@/lib/format";
+import { normalizeRepoPath, pathSegments, sameRepoPath } from "@/lib/format";
+import { moveRelative } from "@/lib/reorder";
 import type { CommitDraft, CommitEditorState } from "./commit-editor";
 export type { CommitDraft } from "./commit-editor";
 import type { FileDiff } from "@/types/diff";
 import type {
+  AppSession,
   CommitDetails,
   CommitSummary,
-
+  RecentRepo,
   RevisionComparison,
   Selection,
   StashDetails,
+  StashInfo,
+  VcsKind,
   WorkspaceSnapshot,
 } from "@/types/git";
 
@@ -16,6 +20,11 @@ export type View = "changes" | "history" | "stash" | "files";
 export type ResetMode = "soft" | "mixed" | "hard" | "merge" | "keep";
 export const WELCOME_TAB_ID = "welcome";
 export const COMMIT_PAGE = 80;
+
+/** Detached snapshots may still use "HEAD" as their display name. */
+export function checkedOutBranch(snapshot: WorkspaceSnapshot | null | undefined) {
+  return snapshot?.repo.isDetached ? null : snapshot?.repo.currentBranch ?? null;
+}
 
 export function defaultFetchRemote(snapshot: WorkspaceSnapshot | null | undefined) {
   const names = snapshot?.remotes.map((remote) => remote.name) ?? [];
@@ -44,7 +53,7 @@ export type PublishPrompt = {
 };
 
 export type WelcomeTab = { id: typeof WELCOME_TAB_ID; kind: "welcome" };
-export type VcsKind = "git" | "perforce";
+export type { VcsKind } from "@/types/git";
 export type RepoTab = {
   id: string;
   kind: "repo";
@@ -58,10 +67,8 @@ export type AppTab = WelcomeTab | RepoTab;
 
 export type ChangeSelection = Extract<Selection, { type: "change" }>;
 export type HistorySelection = Extract<Selection, { type: "commit" }>;
-export type StashSelection = {
+export type StashSelection = Pick<StashInfo, "id" | "entryId" | "index"> & {
   type: "stash";
-  id: string;
-  index: number;
   path?: string;
 };
 
@@ -79,18 +86,24 @@ export interface RepoSession {
   commitsLoaded: boolean;
   commitsHasMore: boolean;
   commitsLoading: boolean;
+  commitsError?: string;
   historyRevs: string[];
   historyExpanded: string[] | null;
   view: View;
   changeSelection: ChangeSelection | null;
   historySelection: HistorySelection | null;
+  /** Whitespace mode used when this tab last owned the diff panes. */
+  diffWhitespace?: boolean;
   changeDiff: FileDiff | null;
+  changeDiffError: string | null;
   historyDiff: FileDiff | null;
+  historyDiffError: string | null;
   commitDetails: CommitDetails | null;
   comparison: RevisionComparison | null;
   stashSelection: StashSelection | null;
   stashDetails: StashDetails | null;
   stashDiff: FileDiff | null;
+  stashDiffError: string | null;
   fileFocus: FileFocus | null;
   commitDraft: CommitDraft | null;
   commitEditor: CommitEditorState | null;
@@ -102,6 +115,11 @@ export function asVcs(value: string | null | undefined): VcsKind {
 
 export function repoTabId(path: string, vcs: VcsKind = "git"): string {
   return vcs === "perforce" ? `p4:${path}` : `repo:${path}`;
+}
+
+/** Comparison key only. Preserve the original path for tab IDs and native commands. */
+export function repoTabKey(path: string, vcs?: string): string {
+  return repoTabId(normalizeRepoPath(path), asVcs(vcs));
 }
 
 export function emptySession(
@@ -122,12 +140,15 @@ export function emptySession(
     changeSelection: null,
     historySelection: null,
     changeDiff: null,
+    changeDiffError: null,
     historyDiff: null,
+    historyDiffError: null,
     commitDetails: null,
     comparison: null,
     stashSelection: null,
     stashDetails: null,
     stashDiff: null,
+    stashDiffError: null,
     fileFocus: null,
     commitDraft: null,
     commitEditor: null,
@@ -136,15 +157,37 @@ export function emptySession(
 
 /** Retarget relative selections and drafts while invalidating in-flight history loads. */
 export function relocatedSession(session: RepoSession, path: string, name: string): RepoSession {
-  return { ...session, path, commitsLoading: false,
+  return { ...session, path, commitsLoading: false, commitsError: undefined,
     snapshot: session.snapshot ? { ...session.snapshot, repo: { ...session.snapshot.repo, path, name } } : null,
   };
 }
 
-export function lookupPathList(map: Record<string, string[]>, path: string): string[] | null {
-  if (Object.prototype.hasOwnProperty.call(map, path)) return map[path] ?? [];
-  const key = Object.keys(map).find((item) => sameRepoPath(item, path));
-  return key ? (map[key] ?? []) : null;
+type PathLists = Readonly<Record<string, string[]>>;
+// Saved lists are immutable. Build the fallback index once per snapshot, and
+// only when an exact path misses during restoration or a later update.
+const pathKeys = new WeakMap<PathLists, Map<string, string>>();
+
+function pathListKey(lists: PathLists, path: string) {
+  if (Object.prototype.hasOwnProperty.call(lists, path)) return path;
+  let index = pathKeys.get(lists);
+  if (!index) {
+    index = new Map();
+    for (const key of Object.keys(lists)) {
+      const normalized = normalizeRepoPath(key);
+      if (!index.has(normalized)) index.set(normalized, key);
+    }
+    pathKeys.set(lists, index);
+  }
+  return index.get(normalizeRepoPath(path));
+}
+
+export function lookupPathList(lists: PathLists, path: string): string[] | null {
+  const key = pathListKey(lists, path);
+  return key === undefined ? null : lists[key] ?? [];
+}
+
+export function withPathList(lists: PathLists, path: string, values: string[]) {
+  return { ...lists, [pathListKey(lists, path) ?? path]: values };
 }
 
 export function repoNameFromPath(path: string): string {
@@ -162,6 +205,33 @@ export function tabFromPath(path: string, name?: string, vcs: VcsKind = "git"): 
     branch: null,
     isDetached: false,
   };
+}
+
+/** Match aliases like findRepoTab while retaining the first path for native commands. */
+export function restoreWorkspaceTabs(session: AppSession, recents: readonly RecentRepo[], opened: readonly AppTab[] = []) {
+  const entries = session.openRepos?.length ? session.openRepos : session.openPaths.map(path => ({ path, vcs: "git" }));
+  const names = new Map<string, string>();
+  for (const recent of recents) {
+    const key = repoTabKey(recent.path, recent.vcs);
+    if (!names.has(key)) names.set(key, recent.name);
+  }
+  const open = new Map<string, RepoTab>();
+  for (const entry of entries) {
+    const vcs = asVcs(entry.vcs);
+    const key = repoTabKey(entry.path, vcs);
+    if (!open.has(key)) open.set(key, tabFromPath(entry.path, names.get(key), vcs));
+  }
+  // A tab opened during startup already has a live ID and possibly a snapshot.
+  for (const tab of opened) {
+    if (tab.kind === "repo") open.set(repoTabKey(tab.path, tab.vcs), tab);
+  }
+  const tabs = Array.from(open.values());
+  if (session.active === WELCOME_TAB_ID || !tabs.length) return { tabs, activeId: WELCOME_TAB_ID };
+
+  // Sessions predating Perforce stored the Git path without a tab prefix.
+  const path = session.active.replace(/^(?:repo|p4):/, "");
+  const activeKey = repoTabKey(path, session.active.startsWith("p4:") ? "perforce" : "git");
+  return { tabs, activeId: (open.get(activeKey) ?? tabs[0]).id };
 }
 
 export function tabFromSnapshot(snapshot: WorkspaceSnapshot): RepoTab {
@@ -200,13 +270,6 @@ export function reorderAppTabs(
 ): AppTab[] {
   const from = tabs.findIndex((tab) => tab.id === fromId);
   if (from < 0) return tabs;
-  const next = [...tabs];
-  const [item] = next.splice(from, 1);
-  let insert = next.findIndex((tab) => tab.id === toId);
-  if (insert < 0) return tabs;
-  if (place === "after") insert += 1;
-  next.splice(insert, 0, item);
-  const unchanged =
-    next.length === tabs.length && next.every((tab, index) => tab.id === tabs[index].id);
-  return unchanged ? tabs : next;
+  const target = tabs.findIndex((tab) => tab.id === toId);
+  return moveRelative(tabs, from, target, place);
 }

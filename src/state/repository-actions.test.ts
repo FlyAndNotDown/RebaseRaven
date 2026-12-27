@@ -1,20 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
-import { orderReplayCommits, replayCommitBatch, repositoryUndoAction } from "./repository-actions";
+import { comparisonPair, orderReplayCommits, replayCommitBatch, repositoryUndoAction } from "./repository-actions";
+import type { HeadScope } from "./use-head-scope";
 
 describe("repository-owned delayed actions", () => {
   it("undoes the repository that created a notification after switching tabs", () => {
     let activeTabId = "repo-a";
     const heads = new Map([["repo-a", "a2"], ["repo-b", "b2"]]);
-    const undo = vi.fn(async (tabId = activeTabId) => {
+    const scope = { tabId: activeTabId, repoPath: "/project", branch: "main", headId: "a2" };
+    const undo = vi.fn(async ({ tabId }: HeadScope) => {
       heads.set(tabId, tabId === "repo-a" ? "a1" : "b1");
       return true;
     });
-    const action = repositoryUndoAction(activeTabId, undo);
+    const action = repositoryUndoAction(scope, () => true, undo);
     activeTabId = "repo-b";
     action.onClick();
-    expect(undo).toHaveBeenCalledWith("repo-a");
+    expect(undo).toHaveBeenCalledWith(scope);
     expect(heads.get("repo-a")).toBe("a1");
-    expect(heads.get("repo-b")).toBe("b2");
+    expect(heads.get(activeTabId)).toBe("b2");
   });
 
   it("keeps a sequential batch on its original repository across asynchronous tab switches", async () => {
@@ -73,4 +75,10 @@ describe("commit replay order", () => {
     expect(execution).not.toBe(displayed);
     expect(displayed.map((commit) => commit.id)).toEqual(["child", "parent"]);
   });
+});
+
+it.each([100, 200])("compares from parent to child even with parent author time %i", parentTime => {
+  const parent = { id: "parent", timestamp: parentTime };
+  const child = { id: "child", timestamp: 100 };
+  expect(comparisonPair([child, parent])).toEqual({ base: parent, head: child });
 });

@@ -1,61 +1,31 @@
 use super::*;
 
-pub fn repo_info(repo: &Repository) -> AppResult<RepoInfo> {
-    read_repo_info(repo, None)
-}
-
-fn read_repo_info(repo: &Repository, catalog: Option<&refs::RefCatalog>) -> AppResult<RepoInfo> {
-    let path = canonical_workdir(repo)?;
+fn read_repo_info(repo: &Repository, catalog: &refs::RefCatalog) -> AppResult<RepoInfo> {
+    let path = workdir_owned(repo)?;
+    let path = path.canonicalize().unwrap_or(path);
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("repository")
         .to_string();
 
-    // A snapshot already has the branch tips. Standalone queries (pull and
-    // push) should not have to enumerate every ref to find the current one.
-    let (head_id, current_branch, is_detached) = if let Some(refs) = catalog {
-        let head = refs.head(repo);
-        let (branch, detached) = refs.current_branch(repo, head.as_deref());
-        (head, branch, detached)
-    } else {
-        let branch = symbolic_branch(repo);
-        let head = head_oid(repo);
-        let detached = branch.is_none() && head.is_some();
-        (
-            head,
-            if detached {
-                Some("HEAD".into())
-            } else {
-                branch
-            },
-            detached,
-        )
-    };
+    let head_id = catalog.head(repo);
+    let (current_branch, is_detached) = catalog.current_branch(repo, head_id.as_deref());
     let mut ahead = None;
     let mut behind = None;
     let mut upstream = None;
-    if let Some(local) = head_id
-        .as_deref()
-        .filter(|_| !is_detached && current_branch.is_some())
-    {
-        let tracking = match catalog {
-            Some(refs) => refs.upstream_oid(repo),
-            None => rev_parse(repo, "@{upstream}"),
-        };
-        if let Some(tracking) = tracking {
-            upstream = catalog
-                .and_then(refs::RefCatalog::upstream_name)
-                .or_else(|| upstream_name(repo));
-            if let Some((a, b)) = cached_ahead_behind(repo, local, &tracking) {
-                ahead = Some(a);
-                behind = Some(b);
-            }
+    if let (Some(local), Some(tracking)) = (head_id.as_deref(), catalog.upstream_oid(repo)) {
+        upstream = catalog.upstream_name();
+        if let Some((a, b)) = ahead_behind(repo, catalog, local, &tracking) {
+            ahead = Some(a);
+            behind = Some(b);
         }
     }
 
+    let rebase = rebase_progress(repo);
+    let operation = operation_with_progress(repo, rebase.as_ref());
     Ok(RepoInfo {
-        path: path.to_string_lossy().into_owned(),
+        path: git_path_string(&path)?,
         name,
         current_branch,
         head_id,
@@ -63,26 +33,9 @@ fn read_repo_info(repo: &Repository, catalog: Option<&refs::RefCatalog>) -> AppR
         ahead,
         behind,
         upstream,
-        rebase: rebase_progress(repo),
-        operation: git_operation(repo),
+        rebase,
+        operation,
     })
-}
-
-fn upstream_name(repo: &Repository) -> Option<String> {
-    let output = run_git(
-        repo.workdir(),
-        &["rev-parse", "--abbrev-ref", "@{upstream}"],
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if name.is_empty() || name == "@{upstream}" {
-        None
-    } else {
-        Some(name)
-    }
 }
 
 pub fn status_snapshot(repo: &Repository) -> AppResult<StatusSnapshot> {
@@ -102,7 +55,7 @@ pub fn workspace_refs(repo: &Repository) -> AppResult<WorkspaceRefs> {
 
 fn read_workspace_refs(repo: &Repository, include_remote: bool) -> AppResult<WorkspaceRefs> {
     let refs = refs::RefCatalog::read(repo, include_remote)?;
-    let info = read_repo_info(repo, Some(&refs))?;
+    let info = read_repo_info(repo, &refs)?;
     let branches = refs.branch_list(info.current_branch.clone(), info.is_detached);
     Ok(WorkspaceRefs {
         repo: info,
@@ -130,153 +83,161 @@ pub(super) fn status_from_git(root: &Path) -> AppResult<StatusSnapshot> {
     parse_porcelain(&output.stdout)
 }
 
+pub(super) fn status_fields(bytes: &[u8]) -> AppResult<impl Iterator<Item = &[u8]>> {
+    if !bytes.is_empty() && !bytes.ends_with(&[0]) {
+        return Err(AppError::msg("Incomplete Git file status"));
+    }
+    Ok(bytes.split(|&byte| byte == 0))
+}
+
+// These names return to Git as literal action targets. A lossy conversion
+// could redirect an action to a different file containing U+FFFD.
+pub(super) fn status_path(field: Option<&[u8]>) -> AppResult<&str> {
+    let path = field
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| AppError::msg("Missing path in Git file status"))?;
+    std::str::from_utf8(path).map_err(|_| AppError::msg(INVALID_GIT_PATH))
+}
+
 pub(super) fn parse_porcelain(bytes: &[u8]) -> AppResult<StatusSnapshot> {
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
-    let mut rest = bytes;
-
-    while !rest.is_empty() {
-        if rest[0] == 0 {
-            rest = &rest[1..];
+    let mut fields = status_fields(bytes)?;
+    while let Some(record) = fields.next() {
+        if record.is_empty() {
             continue;
         }
-        if rest.len() < 3 {
-            break;
-        }
-        let x = rest[0] as char;
-        let y = rest[1] as char;
-        rest = &rest[3..];
-        let (first, next) = split_z(rest);
-        let first = String::from_utf8_lossy(first).into_owned();
-        // With -z a rename is written as `XY new\0old\0`.
-        let (path, old_path, next) = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
-            let (second, next) = split_z(next);
-            (
-                first,
-                Some(String::from_utf8_lossy(second).into_owned()),
-                next,
-            )
-        } else {
-            (first, None, next)
+        let &[x, y, b' ', ref name @ ..] = record else {
+            return Err(AppError::msg("Invalid Git status record"));
         };
-        rest = next;
-
-        if x == '?' || y == '?' {
-            unstaged.push(FileStatus {
-                path,
-                old_path: None,
-                kind: "untracked".to_string(),
-                staged: false,
-            });
-            continue;
-        }
-
-        if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
-            unstaged.push(FileStatus {
-                path,
-                old_path,
-                kind: "conflicted".to_string(),
-                staged: false,
-            });
-            continue;
-        }
-
-        if x != ' ' {
-            staged.push(FileStatus {
-                path: path.clone(),
-                old_path: old_path.clone(),
-                kind: kind_from_xy(x).to_string(),
-                staged: true,
-            });
-        }
-        if y != ' ' {
-            unstaged.push(FileStatus {
-                path,
-                old_path,
-                kind: kind_from_xy(y).to_string(),
-                staged: false,
-            });
+        let path = status_path(Some(name))?;
+        // Porcelain -z puts the destination first. Only the side reporting a
+        // rename or copy should display its source, even when both sides changed.
+        let has_source = |code| matches!(code, b'R' | b'C');
+        let source = if has_source(x) || has_source(y) {
+            Some(status_path(fields.next())?)
+        } else {
+            None
+        };
+        let file = |code, staged| FileStatus {
+            path: path.to_owned(),
+            old_path: source.filter(|_| has_source(code)).map(str::to_owned),
+            kind: kind_from_xy(code).to_owned(),
+            staged,
+        };
+        match (x, y) {
+            (b'!', b'!') => continue,
+            (b'?', _) | (_, b'?') => unstaged.push(file(b'?', false)),
+            (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => unstaged.push(file(b'U', false)),
+            _ => {
+                if x != b' ' {
+                    staged.push(file(x, true));
+                }
+                if y != b' ' {
+                    unstaged.push(file(y, false));
+                }
+            }
         }
     }
-
     Ok(StatusSnapshot { staged, unstaged })
 }
 
-pub(super) fn split_z(bytes: &[u8]) -> (&[u8], &[u8]) {
-    match bytes.iter().position(|&byte| byte == 0) {
-        Some(index) => (&bytes[..index], &bytes[index + 1..]),
-        None => (bytes, &[]),
-    }
-}
-
-pub(super) fn kind_from_xy(code: char) -> &'static str {
+pub(super) fn kind_from_xy(code: u8) -> &'static str {
     match code {
-        'A' => "added",
-        'D' => "deleted",
-        'R' => "renamed",
-        'C' => "copied",
-        'T' => "typechange",
-        'U' => "conflicted",
+        b'?' => "untracked",
+        b'A' => "added",
+        b'D' => "deleted",
+        b'R' => "renamed",
+        b'C' => "copied",
+        b'T' => "typechange",
+        b'U' => "conflicted",
         _ => "modified",
     }
 }
 
-pub(super) fn cached_ahead_behind(
+fn ahead_behind(
     repo: &Repository,
+    catalog: &refs::RefCatalog,
     local: &str,
     upstream: &str,
 ) -> Option<(usize, usize)> {
+    if local == upstream {
+        return Some((0, 0));
+    }
+    // Identical tips can have different ancestry in shallow repositories
+    // and in repositories with grafts or replacement objects.
+    let cacheable = !catalog.has_replacements
+        && ["GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE"]
+            .iter()
+            .all(|key| std::env::var_os(key).is_none())
+        && ["shallow", "info/grafts"]
+            .iter()
+            .all(|path| matches!(repo.commondir().join(path).try_exists(), Ok(false)));
+    if !cacheable {
+        return count_commits(repo, local, upstream);
+    }
+
     struct Entry {
+        common: PathBuf,
         local: String,
         upstream: String,
-        ahead: usize,
-        behind: usize,
+        counts: (usize, usize),
     }
     static CACHE: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    let matches = |entry: &Entry| {
+        entry.common == repo.commondir() && entry.local == local && entry.upstream == upstream
+    };
     if let Ok(guard) = cache.lock() {
-        if let Some(hit) = guard
-            .iter()
-            .find(|entry| entry.local == local && entry.upstream == upstream)
-        {
-            return Some((hit.ahead, hit.behind));
+        if let Some(hit) = guard.iter().find(|entry| matches(entry)) {
+            return Some(hit.counts);
         }
     }
-    let output = run_git(
-        repo.workdir(),
-        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut parts = text.split_whitespace();
-    let ahead = parts.next()?.parse().ok()?;
-    let behind = parts.next()?.parse().ok()?;
+    let counts = count_commits(repo, local, upstream)?;
     if let Ok(mut guard) = cache.lock() {
-        guard.retain(|entry| entry.local != local || entry.upstream != upstream);
+        guard.retain(|entry| !matches(entry));
         guard.push(Entry {
+            common: repo.commondir().to_owned(),
             local: local.to_string(),
             upstream: upstream.to_string(),
-            ahead,
-            behind,
+            counts,
         });
         if guard.len() > 8 {
             let extra = guard.len() - 8;
             guard.drain(0..extra);
         }
     }
-    Some((ahead, behind))
+    Some(counts)
 }
 
-pub(super) fn snapshot_mutex(root: &Path) -> Arc<Mutex<()>> {
-    static GATES: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+fn count_commits(repo: &Repository, local: &str, upstream: &str) -> Option<(usize, usize)> {
+    // Use the same tips as the snapshot even if another process moves a ref.
+    let range = format!("{local}...{upstream}");
+    let output = run_git_stdout(
+        repo.workdir(),
+        &["rev-list", "--left-right", "--count", &range, "--"],
+    )
+    .ok()?;
+    let mut parts = std::str::from_utf8(&output).ok()?.split_whitespace();
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+fn snapshot_mutex(root: &Path) -> Arc<Mutex<()>> {
+    use std::sync::Weak;
+
+    type Gates = HashMap<PathBuf, Weak<Mutex<()>>>;
+    static GATES: OnceLock<Mutex<Gates>> = OnceLock::new();
     let gates = GATES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = gates.lock().unwrap_or_else(|err| err.into_inner());
-    map.entry(root.to_path_buf())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
+    if let Some(gate) = map.get(root).and_then(Weak::upgrade) {
+        return gate;
+    }
+    // Only concurrent readers need to share a gate. Forget inactive worktrees
+    // when a new read starts, including paths that will never be opened again.
+    map.retain(|_, gate| gate.strong_count() > 0);
+    let gate = Arc::new(Mutex::new(()));
+    map.insert(root.to_owned(), Arc::downgrade(&gate));
+    gate
 }
 
 pub fn snapshot(repo: &mut Repository) -> AppResult<WorkspaceSnapshot> {
@@ -326,4 +287,28 @@ pub fn snapshot_with_refs(
             head_commit,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_gates_are_shared_only_while_the_worktree_has_readers() {
+        let path = Path::new("example/worktree");
+        let first = snapshot_mutex(path);
+        let held = first.lock().unwrap();
+        let waiting = snapshot_mutex(path);
+        assert!(waiting.try_lock().is_err());
+        assert!(snapshot_mutex(Path::new("example/other"))
+            .try_lock()
+            .is_ok());
+        let previous = Arc::downgrade(&first);
+        drop(held);
+        drop(first);
+        assert!(Arc::ptr_eq(&waiting, &snapshot_mutex(path)));
+        drop(waiting);
+        assert!(previous.upgrade().is_none());
+        assert!(snapshot_mutex(path).try_lock().is_ok());
+    }
 }

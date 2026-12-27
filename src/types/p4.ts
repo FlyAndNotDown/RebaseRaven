@@ -17,14 +17,23 @@ export interface P4File {
   localPath: string;
   action: string;
   rev: string;
+  digest?: string;
+  fileSize?: string;
   shelved: boolean;
   binary: boolean;
   status: string;
   detail: string;
 }
 
+export interface P4RevertFile {
+  change: string;
+  path: string;
+  action: string;
+  rev: string;
+}
+
 export interface P4SubmitSelection {
-  paths: string[];
+  files: Pick<P4File, "depotPath" | "action" | "rev" | "digest" | "fileSize">[];
   total: number;
   stream: boolean;
 }
@@ -231,7 +240,7 @@ export interface P4UnshelveRequest {
 }
 
 export interface P4HistoryCursor { depotPath: string; beforeRevision: number }
-export interface P4PathHistoryRequest { user: string; client: string; query: string; before: number | null; limit: number; scanLimit: number }
+export interface P4HistoryRequest { user: string; client: string; query: string; before: number | null; limit: number; scanLimit: number }
 export interface P4RevisionPage { revisions: P4Revision[]; next: P4HistoryCursor | null }
 
 export type P4FileVersion = { kind: "revision"; depotPath: string; revision: string } | { kind: "workspace" };

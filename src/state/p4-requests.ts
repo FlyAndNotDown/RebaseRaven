@@ -12,10 +12,10 @@ export async function withP4Login<T>(request: () => Promise<T>, login: () => Pro
   }
 }
 
-export function pendingDiffRequest(connection: P4Connection, change: string, file: string, shelved: boolean, ignoreWhitespace = false) {
+export function pendingDiffRequest(connection: P4Connection, change: string, file: string, shelved: boolean, ignoreWhitespace: boolean, signal: AbortSignal) {
   return () => shelved
-    ? p4Api.shelfDiff(connection, file, change, ignoreWhitespace)
-    : p4Api.openedDiff(connection, file, ignoreWhitespace);
+    ? p4Api.shelfDiff(connection, file, change, ignoreWhitespace, signal)
+    : p4Api.openedDiff(connection, file, ignoreWhitespace, signal);
 }
 
 /** Passive reads must never turn an expired ticket into a login prompt. */

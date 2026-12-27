@@ -9,11 +9,11 @@ import type { useP4Workspace } from "./use-p4-workspace";
 import { useActivityActions } from "./activity-context";
 
 type SyncOptions = Pick<ReturnType<typeof useP4Workspace>,
-  "sessionRef" | "lockMutation" | "guard" | "refreshFiles" | "recoverFiles" | "reloadPending" | "bumpFiles" | "report"
+  "sessionRef" | "cache" | "lockMutation" | "guard" | "refreshFiles" | "recoverFiles" | "reloadPending" | "bumpFiles" | "report"
 >;
 
 export function useP4Sync({
-  sessionRef, lockMutation, guard, refreshFiles, recoverFiles, reloadPending, bumpFiles, report,
+  sessionRef, cache, lockMutation, guard, refreshFiles, recoverFiles, reloadPending, bumpFiles, report,
 }: SyncOptions, autoResolve: boolean) {
   const { runActivity } = useActivityActions();
   const run = useCallback(async (task:
@@ -28,13 +28,17 @@ export function useP4Sync({
     const release = lockMutation(current);
     if (!release) return null;
     try {
-      const { output, autoResolve: resolved } = await guard(current.connection, () =>
+      const result = await guard(current.connection, () =>
         runActivity(label, current.connection.client, async id => {
+          // A reservation may finish after a close or reconnect, even at the same root.
+          if (cache.current.get(current.tabId)?.connection !== current.connection) return null;
           if (task.kind === "latest") return p4Api.sync(current.connection, task.paths, id, autoResolve);
           task.onActivity?.(id);
           return { output: await p4Api.getRevision(current.connection, task.request, id), autoResolve: null };
         }, true, current.tabId),
       );
+      if (!result) return null;
+      const { output, autoResolve: resolved } = result;
       if (!preview) {
         const notice = p4SyncNotice(output, resolved);
         toast[notice.kind](notice.message);
@@ -59,7 +63,7 @@ export function useP4Sync({
     } finally {
       release();
     }
-  }, [sessionRef, lockMutation, runActivity, bumpFiles, autoResolve, guard, reloadPending, refreshFiles, recoverFiles, report]);
+  }, [sessionRef, cache, lockMutation, runActivity, bumpFiles, autoResolve, guard, reloadPending, refreshFiles, recoverFiles, report]);
 
   const sync = useCallback(async (paths: string[] = []) => {
     await run({ kind: "latest", paths });

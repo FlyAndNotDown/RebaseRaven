@@ -78,6 +78,37 @@ describe("previewed Perforce operation results", () => {
 });
 
 describe("pending workspace refreshes", () => {
+  it.each([
+    ["a", "A", "b", "c"],
+    ["c", "b", "a", "A"],
+    ["\uE000", "😀", "Z", "z"],
+  ])("merges refreshed files in stable path order starting with %s", (...names) => {
+    const shelf = { ...file("A"), shelved: true };
+    const original = [shelf, ...names.map(file)];
+    const additions = [file("z"), file("A"), file("0")];
+    const paths = new Set(additions.map(item => item.depotPath));
+    const rows = additions.map(item => ({ change: "42", file: item }));
+    const kept = original.filter(item => item.shelved || !paths.has(item.depotPath));
+    const expected = [...kept, ...additions].sort((a, b) => {
+      const left = a.depotPath.toLowerCase(), right = b.depotPath.toLowerCase();
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
+    const pending = [change("42", "", original)];
+    const result = mergeOpenedFiles(pending, paths, rows)!;
+    expect(result[0].files).toEqual(expected);
+    expect(pending[0].files).toEqual([shelf, ...names.map(file)]);
+  });
+
+  it("requests a full refresh for ambiguous or shelved opened rows", () => {
+    const row = { change: "42", file: file("a.txt") };
+    const paths = new Set([row.file.depotPath]);
+    expect(mergeOpenedFiles([change()], paths, [row, row])).toBeNull();
+    expect(mergeOpenedFiles([change()], paths, [{ ...row, file: { ...row.file, shelved: true } }])).toBeNull();
+    const moved = { ...row.file, action: "move/delete" };
+    const unsorted = change("42", "", [file("z"), file("b"), moved]);
+    expect(mergeOpenedFiles([unsorted], paths, [row])).toBeNull();
+  });
+
   it("moves only the refreshed opened file and preserves its shelf and unrelated conflict", () => {
     const opened = file("note.txt");
     const shelved = { ...opened, shelved: true };

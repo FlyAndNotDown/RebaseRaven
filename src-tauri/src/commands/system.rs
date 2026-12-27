@@ -16,8 +16,12 @@ pub(crate) async fn list_recents(app: AppHandle) -> AppResult<Vec<RecentRepo>> {
 }
 
 #[tauri::command]
-pub(crate) async fn forget_recent(path: String, app: AppHandle) -> AppResult<Vec<RecentRepo>> {
-    blocking(move || recents::forget_repo(&app, &path)).await
+pub(crate) async fn forget_recent(
+    path: String,
+    vcs: Option<String>,
+    app: AppHandle,
+) -> AppResult<Vec<RecentRepo>> {
+    blocking(move || recents::forget_repo(&app, &path, vcs.as_deref())).await
 }
 
 #[tauri::command]

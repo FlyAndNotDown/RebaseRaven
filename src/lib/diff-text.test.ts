@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns } from "./diff-text";
+import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, visibleDiffText } from "./diff-text";
 
 function assert(condition: boolean, message: string) {
   expect(condition, message).toBe(true);
@@ -87,6 +87,44 @@ function sharedIndentStaysPlain() {
 }
 
 describe("diffLineSpans", () => {
+  it("keeps search and syntax offsets aligned with displayed spans across mixed line endings", () => {
+    const lines = [
+      { kind: "context", content: "leading\rtext\r" },
+      { kind: "delete", content: "before\rend" },
+      { kind: "add", content: "after end" },
+      { kind: "add", content: "extra  \t\r" },
+      { kind: "context", content: "" },
+    ];
+    const rendered = diffLineSpans(lines).map(row => row.map(span => span.text).join(""));
+    expect(lines.map(visibleDiffText)).toEqual(rendered);
+    expect(visibleDiffText({ kind: "hunk", content: "@@ -2 +2 @@ heading" })).toBe("");
+  });
+
+  it.each([
+    ["😀", "😁"],
+    ["\u{1f600}", "\u{1f200}"],
+    ["\u{20000}", "\u{20001}"],
+  ])("keeps complete characters when replacing %s with %s", (before, after) => {
+    const spans = diffLineSpans([
+      { kind: "delete", content: `start ${before} end` },
+      { kind: "add", content: `start ${after} end` },
+    ]);
+    for (const [index, character] of [before, after].entries()) {
+      expect(spans[index].map(span => [span.text, span.changed])).toEqual([
+        ["start ", false], [character, true], [" end", false],
+      ]);
+    }
+  });
+
+  it("keeps shared characters whole beside an inserted character", () => {
+    const [before, after] = diffLineSpans([
+      { kind: "delete", content: "😀" },
+      { kind: "add", content: "😁😀" },
+    ]);
+    expect(before).toEqual([{ text: "😀", changed: false }]);
+    expect(after).toEqual([{ text: "😁", changed: true }, { text: "😀", changed: false }]);
+  });
+
   it("keeps a long internal run plain and marks only the spaces and tabs before CR", () => {
     const text = " ".repeat(40_000) + "value";
     const [row] = diffLineSpans([{ kind: "add", content: text + " \t\r" }]);
@@ -141,6 +179,11 @@ describe("hunkLabel", () => {
 });
 
 describe("languageFor", () => {
+  it.each(["constructor", "nested/__proto__", "file.constructor", "//depot/file.__proto__#2"])(
+    "uses plain text for unknown names and extensions such as %s",
+    path => expect(languageFor(path)).toBeNull(),
+  );
+
   it("maps extensions and well-known file names", () => {
     expect(languageFor("Source/Game/Actor.h")).toBe("cpp");
     expect(languageFor("src/App.tsx")).toBe("tsx");
@@ -161,6 +204,12 @@ describe("textColumns", () => {
   });
   it("counts wide characters as two columns and ignores CR", () => {
     expect(textColumns("ＡＢa\r")).toBe(5);
+  });
+  it("keeps tab stops and supplementary character widths consistent on long lines", () => {
+    const prefix = "long ".repeat(500);
+    expect(textColumns(prefix + "éλ")).toBe(prefix.length + 2);
+    expect(textColumns(prefix + "\u{20000}\t\r😀")).toBe(prefix.length + 5);
+    expect(textColumns("a".repeat(4096) + "\u6587")).toBe(4098);
   });
 });
 

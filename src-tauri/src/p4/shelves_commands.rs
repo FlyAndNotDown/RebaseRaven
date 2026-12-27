@@ -6,8 +6,15 @@ pub(crate) async fn p4_list_shelves(
     user: String,
     client: String,
     before: Option<u64>,
+    loaded: usize,
+    activity_id: String,
 ) -> AppResult<p4::P4ChangePage> {
-    blocking(move || p4::list_shelves(&connection, &user, &client, before)).await
+    blocking(move || {
+        crate::activity::with_cancel(Some(&activity_id), || {
+            p4::list_shelves(&connection, &user, &client, before, loaded)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -32,14 +39,17 @@ pub(crate) async fn p4_shelf_diff(
     depot_path: String,
     change_id: String,
     ignore_whitespace: Option<bool>,
+    activity_id: String,
 ) -> AppResult<diff::FileDiff> {
     blocking(move || {
-        p4::shelf_diff(
-            &connection,
-            &depot_path,
-            &change_id,
-            ignore_whitespace.unwrap_or(false),
-        )
+        crate::activity::with_cancel(Some(&activity_id), || {
+            p4::shelf_diff(
+                &connection,
+                &depot_path,
+                &change_id,
+                ignore_whitespace.unwrap_or(false),
+            )
+        })
     })
     .await
 }

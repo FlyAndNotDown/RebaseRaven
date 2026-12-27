@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
+import { fillText } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -13,7 +15,7 @@ let container: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
   setLanguagePreference("en");
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  stubResizeObserver();
   vi.spyOn(HTMLElement.prototype,"getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
@@ -25,10 +27,8 @@ async function key(target: EventTarget, key: string, options: KeyboardEventInit 
 }
 async function query(text: string) {
   const input=document.querySelector("input")!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,text);
-    input.dispatchEvent(new Event("input",{bubbles:true}));
-  });return input;
+  await fillText(input, text);
+  return input;
 }
 
 it("opens with Ctrl+F and Cmd+F, navigates with Enter, and closes before a dialog", async () => {
@@ -42,6 +42,31 @@ it("opens with Ctrl+F and Cmd+F, navigates with Enter, and closes before a dialo
   expect((await key(input,"Escape")).defaultPrevented).toBe(true);expect(document.querySelector('input')).toBeNull();
   await key(document.body,"f",{metaKey:true});expect(document.querySelector("input")?.value).toBe("alpha");
   await query("absent");expect(document.querySelector('[role="status"]')?.textContent).toBe("No matches");
+});
+
+it("reads visible code on the first query and reuses it for subsequent searches", async () => {
+  const read = vi.fn(() => "alpha\rBeta");
+  const diff = {
+    path: "notes.txt", oldPath: null, binary: false, truncated: false,
+    lines: [
+      { kind: "hunk", content: "@@ -1 +1 @@ alphaBeta", oldLineno: null, newLineno: null },
+      { kind: "context", get content() { return read(); }, oldLineno: 1, newLineno: 1 },
+    ],
+  };
+  await act(async () => root.render(<TooltipProvider>
+    <DiffSearchScope lines={diff}><DiffSearchBar /></DiffSearchScope>
+  </TooltipProvider>));
+  read.mockClear();
+  await key(document.body, "f", { ctrlKey: true });
+  expect(read).not.toHaveBeenCalled();
+  await query("alpha");
+  expect(read).toHaveBeenCalledOnce();
+  await query("alphaBeta");
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("1 / 1");
+  expect(read).toHaveBeenCalledOnce();
+  await query("absent");
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("No matches");
+  expect(read).toHaveBeenCalledOnce();
 });
 
 it("routes find to the foremost dialog and leaves unrelated dialogs alone", async () => {
@@ -98,6 +123,86 @@ it("releases the viewport after locating a virtual row and can revisit a single 
   }
 });
 
+it("moves the active highlight between split rows and clears it when the search changes", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const lines = ["first match", "next match"].map((content, index) => ({
+    kind: "context", content, oldLineno: index + 1, newLineno: index + 1,
+  }));
+  const diff = { path: "notes.txt", oldPath: null, binary: false, truncated: false, lines };
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  const align = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: align });
+  try {
+    await act(async () => root.render(<TooltipProvider>
+      <DiffSearchScope lines={diff}><DiffSearchBar /><DiffCode diff={diff} split /></DiffSearchScope>
+    </TooltipProvider>));
+    await key(document.body, "f", { ctrlKey: true });
+    const input = await query("match");
+    const active = () => align.mock.contexts.at(-1) as HTMLElement;
+    const row = (index: number) => container.querySelectorAll("[data-split-row]")[index];
+    expect(row(0).contains(active())).toBe(true);
+    const activeStyle = active().className;
+    expect(row(1).querySelector("mark")?.className).not.toBe(activeStyle);
+    await key(input, "Enter");
+    expect(row(1).contains(active())).toBe(true);
+    for (const mark of row(1).querySelectorAll("mark")) expect(mark.className).toBe(activeStyle);
+    for (const mark of row(0).querySelectorAll("mark")) expect(mark.className).not.toBe(activeStyle);
+    await query("next");
+    expect(row(0).querySelector("mark")).toBeNull();
+    expect([...row(1).querySelectorAll("mark")].map(mark => mark.textContent)).toEqual(["next", "next"]);
+    await key(input, "Escape");
+    expect(container.querySelector("mark")).toBeNull();
+  } finally {
+    if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});
+
+it("reuses measured columns and wraps the wider side of an offscreen pair after resize", async () => {
+  const listeners: (() => void)[] = [];
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      if (target.getAttribute("data-slot") === "scroll-area-viewport") {
+        listeners.push(() => this.callback([], this));
+      }
+    }
+    unobserve() {}
+    disconnect() {}
+  });
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const read = vi.fn(() => "\u6587".repeat(80));
+  const lines = Array.from({ length: 200 }, (_, index) => ({
+    kind: index === 110 ? "delete" : index === 111 ? "add" : "context",
+    get content() { return index === 111 ? read() : index === 151 ? "destination" : "short"; },
+    oldLineno: index === 111 ? null : index + 1, newLineno: index === 110 ? null : index + 1,
+  }));
+  const diff = { path: "notes.txt", oldPath: null, binary: false, truncated: false, lines };
+  await act(async () => root.render(<TooltipProvider>
+    <DiffSearchScope lines={diff}><DiffSearchBar /><DiffCode diff={diff} split /></DiffSearchScope>
+  </TooltipProvider>));
+  const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  const scrollTo = vi.fn();
+  Object.assign(viewport, { scrollTo });
+  Object.defineProperty(viewport, "clientHeight", { value: 160 });
+  let width = 816;
+  Object.defineProperty(viewport, "clientWidth", { get: () => width });
+  read.mockClear();
+  await act(async () => listeners.forEach(resize => resize()));
+  expect(read).not.toHaveBeenCalled();
+  await key(document.body, "f", { ctrlKey: true });
+  const input = await query("destination");
+  // The pair occupies one row with four wrapped lines at 45 columns per side.
+  expect(scrollTo).toHaveBeenLastCalledWith({ top: (149 + 4) * 20 - 80 });
+  width = 1600;
+  read.mockClear();
+  await act(async () => listeners.forEach(resize => resize()));
+  await key(input, "Enter");
+  expect(read).not.toHaveBeenCalled();
+  expect(scrollTo).toHaveBeenLastCalledWith({ top: (149 + 2) * 20 - 80 });
+  expect(canvas).toHaveBeenCalledOnce();
+});
+
 it("uses the rendered height of wrapped split rows when jumping to a distant match", async () => {
   const observers = new Map<Element, (height: number) => void>();
   vi.stubGlobal("ResizeObserver", class {
@@ -113,7 +218,7 @@ it("uses the rendered height of wrapped split rows when jumping to a distant mat
   });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   const lines = Array.from({ length: 200 }, (_, index) => ({
-    kind: "context", content: index === 150 ? "destination" : "sample", oldLineno: index + 1, newLineno: index + 1,
+    kind: index === 50 || index === 90 ? "add" : "context", content: index === 150 ? "destination" : "sample", oldLineno: index + 1, newLineno: index + 1,
   }));
   const diff = { path: "notes.txt", oldPath: null, binary: false, truncated: false, lines };
   await act(async () => root.render(<TooltipProvider>
@@ -126,10 +231,22 @@ it("uses the rendered height of wrapped split rows when jumping to a distant mat
   const first = viewport.querySelector<HTMLElement>("[data-split-row]")!;
   expect(first.style.height).toBe("");
   const resize = observers.get(first)!;
+  await key(document.body, "F7");
+  expect(jump).toHaveBeenCalledOnce();
   await act(async () => resize(60));
+  expect(jump).toHaveBeenCalledOnce();
   await key(document.body, "f", { ctrlKey: true });
   await query("destination");
   expect(jump).toHaveBeenCalledWith({ top: 60 + 149 * 20 - 80 });
+  jump.mockClear();
+  await act(async () => resize(80));
+  expect(jump).not.toHaveBeenCalled();
+  await act(async () => root.render(<TooltipProvider>
+    <DiffSearchScope lines={diff}><DiffSearchBar /><DiffCode diff={diff} /></DiffSearchScope>
+  </TooltipProvider>));
+  expect(jump).toHaveBeenCalledExactlyOnceWith({ top: 150 * 20 - 80 });
+  await key(document.body, "F7");
+  expect(jump).toHaveBeenLastCalledWith({ top: 90 * 20 - 160 / 3 });
 });
 
 it("ignores retained inactive workspaces even when they still have layout rectangles", async () => {

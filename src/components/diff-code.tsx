@@ -1,11 +1,11 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
-import { useTranslation } from "react-i18next";
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
+import { formatNumber, useTranslation } from "@/i18n";
 import { useDiffSearch } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { changeRange, hunkChanges, isChange, lineRefs, splitRows, type SplitRow } from "@/lib/diff-select";
-import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, type StyledSpan, type TextSpan } from "@/lib/diff-text";
+import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, visibleDiffText, type StyledSpan, type TextSpan, type TokenRange } from "@/lib/diff-text";
 import { useVisibleText } from "@/lib/use-visible-text";
 import { lineMatches, searchSpans, type TextIndex, type TextMatch } from "@/lib/text-search";
 import { useSyntax } from "@/lib/use-file-syntax";
@@ -22,6 +22,7 @@ const NO_PICKS: ReadonlySet<number> = new Set();
 // to its taller side, then reuse that height for scroll padding and search.
 function useDiffRows(count: number, estimates: number[] | null) {
   const [measured, setMeasured] = useState<{ estimates: number[]; heights: number[] } | null>(null);
+  if (measured && measured.estimates !== estimates) setMeasured(null);
   const heights = measured?.estimates === estimates ? measured.heights : estimates;
   const rows = useWindowedRows(heights ?? count, heights ? 8 : DIFF_ROW_HEIGHT);
   const { viewport, start, end } = rows;
@@ -48,16 +49,16 @@ function useDiffRows(count: number, estimates: number[] | null) {
   return rows;
 }
 
-function useSyntaxRanges(diff: FileDiff, spans: TextSpan[][]) {
+function useSyntaxRanges(diff: FileDiff) {
   const source = useMemo(() => {
     const language = languageFor(diff.path);
     if (!language) return null;
-    const lines = diff.lines.map((line, index) => ({
+    const lines = diff.lines.map(line => ({
       kind: line.kind,
-      text: spans[index].map(span => span.text).join(""),
+      text: visibleDiffText(line),
     }));
     return { kind: "diff" as const, language, lines };
-  }, [diff, spans]);
+  }, [diff]);
   return useSyntax(source);
 }
 
@@ -76,20 +77,19 @@ export const DiffCode = memo(function DiffCode({
   lineActions?: DiffLineActions;
   split?: boolean;
 }) {
-  const { t, i18n } = useTranslation();
-  const formatNumber = (value: number) => new Intl.NumberFormat(i18n.resolvedLanguage ?? "en").format(value);
+  const { t } = useTranslation();
+  const staged = lineActions?.staged;
+  const canDiscard = !staged && lineActions?.allowDiscard;
   const search = useDiffSearch();
   const lineSpans = useMemo(() => diffLineSpans(diff.lines), [diff]);
-  const syntax = useSyntaxRanges(diff, lineSpans);
-  const widest = useMemo(
-    () =>
-      diff.lines.reduce(
-        (max, line) => Math.max(max, textColumns(line.kind === "hunk" ? hunkLabel(line.content) : line.content)),
-        0,
-      ),
-    [diff],
-  );
-  const hunks = useMemo(() => hunkChanges(diff.lines), [diff]);
+  const syntax = useSyntaxRanges(diff);
+  // The text widths are independent of pane size, split mode and font metrics.
+  const columns = useMemo(() => diff.lines.map(line =>
+    textColumns(line.kind === "hunk" ? hunkLabel(line.content) : line.content),
+  ), [diff.lines]);
+  const widest = useMemo(() => columns.reduce((max, width) => Math.max(max, width), 0), [columns]);
+  const canSelect = Boolean(lineActions);
+  const hunks = useMemo(() => canSelect ? hunkChanges(diff.lines) : null, [diff.lines, canSelect]);
   const pairs = useMemo(() => (split ? splitRows(diff.lines) : null), [diff, split]);
   const [paneWidth, setPaneWidth] = useState(0);
   const [ch, setCh] = useState(7.2);
@@ -103,21 +103,21 @@ export const DiffCode = memo(function DiffCode({
     if (!pairs) return null;
     return pairs.map((row) => {
       if (row.kind === "hunk" || charsPerSide <= 0) return DIFF_ROW_HEIGHT;
-      const wraps = (index: number | null) => {
-        if (index === null) return 1;
-        return Math.max(1, Math.ceil(textColumns(diff.lines[index].content) / charsPerSide));
-      };
-      return Math.max(wraps(row.left), wraps(row.right)) * DIFF_ROW_HEIGHT;
+      const left = row.left === null ? 0 : columns[row.left];
+      const right = row.right === null ? 0 : columns[row.right];
+      return Math.max(1, Math.ceil(Math.max(left, right) / charsPerSide)) * DIFF_ROW_HEIGHT;
     });
-  }, [charsPerSide, diff, pairs]);
+  }, [charsPerSide, columns, pairs]);
   const rows = useDiffRows(diff.lines.length, estimatedHeights);
   const { id: matchId, line: matchLine, start: matchStart, end: matchEnd } = search?.active ?? {};
   const pendingJump = useRef<"requested" | "waitingForRow" | null>(null);
   const viewport = rows.viewport;
+  const target = search?.preview?.line;
+  const jumpToChange = search?.preview?.ownsScroll ? target : undefined;
 
   useLayoutEffect(() => {
-    pendingJump.current = matchId === undefined ? null : "requested";
-  }, [viewport, matchId, matchLine, matchStart, matchEnd, search?.navigationId, diff.path, split]);
+    pendingJump.current = jumpToChange !== undefined || matchId === undefined ? null : "requested";
+  }, [viewport, matchId, matchLine, matchStart, matchEnd, search?.navigationId, diff.path, split, jumpToChange]);
 
   // A distant match takes two renders: scroll to its virtual row, then align the mark once it mounts.
   useLayoutEffect(() => {
@@ -134,16 +134,33 @@ export const DiffCode = memo(function DiffCode({
       viewport.scrollTo({ top: Math.max(0, top - viewport.clientHeight / 2) });
     }
   });
-  // Picks belong to one diff; a reloaded diff starts with none.
-  const [picks, setPicks] = useState<{ diff: FileDiff; set: ReadonlySet<number>; anchor: number | null }>(
-    () => ({ diff, set: NO_PICKS, anchor: null }),
+  const targetRow = useMemo(() => {
+    if (target === undefined) return -1;
+    return pairs ? pairs.findIndex(row => row.kind === "pair" && (row.left === target || row.right === target)) : target;
+  }, [pairs, target]);
+  const targetTop = targetRow >= 0 ? rows.offsetAt(targetRow) : undefined;
+  // Measurements refine offsets without issuing another navigation request.
+  const scrollToChange = useEffectEvent((node: HTMLElement) => {
+    if (targetTop !== undefined) node.scrollTo({ top: Math.max(0, targetTop - node.clientHeight / 3) });
+  });
+  useLayoutEffect(() => {
+    if (viewport && jumpToChange !== undefined) scrollToChange(viewport);
+  }, [viewport, jumpToChange, split]);
+
+  // The same diff can become read-only or switch sides while a selection is open.
+  const scope = useMemo(() => ({ diff, staged }), [diff, staged]);
+  const [picks, setPicks] = useState<{ scope: typeof scope; set: ReadonlySet<number>; anchor: number | null }>(
+    () => ({ scope, set: NO_PICKS, anchor: null }),
   );
-  const picked = picks.diff === diff ? picks.set : NO_PICKS;
-  const anchor = picks.diff === diff ? picks.anchor : null;
+  if (picks.scope !== scope) setPicks({ scope, set: NO_PICKS, anchor: null });
+  const picked = picks.scope === scope ? picks.set : NO_PICKS;
+  const anchor = picks.scope === scope ? picks.anchor : null;
   const drag = useRef<{ base: ReadonlySet<number>; from: number; adding: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [pendingDiscard, setConfirmDiscard] = useState<{ diff: FileDiff; indices: number[] } | null>(null);
-  const confirmDiscard = pendingDiscard?.diff === diff ? pendingDiscard.indices : null;
+  const [pendingDiscard, setConfirmDiscard] = useState<{ scope: typeof scope; indices: number[] } | null>(null);
+  const confirmDiscard = canDiscard && pendingDiscard?.scope === scope ? pendingDiscard.indices : null;
+  if (pendingDiscard && !confirmDiscard) setConfirmDiscard(null);
+  useLayoutEffect(() => { drag.current = null; }, [scope]);
 
   useEffect(() => {
     const end = () => {
@@ -156,13 +173,12 @@ export const DiffCode = memo(function DiffCode({
   useLayoutEffect(() => {
     const node = rows.viewport;
     if (!node || !split) return;
+    const context = document.createElement("canvas").getContext("2d");
     const measure = () => {
       const pre = node.querySelector("pre");
       const width = pre?.clientWidth || node.clientWidth;
       setPaneWidth((current) => (current === width ? current : width));
-      if (!pre) return;
-      const context = document.createElement("canvas").getContext("2d");
-      if (!context) return;
+      if (!pre || !context) return;
       context.font = getComputedStyle(pre).font;
       const measured = context.measureText("0").width;
       if (measured > 0) setCh((current) => (Math.abs(current - measured) < 0.05 ? current : measured));
@@ -174,7 +190,7 @@ export const DiffCode = memo(function DiffCode({
   }, [rows.viewport, split]);
 
   function setPicked(set: ReadonlySet<number>, nextAnchor: number | null) {
-    setPicks({ diff, set, anchor: nextAnchor });
+    setPicks({ scope, set, anchor: nextAnchor });
   }
 
   function pressLine(event: MouseEvent, index: number) {
@@ -194,7 +210,7 @@ export const DiffCode = memo(function DiffCode({
 
   function enterLine(event: MouseEvent, index: number) {
     const current = drag.current;
-    if (!current || (event.buttons & 1) === 0) return;
+    if (!current || busy || (event.buttons & 1) === 0) return;
     const next = new Set(current.base);
     for (const item of changeRange(diff.lines, current.from, index)) {
       if (current.adding) next.add(item);
@@ -204,17 +220,19 @@ export const DiffCode = memo(function DiffCode({
   }
 
   async function run(action: LineAction, indices: number[]) {
-    if (!lineActions || indices.length === 0) return;
+    if (!lineActions || busy || !indices.length || (action === "discard" && !canDiscard)) return;
     setBusy(true);
     try {
-      if (await lineActions.onApply(action, lineRefs(diff.lines, indices))) setPicked(NO_PICKS, null);
+      if (await lineActions.onApply(action, lineRefs(diff.lines, indices))) {
+        setPicks(current => current.scope === scope ? { scope, set: NO_PICKS, anchor: null } : current);
+      }
     } finally {
       setBusy(false);
     }
   }
 
   function request(action: LineAction, indices: number[]) {
-    if (action === "discard") setConfirmDiscard({ diff, indices });
+    if (action === "discard") setConfirmDiscard({ scope, indices });
     else void run(action, indices);
   }
 
@@ -252,30 +270,27 @@ export const DiffCode = memo(function DiffCode({
       "select-none",
       selectable && "cursor-pointer hover:bg-diff-hunk/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
       picked.has(index) && "bg-diff-hunk/25",
+      target !== undefined && index >= target && index < (search?.preview?.end ?? 0) && "shadow-[inset_2px_0_0_var(--diff-hunk)]",
     );
   }
 
   function lineText(index: number, wrap = false) {
-    const spans = styleSpans(lineSpans[index] ?? [], syntax?.[index]);
-    const { kind, content } = diff.lines[index];
     const matches = search?.matches;
-    if (matches && matches.rows[index + 1] - matches.rows[index] > 256) {
-      return <DenseSearchLine spans={spans} kind={kind} wrap={wrap} length={content.length}
-        viewport={viewport} line={index} index={matches} active={search?.active} />;
-    }
-    return <DiffLineText spans={spans} kind={kind} wrap={wrap} active={search?.active?.id}
-      matches={matches?.length ? lineMatches(matches, index) : undefined} />;
+    const count = matches ? matches.rows[index + 1] - matches.rows[index] : 0;
+    return <StyledLine line={diff.lines[index]} index={index} wrap={wrap}
+      text={lineSpans[index]} ranges={syntax?.at(index)} viewport={viewport}
+      matches={count > 0 ? matches : undefined} active={search?.active?.line === index ? search.active : undefined} />;
   }
 
   function hunkActions(index: number) {
-    const hunkLines = hunks.get(index);
+    const hunkLines = hunks?.get(index);
     if (!lineActions || !hunkLines?.length) return null;
     return (
       <span className="sticky right-2 ml-auto flex shrink-0 gap-1 pl-4 font-sans">
         <HunkButton disabled={busy} onClick={() => request(forward, hunkLines)}>
           {t(forward === "stage" ? "git-files.stageHunk" : "git-files.unstageHunk")}
         </HunkButton>
-        {lineActions.allowDiscard ? (
+        {canDiscard ? (
           <HunkButton disabled={busy} onClick={() => request("discard", hunkLines)}>
             {t("git-files.discardHunk")}
           </HunkButton>
@@ -373,7 +388,7 @@ export const DiffCode = memo(function DiffCode({
           <Button size="xs" disabled={busy} onClick={() => request(forward, [...picked])}>
             {t(forward === "stage" ? "git-files.stageLines" : "git-files.unstageLines")}
           </Button>
-          {lineActions.allowDiscard ? (
+          {canDiscard ? (
             <Button size="xs" variant="outline" disabled={busy} onClick={() => request("discard", [...picked])}>
               {t("git-files.discardLines")}
             </Button>
@@ -383,7 +398,7 @@ export const DiffCode = memo(function DiffCode({
           </Button>
         </div>
       ) : null}
-      <ScrollArea className="min-h-0 flex-1" gutter={false} viewportRef={rows.viewportRef} viewportClassName="[overflow-anchor:none]">
+      <ScrollArea className="min-h-0 flex-1" gutter={false} viewportRef={rows.viewportRef}>
         <pre
           className={cn("font-mono text-[12px] leading-5 [tab-size:4]", pairs && "w-full")}
           style={pairs ? undefined : { minWidth: `calc(${DIFF_GUTTER} + ${widest}ch)` }}
@@ -393,9 +408,6 @@ export const DiffCode = memo(function DiffCode({
             ? pairs.slice(rows.start, rows.end).map((row, offset) => splitRow(row, rows.start + offset))
             : diff.lines.slice(rows.start, rows.end).map((_, offset) => unifiedRow(rows.start + offset))}
           <div className="transition-none" style={{ height: rows.after }} />
-          {diff.truncated ? (
-            <div className="px-3 py-2 text-muted-foreground">{t("git-files.truncated")}</div>
-          ) : null}
         </pre>
       </ScrollArea>
       <Dialog open={confirmDiscard !== null} onOpenChange={(open) => !open && setConfirmDiscard(null)}>
@@ -469,6 +481,27 @@ function marker(line: DiffLine) {
   if (line.kind === "delete") return "-";
   return line.kind === "hunk" ? "" : " ";
 }
+
+// Scrolling and gutter selection change the surrounding rows much more often
+// than their syntax or search decorations. Only the active row needs the cursor.
+const StyledLine = memo(function StyledLine({ line, index, wrap, text, ranges, viewport, matches, active }: {
+  line: DiffLine;
+  index: number;
+  wrap: boolean;
+  text: TextSpan[];
+  ranges?: TokenRange[];
+  viewport: HTMLElement | null;
+  matches?: TextIndex;
+  active?: TextMatch;
+}) {
+  const spans = useMemo(() => styleSpans(text, ranges), [text, ranges]);
+  if (matches && matches.rows[index + 1] - matches.rows[index] > 256) {
+    return <DenseSearchLine spans={spans} kind={line.kind} wrap={wrap} length={line.content.length}
+      viewport={viewport} line={index} index={matches} active={active} />;
+  }
+  return <DiffLineText spans={spans} kind={line.kind} wrap={wrap} active={active?.id}
+    matches={matches && lineMatches(matches, index)} />;
+});
 
 interface LineTextProps {
   spans: StyledSpan[];

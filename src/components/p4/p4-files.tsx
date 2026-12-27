@@ -25,10 +25,10 @@ import {
 } from "@/components/ui/context-menu";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { FileTreeSkeleton } from "@/components/skeletons";
-import { normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
+import { foldRepoPath, normalizeRepoPath, pathsIgnoreCase, sameRepoPath } from "@/lib/format";
 import { notifyP4Error } from "@/lib/p4-output-notice";
 import { errorMessage, gitApi, isCancelled } from "@/lib/git";
-import { joinRoot, type SearchNode } from "@/lib/file-search";
+import { joinRoot, rootFolderName, trimRootSeparators, type SearchNode } from "@/lib/file-search";
 import { p4Api, relativeToRoot, workspaceFilePath } from "@/lib/p4";
 import { p4DisplayText } from "@/lib/p4-display";
 import { useWorkspaceSearch } from "./use-workspace-search";
@@ -38,7 +38,8 @@ import { useP4Pick } from "@/state/p4-context";
 import { setAnalyticsP4FilesMode } from "@/state/analytics-screen";
 import type { P4Connection, P4DirEntry, P4EntryStatus } from "@/types/p4";
 
-import { DirectoryQueue, refreshDirectories } from "./directory-queue";
+import { DirectoryQueue } from "@/lib/directory-queue";
+import { refreshDirectories } from "@/lib/p4-directory-refresh";
 import { useTreeCache, type P4TreeEntry } from "./p4-tree-cache";
 
 export function P4Files() {
@@ -50,7 +51,7 @@ export function P4Files() {
   const [moving, setMoving] = useState<string | null>(null);
   const [operation, setOperation] = useState<{ kind: P4OperationKind; path: string; depot: boolean } | null>(null);
   const root = p4.connection?.root ?? "";
-  const workspaceRoot: FileTreeEntry = { path: root, name: root.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || root, dir: true };
+  const workspaceRoot: FileTreeEntry = { path: root, name: rootFolderName(root) || root, dir: true };
   const depotRoot: FileTreeEntry = { path: "//", name: "//", dir: true };
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<"workspace" | "depot">("workspace");
@@ -59,11 +60,12 @@ export function P4Files() {
   const connection = p4.connection;
   const connectionKey = JSON.stringify(connection);
   const searchFiles = useCallback(
-    async (needle: string) => {
+    async (needle: string, signal: AbortSignal) => {
       if (!connection) return { hits: [], truncated: false, scope: "" };
       try {
-        return await p4Api.searchDepot(connection, needle);
+        return await p4Api.searchDepot(connection, needle, signal);
       } catch (caught) {
+        if (signal.aborted) throw caught;
         const message = errorMessage(caught);
         if (message && message !== "Login cancelled" && !isCancelled(caught)) notifyP4Error(message);
         throw caught;
@@ -74,12 +76,35 @@ export function P4Files() {
   const depotQuery = useFileQuery(connectionKey, mode === "depot" ? query : "", searchFiles, 450);
   const workspaceQuery = useWorkspaceSearch(mode === "workspace" ? connection : null, query);
   const fileQuery = mode === "depot" ? depotQuery : workspaceQuery;
-  useEffect(() => {
-    const target = JSON.parse(connectionKey) as P4Connection | null;
-    if (!target || mode !== "depot" || !query.trim()) return;
-    const cancel = () => { void p4Api.cancelDepotSearch(target).catch(() => {}); };
-    return cancel;
-  }, [connectionKey, mode, query]);
+  const searchKey = JSON.stringify([connectionKey, mode, query.trim()]);
+  // Keep one queue across result trees. Native reads from a previous search
+  // occupy their slots until they settle, even after the tree is unmounted.
+  const [searchReads] = useState(() => new DirectoryQueue<P4TreeEntry[]>());
+  useLayoutEffect(() => () => searchReads.reset(), [searchKey, searchReads]);
+
+  async function loadSearchDirectory(path: string) {
+    if (!connection) return null;
+    const { signal } = searchReads;
+    try {
+      return await searchReads.run(path, async active => {
+        const depot = mode === "depot";
+        const next = depot
+          ? await p4.listDepot(path)
+          : await p4.listDir(relativeToRoot(root, path));
+        active.throwIfAborted();
+        const shown = next.map(presentFile);
+        const statuses = await p4Api.listingStatus(connection, path, depot).catch(() => []);
+        active.throwIfAborted();
+        return mergeListingStatus(shown, statuses, depot);
+      });
+    } catch (caught) {
+      if (signal.aborted || isCancelled(caught)) return null;
+      const message = errorMessage(caught);
+      if (message && message !== "Login cancelled") notifyP4Error(message);
+      return null;
+    }
+  }
+
   const searchNodes = useMemo<SearchNode[]>(() => {
     if (!fileQuery.result) return [];
     return fileQuery.result.hits
@@ -102,28 +127,44 @@ export function P4Files() {
   const revealId = useRef(0);
   const [reveal, setReveal] = useState<TreeReveal | null>(null);
 
-  function choose(path: string) { setSelected(path); setSelectedIsFile(true); }
-  function chooseDirectory(path: string) { setSelected(path); setSelectedIsFile(false); }
+  useLayoutEffect(() => () => { revealId.current++; }, [connectionKey]);
+
+  function cancelReveal() {
+    revealId.current++;
+    setReveal(null);
+  }
+
+  function selectPath(path: string, file: boolean) {
+    cancelReveal();
+    setSelected(path);
+    setSelectedIsFile(file);
+  }
+  function choose(path: string) { selectPath(path, true); }
+  function chooseDirectory(path: string) { selectPath(path, false); }
+
+  function revealPath(next: TreeReveal) {
+    setQuery("");
+    setMode(next.mode);
+    setReveal(next);
+    setSelected(next.path);
+    setSelectedIsFile(!next.dir);
+  }
 
   async function revealLocation(entry: FileTreeEntry, target: "workspace" | "depot") {
     if (!connection) return;
+    const id = ++revealId.current;
+    setReveal(null);
     try {
       const located = await p4Api.locate(connection, entry.path);
+      if (id !== revealId.current) return;
       const path = target === "depot" ? located.depot : located.local;
       if (!path) {
         toast.error(t("p4.thatPathIsNotInThisWorkspace"));
         return;
       }
-      setQuery("");
-      setMode(target);
-      setReveal({ id: ++revealId.current, mode: target, path, dir: entry.dir });
-      if (entry.dir) {
-        setSelected(path);
-        setSelectedIsFile(false);
-        return;
-      }
-      choose(path);
+      revealPath({ id, mode: target, path, dir: entry.dir });
     } catch (caught) {
+      if (id !== revealId.current || isCancelled(caught)) return;
       const message = errorMessage(caught);
       if (message && message !== "Login cancelled") notifyP4Error(message);
     }
@@ -150,13 +191,28 @@ export function P4Files() {
       <ContextMenuItem onSelect={() => chooseDirectory(entry.path)}><HistoryIcon />{t("git-files.history")}</ContextMenuItem>
     </ContextMenuContent>;
     const path = p4TreeTarget(entry.path, entry.dir);
+    function integrateDirectory() {
+      if (!connection) return;
+      if (mode === "depot") return p4.openIntegration({ source: path });
+      const relative = relativeToRoot(root, entry.path);
+      if (!relative && !sameRepoPath(root, entry.path)) {
+        toast.error(t("p4.thatPathIsNotInThisWorkspace"));
+        return;
+      }
+      const clientPath = joinRoot(`//${connection.client}`, relative);
+      p4.openIntegration({ target: joinRoot(clientPath, "...") });
+    }
     return (
       <ContextMenuContent className="min-w-60">
         <ContextMenuItem disabled={p4.busy} onClick={() => void p4.sync([path])}>
           <DownloadIcon />{t("p4.getLatest")}</ContextMenuItem>
         <ContextMenuItem disabled={p4.busy} onSelect={() => setRevisionTarget({ path: entry.path, recursive: entry.dir })}>
           <HistoryIcon />{t("p4.getRevision")}</ContextMenuItem>
-        {entry.dir ? <ContextMenuItem disabled={p4.busy} onClick={() => p4.openIntegration(mode === "depot" ? {source:path} : {target:`//${connection?.client}/${relativeToRoot(root,entry.path).replace(/\/+$/, "")}${relativeToRoot(root,entry.path) ? "/" : ""}...`})}><GitMergeIcon />{t("p4.integration.title")}</ContextMenuItem> : null}
+        {entry.dir ? (
+          <ContextMenuItem disabled={p4.busy} onClick={integrateDirectory}>
+            <GitMergeIcon />{t("p4.integration.title")}
+          </ContextMenuItem>
+        ) : null}
         {entry.dir && mode === "workspace" ? <>
           <ContextMenuItem disabled={p4.busy} onClick={() => void p4.reconcile(entry.path)}><ListChecksIcon />{t("p4.reconcileReview.menu")}</ContextMenuItem>
           <ContextMenuItem disabled={p4.busy} onClick={() => p4.openClean(entry.path)}><BrushCleaningIcon />{t("p4.clean.menu")}</ContextMenuItem>
@@ -206,10 +262,7 @@ export function P4Files() {
     <>
       {moving ? <P4MoveDialog key={`${connectionKey}:${moving}`} source={moving} onClose={() => setMoving(null)} onMoved={(destination) => {
         const path = workspaceFilePath(root, destination);
-        setQuery("");
-        setSelected(path);
-        setSelectedIsFile(true);
-        setReveal({ id: ++revealId.current, mode: "workspace", path, dir: false });
+        revealPath({ id: ++revealId.current, mode: "workspace", path, dir: false });
       }} /> : null}
       {operation ? <P4OperationDialog key={`${connectionKey}:${operation.kind}:${operation.path}`} operation={operation.kind} path={operation.path} depot={operation.depot} onClose={() => setOperation(null)} /> : null}
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
@@ -218,9 +271,9 @@ export function P4Files() {
           <FileTreeFilter
             title={mode === "depot" ? t("p4.depot") : t("p4.workspace")}
             query={query}
-            onQuery={setQuery}
+            onQuery={value => { cancelReveal(); setQuery(value); }}
             placeholder={mode === "depot" ? t("p4.nameOrDepotname") : t("p4.filterFiles")}
-            leading={<TreeMode mode={mode} onMode={setMode} />}
+            leading={<TreeMode mode={mode} onMode={value => { cancelReveal(); setMode(value); }} />}
           />
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden py-1">
             {root ? (
@@ -276,7 +329,7 @@ export function P4Files() {
                         ) : null
                       ) : (
                       <FilteredFileTree
-                        key={JSON.stringify([connectionKey,mode,query.trim()])}
+                        key={searchKey}
                         depth={1}
                         nodes={searchNodes}
                         toPath={searchPath}
@@ -284,26 +337,7 @@ export function P4Files() {
                         onOpenFile={choose}
                         onOpenDirectory={chooseDirectory}
                         decorate={decorateSearchEntry}
-                        onLoadDir={async (path) => {
-                          if (!connection) return null;
-                          try {
-                            const depot = mode === "depot";
-                            const next = depot
-                              ? await p4.listDepot(path)
-                              : await p4.listDir(relativeToRoot(root, path));
-                            const shown = next.map(presentFile);
-                            try {
-                              const statuses = await p4Api.listingStatus(connection, path, depot);
-                              return mergeListingStatus(shown, statuses, depot);
-                            } catch {
-                              return shown;
-                            }
-                          } catch (caught) {
-                            const message = errorMessage(caught);
-                            if (message && message !== "Login cancelled") notifyP4Error(message);
-                            return null;
-                          }
-                        }}
+                        onLoadDir={loadSearchDirectory}
                         menu={fileMenu}
                       />
                       )}
@@ -511,9 +545,8 @@ function P4DirectoryTree({
 
 function p4TreeTarget(path: string, dir: boolean) {
   if (!dir) return path;
-  const trimmed = path.replace(/[/\\]+$/, "");
-  if (trimmed.endsWith("...")) return trimmed;
-  return trimmed.startsWith("//") ? `${trimmed}/...` : `${trimmed}${trimmed.includes("\\") ? "\\" : "/"}...`;
+  const trimmed = trimRootSeparators(path);
+  return trimmed.endsWith("...") ? trimmed : joinRoot(path, "...");
 }
 
 function TreeMode({
@@ -565,28 +598,26 @@ function useRevealTree(
   useEffect(() => { resolvedRef.current = onResolved; }, [onResolved]);
   useEffect(() => {
     if (!reveal || completed.current === reveal) return;
-    let live = true;
-    void expandTree(load, reveal.path, reveal.dir).then(result => {
-      if (!live) return;
+    const controller = new AbortController();
+    void expandTree(load, reveal, controller.signal).then(result => {
+      if (!result || controller.signal.aborted) return;
       completed.current = reveal;
       setOpen(current => new Set([...current, ...result.open]));
       if (result.path !== reveal.path) resolvedRef.current(result.path);
     });
-    return () => { live = false; };
+    return () => controller.abort();
   }, [reveal, load, setOpen, epoch]);
-}
-
-function normalizeTreePath(path: string) {
-  return path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
 async function expandTree(
   load: (dir: string) => Promise<P4TreeEntry[]>,
-  target: string,
-  openTarget: boolean,
+  { path: target, dir: openTarget, mode }: TreeReveal,
+  signal: AbortSignal,
 ) {
   const open: string[] = [];
-  const wanted = normalizeTreePath(target);
+  const windows = mode === "workspace" && pathsIgnoreCase();
+  const separator = windows ? "\\" : "/";
+  const wanted = foldRepoPath(target, windows);
   let current = "";
   for (let depth = 0; depth < 40; depth += 1) {
     let children: P4TreeEntry[];
@@ -595,7 +626,8 @@ async function expandTree(
     } catch {
       return { open, path: target };
     }
-    const exact = children.find((child) => normalizeTreePath(child.path) === wanted);
+    if (signal.aborted) return null;
+    const exact = children.find(child => foldRepoPath(child.path, windows) === wanted);
     if (exact) {
       if (openTarget && exact.dir) {
         open.push(exact.path);
@@ -608,7 +640,7 @@ async function expandTree(
       return { open, path: exact.path };
     }
     const next = children.find(
-      (child) => child.dir && wanted.startsWith(`${normalizeTreePath(child.path)}/`),
+      child => child.dir && wanted.startsWith(foldRepoPath(child.path, windows) + separator),
     );
     if (!next || next.path === current) return { open, path: target };
     open.push(next.path);
@@ -651,15 +683,17 @@ function mergeListingStatus(entries: P4TreeEntry[], statuses: P4EntryStatus[], d
   if (statuses.length === 0) return entries;
   const byPath = new Map<string, P4EntryStatus>();
   const byName = new Map<string, P4EntryStatus>();
-  const nameKey = (name: string) => pathsIgnoreCase() ? name.toLowerCase() : name;
+  const windows = !depot && pathsIgnoreCase();
+  const separator = windows ? "\\" : "/";
   for (const status of statuses) {
-    byPath.set(normalizeRepoPath(status.path), status);
-    const name = nameKey(status.path.split(pathsIgnoreCase() ? /[/\\]/ : /\//).pop() ?? "");
+    const key = foldRepoPath(status.path, windows);
+    byPath.set(key, status);
+    const name = key.slice(key.lastIndexOf(separator) + 1);
     if (name) byName.set(name, status);
   }
   return entries.map((entry) => {
     if (entry.dir) return entry;
-    const found = byPath.get(normalizeRepoPath(entry.path)) ?? byName.get(nameKey(entry.name));
+    const found = byPath.get(foldRepoPath(entry.path, windows)) ?? byName.get(windows ? entry.name.toLowerCase() : entry.name);
     if (!found && depot) return entry;
     const status = found?.status ?? "local";
     const detail = found?.detail || (found ? "" : "Not in the depot");

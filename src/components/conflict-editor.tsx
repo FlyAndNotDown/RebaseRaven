@@ -1,3 +1,4 @@
+import { ConflictHistory } from "@/lib/conflict-history";
 import { ConflictBlocks } from "./conflict-blocks";
 import { SyntaxText, SyntaxTextarea } from "@/components/syntax-text";
 import { DiffSearchBar, DiffSearchButton, DiffSearchScope, DiffSearchSelection } from "@/components/diff-search";
@@ -10,6 +11,7 @@ import {
   applyConflictChoice,
   conflictHunks,
   conflictSegments,
+  hasConflictMarkers,
   replaceRange,
   setConflictSide,
   visibleBody,
@@ -17,7 +19,7 @@ import {
   type ConflictSegment,
 } from "@/lib/conflict-text";
 import { errorMessage, gitApi } from "@/lib/git";
-import { hasConflictMarkers } from "@/lib/three-way-text";
+import type { ConflictView } from "@/types/git";
 import { cn } from "@/lib/utils";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { useGitPick } from "@/state/git-context";
@@ -25,7 +27,7 @@ import { useGitPick } from "@/state/git-context";
 export function ConflictEditor({ repoPath, path, rebasing }: { repoPath: string; path: string; rebasing: boolean }) {
   useTranslation();
   const { saveConflict, resolveConflict, runMergetool } = useGitPick(["saveConflict", "resolveConflict", "runMergetool"]);
-  const [view, setView] = useState<{ text: string; binary: boolean } | null>(null);
+  const [view, setView] = useState<ConflictView | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -44,7 +46,10 @@ export function ConflictEditor({ repoPath, path, rebasing }: { repoPath: string;
     <Button size="xs" variant="outline" onClick={() => void runMergetool(path)}>{t("git-files.openMergeTool")}</Button>
   </div>;
   return <ConflictTextEditor key={repoPath + path} path={path} initialText={view.text} current={current} incoming={incoming}
-    onSave={async (text) => { await saveConflict(path, view.text.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text); }}
+    onSave={async text => {
+      const result = view.text.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text;
+      await saveConflict(path, result, view.fingerprint);
+    }}
     onExternal={async () => { await runMergetool(path); }} />;
 }
 
@@ -61,14 +66,15 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   displayError?: (error: unknown) => string;
 }) {
   useTranslation();
-  const [text, setText] = useState(() => initialText.replace(/\r\n/g, "\n"));
+  const [history] = useState(() => new ConflictHistory(initialText.replace(/\r\n/g, "\n")));
+  const [revision, setRevision] = useState(history.state);
+  const { text, canUndo, canRedo } = revision;
   const [whole, setWhole] = useState(false);
   const { prefs, setDiffOptions } = useWorkspacePick(["prefs", "setDiffOptions"]);
   const split = prefs.diffSplit;
   const editor = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const textRef = useRef(text);
   const busyRef = useRef(false);
   const blocked = busy || disabled;
   useLayoutEffect(() => { busyRef.current = blocked; }, [blocked]);
@@ -81,22 +87,14 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
     catch (caught) { setError(displayError(caught)); }
     finally { busyRef.current = false; setBusy(false); }
   }
-  const save = () => perform(async () => { await onSave?.(textRef.current); });
+  const save = () => perform(async () => { await onSave?.(history.state.text); });
   const runExternal = () => perform(async () => {
-    const next = await onExternal(textRef.current);
-    if (typeof next === "string") replaceText(next.replace(/\r\n/g, "\n"), true);
+    const next = await onExternal(history.state.text);
+    if (typeof next === "string") setRevision(history.edit(next.replace(/\r\n/g, "\n")));
   });
   const [active, setActive] = useState(0);
-  const [canUndo, setCanUndo] = useState(false);
-  const [canRedo, setCanRedo] = useState(false);
   const pendingScroll = useRef<number | null>(null);
   const hunkRefs = useRef<Array<HTMLDivElement | null>>([]);
-  const past = useRef<string[]>([]);
-  const future = useRef<string[]>([]);
-  const echo = useRef(false);
-  useLayoutEffect(() => {
-    textRef.current = text;
-  });
   const hunks = useMemo(() => conflictHunks(text), [text]);
   const segments = useMemo(() => conflictSegments(text, hunks), [text, hunks]);
   const searchLines = useMemo(() => text.split("\n"), [text]);
@@ -109,61 +107,11 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
     hunkRefs.current[index]?.scrollIntoView({ block: "center" });
   }, [text, shown]);
 
-  useEffect(() => {
-    const id = window.setTimeout(() => {
-      echo.current = false;
-    }, 0);
-    return () => window.clearTimeout(id);
-  }, [text]);
-
-  function replaceText(next: string, record: boolean) {
-    const currentText = textRef.current;
-    if (next === currentText) return;
-    if (record) {
-      past.current.push(currentText);
-      if (past.current.length > 200) past.current.shift();
-      future.current = [];
-      setCanUndo(true);
-      setCanRedo(false);
-    }
-    echo.current = true;
-    textRef.current = next;
-    setText(next);
-  }
-
   function edit(next: string) {
-    if (blocked || echo.current) return;
-    replaceText(next, true);
+    // Block offsets belong to the rendered revision.
+    if (busyRef.current || history.state !== revision) return;
+    setRevision(history.edit(next));
   }
-
-  function undo() {
-    const prev = past.current.pop();
-    if (prev == null) return;
-    future.current.push(textRef.current);
-    setCanUndo(past.current.length > 0);
-    setCanRedo(true);
-    echo.current = true;
-    textRef.current = prev;
-    setText(prev);
-  }
-
-  function redo() {
-    const next = future.current.pop();
-    if (next == null) return;
-    past.current.push(textRef.current);
-    setCanUndo(true);
-    setCanRedo(future.current.length > 0);
-    echo.current = true;
-    textRef.current = next;
-    setText(next);
-  }
-
-  const undoRef = useRef(undo);
-  const redoRef = useRef(redo);
-  useLayoutEffect(() => {
-    undoRef.current = undo;
-    redoRef.current = redo;
-  });
 
   useEffect(() => {
     function onKey(event: globalThis.KeyboardEvent) {
@@ -180,19 +128,21 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
         if (field && (!field.closest("[data-conflict-editor]") || field.closest('[role="search"]'))) return;
       }
       event.preventDefault();
-      if (undoKey) undoRef.current();
-      else redoRef.current();
+      setRevision(undoKey ? history.undo() : history.redo());
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [history]);
 
   function choose(index: number, side: ConflictSide) {
-    const next = applyConflictChoice(textRef.current, index, side);
-    const count = conflictHunks(next).length;
-    const focus = count === 0 ? 0 : Math.min(index, count - 1);
+    if (busyRef.current || history.state !== revision) return;
+    const hunk = hunks[index];
+    if (!hunk) return;
+    const next = applyConflictChoice(text, hunk, side);
+    const remaining = hunks.length - 1;
+    const focus = remaining === 0 ? 0 : Math.min(index, remaining - 1);
     pendingScroll.current = focus;
-    edit(next);
+    setRevision(history.edit(next));
     setActive(focus);
   }
 
@@ -211,10 +161,10 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
         <IconButton label={t("git-files.nextConflict")} disabled={blocked || hunks.length === 0 || shown >= hunks.length - 1} onClick={() => go(shown + 1)}>
           <ChevronDownIcon />
         </IconButton>
-        <IconButton label={t("git-files.undo")} disabled={blocked || !canUndo} onClick={undo}>
+        <IconButton label={t("git-files.undo")} disabled={blocked || !canUndo} onClick={() => setRevision(history.undo())}>
           <Undo2Icon />
         </IconButton>
-        <IconButton label={t("git-files.redo")} disabled={blocked || !canRedo} onClick={redo}>
+        <IconButton label={t("git-files.redo")} disabled={blocked || !canRedo} onClick={() => setRevision(history.redo())}>
           <Redo2Icon />
         </IconButton>
         <span className="text-xs text-muted-foreground">
@@ -246,9 +196,9 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
                 path={path}
                 disabled={blocked}
                 key={textGapKey(segments[position - 1])}
-                value={shownText(segment.text, segment.end < text.length)}
+                value={segment.end < text.length ? visibleBody(segment.text) : segment.text}
                 onChange={(value) =>
-                  edit(replaceRange(textRef.current, segment.start, segment.end, storedText(value, segment.end < text.length)))
+                  edit(replaceRange(text, segment.start, segment.end, segment.end < text.length ? value + "\n" : value))
                 }
               />
             ) : (
@@ -321,15 +271,6 @@ function IconButton({
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
   );
-}
-
-function shownText(text: string, hideTrailingBreak: boolean): string {
-  return hideTrailingBreak && text.endsWith("\n") ? text.slice(0, -1) : text;
-}
-
-function storedText(value: string, hideTrailingBreak: boolean): string {
-  if (!hideTrailingBreak || value.endsWith("\n")) return value;
-  return `${value}\n`;
 }
 
 function MarkerLine({ children }: { children: string }) {

@@ -7,15 +7,13 @@ import { P4StreamDialog } from "@/components/p4/p4-stream-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { P4ChangeSelect } from "./p4-change-select";
-import { ownsChange } from "@/lib/p4";
+import { P4ChangeSelect, useP4ChangeTarget } from "./p4-change-select";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { errorMessage } from "@/lib/git";
-import { errorCode } from "@/lib/native-error";
-import { p4OperationErrorKey, p4OperationKey, type P4OperationKind } from "@/lib/p4-operation-preview";
+import { errorCode, errorMessage } from "@/lib/native-error";
+import { p4DisplayError, p4OperationKey, validP4Range, validP4Revision, type P4OperationKind } from "@/lib/p4-operation-preview";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4IntegrateRequest, P4UndoRequest, P4UndoSelector } from "@/types/p4";
 
@@ -26,7 +24,7 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const p4 = useP4Pick(["selectedChange", "connection", "busy", "pending", "previewIntegrate", "previewUndo", "applyIntegrate", "applyUndo"]);
+  const p4 = useP4Pick(["connection", "busy", "previewIntegrate", "previewUndo", "applyIntegrate", "applyUndo"]);
   const id = useId();
   const [source, setSource] = useState(depot ? path : "");
   const [target, setTarget] = useState(depot ? "" : path);
@@ -36,7 +34,7 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
   const [mode, setMode] = useState<P4UndoSelector["mode"]>("revision");
   const [revision, setRevision] = useState("");
   const [submittedChange, setSubmittedChange] = useState("");
-  const [changeId, setChangeId] = useState(p4.selectedChange);
+  const { changeId, setChangeId, availableChange } = useP4ChangeTarget();
   const selector: P4UndoSelector = mode === "revision" ? { mode, revision: revision.trim() }
     : mode === "range" ? { mode, from: from.trim(), to: to.trim() }
       : { mode, change: submittedChange.trim() };
@@ -44,12 +42,10 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
   const undoRequest: P4UndoRequest = { path: target, selector, changeId };
   const connection = p4.connection;
   const key = connection ? p4OperationKey(operation, connection, operation === "integrate" ? integrateRequest : undoRequest) : "";
-  const positive = (value: string) => /^[1-9]\d*$/.test(value.trim());
-  const validRange = positive(from) && positive(to) && BigInt(from.trim()) <= BigInt(to.trim());
+  const validRange = validP4Range(from.trim(), to.trim());
   const valid = Boolean(connection && target.trim()) && (operation === "integrate"
     ? source.startsWith("//") && (!limited || validRange)
-    : mode === "revision" ? positive(revision) : mode === "range" ? validRange : positive(submittedChange));
-  const availableChange = changeId === "default" || p4.pending.some(change => change.id === changeId && ownsChange(change, connection));
+    : mode === "revision" ? validP4Revision(revision.trim()) : mode === "range" ? validRange : validP4Revision(submittedChange.trim()));
   const changeLabel = changeId === "default" ? t("p4-operations.defaultChange") : changeId;
 
   const { preview, error, busy, blocked, approved, edit, close, browse, inspect, apply } = useOperationPreview({
@@ -57,10 +53,9 @@ export function P4OperationDialog({ operation, path, depot, onClose }: {
     preview: () => operation === "integrate" ? p4.previewIntegrate(integrateRequest) : p4.previewUndo(undoRequest),
     apply: value => operation === "integrate" ? p4.applyIntegrate(integrateRequest, value) : p4.applyUndo(undoRequest, value),
     formatError(caught) {
-      const message = errorMessage(caught);
-      const errorKey = p4OperationErrorKey(caught);
-      return errorKey ? t(errorKey) : errorCode(caught) === "p4Missing" ? t("desktop.dependencies.p4Missing")
-        : message === "Login cancelled" ? t("p4-operations.cancelled") : message;
+      if (errorCode(caught) === "p4Missing") return t("desktop.dependencies.p4Missing");
+      if (errorMessage(caught) === "Login cancelled") return t("p4-operations.cancelled");
+      return p4DisplayError(caught);
     },
   });
 

@@ -1,5 +1,6 @@
 use super::event::Category;
 use regex::Regex;
+use std::borrow::Cow;
 use std::fmt::{self, Write};
 use std::process::{Command, ExitStatus, Output};
 use std::sync::OnceLock;
@@ -225,52 +226,69 @@ fn format_excerpt(bytes: &[u8], format: OutputFormat) -> Option<String> {
     if has_null && std::str::from_utf8(bytes).is_err() {
         return Some(format!("Binary output omitted ({} bytes).", bytes.len()));
     }
-    if bytes.len() <= OUTPUT_BYTES
-        && !has_null
-        && !bytes.contains(&b'\r')
-        && !matches!(format, OutputFormat::Fields)
-    {
-        return Some(redact(&String::from_utf8_lossy(bytes)));
-    }
-    let text = if bytes.len() > OUTPUT_BYTES {
+    let mut text = if bytes.len() > OUTPUT_BYTES {
         let half = OUTPUT_BYTES / 2;
-        format!(
+        Cow::Owned(format!(
             "{}\n[{} output bytes omitted]\n{}",
             String::from_utf8_lossy(&bytes[..half]),
             bytes.len() - OUTPUT_BYTES,
             String::from_utf8_lossy(&bytes[bytes.len() - half..])
-        )
+        ))
     } else {
-        String::from_utf8_lossy(bytes).into_owned()
+        String::from_utf8_lossy(bytes)
     };
     // Translate Git's record and field separators only in the diagnostic copy.
-    let text = match format {
-        OutputFormat::NullTerminated => text.replace('\0', "\n"),
-        OutputFormat::Fields => text.replace(['\0', '\x1f'], "\t").replace('\x1e', "\n"),
-        OutputFormat::Text => text.replace('\0', "\\0"),
-    };
-    Some(redact(&text.replace("\r\n", "\n").replace('\r', "\n")))
+    if has_null {
+        let separator = match format {
+            OutputFormat::NullTerminated => "\n",
+            OutputFormat::Fields => "\t",
+            OutputFormat::Text => "\\0",
+        };
+        text = Cow::Owned(text.replace('\0', separator));
+    }
+    if matches!(format, OutputFormat::Fields) {
+        text = Cow::Owned(text.replace('\x1f', "\t").replace('\x1e', "\n"));
+    }
+    if text.contains('\r') {
+        text = Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"));
+    }
+    Some(redact(&text))
+}
+
+fn clean_terminal_text(value: &str) -> Cow<'_, str> {
+    static ESCAPE: OnceLock<Regex> = OnceLock::new();
+    static CONTROL: OnceLock<Regex> = OnceLock::new();
+
+    let escape = ESCAPE.get_or_init(|| {
+        Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").expect("valid terminal escape pattern")
+    });
+    let control = CONTROL.get_or_init(|| {
+        Regex::new(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+            .expect("valid control character pattern")
+    });
+    let cleaned = escape.replace_all(value, "");
+    if !control.is_match(&cleaned) {
+        return cleaned;
+    }
+    let mut escaped = String::with_capacity(cleaned.len());
+    for character in cleaned.chars() {
+        if character.is_control() && !matches!(character, '\n' | '\r' | '\t') {
+            write!(escaped, "\\x{:02x}", character as u32).expect("writing to a string");
+        } else {
+            escaped.push(character);
+        }
+    }
+    Cow::Owned(escaped)
 }
 
 pub(super) fn redact(value: &str) -> String {
-    static ESCAPE: OnceLock<Regex> = OnceLock::new();
     static AUTH: OnceLock<Regex> = OnceLock::new();
     static ASSIGNMENT: OnceLock<Regex> = OnceLock::new();
     static TOKEN: OnceLock<Regex> = OnceLock::new();
 
-    if value.contains("PRIVATE KEY-----") {
+    let cleaned = clean_terminal_text(value);
+    if cleaned.contains("PRIVATE KEY-----") {
         return "[private key output omitted]".to_owned();
-    }
-    let escape = ESCAPE.get_or_init(|| {
-        Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").expect("valid terminal escape pattern")
-    });
-    let mut cleaned = String::with_capacity(value.len());
-    for character in escape.replace_all(value, "").chars() {
-        if character.is_control() && !matches!(character, '\n' | '\r' | '\t') {
-            write!(cleaned, "\\x{:02x}", character as u32).expect("writing to a string");
-        } else {
-            cleaned.push(character);
-        }
     }
     let cleaned = crate::error::redact_credentials(&cleaned);
     let auth = AUTH.get_or_init(|| {
@@ -293,6 +311,58 @@ pub(super) fn redact(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "local diagnostic formatting throughput measurement"]
+    fn bench_diagnostic_output() {
+        for (name, format, row) in [
+            (
+                "status",
+                OutputFormat::NullTerminated,
+                " M src/project/feature.rs\0",
+            ),
+            (
+                "history",
+                OutputFormat::Fields,
+                "abcd1234\x1fExample author\x1fSubject line\x1e",
+            ),
+            (
+                "patch",
+                OutputFormat::Text,
+                "+    let example = value.to_owned();\n",
+            ),
+        ] {
+            let mut input = row.repeat(OUTPUT_BYTES / row.len() - 1);
+            input.push_str("token=sample\n");
+            let start = std::time::Instant::now();
+            for _ in 0..10 {
+                let text = format_excerpt(input.as_bytes(), format).unwrap();
+                assert!(text.ends_with("token=[redacted]\n"));
+                std::hint::black_box(text);
+            }
+            eprintln!("Format 10 {name} excerpts: {:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn terminal_formatting_cannot_split_redaction_markers() {
+        assert_eq!(
+            redact("PRIVATE \x1b[32mKEY-----\x1b[0m\nsample"),
+            "[private key output omitted]"
+        );
+        assert_eq!(redact("to\x1b[32mken\x1b[0m=sample"), "token=[redacted]");
+        assert_eq!(redact("name\t\u{0085}🦀\n"), "name\t\\x85🦀\n");
+    }
+
+    #[test]
+    fn diagnostic_fields_and_crlf_are_normalized_before_redaction() {
+        let bytes = b"abcd\x1fsubject\r\nstatus\x1esecret=sample\rnext\0";
+        assert_eq!(
+            format_excerpt(bytes, OutputFormat::Fields).as_deref(),
+            Some("abcd\tsubject\nstatus\nsecret=[redacted]\nnext\t")
+        );
+    }
+
     #[test]
     fn reports_paths_arguments_and_text_output_without_hiding_normal_project_details() {
         let report = CommandReport::new(

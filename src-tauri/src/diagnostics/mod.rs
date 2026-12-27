@@ -13,7 +13,6 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     mpsc, OnceLock,
@@ -182,52 +181,21 @@ pub fn record_slow_or_failed<T>(code: Code, started: Instant, result: &AppResult
     }
 }
 
-pub fn record_cli_output(
+pub(crate) fn record_cli_start_error(
     code: Code,
     args: &[&str],
     started: Instant,
-    result: &AppResult<Output>,
-    success: impl FnOnce(&Output) -> bool,
+    error: &AppError,
 ) {
-    match result {
-        Ok(output) => record_cli(
-            code,
-            args,
-            started,
-            if success(output) {
-                Status::Success
-            } else {
-                Status::Failure
-            },
-            output.into(),
-            None,
-        ),
-        Err(error) => record_cli(
-            code,
-            args,
-            started,
-            Status::of(result),
-            CommandOutput::default(),
-            Some(error),
-        ),
-    }
-}
-
-pub fn record_cli(
-    code: Code,
-    args: &[&str],
-    started: Instant,
-    status: Status,
-    output: CommandOutput<'_>,
-    error: Option<&AppError>,
-) {
-    let elapsed = started.elapsed();
-    {
-        enqueue(code, status, Some(elapsed), || {
-            let command = CommandReport::new(code.category(), args, output);
-            (error.and_then(error_excerpt), Some(command))
-        });
-    }
+    let status = if error.is_cancelled() {
+        Status::Cancelled
+    } else {
+        Status::Failure
+    };
+    enqueue(code, status, Some(started.elapsed()), || {
+        let command = CommandReport::new(code.category(), args, CommandOutput::default());
+        (error_excerpt(error), Some(command))
+    });
 }
 
 fn error_excerpt(error: &AppError) -> Option<String> {

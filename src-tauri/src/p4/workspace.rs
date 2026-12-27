@@ -10,18 +10,17 @@ use browse::{
     annotate_ignored, annotate_paths, clear_versioned_ignores, generated_dir,
     include_search_parents, local_path_key, plain_dir,
 };
-pub use browse::{cancel_depot_search, list_depot, list_dir, listing_status, search_depot};
+pub use browse::{list_depot, list_dir, listing_status, search_depot};
 mod changelists;
 pub use changelists::{
-    delete_change, delete_shelf, new_change, reopen, revert, revert_unchanged, save_change, shelve,
+    delete_change, delete_shelf, new_change, reopen, revert_unchanged, save_change, shelve,
 };
+mod revert;
+pub use revert::{revert, P4RevertFile};
 mod submission;
 pub use submission::{submit, submit_shelf, P4SubmitSelection};
 mod submitted;
-pub use submitted::{
-    describe, filelog, path_history, revision_diff, search_submitted, submitted, P4HistoryCursor,
-    P4RevisionPage,
-};
+pub use submitted::{describe, filelog, revision_diff, submitted, P4HistoryCursor, P4RevisionPage};
 mod pending;
 use pending::load_pending_summary;
 pub use pending::{pending_files, refresh_pending, OpenedFile};
@@ -39,7 +38,7 @@ pub use sync::{get_revision, revision_targets, sync, P4GetRevision, P4SyncResult
 mod search;
 pub use search::WorkspaceSearch;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -50,10 +49,11 @@ use crate::diff::FileDiff;
 use crate::error::{AppError, AppResult};
 use crate::fsutil::{existing_dir, strip_verbatim_prefix};
 use crate::p4::cli::{self, P4Env};
+use crate::p4::config::{find_config, read_config, ConfigFile, ConfigUpdate};
 use crate::p4::parse::{
     classic_client_spec, file_type_is_binary, indexed_groups, known_p4_value, normalize_charset,
-    parse_p4_set, parse_p4config, parse_ztag, path_is_within, read_description, set_spec_field,
-    valid_client_name, valid_depot_path, ZtagRecord,
+    parse_p4_set, parse_ztag, path_is_within, read_description, set_spec_field, valid_client_name,
+    valid_depot_path, ztag_records, ztag_values, IndexedGroup, ZtagRecord,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -115,6 +115,10 @@ pub struct P4File {
     pub local_path: String,
     pub action: String,
     pub rev: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub digest: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file_size: String,
     pub shelved: bool,
     pub binary: bool,
     /// Workspace icon state: current, stale, conflict, edit, clean, add, delete, integrate, other, local.
@@ -168,7 +172,7 @@ pub struct P4ChangePage {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct P4PathHistoryRequest {
+pub struct P4HistoryRequest {
     pub user: String,
     pub client: String,
     pub query: String,
@@ -239,12 +243,6 @@ pub struct P4CreateRequest {
     pub charset: String,
 }
 
-struct ConfigFile {
-    directory: PathBuf,
-    filename: String,
-    values: BTreeMap<String, String>,
-}
-
 pub(crate) fn probe_workspace(start: &Path) -> AppResult<Option<P4Connection>> {
     let deadline = Instant::now() + Duration::from_millis(1_500);
     p4_connection_with(
@@ -295,7 +293,7 @@ pub fn shelf_diff(
 
     let shelf = format!("{depot_path}@={id}");
     let meta = run_ok(&env, &["-ztag", "files", &shelf], None)?;
-    let record = parse_ztag(&meta).into_iter().next().unwrap_or_default();
+    let record = ztag_records(&meta).next().unwrap_or_default();
     let base = field(&record, "rev");
     let have = format!("{depot_path}#{base}");
     let action = field(&record, "action");
@@ -528,7 +526,7 @@ fn move_file_with(
     let from = workspace_file_spec(&connection.root, &source.to_string_lossy());
     let to = workspace_file_spec(&connection.root, &target.to_string_lossy());
     let meta = run(&["-ztag", "fstat", "-T", "depotFile,action", &from])?;
-    let record = parse_ztag(&meta).into_iter().next().unwrap_or_default();
+    let record = ztag_records(&meta).next().unwrap_or_default();
     if field(&record, "depotFile").is_empty() {
         return Err(AppError::msg("Choose a versioned workspace file."));
     }
@@ -611,25 +609,34 @@ pub fn login(connection: &P4Connection, password: &str) -> AppResult<()> {
     cli::login(&env_for(connection), password)
 }
 
+/// A client root is both a local directory and one line in the client form.
+pub(super) fn validate_workspace_root(value: &str) -> AppResult<()> {
+    if !Path::new(value).is_absolute() || value.contains(['\0', '\r', '\n']) {
+        return Err(AppError::msg(
+            "Choose an absolute folder for the workspace.",
+        ));
+    }
+    Ok(())
+}
+
+fn reported_client_root(record: &ZtagRecord) -> Option<PathBuf> {
+    let value = record
+        .get("clientRoot")
+        .filter(|value| known_p4_value(value))?;
+    let root = strip_verbatim_prefix(value);
+    validate_workspace_root(&root).ok()?;
+    Some(PathBuf::from(root))
+}
+
 pub fn create_workspace(
     request: P4CreateRequest,
     mut progress: impl FnMut(&str, Option<u8>),
 ) -> AppResult<P4Connection> {
-    let port = request.port.trim().to_string();
-    let user = request.user.trim().to_string();
-    let client = request.client.trim().to_string();
-    let stream = request.stream.trim().to_string();
-    let depot_path = request.depot_path.trim().to_string();
-    let charset = normalize_charset(&request.charset);
-    if port.is_empty() || port.contains(char::is_whitespace) {
-        return Err(AppError::msg(
-            "Enter a server address, for example ssl:perforce.example.com:1666.",
-        ));
-    }
-    if user.is_empty() || user.contains(char::is_whitespace) {
-        return Err(AppError::msg("Enter a Perforce user."));
-    }
-    if !valid_client_name(&client) {
+    let mut env = connection_env(&request.port, &request.user, &request.charset)?;
+    let client = request.client.trim();
+    let stream = request.stream.trim();
+    let depot_path = request.depot_path.trim();
+    if !valid_client_name(client) {
         return Err(AppError::msg(
             "Client name can use letters, numbers, dots, hyphens, and underscores.",
         ));
@@ -640,43 +647,34 @@ pub fn create_workspace(
     if !stream.is_empty() && !depot_path.is_empty() {
         return Err(AppError::msg("Enter a stream or a depot path, not both."));
     }
-    if !stream.is_empty() && !valid_depot_path(&stream) {
+    if !stream.is_empty() && !valid_depot_path(stream) {
         return Err(AppError::msg("Stream should look like //depot/main."));
     }
-    if !depot_path.is_empty() && !valid_depot_path(&depot_path) {
+    if !depot_path.is_empty() && !valid_depot_path(depot_path) {
         return Err(AppError::msg(
             "Depot path should look like //depot/project.",
         ));
     }
-    let root = PathBuf::from(strip_verbatim_prefix(request.root.trim()));
-    if !root.is_absolute() {
-        return Err(AppError::msg(
-            "Choose an absolute folder for the workspace.",
-        ));
-    }
+    let root = strip_verbatim_prefix(request.root.trim_matches([' ', '\t']));
+    validate_workspace_root(&root)?;
+    let root = PathBuf::from(root);
     fs::create_dir_all(&root)?;
-    let env = P4Env {
-        cwd: root.clone(),
-        port: port.clone(),
-        user: user.clone(),
-        client: client.clone(),
-        charset: charset.clone(),
-    };
-    if !request.password.is_empty() {
-        cli::login(&env, request.password.trim())?;
-    }
-    if client_exists(&env, &client)? {
+    env.cwd = root.clone();
+    env.client = client.to_owned();
+    login_if_supplied(&env, &request.password)?;
+    if client_exists(&env, client)? {
         return Err(AppError::msg(format!("Client '{client}' already exists.")));
     }
     let spec = if stream.is_empty() {
-        classic_client_spec(&client, &user, &root.to_string_lossy(), &depot_path)
+        classic_client_spec(client, &env.user, &root.to_string_lossy(), depot_path)
     } else {
-        let current = run_ok(&env, &["client", "-S", &stream, "-o", &client], None)?;
+        let current = run_ok(&env, &["client", "-S", stream, "-o", client], None)?;
         set_spec_field(&current, "Root", &root.to_string_lossy())
     };
+    let config = ConfigUpdate::prepare(&root, &env)?;
     run_ok(&env, &["client", "-i"], Some(&spec))?;
-    write_config(&root, &env)?;
-    let connection = connection_after_create(&env, &root, &stream)?;
+    config.commit()?;
+    let connection = connection_after_create(&env, &root, stream)?;
     if let Err(err) = sync(&connection, &[], false, &mut progress) {
         return Err(AppError::msg(format!(
             "Workspace '{client}' was created, but sync failed: {err}"
@@ -688,7 +686,7 @@ pub fn create_workspace(
 pub fn check_connection(auth: &P4Auth) -> AppResult<P4CheckedConnection> {
     let env = prepare_auth(auth)?;
     let info = run_ok(&env, &["-ztag", "info"], None)?;
-    let record = parse_ztag(&info).into_iter().next().unwrap_or_default();
+    let record = ztag_records(&info).next().unwrap_or_default();
     let server = record
         .get("serverAddress")
         .filter(|value| known_p4_value(value))
@@ -704,7 +702,7 @@ pub fn list_streams(auth: &P4Auth) -> AppResult<Vec<P4StreamOption>> {
     let env = prepare_auth(auth)?;
     let stdout = run_ok(&env, &["-ztag", "streams", "-m", "2000"], None)?;
     let mut streams = Vec::new();
-    for record in parse_ztag(&stdout) {
+    for record in ztag_records(&stdout) {
         let path = field(&record, "Stream");
         if !valid_depot_path(&path) {
             continue;
@@ -715,7 +713,7 @@ pub fn list_streams(auth: &P4Auth) -> AppResult<Vec<P4StreamOption>> {
             parent: field(&record, "Parent"),
         });
     }
-    streams.sort_by_key(|item| item.path.to_lowercase());
+    streams.sort_by_cached_key(|item| item.path.to_lowercase());
     Ok(streams)
 }
 
@@ -725,7 +723,7 @@ pub fn list_depot_dirs(auth: &P4Auth, path: &str) -> AppResult<Vec<P4DepotEntry>
     if path.is_empty() || path == "//" {
         let stdout = run_ok(&env, &["-ztag", "depots"], None)?;
         let mut entries = Vec::new();
-        for record in parse_ztag(&stdout) {
+        for record in ztag_records(&stdout) {
             let name = field(&record, "name");
             if name.is_empty() || name.contains([' ', '*', '?', '#', '@']) {
                 continue;
@@ -735,7 +733,7 @@ pub fn list_depot_dirs(auth: &P4Auth, path: &str) -> AppResult<Vec<P4DepotEntry>
                 dir: true,
             });
         }
-        entries.sort_by_key(|item| item.path.to_lowercase());
+        entries.sort_by_cached_key(|item| item.path.to_lowercase());
         return Ok(entries);
     }
     if !valid_depot_path(path) {
@@ -746,7 +744,7 @@ pub fn list_depot_dirs(auth: &P4Auth, path: &str) -> AppResult<Vec<P4DepotEntry>
     let spec = format!("{path}/*");
     let stdout = run_ok(&env, &["-ztag", "dirs", &spec], None)?;
     let mut entries = Vec::new();
-    for record in parse_ztag(&stdout) {
+    for record in ztag_records(&stdout) {
         let dir = field(&record, "dir");
         if !valid_depot_path(&dir) {
             continue;
@@ -756,7 +754,7 @@ pub fn list_depot_dirs(auth: &P4Auth, path: &str) -> AppResult<Vec<P4DepotEntry>
             dir: true,
         });
     }
-    entries.sort_by_key(|item| item.path.to_lowercase());
+    entries.sort_by_cached_key(|item| item.path.to_lowercase());
     Ok(entries)
 }
 
@@ -771,29 +769,22 @@ pub fn prepare_client(auth: &P4Auth, name: &str) -> AppResult<String> {
     let mut env = prepare_auth(auth)?;
     env.client = name.to_string();
     let stdout = run_ok(&env, &["-ztag", "info"], None)?;
-    let record = parse_ztag(&stdout).into_iter().next().unwrap_or_default();
-    let root_text = record
-        .get("clientRoot")
-        .filter(|value| known_p4_value(value))
-        .cloned()
-        .unwrap_or_default();
-    if root_text.is_empty() {
-        return Err(AppError::msg("That client has no local root."));
-    }
-    let root = PathBuf::from(strip_verbatim_prefix(&root_text));
+    let record = ztag_records(&stdout).next().unwrap_or_default();
+    let root = reported_client_root(&record)
+        .ok_or_else(|| AppError::msg("That client has no local root."))?;
     if !root.is_dir() {
         return Err(AppError::msg(format!(
             "Client root is not on this machine: {}",
             root.display()
         )));
     }
-    update_config_file(&root, &env)?;
+    ConfigUpdate::prepare(&root, &env)?.commit()?;
     Ok(root.to_string_lossy().into_owned())
 }
 
-fn prepare_auth(auth: &P4Auth) -> AppResult<P4Env> {
-    let port = auth.port.trim().to_string();
-    let user = auth.user.trim().to_string();
+fn connection_env(port: &str, user: &str, charset: &str) -> AppResult<P4Env> {
+    let port = port.trim();
+    let user = user.trim();
     if port.is_empty() || port.contains(char::is_whitespace) {
         return Err(AppError::msg(
             "Enter a server address, for example ssl:perforce.example.com:1666.",
@@ -802,52 +793,57 @@ fn prepare_auth(auth: &P4Auth) -> AppResult<P4Env> {
     if user.is_empty() || user.contains(char::is_whitespace) {
         return Err(AppError::msg("Enter a Perforce user."));
     }
-    let env = P4Env {
+    Ok(P4Env {
         cwd: PathBuf::new(),
-        port,
-        user,
+        port: port.to_owned(),
+        user: user.to_owned(),
         client: String::new(),
-        charset: normalize_charset(&auth.charset),
-    };
-    if !auth.password.trim().is_empty() {
-        cli::login(&env, auth.password.trim())?;
+        charset: normalize_charset(charset),
+    })
+}
+
+fn login_if_supplied(env: &P4Env, password: &str) -> AppResult<()> {
+    // Only an empty field means to use the existing ticket.
+    if !password.is_empty() {
+        cli::login(env, password)?;
     }
+    Ok(())
+}
+
+fn prepare_auth(auth: &P4Auth) -> AppResult<P4Env> {
+    let env = connection_env(&auth.port, &auth.user, &auth.charset)?;
+    login_if_supplied(&env, &auth.password)?;
     Ok(env)
 }
 
 pub fn list_users(connection: &P4Connection) -> AppResult<Vec<String>> {
     let env = env_for(connection);
     let stdout = run_ok(&env, &["-ztag", "users", "-m", "2000"], None)?;
-    let mut users = Vec::new();
-    for record in parse_ztag(&stdout) {
-        let name = field(&record, "User");
-        if valid_client_name(&name) && !users.contains(&name) {
-            users.push(name);
-        }
-    }
-    users.sort_by_key(|item| item.to_lowercase());
-    Ok(users)
+    Ok(sorted_names(&stdout, "User"))
 }
 
 pub fn list_user_clients(connection: &P4Connection, user: &str) -> AppResult<Vec<String>> {
     let user = require_name(user)?;
     let env = env_for(connection);
     let stdout = run_ok(&env, &["-ztag", "clients", "-u", &user], None)?;
-    let mut clients = Vec::new();
-    for record in parse_ztag(&stdout) {
-        let name = field(&record, "client");
-        if valid_client_name(&name) && !clients.contains(&name) {
-            clients.push(name);
-        }
-    }
-    clients.sort_by_key(|item| item.to_lowercase());
-    Ok(clients)
+    Ok(sorted_names(&stdout, "client"))
+}
+
+fn sorted_names(stdout: &str, key: &str) -> Vec<String> {
+    // Only exact duplicates collapse. Keep server order for case variants.
+    let mut seen = HashSet::new();
+    let mut names: Vec<_> = ztag_values(stdout, key)
+        .filter(|name| valid_client_name(name) && seen.insert(*name))
+        .map(str::to_owned)
+        .collect();
+    names.sort_by_cached_key(|name| name.to_ascii_lowercase());
+    names
 }
 
 fn list_clients(env: &P4Env) -> AppResult<Vec<P4ClientOption>> {
     let stdout = run_ok(env, &["-ztag", "clients", "-u", &env.user], None)?;
     let mut clients = Vec::new();
-    for record in parse_ztag(&stdout) {
+    for record in ztag_records(&stdout) {
         let name = field(&record, "client");
         if !valid_client_name(&name) {
             continue;
@@ -875,7 +871,7 @@ fn list_clients(env: &P4Env) -> AppResult<Vec<P4ClientOption>> {
             description,
         });
     }
-    clients.sort_by_key(|item| item.name.to_lowercase());
+    clients.sort_by_cached_key(|item| item.name.to_ascii_lowercase());
     Ok(clients)
 }
 
@@ -885,11 +881,8 @@ pub(super) fn connection_after_create(
     stream: &str,
 ) -> AppResult<P4Connection> {
     let stdout = run_ok(env, &["-ztag", "info"], None).unwrap_or_default();
-    let record = parse_ztag(&stdout).into_iter().next().unwrap_or_default();
-    let reported = record
-        .get("clientRoot")
-        .map(|value| PathBuf::from(strip_verbatim_prefix(value)));
-    let root = reported.unwrap_or_else(|| root.to_path_buf());
+    let record = ztag_records(&stdout).next().unwrap_or_default();
+    let root = reported_client_root(&record).unwrap_or_else(|| root.to_path_buf());
     let reported_stream = record
         .get("clientStream")
         .cloned()
@@ -913,13 +906,13 @@ pub(super) fn connection_after_create(
 
 pub(super) fn files_from_groups(
     connection: &P4Connection,
-    groups: &[ZtagRecord],
+    groups: &[IndexedGroup<'_>],
     shelved: bool,
 ) -> Vec<P4File> {
     groups
         .iter()
         .filter_map(|group| {
-            let depot_path = field(group, "depotFile");
+            let depot_path = group.field("depotFile");
             if depot_path.is_empty() {
                 return None;
             }
@@ -927,13 +920,15 @@ pub(super) fn files_from_groups(
                 local_path: local_from_client(
                     Path::new(&connection.root),
                     &connection.client,
-                    &field(group, "clientFile"),
+                    group.field("clientFile"),
                 ),
-                depot_path,
-                action: field(group, "action"),
-                rev: field(group, "rev"),
+                depot_path: depot_path.to_owned(),
+                action: group.field("action").to_owned(),
+                rev: group.field("rev").to_owned(),
+                digest: group.field("digest").to_owned(),
+                file_size: group.field("fileSize").to_owned(),
                 shelved,
-                binary: file_type_is_binary(&field(group, "type")),
+                binary: file_type_is_binary(group.field("type")),
                 status: String::new(),
                 detail: String::new(),
             })
@@ -973,7 +968,10 @@ pub(super) fn change_from_record(
                 status
             }
         },
-        description: clean_description(&field(record, "desc")),
+        description: record
+            .get("desc")
+            .map(|value| clean_description(value))
+            .unwrap_or_default(),
         time: field_i64(record, "time"),
         shelved,
         files,
@@ -999,24 +997,36 @@ pub struct P4Location {
 
 /// Map a workspace or depot path to the other side of the client view.
 pub fn locate(connection: &P4Connection, path: &str) -> AppResult<P4Location> {
-    let path = workspace_cli_path(&connection.root, path.trim());
+    locate_with(&connection.root, path, |args| {
+        run_ok(&env_for(connection), args, None)
+    })
+}
+
+fn locate_with(
+    root: &str,
+    path: &str,
+    run: impl FnOnce(&[&str]) -> AppResult<String>,
+) -> AppResult<P4Location> {
+    let path = workspace_cli_path(root, path);
     let depot_spec = path.starts_with("//");
-    let spec = trim_location_separators(path.trim(), depot_spec);
-    if spec.is_empty() || spec == "//" {
+    let spec = trim_location_separators(&path, depot_spec);
+    if spec.trim().is_empty() || spec == "//" {
         return Err(AppError::msg("Choose a file or folder."));
     }
-    let env = env_for(connection);
     let encoded = file_spec(spec);
-    let stdout = run_ok(&env, &["-ztag", "where", &encoded], None)?;
+    let stdout = run(&["-ztag", "where", &encoded])?;
     let wanted = normalize_location(spec, depot_spec);
     let mut fallback = None;
-    for record in parse_ztag(&stdout) {
+    for record in ztag_records(&stdout) {
         if record.contains_key("unmap") {
             continue;
         }
-        let depot = mapped_location(&field(&record, "depotFile"), true);
-        let local = mapped_location(&field(&record, "path"), false);
-        if depot.is_empty() || local.is_empty() {
+        let (Some(depot), Some(local)) = (record.get("depotFile"), record.get("path")) else {
+            continue;
+        };
+        let depot = mapped_location(depot, true);
+        let local = mapped_location(local, false);
+        if depot.trim().is_empty() || local.trim().is_empty() {
             continue;
         }
         let location = P4Location { depot, local };
@@ -1044,7 +1054,7 @@ fn trim_location_separators(value: &str, depot: bool) -> &str {
 }
 
 fn mapped_location(value: &str, depot: bool) -> String {
-    let value = trim_location_separators(value.trim(), depot);
+    let value = trim_location_separators(value, depot);
     let value = value
         .strip_suffix("/...")
         .or_else(|| {
@@ -1114,13 +1124,12 @@ fn p4_connection_with(
 }
 
 fn connection_from_info(start: &Path, env: &P4Env, stdout: &str) -> Option<P4Connection> {
-    let record = parse_ztag(stdout).into_iter().next()?;
+    let record = ztag_records(stdout).next()?;
     let client = field(&record, "clientName");
-    let root = field(&record, "clientRoot");
-    if !known_p4_value(&client) || !known_p4_value(&root) {
+    if !known_p4_value(&client) {
         return None;
     }
-    let root_path = PathBuf::from(strip_verbatim_prefix(&root));
+    let root_path = reported_client_root(&record)?;
     if !path_is_within(&root_path, start) {
         return None;
     }
@@ -1202,101 +1211,11 @@ fn config_is_workspace(config: &ConfigFile) -> bool {
             .is_some_and(|value| !value.trim().is_empty())
 }
 
-fn find_config(start: &Path) -> Option<ConfigFile> {
-    let names = config_names();
-    let mut current = Some(start);
-    while let Some(dir) = current {
-        for name in &names {
-            let file = dir.join(name);
-            if !file.is_file() {
-                continue;
-            }
-            if let Some(values) = read_config(&file) {
-                return Some(ConfigFile {
-                    directory: dir.to_path_buf(),
-                    filename: name.clone(),
-                    values,
-                });
-            }
-        }
-        current = dir.parent();
-    }
-    None
-}
-
-fn config_names() -> Vec<String> {
-    let mut names = Vec::new();
-    if let Ok(name) = std::env::var("P4CONFIG") {
-        let name = name.trim();
-        if !name.is_empty() && !name.contains(['/', '\\']) {
-            names.push(name.to_string());
-        }
-    }
-    for fallback in [".p4config", "p4config.txt", ".p4config.txt"] {
-        if !names.iter().any(|name| name.eq_ignore_ascii_case(fallback)) {
-            names.push(fallback.to_string());
-        }
-    }
-    names
-}
-
-fn read_config(path: &Path) -> Option<BTreeMap<String, String>> {
-    let meta = fs::metadata(path).ok()?;
-    if meta.len() > 65_536 {
-        return None;
-    }
-    let text = fs::read_to_string(path).ok()?;
-    let text = text.trim_start_matches('\u{feff}');
-    Some(parse_p4config(text))
-}
-
 fn client_exists(env: &P4Env, name: &str) -> AppResult<bool> {
     let stdout = run_ok(env, &["clients", "-e", name], None)?;
     Ok(stdout
         .lines()
         .any(|line| line.split_whitespace().nth(1) == Some(name)))
-}
-
-fn write_config(root: &Path, env: &P4Env) -> AppResult<()> {
-    update_config_file(root, env)
-}
-
-pub(super) fn update_config_file(root: &Path, env: &P4Env) -> AppResult<()> {
-    let names = config_names();
-    let path = names
-        .iter()
-        .map(|name| root.join(name))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| {
-            root.join(
-                names
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| ".p4config".to_string()),
-            )
-        });
-    let mut values = if path.is_file() {
-        read_config(&path).unwrap_or_default()
-    } else {
-        BTreeMap::new()
-    };
-    values.insert("P4PORT".to_string(), env.port.clone());
-    values.insert("P4USER".to_string(), env.user.clone());
-    values.insert("P4CLIENT".to_string(), env.client.clone());
-    if env.charset.is_empty() {
-        values.remove("P4CHARSET");
-    } else {
-        values.insert("P4CHARSET".to_string(), env.charset.clone());
-    }
-    let mut text = String::new();
-    for (key, value) in &values {
-        text.push_str(key);
-        text.push('=');
-        text.push_str(value);
-        text.push('\n');
-    }
-    fs::write(path, text)?;
-    Ok(())
 }
 
 fn change_spec(env: &P4Env, change_id: &str) -> AppResult<(String, bool)> {
@@ -1344,6 +1263,7 @@ pub(super) fn content_file_diff(
     let text = String::from_utf8_lossy(bytes);
     let count = text.lines().count();
     let mut lines = vec![crate::diff::DiffLine {
+        crlf: None,
         kind: "hunk".to_string(),
         content: if deleted {
             format!("@@ -1,{count} +0,0 @@")
@@ -1364,6 +1284,7 @@ pub(super) fn content_file_diff(
             };
         }
         lines.push(crate::diff::DiffLine {
+            crlf: None,
             kind: if deleted { "delete" } else { "add" }.to_string(),
             content: line.to_string(),
             old_lineno: deleted.then_some((index as u32) + 1),
@@ -1443,6 +1364,8 @@ fn clean_description(text: &str) -> String {
     let text = text.trim();
     if text == "<enter description here>" {
         String::new()
+    } else if text.contains('\r') {
+        text.replace("\r\n", "\n")
     } else {
         text.to_string()
     }

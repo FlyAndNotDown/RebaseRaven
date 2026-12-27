@@ -27,6 +27,36 @@ pub struct OpenedFile {
 /// An exact-path refresh after a file mutation. Changelist and stream mutations
 /// use the full summary because they can affect paths outside the selection.
 pub fn pending_files(connection: &P4Connection, paths: &[String]) -> AppResult<Vec<OpenedFile>> {
+    let env = env_for(connection);
+    let mut rows = Vec::new();
+    visit_opened(
+        paths,
+        |chunk| read_opened(&env, chunk),
+        |change, record| {
+            rows.push(OpenedFile {
+                change: change.to_owned(),
+                file: file_from_opened(connection, record),
+            });
+            Ok(())
+        },
+    )?;
+    browse::annotate_open_files(
+        connection,
+        rows.iter_mut().map(|row| &mut row.file).collect(),
+        |_, _| {},
+    );
+    Ok(rows)
+}
+
+pub(super) fn read_opened(env: &P4Env, paths: &[String]) -> AppResult<String> {
+    cli::run_p4_ok_files(env, &["-ztag", "opened"], paths)
+}
+
+pub(super) fn visit_opened(
+    paths: &[String],
+    mut read: impl FnMut(&[String]) -> AppResult<String>,
+    mut visit: impl FnMut(&str, &ZtagRecord) -> AppResult<()>,
+) -> AppResult<()> {
     if paths.is_empty()
         || paths.iter().any(|path| {
             !valid_depot_path(path) || path.contains("...") || path.contains(['*', '@', '#'])
@@ -34,26 +64,15 @@ pub fn pending_files(connection: &P4Connection, paths: &[String]) -> AppResult<V
     {
         return Err(AppError::msg("Choose individual depot files."));
     }
-    let env = env_for(connection);
-    let mut rows = Vec::new();
     for chunk in cli::file_batches(paths) {
-        let stdout = cli::run_p4_ok_files(&env, &["-ztag", "opened"], chunk)?;
-        for record in parse_ztag(&stdout) {
-            if !record.contains_key("depotFile") {
-                continue;
+        let stdout = read(chunk)?;
+        for record in ztag_records(&stdout) {
+            if record.contains_key("depotFile") {
+                visit(opened_change(&record), &record)?;
             }
-            rows.push(OpenedFile {
-                change: opened_change(&record).to_owned(),
-                file: file_from_opened(connection, &record),
-            });
         }
     }
-    browse::annotate_open_files(
-        connection,
-        rows.iter_mut().map(|row| &mut row.file).collect(),
-        |_, _| {},
-    );
-    Ok(rows)
+    Ok(())
 }
 
 pub(super) fn load_pending_summary(connection: &P4Connection) -> AppResult<Vec<P4Changelist>> {
@@ -119,6 +138,22 @@ fn group_pending(
     changes
 }
 
+// Descriptions are written back on save or submit. Keep embedded blank lines,
+// indentation and text that looks like a ztag field intact.
+fn pending_changes(text: &str) -> AppResult<Vec<ZtagRecord>> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let row: ZtagRecord = serde_json::from_str(line)
+                .map_err(|_| AppError::msg("Could not read changelist details."))?;
+            if !row.contains_key("change") {
+                return Err(AppError::msg("Missing changelist number."));
+            }
+            Ok(row)
+        })
+        .collect()
+}
+
 fn pending_cli_rows(
     env: &P4Env,
     connection: &P4Connection,
@@ -128,13 +163,14 @@ fn pending_cli_rows(
         run_ok(
             env,
             &[
+                "-Mj",
                 "-ztag",
                 "changes",
                 "-s",
                 status,
                 "-c",
                 &connection.client,
-                "-L",
+                "-l",
             ],
             None,
         )
@@ -155,7 +191,7 @@ fn pending_cli_rows(
             description.join().unwrap_or_default(),
         ))
     })?;
-    let pending = parse_ztag(&pending_text);
+    let pending = pending_changes(&pending_text)?;
     let opened = complete_opened(
         opened,
         &pending,
@@ -179,7 +215,7 @@ fn pending_cli_rows(
     )?;
     Ok(cli::read_session::PendingRows {
         pending,
-        shelved: parse_ztag(&shelved_text),
+        shelved: pending_changes(&shelved_text)?,
         opened,
         description: read_description(&default_spec),
     })
@@ -216,7 +252,7 @@ fn complete_opened(
             for change in pending {
                 let id = require_numbered(&field(change, "change"))?;
                 match read(&id, &[]) {
-                    Ok(text) => rows.extend(parse_ztag(&text)),
+                    Ok(text) => rows.extend(ztag_records(&text)),
                     Err(error) if opened_result_limit(&error) => {
                         let form = numbered_form(&id)?;
                         let paths: Vec<_> = change_file_paths(&form).map(str::to_owned).collect();
@@ -225,7 +261,7 @@ fn complete_opened(
                             return Err(error);
                         }
                         for chunk in cli::file_batches(&paths) {
-                            rows.extend(parse_ztag(&read(&id, chunk)?));
+                            rows.extend(ztag_records(&read(&id, chunk)?));
                         }
                     }
                     Err(error) => return Err(error),
@@ -234,7 +270,7 @@ fn complete_opened(
             if change_file_paths(spec).next().is_none()
                 || spec.lines().any(|line| line.starts_with("Stream:"))
             {
-                rows.extend(parse_ztag(&read("default", &[])?));
+                rows.extend(ztag_records(&read("default", &[])?));
                 return Ok(rows);
             }
             rows
@@ -262,7 +298,7 @@ fn complete_opened(
         extra = parse_ztag(&read("default", &[])?);
     }
     for chunk in cli::file_batches(&missing) {
-        extra.extend(parse_ztag(&read("default", chunk)?));
+        extra.extend(ztag_records(&read("default", chunk)?));
     }
     extra.retain(|row| {
         opened_change(row) == "default"
@@ -331,6 +367,8 @@ fn file_from_opened(connection: &P4Connection, record: &ZtagRecord) -> P4File {
         ),
         action: field(record, "action"),
         rev: field(record, "rev"),
+        digest: String::new(),
+        file_size: String::new(),
         shelved: false,
         binary: file_type_is_binary(&field(record, "type")),
         status: String::new(),
@@ -342,6 +380,38 @@ fn file_from_opened(connection: &P4Connection, record: &ZtagRecord) -> P4File {
 mod tests {
     use super::super::tests::mutation_connection;
     use super::*;
+
+    #[test]
+    fn long_descriptions_survive_pending_and_shelf_review() {
+        let description = format!(
+            "{}\n\n  ... change 99\n  \u{6587}\u{4ef6}",
+            "abc".repeat(120)
+        );
+        let rows = |id: &str| {
+            pending_changes(
+                &serde_json::json!({
+                    "change": id, "desc": description, "status": "pending"
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let changes = pending_summaries(
+            &mutation_connection(root.path()),
+            rows("11"),
+            rows("12"),
+            BTreeMap::new(),
+        );
+        assert_eq!(changes.len(), 2);
+        for change in changes {
+            assert_eq!(change.description, description);
+            let spec =
+                crate::p4::parse::set_description("Description:\n\tOld\n", &change.description);
+            assert!(spec.contains("\n\t\n\t  ... change 99\n"));
+        }
+        assert!(pending_changes("broken").is_err());
+    }
 
     #[test]
     fn pending_lists_every_shelf_without_reading_its_files() {

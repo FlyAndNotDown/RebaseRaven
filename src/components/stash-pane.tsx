@@ -1,12 +1,12 @@
 import { t, useTranslation } from "@/i18n";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { ArchiveRestoreIcon, CheckIcon, Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
-  ContextMenu,
+  LazyContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
@@ -24,6 +24,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useGitPick } from "@/state/git-context";
+import { useDialogSave } from "./use-dialog-save";
 import type { StashInfo } from "@/types/git";
 
 export function StashPane() {
@@ -37,6 +38,10 @@ export function StashPane() {
     "stashDrop",
   ]);
   const [dropping, setDropping] = useState<StashInfo | null>(null);
+  // Do not leave a confirmation describing a different stash after a refresh.
+  if (dropping && !stashes.some(item => item.entryId === dropping.entryId && item.index === dropping.index)) {
+    setDropping(null);
+  }
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
@@ -50,13 +55,13 @@ export function StashPane() {
           <div className="w-full min-w-0 px-2 py-1">
             {stashes.map((stash) => (
               <StashRow
-                key={stash.id}
+                key={stash.entryId}
                 stash={stash}
-                selected={stashSelection?.id === stash.id}
-                onSelect={() => void selectStash(stash)}
-                onApply={() => void stashApply(stash.id)}
-                onPop={() => void stashPop(stash.id)}
-                onDrop={() => setDropping(stash)}
+                selected={stashSelection?.entryId === stash.entryId}
+                onSelect={selectStash}
+                onApply={stashApply}
+                onPop={stashPop}
+                onDrop={setDropping}
               />
             ))}
           </div>
@@ -81,7 +86,7 @@ export function StashPane() {
             <Button
               variant="destructive"
               onClick={() => {
-                if (dropping) void stashDrop(dropping.id);
+                if (dropping) void stashDrop(dropping.entryId);
                 setDropping(null);
               }}
             >{t("git.ui.drop")}</Button>
@@ -94,30 +99,19 @@ export function StashPane() {
 
 export function StashComposer() {
   useTranslation();
-  const { stashSave } = useGitPick(["stashSave"]);
+  const { stashSave, activeTabId } = useGitPick(["stashSave", "activeTabId"]);
   const [message, setMessage] = useState("");
   const [includeUntracked, setIncludeUntracked] = useState(true);
-  const [saving, setSaving] = useState(false);
-
-  async function submitStash() {
-    if (saving) return;
-    const next = message;
-    setSaving(true);
-    try {
-      if (await stashSave(next.trim(), includeUntracked)) {
-        setMessage((current) => (current === next ? "" : current));
-      }
-    } finally {
-      setSaving(false);
-    }
-  }
+  const { busy: saving, save } = useDialogSave(() => {
+    setMessage(current => current === message ? "" : current);
+  }, activeTabId);
 
   return (
     <form
       className="shrink-0 border-t p-3"
       onSubmit={(event) => {
         event.preventDefault();
-        void submitStash();
+        save(() => stashSave(message.trim(), includeUntracked));
       }}
     >
       <Textarea
@@ -141,7 +135,7 @@ export function StashComposer() {
   );
 }
 
-function StashRow({
+const StashRow = memo(function StashRow({
   stash,
   selected,
   onSelect,
@@ -151,43 +145,44 @@ function StashRow({
 }: {
   stash: StashInfo;
   selected: boolean;
-  onSelect: () => void;
-  onApply: () => void;
-  onPop: () => void;
-  onDrop: () => void;
+  onSelect: (stash: StashInfo) => void;
+  onApply: (entryId: string) => void;
+  onPop: (entryId: string) => void;
+  onDrop: (stash: StashInfo) => void;
 }) {
   useTranslation();
   const label = stash.message || t("git.ui.no_message");
 
   return (
-    <ContextMenu>
-      <HoverTip label={label}>
-      <ContextMenuTrigger asChild>
-        <button
-          type="button"
-          className={cn(
-            "block w-full min-w-0 overflow-hidden rounded-md px-1.5 py-2 text-left hover:bg-muted/70",
-            selected && "bg-muted",
-          )}
-          onClick={onSelect}
-        >
-          <div className="truncate text-sm">{label}</div>
-          <div className="mt-0.5 flex min-w-0 items-center gap-2 font-mono text-[11px] text-muted-foreground">
-            <span className="shrink-0">{`stash@{${stash.index}}`}</span>
-            <span className="min-w-0 truncate">{stash.id.slice(0, 7)}</span>
-          </div>
-        </button>
-      </ContextMenuTrigger>
-      </HoverTip>
+    <LazyContextMenu content={() => (
       <ContextMenuContent className="min-w-36">
-        <ContextMenuItem onClick={onApply}>
+        <ContextMenuItem onClick={() => onApply(stash.entryId)}>
           <CheckIcon />{t("git.ui.apply")}</ContextMenuItem>
-        <ContextMenuItem onClick={onPop}>
+        <ContextMenuItem onClick={() => onPop(stash.entryId)}>
           <ArchiveRestoreIcon />{t("git.ui.pop")}</ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem variant="destructive" onClick={onDrop}>
+        <ContextMenuItem variant="destructive" onClick={() => onDrop(stash)}>
           <Trash2Icon />{t("git.ui.drop")}</ContextMenuItem>
       </ContextMenuContent>
-    </ContextMenu>
+    )}>
+      <HoverTip label={label}>
+        <ContextMenuTrigger asChild>
+          <button
+            type="button"
+            className={cn(
+              "block w-full min-w-0 overflow-hidden rounded-md px-1.5 py-2 text-left hover:bg-muted/70",
+              selected && "bg-muted",
+            )}
+            onClick={() => onSelect(stash)}
+          >
+            <div className="truncate text-sm">{label}</div>
+            <div className="mt-0.5 flex min-w-0 items-center gap-2 font-mono text-[11px] text-muted-foreground">
+              <span className="shrink-0">{`stash@{${stash.index}}`}</span>
+              <span className="min-w-0 truncate">{stash.id.slice(0, 7)}</span>
+            </div>
+          </button>
+        </ContextMenuTrigger>
+      </HoverTip>
+    </LazyContextMenu>
   );
-}
+});

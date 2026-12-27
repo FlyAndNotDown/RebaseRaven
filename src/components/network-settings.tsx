@@ -22,41 +22,43 @@ export function NetworkSettings({ value, onSave }: { value: HttpProxy; onSave: (
   const current = reconcileProxyDraft(state, value);
   if (current !== state) setState(current);
   const draft = current.value;
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
+  const [status, setStatus] = useState<"idle" | "invalid" | "saving" | "saved" | "failed">("idle");
+  const saving = status === "saving";
+  const saved = status === "saved";
   const busy = useRef(false);
   const urlInput = useRef<HTMLInputElement>(null);
   const next = normalizeHttpProxy(draft);
   const changed = proxyDraftChanged(current);
   const selectedMode = modes.find((mode) => mode.id === draft.mode) ?? modes[0];
   const ModeIcon = selectedMode.icon;
+  const error = status === "invalid" ? proxyValidationError(next)
+    : status === "failed" ? t("desktop.networkSettings.could_not_save_the_proxy_your_entries_are") : null;
   const feedback = saving ? t("desktop.networkSettings.saving")
     : error ?? (saved ? t("desktop.networkSettings.proxy_saved") : "");
 
   function edit(patch: Partial<HttpProxy>) {
     setState((current) => editProxyDraft(current, patch));
-    setError(null);
-    setSaved(false);
+    setStatus("idle");
   }
 
   async function apply() {
     if (busy.current) return;
-    const validation = proxyValidationError(next);
-    if (validation) { setError(validation); urlInput.current?.focus(); return; }
+    if (proxyValidationError(next)) {
+      setStatus("invalid");
+      urlInput.current?.focus();
+      return;
+    }
     busy.current = true;
-    setSaving(true);
-    setError(null);
-    setSaved(false);
+    setStatus("saving");
     try {
       const submitted = { ...next, url: next.mode === "manual" ? new URL(next.url.trim()).toString() : "" };
-      if (await onSave(submitted)) { setState((current) => acceptProxyDraft(current, submitted)); setSaved(true); }
-      else setError(t("desktop.networkSettings.could_not_save_the_proxy_your_entries_are"));
+      const accepted = await onSave(submitted);
+      if (accepted) setState(current => acceptProxyDraft(current, submitted));
+      setStatus(accepted ? "saved" : "failed");
     } catch {
-      setError(t("desktop.networkSettings.could_not_save_the_proxy_your_entries_are"));
+      setStatus("failed");
     } finally {
       busy.current = false;
-      setSaving(false);
     }
   }
 

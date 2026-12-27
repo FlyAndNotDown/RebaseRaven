@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { listen } from "@tauri-apps/api/event";
 import { workspaceApi } from "@/lib/workspace";
 import { WorkspaceProvider } from "@/state/workspace-context";
@@ -34,7 +35,7 @@ afterEach(() => {
 
 it("cancels only the chosen activity, offers a retry, and keeps pending state on reopening", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  stubResizeObserver();
   setLanguagePreference("en");
   vi.spyOn(activityApi, "reserve").mockResolvedValue({close: vi.fn(async () => {})});
   vi.spyOn(workspaceApi, "getPrefs").mockResolvedValue(defaultPrefs);

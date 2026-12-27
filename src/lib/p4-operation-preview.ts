@@ -1,4 +1,5 @@
 import { errorCode, errorMessage } from "./native-error";
+import { ownValue } from "./record";
 import type { P4Connection, P4IntegrateRequest, P4UndoRequest } from "@/types/p4";
 import { t } from "@/i18n";
 
@@ -7,6 +8,20 @@ export const P4_JOB_STALE = "The job or its field definition changed. Reload it 
 export const P4_STREAM_SPEC_STALE = "The stream definition changed. Reload it before saving or deleting.";
 
 export type P4OperationKind = "integrate" | "undo";
+
+const MAX_REVISION = "18446744073709551615";
+
+// Rust accepts positive u64s. Compare canonical decimal strings without losing
+// precision above Number.MAX_SAFE_INTEGER or parsing unbounded pasted input.
+export function validP4Revision(value: string) {
+  return value.length <= MAX_REVISION.length && /^[1-9]\d*$/.test(value) &&
+    (value.length < MAX_REVISION.length || value <= MAX_REVISION);
+}
+
+export function validP4Range(from: string, to: string) {
+  return validP4Revision(from) && validP4Revision(to) &&
+    (from.length === to.length ? from <= to : from.length < to.length);
+}
 
 const operationErrors: Record<string, string> = {
   "The changelist has changed. Refresh and review the files again.": "submitStale",
@@ -159,7 +174,7 @@ const operationErrors: Record<string, string> = {
 
 export function p4OperationErrorKey(error: unknown): string | null {
   if (errorCode(error) === "staleReview") return "p4-operations.errors.stale";
-  const key = operationErrors[errorMessage(error)];
+  const key = ownValue(operationErrors, errorMessage(error));
   return key ? `p4-operations.errors.${key}` : null;
 }
 
@@ -171,7 +186,8 @@ export function p4DisplayError(error: unknown, language?: string): string {
   const field = /^Enter a valid value for (.+)\.$/.exec(message)?.[1];
   if (field) return t("p4-operations.errors.jobFieldValue", {field, lng: language});
   const key = p4OperationErrorKey(error);
-  return key ? t(key, { lng: language }) : message;
+  if (key) return t(key, { lng: language });
+  return error != null && message.trim() ? message : t("p4.feedback.failed", { lng: language });
 }
 
 export function p4OperationKey(kind: P4OperationKind, connection: P4Connection, request: P4IntegrateRequest | P4UndoRequest): string {

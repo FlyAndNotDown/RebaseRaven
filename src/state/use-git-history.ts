@@ -1,31 +1,51 @@
 import type { GitSessionAccess } from "./repository-operations";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { t } from "@/i18n";
-import { expandHistoryRevs, gitApi } from "@/lib/git";
+import { errorMessage, expandHistoryRevs, gitApi, isCancelled } from "@/lib/git";
 import { useActivityActions } from "./activity-context";
 import { reportError } from "./repository-error";
 import { COMMIT_PAGE } from "./session";
 import { sameRevs } from "./snapshot-compare";
 import { useWorkspacePick } from "./workspace-context";
 
+type BranchRead = { isCurrent: () => boolean; done: Promise<void> };
+
 export function useGitHistory({ operations, sessionsRef, patchSession }: GitSessionAccess) {
   const { activeTabIdRef, tabsRef, saveHistory } = useWorkspacePick(["activeTabIdRef", "tabsRef", "saveHistory"]);
   const { runActivity } = useActivityActions();
+  const branchReads = useRef(new Map<string, BranchRead>());
   const ensureBranches = useCallback(async (force = false, tabId = activeTabIdRef.current) => {
     const tab = tabsRef.current.find((item) => item.id === tabId);
-    const repoPath = tab?.kind === "repo" ? tab.path : null;
-    const current = sessionsRef.current[tabId];
-    if (!repoPath || !current?.snapshot) return;
-    if (!force && current.snapshot.branches.remoteLoaded) return;
-    try {
-      const branches = await gitApi.getBranches(repoPath);
-      const snapshot = sessionsRef.current[tabId]?.snapshot;
-      if (snapshot !== current.snapshot) return;
-      patchSession(tabId, { snapshot: { ...snapshot, branches } });
-    } catch (error) {
-      reportError(error);
+    const base = sessionsRef.current[tabId]?.snapshot?.branches;
+    if (tab?.kind !== "repo" || tab.vcs !== "git" || !base) return;
+    if (!force) {
+      if (base.remoteLoaded) return;
+      const pending = branchReads.current.get(tabId);
+      if (pending?.isCurrent()) return pending.done;
     }
-  }, [activeTabIdRef, patchSession, sessionsRef, tabsRef]);
+
+    // A status-only update shares the same refs. A forced refresh, new refs
+    // or a replacement tab at the same path supersedes the old read.
+    const ownsSession = operations.owner(tabId);
+    const read: BranchRead = {
+      isCurrent: () => branchReads.current.get(tabId) === read && ownsSession() &&
+        sessionsRef.current[tabId]?.snapshot?.branches === base,
+      done: Promise.resolve(),
+    };
+    branchReads.current.set(tabId, read);
+    read.done = (async () => {
+      try {
+        const branches = await gitApi.getBranches(tab.path);
+        const snapshot = sessionsRef.current[tabId]?.snapshot;
+        if (snapshot && read.isCurrent()) patchSession(tabId, { snapshot: { ...snapshot, branches } });
+      } catch (error) {
+        if (read.isCurrent() && !isCancelled(error)) reportError(error);
+      } finally {
+        if (branchReads.current.get(tabId) === read) branchReads.current.delete(tabId);
+      }
+    })();
+    return read.done;
+  }, [activeTabIdRef, operations, patchSession, sessionsRef, tabsRef]);
 
   const loadHistoryPage = useCallback(
     async (tabId: string, reset: boolean) => {
@@ -37,18 +57,18 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
         return;
       }
 
-      const isCurrent = operations.latestRead(tabId, "commits");
+      const owner = operations.latestRead(tabId, "commits");
       const skip = reset ? 0 : current.commits.length;
       const revs = expandHistoryRevs(current.historyRevs, current.snapshot?.branches);
-      patchSession(tabId, { commitsLoading: true });
+      patchSession(tabId, { commitsLoading: true, commitsError: undefined });
       try {
         const page = await runActivity(
           reset ? t("operations.loading_history") : t("operations.loading_earlier_history"),
           current.snapshot?.repo.name,
           () => gitApi.getCommits(repoPath, COMMIT_PAGE, skip, undefined, revs, reset ? (commits) => {
-            if (isCurrent()) patchSession(tabId, { commits });
+            if (!owner.aborted) patchSession(tabId, { commits });
           } : undefined, reset ? (branches) => {
-            if (!isCurrent()) return;
+            if (owner.aborted || branchReads.current.get(tabId)?.isCurrent()) return;
             const snapshot = sessionsRef.current[tabId]?.snapshot;
             if (snapshot && snapshot.branches === current.snapshot?.branches) {
               patchSession(tabId, { snapshot: { ...snapshot, branches } });
@@ -57,7 +77,7 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
           false,
           tabId,
         );
-        if (!isCurrent()) return;
+        if (owner.aborted) return;
         const previous = sessionsRef.current[tabId]?.commits ?? [];
         patchSession(tabId, {
           commits: reset ? page : page.length ? previous.concat(page) : previous,
@@ -66,9 +86,13 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
           commitsLoading: false,
         });
       } catch (error) {
-        if (!isCurrent()) return;
-        patchSession(tabId, { commitsLoading: false });
-        reportError(error);
+        if (owner.aborted) return;
+        // A preview is not a complete page and must never advance the cursor.
+        patchSession(tabId, {
+          commitsLoading: false,
+          commitsError: isCancelled(error) ? undefined : errorMessage(error),
+          ...(reset ? { commits: [], commitsLoaded: false, commitsHasMore: true } : {}),
+        });
       }
     },
     [operations, patchSession, runActivity, sessionsRef, tabsRef],
@@ -118,17 +142,29 @@ export function useGitHistory({ operations, sessionsRef, patchSession }: GitSess
     (revs: string[], tabId = activeTabIdRef.current) => {
       const current = sessionsRef.current[tabId];
       const next = [...new Set(revs.map((rev) => rev.trim()).filter(Boolean))];
-      if (!current || sameRevs(current.historyRevs, next)) return;
+      if (!current) return;
+      if (sameRevs(current.historyRevs, next)) {
+        if (!current.commitsLoaded && !current.commitsLoading) refetchStaleHistory(tabId);
+        return;
+      }
 
+      // A changed filter owns a new list. A separately opened comparison can
+      // stay visible, but an old commit read must not repopulate the details.
+      if (!current.comparison) operations.invalidateRead(tabId, "history");
       patchSession(tabId, {
         historyRevs: next,
+        commitsError: undefined,
+        commits: [],
+        historySelection: null,
+        commitDetails: null,
+        ...(!current.comparison ? { historyDiff: null, historyDiffError: null } : {}),
         commitsLoaded: false,
         commitsHasMore: true,
       });
       saveHistory(current.path, "revs", next);
       refetchStaleHistory(tabId);
     },
-    [activeTabIdRef, patchSession, saveHistory, refetchStaleHistory, sessionsRef],
+    [activeTabIdRef, operations, patchSession, saveHistory, refetchStaleHistory, sessionsRef],
   );
 
   const setHistoryExpanded = useCallback(

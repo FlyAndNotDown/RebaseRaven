@@ -3,6 +3,14 @@ use crate::error::{AppError, AppResult};
 use crate::{blocking, diff, p4, recents};
 use tauri::{AppHandle, Manager};
 
+/// Keep the cancellation scope on the worker thread that runs the Perforce commands.
+async fn cancellable_read<T: Send + 'static>(
+    activity_id: String,
+    read: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    blocking(move || crate::activity::with_cancel(Some(&activity_id), read)).await
+}
+
 #[tauri::command]
 pub(crate) async fn p4_open(
     path: String,
@@ -69,19 +77,12 @@ pub(crate) async fn p4_pending_files(
 #[tauri::command]
 pub(crate) async fn p4_submitted(
     connection: p4::P4Connection,
-    user: Option<String>,
-    client: Option<String>,
-    limit: Option<usize>,
-    before: Option<i64>,
+    path: Option<String>,
+    request: p4::P4HistoryRequest,
+    activity_id: String,
 ) -> AppResult<p4::P4ChangePage> {
-    blocking(move || {
-        p4::submitted(
-            &connection,
-            user.as_deref().unwrap_or(""),
-            client.as_deref().unwrap_or(""),
-            limit.unwrap_or(50),
-            before,
-        )
+    cancellable_read(activity_id, move || {
+        p4::submitted(&connection, path.as_deref(), &request)
     })
     .await
 }
@@ -103,8 +104,9 @@ pub(crate) async fn p4_list_clients(
 pub(crate) async fn p4_describe(
     connection: p4::P4Connection,
     change_id: String,
+    activity_id: String,
 ) -> AppResult<p4::P4Describe> {
-    blocking(move || p4::describe(&connection, &change_id)).await
+    cancellable_read(activity_id, move || p4::describe(&connection, &change_id)).await
 }
 
 #[tauri::command]
@@ -112,8 +114,12 @@ pub(crate) async fn p4_opened_diff(
     connection: p4::P4Connection,
     path: String,
     ignore_whitespace: Option<bool>,
+    activity_id: String,
 ) -> AppResult<p4::P4OpenedDiff> {
-    blocking(move || p4::opened_diff(&connection, &path, ignore_whitespace.unwrap_or(false))).await
+    cancellable_read(activity_id, move || {
+        p4::opened_diff(&connection, &path, ignore_whitespace.unwrap_or(false))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -122,8 +128,9 @@ pub(crate) async fn p4_revision_diff(
     depot_path: String,
     rev: String,
     ignore_whitespace: Option<bool>,
+    activity_id: String,
 ) -> AppResult<diff::FileDiff> {
-    blocking(move || {
+    cancellable_read(activity_id, move || {
         p4::revision_diff(
             &connection,
             &depot_path,
@@ -147,8 +154,12 @@ pub(crate) async fn p4_annotate(
     connection: p4::P4Connection,
     depot_path: String,
     revision: String,
+    activity_id: String,
 ) -> AppResult<Vec<p4::P4BlameLine>> {
-    blocking(move || p4::annotate(&connection, &depot_path, &revision)).await
+    cancellable_read(activity_id, move || {
+        p4::annotate(&connection, &depot_path, &revision)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -162,21 +173,16 @@ pub(crate) async fn p4_compare_files(
 }
 
 #[tauri::command]
-pub(crate) async fn p4_path_history(
-    connection: p4::P4Connection,
-    path: String,
-    request: p4::P4PathHistoryRequest,
-) -> AppResult<p4::P4ChangePage> {
-    blocking(move || p4::path_history(&connection, &path, &request)).await
-}
-
-#[tauri::command]
 pub(crate) async fn p4_filelog(
     connection: p4::P4Connection,
     path: String,
     cursor: Option<p4::P4HistoryCursor>,
+    activity_id: String,
 ) -> AppResult<p4::P4RevisionPage> {
-    blocking(move || p4::filelog(&connection, &path, cursor.as_ref())).await
+    cancellable_read(activity_id, move || {
+        p4::filelog(&connection, &path, cursor.as_ref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -226,17 +232,9 @@ pub(crate) async fn p4_listing_status(
 pub(crate) async fn p4_search_depot(
     connection: p4::P4Connection,
     query: String,
+    activity_id: String,
 ) -> AppResult<p4::P4FileSearch> {
-    blocking(move || p4::search_depot(&connection, &query)).await
-}
-
-#[tauri::command]
-pub(crate) async fn p4_cancel_depot_search(connection: p4::P4Connection) -> AppResult<()> {
-    blocking(move || {
-        p4::cancel_depot_search(&connection);
-        Ok(())
-    })
-    .await
+    cancellable_read(activity_id, move || p4::search_depot(&connection, &query)).await
 }
 
 #[tauri::command]
@@ -264,30 +262,6 @@ pub(crate) async fn p4_search_files(
         search.page(|page| {
             let _ = names.send(page.clone());
         })
-    })
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn p4_search_submitted(
-    connection: p4::P4Connection,
-    user: Option<String>,
-    client: Option<String>,
-    query: String,
-    before: Option<i64>,
-    match_limit: Option<usize>,
-    scan_limit: Option<usize>,
-) -> AppResult<p4::P4ChangePage> {
-    blocking(move || {
-        p4::search_submitted(
-            &connection,
-            user.as_deref().unwrap_or(""),
-            client.as_deref().unwrap_or(""),
-            &query,
-            before,
-            match_limit.unwrap_or(40),
-            scan_limit.unwrap_or(400),
-        )
     })
     .await
 }
@@ -462,4 +436,36 @@ pub(crate) async fn p4_save_workspace(
     fingerprint: String,
 ) -> AppResult<p4::P4Connection> {
     blocking(move || p4::save_workspace(&connection, &edit, &fingerprint)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cancellable_read;
+    use crate::activity::{cancel_activity, check_cancelled, Reservation};
+    use tauri::async_runtime::block_on;
+
+    #[test]
+    fn queued_perforce_reads_honor_cancellation_before_dispatch() {
+        let id = "queued-file-history";
+        let _reservation = Reservation::new(id.into()).unwrap();
+        assert!(cancel_activity(id));
+        let result = block_on(cancellable_read::<()>(id.into(), || {
+            panic!("unexpected read")
+        }));
+        assert!(result.unwrap_err().is_cancelled());
+    }
+
+    #[test]
+    fn perforce_read_cancellation_follows_only_the_reserved_worker() {
+        let id = "active-file-history";
+        let other = "next-file-history";
+        let _active = Reservation::new(id.into()).unwrap();
+        let _next = Reservation::new(other.into()).unwrap();
+        let result = block_on(cancellable_read(id.into(), move || {
+            assert!(cancel_activity(id));
+            check_cancelled()
+        }));
+        assert!(result.unwrap_err().is_cancelled());
+        block_on(cancellable_read(other.into(), check_cancelled)).unwrap();
+    }
 }

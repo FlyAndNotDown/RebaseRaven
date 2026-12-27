@@ -53,6 +53,141 @@ fn track(pattern: &str) -> LfsAction {
 }
 
 #[test]
+fn oversized_attributes_are_not_hashed_or_rewritten_partially() {
+    let dir = tempfile::tempdir().unwrap();
+    run_git_stdout(dir.path(), &["init", "-q"]).unwrap();
+    let repo = open_at(dir.path()).unwrap();
+    let path = dir.path().join(".gitattributes");
+    let mut contents = b"*.bin filter=lfs diff=lfs merge=lfs -text\n# ".to_vec();
+    contents.resize(MAX_TEXT_BYTES as usize, b'x');
+    fs::write(&path, &contents).unwrap();
+    assert_eq!(read_attributes(&path).unwrap(), contents);
+    contents.push(b'\n');
+    fs::write(&path, &contents).unwrap();
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    assert!(hash_file(&path, &mut hash).is_err());
+    let error = remove_rule(&repo, "*.bin", ".gitattributes").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Git LFS attribute files must be smaller than 2 MiB."
+    );
+    assert_eq!(fs::read(path).unwrap(), contents);
+}
+
+#[test]
+fn filter_status_uses_the_last_complete_setting_from_the_fingerprinted_config() {
+    assert!(!filters_configured(b""));
+    assert!(filters_configured(b"filter.lfs.process\ncommand\0"));
+    assert!(!filters_configured(
+        b"filter.lfs.process\ncommand\0filter.lfs.process\n  \0"
+    ));
+    assert!(!filters_configured(
+        b"filter.lfs.process\ncommand\0filter.lfs.process\0"
+    ));
+    assert!(!filters_configured(
+        b"filter.lfs.processor\ncommand\0filter.lfs.clean\nclean\0"
+    ));
+    assert!(!filters_configured(
+        b"lfs.other\nfirst\nfilter.lfs.process\ncommand\0"
+    ));
+    assert!(filters_configured(
+        b"filter.lfs.clean\nclean\0filter.lfs.smudge\nsmudge\0"
+    ));
+    assert!(!filters_configured(
+        b"filter.lfs.clean\nclean\0filter.lfs.smudge\nsmudge\0filter.lfs.smudge\n\0"
+    ));
+}
+
+#[test]
+fn failed_commands_and_invalid_json_have_distinct_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    run_git_stdout(root.path(), &["init", "-b", "main"]).unwrap();
+    let repo = open_at(root.path()).unwrap();
+    let read = |args: &[&str]| {
+        read_json::<serde_json::Value>(&repo, args)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        read(&["config", "--local", "--get", "missing.key"]),
+        "Could not read Git LFS data. Check your Git LFS installation."
+    );
+    assert_eq!(
+        read(&["--version"]),
+        "Could not read Git LFS JSON data. Update Git LFS and try again."
+    );
+}
+
+#[test]
+#[ignore = "loads 1,000 tracking rules from a single attribute file"]
+fn bench_lfs_patterns() {
+    let Some((_dir, repo)) = fixture() else {
+        return;
+    };
+    let rules = (0..1000)
+        .map(|i| format!("*.asset-{i:04} filter=lfs diff=lfs merge=lfs -text\n"))
+        .collect::<String>();
+    fs::write(repo.workdir().join(".gitattributes"), rules).unwrap();
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        let state = lfs_state(&repo).unwrap();
+        println!("Read 1,000 Git LFS rules: {:?}", start.elapsed());
+        assert_eq!(
+            state.patterns.iter().filter(|rule| rule.editable).count(),
+            1000
+        );
+    }
+}
+
+#[test]
+fn pattern_index_keeps_sources_separate_and_detects_edits_outside_lfs_rules() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    run_git_stdout(root, &["init", "-b", "main"]).unwrap();
+    let repo = open_at(root).unwrap();
+    fs::create_dir(root.join("art")).unwrap();
+    let source = "art/.gitattributes";
+    let rules = "*.asset\t-text filter=lfs\r\n*.png filter=lfs\r\n*.other text\r\n";
+    fs::write(root.join(source), rules).unwrap();
+    let rule = |source: &str, pattern: &str, tracked| LfsPattern {
+        source: source.to_owned(),
+        pattern: pattern.to_owned(),
+        editable: true,
+        tracked,
+        lockable: false,
+    };
+    let mut patterns = [
+        rule(source, "art/*.png", false),
+        rule(source, "art/*.other", true),
+        rule(".gitattributes", "*.asset", true),
+        rule(source, "art/*.asset", true),
+        rule(source, "other/*.asset", true),
+        rule(source, "art/*.png", true),
+    ];
+    let index = |rules: &mut [LfsPattern]| {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        index_patterns(&repo, rules, &mut hash).unwrap();
+        hash.finish()
+    };
+    let initial = index(&mut patterns);
+    let editable = patterns
+        .iter()
+        .filter(|rule| rule.editable)
+        .map(|rule| (rule.pattern.as_str(), rule.tracked))
+        .collect::<Vec<_>>();
+    assert_eq!(editable, [("art/*.asset", true), ("art/*.png", true)]);
+    assert_eq!(initial, index(&mut patterns));
+    fs::write(root.join(source), format!("# New comment\n{rules}")).unwrap();
+    let changed = index(&mut patterns);
+    assert_ne!(initial, changed);
+    fs::write(root.join(".gitattributes"), "*.txt text\n").unwrap();
+    assert_ne!(changed, index(&mut patterns));
+    fs::write(root.join(source), [0xff]).unwrap();
+    index(&mut patterns);
+    assert!(patterns.iter().all(|rule| !rule.editable));
+}
+
+#[test]
 fn local_setup_tracking_and_untracking_keep_history_and_index_untouched() {
     let Some((_dir, mut repo)) = fixture() else {
         return;

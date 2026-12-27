@@ -10,11 +10,23 @@ use crate::p4::parse::{
 };
 use crate::p4::{cli, shelf_detail};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewedFile {
+    depot_path: String,
+    action: String,
+    rev: String,
+    #[serde(default)]
+    digest: String,
+    #[serde(default)]
+    file_size: String,
+}
 
 #[derive(Deserialize)]
 pub struct P4SubmitSelection {
-    paths: Vec<String>,
+    files: Vec<ReviewedFile>,
     total: usize,
     stream: bool,
 }
@@ -24,13 +36,17 @@ fn changed() -> AppError {
 }
 
 impl P4SubmitSelection {
-    fn selected(&self) -> AppResult<HashSet<&str>> {
-        let paths: HashSet<_> = self.paths.iter().map(String::as_str).collect();
-        if paths.len() != self.paths.len()
+    fn selected(&self) -> AppResult<HashMap<&str, &ReviewedFile>> {
+        let paths: HashMap<_, _> = self
+            .files
+            .iter()
+            .map(|file| (file.depot_path.as_str(), file))
+            .collect();
+        if paths.len() != self.files.len()
             || paths.len() > self.total
             || (paths.is_empty() && (self.total != 0 || !self.stream))
             || paths
-                .iter()
+                .keys()
                 .any(|p| !valid_depot_path(p) || p.contains("...") || *p != p.trim())
         {
             return Err(AppError::msg(
@@ -53,10 +69,13 @@ impl P4SubmitSelection {
                 in_files = line.trim_end() == "Files:";
                 stream |= line.starts_with("Stream:");
             } else if in_files && line.trim_start().starts_with("//") {
-                let path = line.split('#').next().unwrap_or_default().trim();
+                let (path, comment) = line.split_once('#').ok_or_else(changed)?;
                 total += 1;
-                if !remaining.remove(path) {
+                let Some(reviewed) = remaining.remove(path.trim()) else {
                     continue;
+                };
+                if comment.split_whitespace().next() != Some(reviewed.action.as_str()) {
+                    return Err(changed());
                 }
             } else if in_files && !line.trim().is_empty() && !line.trim_start().starts_with('#') {
                 return Err(changed());
@@ -71,15 +90,26 @@ impl P4SubmitSelection {
     }
 
     fn verify_shelf(&self, shelf: &super::P4Changelist, copy: bool) -> AppResult<()> {
-        let total = if copy { self.paths.len() } else { self.total };
-        let paths: HashSet<_> = shelf
-            .files
-            .iter()
-            .map(|file| file.depot_path.as_str())
-            .collect();
-        if paths.len() != total
+        let total = if copy { self.files.len() } else { self.total };
+        let mut remaining = self.selected()?;
+        let mut seen = HashSet::new();
+        for file in &shelf.files {
+            if !seen.insert(&file.depot_path) {
+                return Err(changed());
+            }
+            if let Some(reviewed) = remaining.remove(file.depot_path.as_str()) {
+                if reviewed.action != file.action
+                    || reviewed.rev != file.rev
+                    || reviewed.digest != file.digest
+                    || reviewed.file_size != file.file_size
+                {
+                    return Err(changed());
+                }
+            }
+        }
+        if shelf.files.len() != total
             || shelf.shelved_stream.is_some() != (!copy && self.stream)
-            || !self.selected()?.is_subset(&paths)
+            || !remaining.is_empty()
         {
             return Err(changed());
         }
@@ -122,8 +152,9 @@ pub fn submit_shelf(
     validate_shelf_submission(connection, change)?;
     selection.verify_shelf(&shelf_detail(connection, &id)?, false)?;
     let env = env_for(connection);
-    if selection.paths.len() == selection.total {
+    if selection.files.len() == selection.total {
         save_change(connection, &id, description)?;
+        selection.verify_shelf(&shelf_detail(connection, &id)?, false)?;
         run_ok(&env, &["submit", "-e", &id], None)?;
         return Ok(());
     }
@@ -139,10 +170,15 @@ pub fn submit_shelf(
     let target = created_change_id(&output)
         .filter(|target| target != &id)
         .ok_or_else(|| AppError::msg(output.trim()))?;
+    let paths: Vec<_> = selection
+        .files
+        .iter()
+        .map(|file| file.depot_path.clone())
+        .collect();
     submit_copy(
         &id,
         &target,
-        &selection.paths,
+        &paths,
         |args, files| cli::run_p4_ok_files(&env, args, files),
         || selection.verify_shelf(&shelf_detail(connection, &target)?, true),
     )
@@ -179,7 +215,16 @@ mod tests {
 
     fn selection(paths: &[&str]) -> P4SubmitSelection {
         P4SubmitSelection {
-            paths: paths.iter().map(|path| path.to_string()).collect(),
+            files: paths
+                .iter()
+                .map(|path| ReviewedFile {
+                    depot_path: path.to_string(),
+                    action: if *path == "//depot/a" { "edit" } else { "add" }.into(),
+                    rev: "1".into(),
+                    digest: "abc".into(),
+                    file_size: "42".into(),
+                })
+                .collect(),
             total: 2,
             stream: false,
         }
@@ -195,6 +240,9 @@ mod tests {
         );
         let all = selection(&["//depot/a b%23.txt", "//depot/a"]);
         assert_eq!(all.filter_form(form).unwrap(), form);
+        assert!(all
+            .filter_form(&form.replace("# edit", "# delete"))
+            .is_err());
     }
 
     #[test]
@@ -222,7 +270,7 @@ mod tests {
     #[test]
     fn allows_a_reviewed_stream_only_form() {
         let selected = P4SubmitSelection {
-            paths: vec![],
+            files: vec![],
             total: 0,
             stream: true,
         };
@@ -305,14 +353,28 @@ mod tests {
             stream: None,
             server: String::new(),
         };
-        let record = &parse_ztag("... change 42\n... depotFile0 //depot/a\n... action0 add\n... depotFile1 //depot/b\n... action1 edit\n")[0];
+        let record = &parse_ztag("... change 42\n... depotFile0 //depot/a\n... action0 edit\n... rev0 1\n... digest0 abc\n... fileSize0 42\n... depotFile1 //depot/b\n... action1 edit\n")[0];
         let files = files_from_groups(&connection, &indexed_groups(record), true);
         let mut shelf = change_from_record(record, files, true);
         let selected = selection(&["//depot/a"]);
         assert!(selected.verify_shelf(&shelf, false).is_ok());
+        let mut duplicate = shelf.clone();
+        duplicate.files[1] = duplicate.files[0].clone();
+        assert!(selected.verify_shelf(&duplicate, false).is_err());
         assert!(selected.verify_shelf(&shelf, true).is_err());
         shelf.files.retain(|file| file.depot_path == "//depot/a");
         assert!(selected.verify_shelf(&shelf, true).is_ok());
+        for field in ["action", "rev", "digest", "size"] {
+            let mut changed = shelf.clone();
+            let file = &mut changed.files[0];
+            match field {
+                "action" => file.action = "delete".into(),
+                "rev" => file.rev = "2".into(),
+                "digest" => file.digest = "xyz".into(),
+                _ => file.file_size.clear(),
+            }
+            assert!(selected.verify_shelf(&changed, true).is_err());
+        }
         assert!(selected.verify_shelf(&shelf, false).is_err());
         assert!(selection(&["//depot/b"])
             .verify_shelf(&shelf, true)

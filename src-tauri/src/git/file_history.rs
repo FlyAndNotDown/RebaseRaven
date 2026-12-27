@@ -1,5 +1,5 @@
-//! A file pane owns one --follow walk. Skipping a rename with Git's --skip
-//! loses its source path, so resume the reader, replaying only after eviction.
+//! A file pane owns one --follow walk. Git's --skip can lose a rename source,
+//! so resume the reader unless it expired or the requested page goes back.
 use super::*;
 use crate::diagnostics::{LoggedChild, LoggedReader};
 use std::process::ChildStdout;
@@ -11,6 +11,12 @@ pub struct FileHistory {
     head: String,
     processes: ReadProcesses,
     stream: Mutex<Option<Walk>>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct FileHistoryPage {
+    pub(super) commits: Vec<CommitSummary>,
+    pub(super) pinned: Option<CommitSummary>,
 }
 
 struct Walk {
@@ -51,6 +57,8 @@ impl FileHistory {
             &[
                 "--literal-pathspecs",
                 "-c",
+                "i18n.logOutputEncoding=utf-8",
+                "-c",
                 "log.showSignature=false",
                 "-c",
                 "core.quotePath=off",
@@ -73,23 +81,35 @@ impl FileHistory {
         })
     }
 
+    pub(super) fn page_with_pin(
+        &self,
+        limit: usize,
+        skip: usize,
+        pin: Option<&str>,
+    ) -> AppResult<FileHistoryPage> {
+        let commits = self.page(limit, skip)?;
+        let pinned = pin
+            .filter(|id| skip == 0 && !commits.iter().any(|row| row.id == *id))
+            .map(|id| pinned_commit(&self.repo, id, &self.processes))
+            .transpose()?;
+        Ok(FileHistoryPage { commits, pinned })
+    }
+
     pub fn page(&self, limit: usize, skip: usize) -> AppResult<Vec<CommitSummary>> {
         let mut slot = self.stream.lock().unwrap_or_else(|e| e.into_inner());
         self.processes.active()?;
         // A failed or cancelled page must not leave a partially consumed cursor.
         let mut walk = match slot.take() {
-            Some(walk) if walk.position == skip => walk,
+            Some(walk) if walk.position <= skip => walk,
             _ => self.start()?,
         };
+        let limit = limit.clamp(1, 200);
         let mut page = Vec::new();
-        while page.len() < limit.clamp(1, 200) {
+        while page.len() < limit {
             self.processes.active()?;
             let Some(commit) = walk.log.next_commit()? else {
-                self.processes.active()?;
-                walk.child
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .wait_checked("Could not load file history")?;
+                self.processes
+                    .wait_checked(&walk.child, "Could not load file history")?;
                 return Ok(page);
             };
             if walk.position >= skip {
@@ -125,13 +145,19 @@ impl<R: BufRead> FollowLog<R> {
         }
     }
 
-    fn field(&mut self) -> AppResult<String> {
-        self.buffer.clear();
-        self.reader.read_until(0, &mut self.buffer)?;
-        if self.buffer.pop() != Some(0) {
+    fn read_field(&mut self) -> AppResult<&[u8]> {
+        if !read_git_field(&mut self.reader, &mut self.buffer)? {
             return Err(AppError::msg("Incomplete Git file history record"));
         }
-        Ok(String::from_utf8_lossy(&self.buffer).into_owned())
+        Ok(&self.buffer)
+    }
+
+    fn field(&mut self) -> AppResult<String> {
+        Ok(String::from_utf8_lossy(self.read_field()?).into_owned())
+    }
+
+    fn path_field(&mut self) -> AppResult<String> {
+        status_path(Some(self.read_field()?)).map(str::to_owned)
     }
 
     pub(super) fn next_commit(&mut self) -> AppResult<Option<CommitSummary>> {
@@ -164,9 +190,13 @@ impl<R: BufRead> FollowLog<R> {
             if status.is_empty() {
                 continue;
             }
-            let source = self.field()?;
+            let source = self.path_field()?;
             let renamed = status.starts_with(['R', 'C']);
-            let target = if renamed { Some(self.field()?) } else { None };
+            let target = if renamed {
+                Some(self.path_field()?)
+            } else {
+                None
+            };
             if first {
                 path = target.unwrap_or_else(|| source.clone());
                 self.path = source;

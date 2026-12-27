@@ -1,3 +1,7 @@
+import { commonTextEdges } from "./text-boundary";
+import { changeRun } from "./diff-select";
+import { ownValue } from "./record";
+
 export interface TextSpan {
   text: string;
   changed: boolean;
@@ -168,71 +172,68 @@ export function hunkLabel(content: string): string {
 /** The Prism language for a path, or null when it has none worth highlighting. */
 export function languageFor(path: string): string | null {
   const name = (path.replace(/\\/g, "/").split("/").pop() ?? path).replace(/(?:#(?:\d+|head|have|none)|@=?\d+)$/, "").toLowerCase();
-  if (LANGUAGE_BY_NAME[name]) return LANGUAGE_BY_NAME[name];
+  const language = ownValue(LANGUAGE_BY_NAME, name);
+  if (language) return language;
   if (name === ".env" || name.startsWith(".env.")) return "bash";
   const dot = name.lastIndexOf(".");
   if (dot < 0) return null;
-  return LANGUAGE_BY_EXTENSION[name.slice(dot + 1)] ?? null;
+  return ownValue(LANGUAGE_BY_EXTENSION, name.slice(dot + 1)) ?? null;
 }
 
-export function diffLineSpans(lines: { kind: string; content: string }[]): TextSpan[][] {
-  const spans = lines.map((line) => emphasizeWhitespace(line));
+type DiffTextLine = { kind: string; content: string };
+
+/** Search and syntax offsets both refer to the displayed code, excluding CRs and hunk headers. */
+export function visibleDiffText({ kind, content }: DiffTextLine): string {
+  if (kind === "hunk") return "";
+  return content.includes("\r") ? content.replace(/\r/g, "") : content;
+}
+
+export function diffLineSpans(lines: DiffTextLine[]): TextSpan[][] {
+  // Paired lines already have character-level changes. Only compute trailing
+  // whitespace markers for the remaining lines.
+  const spans = new Array<TextSpan[]>(lines.length);
   let index = 0;
   while (index < lines.length) {
     if (lines[index].kind !== "delete") {
       index += 1;
       continue;
     }
-    let deleteEnd = index;
-    while (deleteEnd < lines.length && lines[deleteEnd].kind === "delete") deleteEnd += 1;
-    let addEnd = deleteEnd;
-    while (addEnd < lines.length && lines[addEnd].kind === "add") addEnd += 1;
+    const { deleteEnd, addEnd } = changeRun(lines, index);
     const deleteCount = deleteEnd - index;
     const addCount = addEnd - deleteEnd;
     const pairs = Math.min(deleteCount, addCount);
     for (let pair = 0; pair < pairs; pair += 1) {
       const removed = lines[index + pair].content;
       const added = lines[deleteEnd + pair].content;
-      if (lineBreakOnly(removed, added)) {
-        spans[index + pair] = unchanged(removed.replace(/\r/g, ""));
-        spans[deleteEnd + pair] = unchanged(added.replace(/\r/g, ""));
-      } else {
-        spans[index + pair] = changedSpans(removed, added);
-        spans[deleteEnd + pair] = changedSpans(added, removed);
-      }
+      const { start, suffix } = commonTextEdges(removed, added);
+      spans[index + pair] = changedSpans(removed, start, suffix);
+      spans[deleteEnd + pair] = changedSpans(added, start, suffix);
     }
     index = addEnd;
   }
-  return spans.map((row) => revealReturns(row));
+  for (let i = 0; i < lines.length; i++) {
+    const row = spans[i] ?? emphasizeWhitespace(lines[i]);
+    spans[i] = lines[i].content.includes("\r") ? revealReturns(row) : row;
+  }
+  return spans;
 }
 
-function emphasizeWhitespace(line: { kind: string; content: string }): TextSpan[] {
+function emphasizeWhitespace(line: DiffTextLine): TextSpan[] {
   if (line.kind !== "add" && line.kind !== "delete") return unchanged(line.content);
   const cr = line.content.endsWith("\r");
   const content = cr ? line.content.slice(0, -1) : line.content;
-  const ending: TextSpan[] = cr ? [{ text: "\r", changed: false }] : [];
   // A suffix regex retries the entire run at each position in a long indent.
   let start = content.length;
   while (start > 0 && (content[start - 1] === " " || content[start - 1] === "\t")) start--;
-  if (start === content.length) return [...unchanged(content), ...ending];
-  return [...unchanged(content.slice(0, start)), { text: content.slice(start), changed: true }, ...ending];
+  return changedSpans(content, start, 0);
 }
 
 function unchanged(content: string): TextSpan[] {
   return content ? [{ text: content, changed: false }] : [];
 }
 
-function changedSpans(content: string, other: string): TextSpan[] {
-  if (content === other) return unchanged(content);
-  let start = 0;
-  const limit = Math.min(content.length, other.length);
-  while (start < limit && content[start] === other[start]) start += 1;
-  let end = content.length;
-  let otherEnd = other.length;
-  while (end > start && otherEnd > start && content[end - 1] === other[otherEnd - 1]) {
-    end -= 1;
-    otherEnd -= 1;
-  }
+function changedSpans(content: string, start: number, suffix: number): TextSpan[] {
+  const end = content.length - suffix;
   const parts: TextSpan[] = [];
   if (start > 0) parts.push({ text: content.slice(0, start), changed: false });
   if (end > start) parts.push({ text: content.slice(start, end), changed: true });
@@ -240,14 +241,10 @@ function changedSpans(content: string, other: string): TextSpan[] {
   return parts;
 }
 
-function lineBreakOnly(content: string, other: string) {
-  if (content.replace(/\r/g, "") !== other.replace(/\r/g, "")) return false;
-  const internal = (value: string) => value.replace(/\r+$/g, "").includes("\r");
-  return !internal(content) && !internal(other);
-}
-
 /** Approximate monospace width: tabs expand to the next stop of 4, wide CJK characters take two cells. */
 export function textColumns(text: string): number {
+  // Most source lines need no tabs, CR handling or wide/supplementary characters.
+  if (!/[\t\r\u1100-\uffff]/.test(text)) return text.length;
   let columns = 0;
   for (const char of text) {
     if (char === "\t") columns += 4 - (columns % 4);

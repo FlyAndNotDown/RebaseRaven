@@ -152,10 +152,10 @@ pub(crate) async fn apply_lines(
 #[tauri::command]
 pub(crate) async fn discard_paths(
     repo_path: String,
-    paths: Vec<String>,
+    expected: git::ReviewedChanges,
 ) -> AppResult<git::StatusSnapshot> {
     with_repo_async(repo_path, move |repo| {
-        git::discard_paths(repo, &paths)?;
+        git::discard_reviewed(repo, &expected)?;
         git::status_snapshot(repo)
     })
     .await
@@ -355,9 +355,10 @@ pub(crate) async fn remove_worktree(
     repo_path: String,
     path: String,
     force: Option<bool>,
+    fingerprint: String,
 ) -> AppResult<()> {
     with_repo_async(repo_path, move |repo| {
-        git::remove_worktree(repo, &path, force.unwrap_or(false))
+        git::remove_worktree(repo, &path, force.unwrap_or(false), &fingerprint)
     })
     .await
 }
@@ -379,8 +380,14 @@ pub(crate) async fn head_reflog(
 }
 
 #[tauri::command]
-pub(crate) async fn undo_last_commit(repo_path: String) -> AppResult<git::UndoneCommit> {
-    with_repo_async(repo_path, git::undo_last_commit).await
+pub(crate) async fn undo_last_commit(
+    repo_path: String,
+    expected: git::ReviewedHead,
+) -> AppResult<git::UndoneCommit> {
+    with_repo_async(repo_path, move |repo| {
+        git::undo_last_commit(repo, &expected)
+    })
+    .await
 }
 
 #[tauri::command]

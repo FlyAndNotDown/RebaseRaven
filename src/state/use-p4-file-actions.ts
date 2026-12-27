@@ -8,14 +8,12 @@ import { errorMessage } from "@/lib/git";
 import { p4Api, workspaceFilePath } from "@/lib/p4";
 import {
   finishPendingShelf,
-  sameP4Connection,
   showP4OperationResult,
   type PendingShelf,
-  type P4Session as Session,
 } from "@/state/p4-session";
 import { p4ReadRequest } from "@/state/p4-requests";
 import { filePlacement, type PendingDragFile } from "@/state/p4-mutations";
-import type { P4UnshelveRequest, P4Connection, P4OperationPreview } from "@/types/p4";
+import type { P4UnshelveRequest, P4Connection, P4OperationPreview, P4RevertFile } from "@/types/p4";
 
 type FileOptions = Pick<ReturnType<typeof useP4Workspace>,
   "sessionRef" | "guard" | "mutate" | "report" | "cache" | "updateSession" |
@@ -48,14 +46,6 @@ export function useP4FileActions({
     }, () => false);
   }, [sessionRef, mutate, guard, refreshFiles, recoverFiles, report]);
 
-  const showFileOperation = useCallback(async (owner: Session, changeId: string, target: string) => {
-    if (!await refreshFiles(owner, { selectId: changeId })) return;
-    const latest = cache.current.get(owner.tabId);
-    if (!latest || !sameP4Connection(latest.connection, owner.connection)) return;
-    const next = updateSession(owner.tabId, (current) => showP4OperationResult(current, target, changeId, ++resolveRequestId.current));
-    if (next) requestDiff(next);
-  }, [refreshFiles, cache, updateSession, requestDiff]);
-
   const loadPendingShelf = useCallback(async (id: string, retry = false) => {
     const owner = sessionRef.current;
     if (!owner || !owner.pending.some(change => change.id === id && change.shelved)) return;
@@ -74,8 +64,11 @@ export function useP4FileActions({
     const latest = cache.current.get(owner.tabId);
     if (latest?.pendingShelves?.[id] !== request) return;
     const next = updateSession(owner.tabId, current => finishPendingShelf(current, id, request, result));
-    if (result.status === "ready" && next?.selectedChange === id &&
-        (next.selectedShelved || next.selectedFile !== latest.selectedFile)) requestDiff(next, !retry);
+    if (result.status !== "ready" || next?.selectedChange !== id) return;
+    // A removed shelf can fall back to an opened file with the same depot path.
+    if (latest.selectedShelved || next.selectedShelved || next.selectedFile !== latest.selectedFile) {
+      requestDiff(next, !retry);
+    }
   }, [cache, guard, requestDiff, sessionRef, updateSession]);
 
   const restoreShelf = useCallback(async (request: P4UnshelveRequest, preview?: P4OperationPreview) => {
@@ -85,7 +78,7 @@ export function useP4FileActions({
       try {
         await guard(current.connection, () => p4Api.restoreShelf(current.connection, request, preview?.fingerprint));
         toast.success(t("p4.unshelved"));
-        updateSession(current.tabId, (session) => sameP4Connection(session.connection, current.connection) ? { ...session, view: "pending" } : session);
+        updateSession(current.tabId, (session) => session.connection === current.connection ? { ...session, view: "pending" } : session);
       } finally {
         await refreshFiles(current, { selectId: request.target });
       }
@@ -110,7 +103,11 @@ export function useP4FileActions({
       return mutate(current, label, detail ?? current.connection.stream ?? "", async () => {
         try {
           const output = await guard(current.connection, () => execute(current.connection));
-          await showFileOperation(current, change, target);
+          const resolveId = ++resolveRequestId.current;
+          await refreshFiles(current, {
+            selectId: change,
+            finalize: session => showP4OperationResult(session, target, change, resolveId),
+          });
           toast.success(t(kind === "undo" ? "p4-operations.undo.completed" : "p4-operations.integrate.completed"));
           return output;
         } catch (caught) {
@@ -133,7 +130,7 @@ export function useP4FileActions({
           c => p4Api.applyStream(c, request, preview.fingerprint));
       },
     };
-  }, [sessionRef, mutate, guard, showFileOperation, recoverFiles]);
+  }, [sessionRef, mutate, guard, refreshFiles, recoverFiles]);
 
   const dismissResolveRequest = useCallback((id: number) => {
     const current = sessionRef.current;
@@ -217,7 +214,7 @@ export function useP4FileActions({
           report(caught);
         } finally {
           if (files[0].shelved) await refreshFiles(current, { selectId: targetChange });
-          else await refreshAfterMutation(current, targetChange, movedPaths);
+          else await refreshAfterMutation(current, { selectId: targetChange, touched: movedPaths });
         }
       }, () => undefined);
     },
@@ -225,14 +222,14 @@ export function useP4FileActions({
   );
 
   const revertPaths = useCallback(
-    async (paths: string[], wipe: string[] = []) => {
+    async (connection: P4Connection, files: P4RevertFile[], deleteAdded: boolean) => {
       const current = sessionRef.current;
-      if (!current || (paths.length === 0 && wipe.length === 0)) return false;
+      if (current?.connection !== connection || !files.length) return false;
       return mutate(current, t("p4.reverting"), undefined, async () => {
         try {
-          await guard(current.connection, () => p4Api.revert(current.connection, paths, wipe));
+          await guard(connection, () => p4Api.revert(connection, files, deleteAdded));
           toast.success(t("p4.reverted"));
-          await refreshFiles(current, { touched: [...paths, ...wipe] });
+          await refreshFiles(current, { touched: files.map(file => file.path) });
           return true;
         } catch (caught) {
           await recoverFiles(current);
@@ -261,7 +258,7 @@ export function useP4FileActions({
           report(caught);
           return false;
         } finally {
-          await refreshAfterMutation(current, numbered[0].change);
+          await refreshAfterMutation(current, { selectId: numbered[0].change });
         }
       }, () => false);
     },

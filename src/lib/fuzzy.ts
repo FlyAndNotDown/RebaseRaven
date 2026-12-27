@@ -21,18 +21,20 @@ function wordScore(word: string, text: string): number | null {
 }
 
 /**
- * How well `query` matches `text`, or null when it does not. Every word of the
- * query must appear, as a substring (best) or as letters in order.
+ * Prepare a query once for the full list. Each word must appear as a substring
+ * (best) or as letters in order, otherwise the text scores null.
  */
-export function fuzzyScore(query: string, text: string): number | null {
+export function fuzzyMatcher(query: string) {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return 0;
-  const haystack = text.toLowerCase();
-  let total = 0;
-  for (const word of words) {
-    const score = wordScore(word, haystack);
-    if (score === null) return null;
-    total += score;
-  }
-  return total;
+  return (text: string): number | null => {
+    if (words.length === 0) return 0;
+    const haystack = text.toLowerCase();
+    let total = 0;
+    for (const word of words) {
+      const score = wordScore(word, haystack);
+      if (score === null) return null;
+      total += score;
+    }
+    return total;
+  };
 }

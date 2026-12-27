@@ -1,4 +1,5 @@
-import { normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
+import { pathsIgnoreCase } from "@/lib/format";
+import { relativeToRepo, touchesFile } from "@/lib/repo-paths";
 import type { FileDiff } from "@/types/diff";
 import type { FileStatus, WorkspaceSnapshot } from "@/types/git";
 
@@ -18,6 +19,17 @@ export function keepRemoteBranches(
   };
 }
 
+function sameHead(left: WorkspaceSnapshot["headCommit"], right: WorkspaceSnapshot["headCommit"]) {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  // Replacement objects can change the visible message and ancestry without
+  // changing the object ID reported by Git.
+  return left.id === right.id && left.summary === right.summary && left.body === right.body &&
+    left.authorName === right.authorName && left.authorEmail === right.authorEmail &&
+    left.timestamp === right.timestamp && left.parents.length === right.parents.length &&
+    left.parents.every((parent, index) => parent === right.parents[index]);
+}
+
 export function historyGraphChanged(
   previous: WorkspaceSnapshot | null | undefined,
   next: WorkspaceSnapshot,
@@ -27,71 +39,59 @@ export function historyGraphChanged(
   if (!before) return true;
   return (
     before.headId !== after.headId ||
+    before.currentBranch !== after.currentBranch ||
+    before.isDetached !== after.isDetached ||
     before.ahead !== after.ahead ||
     before.behind !== after.behind ||
     before.upstream !== after.upstream ||
+    !sameHead(previous.headCommit, next.headCommit) ||
     !sameRefs(previous.branches, next.branches)
   );
 }
 
 export type RefreshHint = { paths: string[]; overflow: boolean };
 
+const MAX_CHANGED_PATHS = 48;
+
+function unknownPaths(hint: RefreshHint) {
+  return hint.overflow || hint.paths.length === 0;
+}
+
 export function mergeRefreshHint(into: RefreshHint, extra: RefreshHint) {
-  if (into.overflow || extra.overflow) {
-    into.overflow = true;
-    into.paths = [];
-    return;
+  if (!unknownPaths(into) && !unknownPaths(extra)) {
+    for (const path of extra.paths) {
+      if (!into.paths.includes(path)) into.paths.push(path);
+      if (into.paths.length > MAX_CHANGED_PATHS) break;
+    }
+    if (into.paths.length <= MAX_CHANGED_PATHS) return;
   }
-  for (const path of extra.paths) {
-    if (!into.paths.includes(path)) into.paths.push(path);
-  }
-  if (into.paths.length > 48) {
-    into.overflow = true;
-    into.paths = [];
-  }
+  into.overflow = true;
+  into.paths = [];
 }
 
 export function isStatusRefresh(hint: RefreshHint, repoPath: string): boolean {
-  if (hint.overflow || hint.paths.length === 0) return false;
-  const separator = pathsIgnoreCase() ? "\\" : "/";
-  const root = normalizeRepoPath(repoPath).replace(pathsIgnoreCase() ? /[\\/]+$/ : /\/+$/, "");
-  const prefix = `${root}${separator}`;
+  if (unknownPaths(hint)) return false;
+  const relative = relativeToRepo(repoPath);
   return hint.paths.every((path) => {
-    const changed = normalizeRepoPath(path);
-    if (!changed.startsWith(prefix)) return false;
-    const parts = changed.slice(prefix.length).split(separator);
-    return !parts.includes(".git") || (parts.length === 2 && parts[0] === ".git" && parts[1] === "index");
+    const changed = relative(path);
+    return !!changed && (changed === ".git/index" || !changed.split("/").includes(".git"));
   });
 }
 
-export function watchTouchesFile(changed: string, repoPath: string, filePath: string) {
-  const norm = normalizeRepoPath(changed);
-  const separator = pathsIgnoreCase() ? "\\" : "/";
-  if (norm.includes(`${separator}.git${separator}`) || norm.endsWith(`${separator}.git`)) return true;
-  const root = repoPath.replace(pathsIgnoreCase() ? /[\\/]+$/ : /\/+$/, "");
-  const full = normalizeRepoPath(`${root}/${filePath}`);
-  return norm === full;
-}
-
 export function shouldReloadWorkdirDiff(hint: RefreshHint, repoPath: string, filePath: string) {
-  if (hint.overflow || hint.paths.length === 0) return true;
-  return hint.paths.some((changed) => watchTouchesFile(changed, repoPath, filePath));
+  if (shouldRefreshBinaryDiff(hint, repoPath, filePath)) return true;
+  // Linked worktrees can also receive metadata events outside their own root.
+  const metadata = pathsIgnoreCase() ? /[\\/]\.git(?:[\\/]|$)/i : /\/\.git(?:\/|$)/;
+  return hint.paths.some((path) => metadata.test(path));
 }
 
 /** Binary diff metadata cannot reveal byte changes in a selected file or its index. */
 export function shouldRefreshBinaryDiff(hint: RefreshHint, repoPath: string, filePath: string) {
-  if (hint.overflow || hint.paths.length === 0) return true;
-  const separator = pathsIgnoreCase() ? "\\" : "/";
-  const root = repoPath.replace(pathsIgnoreCase() ? /[\\/]+$/ : /\/+$/, "");
-  const file = normalizeRepoPath(`${root}/${filePath}`);
-  const metadata = normalizeRepoPath(`${root}/.git`);
-  return hint.paths.some((path) => {
-    const changed = normalizeRepoPath(path);
-    return changed === file || changed === metadata || changed.startsWith(`${metadata}${separator}`);
-  });
+  return hint.overflow || touchesFile(repoPath, hint.paths, filePath);
 }
 
 export function sameFiles(left: FileStatus[], right: FileStatus[]) {
+  if (left === right) return true;
   if (left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
     const a = left[index];
@@ -119,51 +119,52 @@ export function sameDiff(left: FileDiff | null, right: FileDiff | null) {
   for (let index = 0; index < left.lines.length; index += 1) {
     const a = left.lines[index];
     const b = right.lines[index];
-    if (a.kind !== b.kind || a.content !== b.content || a.oldLineno !== b.oldLineno || a.newLineno !== b.newLineno) {
+    if (a.kind !== b.kind || a.crlf !== b.crlf || a.content !== b.content || a.oldLineno !== b.oldLineno || a.newLineno !== b.newLineno) {
       return false;
     }
   }
   return true;
 }
 
-function sameRefs(previous: WorkspaceSnapshot["branches"], next: WorkspaceSnapshot["branches"]) {
+export function sameRefs(previous: WorkspaceSnapshot["branches"], next: WorkspaceSnapshot["branches"]) {
   if (previous === next) return true;
-  if (previous.current !== next.current || previous.remoteLoaded !== next.remoteLoaded) return false;
+  if (previous.current !== next.current || previous.isDetached !== next.isDetached ||
+      previous.remoteLoaded !== next.remoteLoaded) return false;
   for (const group of ["local", "remote"] as const) {
     const before = previous[group];
     const after = next[group];
+    if (before === after) continue;
     if (before.length !== after.length || !before.every((ref, index) => {
       const other = after[index];
       return ref.name === other.name && ref.oid === other.oid && ref.fullRef === other.fullRef &&
-        ref.isHead === other.isHead && ref.upstream === other.upstream && ref.upstreamRef === other.upstreamRef;
+        ref.isHead === other.isHead && ref.isRemote === other.isRemote &&
+        ref.upstream === other.upstream && ref.upstreamRef === other.upstreamRef;
     })) return false;
   }
+  if (previous.tags === next.tags) return true;
   return previous.tags.length === next.tags.length && previous.tags.every((tag, index) =>
     tag.name === next.tags[index].name && tag.oid === next.tags[index].oid,
   );
 }
 
 export function sameSnapshot(previous: WorkspaceSnapshot | null | undefined, next: WorkspaceSnapshot) {
-  if (!previous) return false;
+  if (previous === next) return true;
+  if (!previous || historyGraphChanged(previous, next)) return false;
   const before = previous.repo;
   const after = next.repo;
   if (
-    before.headId !== after.headId ||
-    before.currentBranch !== after.currentBranch ||
-    before.isDetached !== after.isDetached ||
-    before.ahead !== after.ahead ||
-    before.behind !== after.behind ||
-    before.upstream !== after.upstream ||
+    before.path !== after.path ||
+    before.name !== after.name ||
     before.rebase?.onto !== after.rebase?.onto ||
     before.rebase?.headName !== after.rebase?.headName ||
     before.rebase?.step !== after.rebase?.step ||
     before.rebase?.total !== after.rebase?.total ||
     before.operation?.kind !== after.operation?.kind ||
+    before.operation?.headName !== after.operation?.headName ||
     before.operation?.onto !== after.operation?.onto ||
     before.operation?.step !== after.operation?.step ||
     before.operation?.total !== after.operation?.total ||
-    before.operation?.message !== after.operation?.message ||
-    (previous.headCommit?.id ?? null) !== (next.headCommit?.id ?? null)
+    before.operation?.message !== after.operation?.message
   ) {
     return false;
   }
@@ -174,14 +175,14 @@ export function sameSnapshot(previous: WorkspaceSnapshot | null | undefined, nex
   for (let index = 0; index < previous.stashes.length; index += 1) {
     const a = previous.stashes[index];
     const b = next.stashes[index];
-    if (a.id !== b.id || a.index !== b.index || a.message !== b.message) return false;
+    if (a.id !== b.id || a.entryId !== b.entryId || a.index !== b.index || a.message !== b.message) return false;
   }
   for (let index = 0; index < previous.remotes.length; index += 1) {
     const a = previous.remotes[index];
     const b = next.remotes[index];
     if (a.name !== b.name || a.url !== b.url || a.pushUrl !== b.pushUrl) return false;
   }
-  return sameRefs(previous.branches, next.branches);
+  return true;
 }
 
 export function sameRevs(left: string[], right: string[]) {

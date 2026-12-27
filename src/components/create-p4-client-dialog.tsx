@@ -1,6 +1,6 @@
 import { t, useTranslation } from "@/i18n";
 import { useEffect, useMemo, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { useFolderPicker } from "@/state/use-path-picker";
 import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { ActivityProgress } from "@/components/activity-progress";
 import { Button } from "@/components/ui/button";
@@ -17,9 +17,10 @@ import { Label } from "@/components/ui/label";
 import { errorMessage } from "@/lib/git";
 import { createLatestRequest } from "@/lib/async-scope";
 import { p4Api } from "@/lib/p4";
-import type { P4Auth, P4DepotEntry, P4StreamOption } from "@/types/p4";
+import { matchingStreams } from "@/lib/p4-options";
+import type { P4Auth, P4CreateRequest, P4DepotEntry, P4StreamOption } from "@/types/p4";
 import { PathLabel } from "@/components/path-label";
-import { useActivities } from "@/state/git-context";
+import { useActivity } from "@/state/activity-context";
 
 interface CreateClientDialogProps {
   activityId: string | null;
@@ -27,7 +28,7 @@ interface CreateClientDialogProps {
   auth: P4Auth;
   cloning: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreate: (request: { port: string; user: string; password: string; client: string; root: string; stream: string; depotPath: string; charset: string }) => Promise<void>;
+  onCreate: (request: P4CreateRequest) => Promise<void>;
 }
 
 export function CreateClientDialog(props: CreateClientDialogProps) {
@@ -40,7 +41,8 @@ export function CreateClientDialog(props: CreateClientDialogProps) {
 }
 
 function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }: CreateClientDialogProps) {
-  const activity = useActivities().find(item => item.id === activityId);
+  const activity = useActivity(activityId);
+  const { pickFolder, picking, isPicking } = useFolderPicker();
   useTranslation();
   const [client, setClient] = useState("");
   const [mapping, setMapping] = useState<"stream" | "depot">("stream");
@@ -62,14 +64,12 @@ function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }:
   const currentStreams = streamResult?.scope === scope ? streamResult : null;
   const streams = currentStreams?.streams ?? null;
   const target = mapping === "stream" ? stream.trim() : depotPath.trim();
-  const canCreate = isClientName(client) && isDepotPath(target) && isAbsolutePath(root) && !cloning;
-  const visibleStreams = (streams ?? [])
-    .filter((item) => item.path.toLowerCase().includes(streamQuery.trim().toLowerCase()))
-    .slice(0, 80);
+  const canCreate = isClientName(client) && isDepotPath(target) && isAbsolutePath(root) && !cloning && !picking;
+  const visibleStreams = useMemo(() => matchingStreams(streams, streamQuery, 80), [streams, streamQuery]);
 
   async function browse() {
-    const selected = await open({ directory: true, multiple: false, title: t("desktop.cloneRepositoryDialog.choose_workspace_root") });
-    if (typeof selected === "string") setRoot(selected);
+    const selected = await pickFolder({ title: t("desktop.cloneRepositoryDialog.choose_workspace_root") });
+    if (selected) setRoot(selected);
   }
 
   return (
@@ -143,12 +143,12 @@ function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }:
               <Input
                 id="new-p4-root"
                 className="min-w-0 font-mono"
-                disabled={cloning}
+                disabled={cloning || picking}
                 value={root}
                 onChange={(event) => setRoot(event.target.value)}
                 placeholder="C:\work\client"
               />
-              <Button type="button" variant="outline" disabled={cloning} onClick={() => void browse()}>
+              <Button type="button" variant="outline" disabled={cloning || picking} onClick={() => void browse()}>
                 <FolderOpenIcon data-icon="inline-start" />
                 {t("desktop.cloneRepositoryDialog.browse")}</Button>
             </div>
@@ -161,15 +161,16 @@ function CreateClientForm({ auth, activityId, cloning, onOpenChange, onCreate }:
           <Button
             type="button"
             disabled={!canCreate}
-            onClick={() =>
+            onClick={() => {
+              if (!canCreate || isPicking()) return;
               void onCreate({
                 ...auth,
                 client: client.trim(),
                 root: root.trim(),
                 stream: mapping === "stream" ? stream.trim() : "",
                 depotPath: mapping === "depot" ? depotPath.trim() : "",
-              })
-            }
+              });
+            }}
           >
             {cloning ? <Loader2Icon className="animate-spin" /> : null}
             {t("common.create")}</Button>
@@ -252,13 +253,13 @@ function depotParent(path: string) {
   return path.slice(0, slash);
 }
 
+// Match valid_client_name and valid_depot_path in the native P4 parser.
 function isClientName(name: string) {
-  const trimmed = name.trim();
-  return trimmed.length > 0 && !/[\s\\/]/.test(trimmed);
+  return /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(name.trim());
 }
 
 function isDepotPath(value: string) {
-  return /^\/\/\S+$/.test(value);
+  return value.startsWith("//") && value.length > 2 && !/[\\?*#@"\p{Cc}]/u.test(value);
 }
 
 function isAbsolutePath(path: string) {

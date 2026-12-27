@@ -17,8 +17,11 @@ use crate::error::{AppError, AppResult};
 
 // Submodules share this module's imports and helpers through `use super::*`.
 pub(crate) mod browse_commands;
+mod change_review;
 mod changes;
 mod cli;
+mod config;
+mod config_file;
 mod conflicts;
 mod diff;
 mod external;
@@ -53,6 +56,7 @@ mod submodules;
 mod tests;
 mod tools;
 
+pub use change_review::ReviewedChanges;
 pub use changes::*;
 use cli::*;
 pub use cli::{
@@ -63,7 +67,7 @@ pub use conflicts::*;
 pub use diff::*;
 pub use external::editor_file;
 pub use file_history::FileHistory;
-pub use file_search::FileSearchIndex;
+pub use file_search::{FileSearchIndex, FileSearchResume};
 pub use files::*;
 pub use history::*;
 pub use identity::*;
@@ -85,15 +89,14 @@ pub use structure::*;
 pub use submodules::*;
 pub use tools::*;
 
+use config::{config_get, Config};
+#[cfg(test)]
+use config::{config_get_local, config_set_local};
 pub(crate) use repo::open_for_detection;
 use repo::{
-    commit_info, config_get, config_get_file, config_get_global, config_get_system,
-    config_set_file, config_set_global, config_unset_file, config_unset_global, head_oid,
-    identity_configured, index_matches_head, object_exists, peel_commit, ref_exists, remote_names,
-    rev_parse, symbolic_branch, CommitInfo,
+    commit_info, head_oid, index_matches_head, object_exists, peel_commit, ref_exists,
+    remote_names, rev_parse, symbolic_branch, CommitInfo,
 };
-#[cfg(test)]
-use repo::{config_get_local, config_set_local};
 pub use repo::{discover, ignored_queries, open_at, Repository};
 
 const MAX_TEXT_BYTES: u64 = 2_000_000;
@@ -152,7 +155,7 @@ pub struct RebaseStep {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileStatus {
     pub path: String,
@@ -273,21 +276,40 @@ pub struct StashInfo {
     pub index: usize,
     pub message: String,
     pub id: String,
+    pub entry_id: String,
 }
 
 pub use crate::fsutil::strip_verbatim_prefix;
 
-fn strip_verbatim_path(path: PathBuf) -> PathBuf {
-    PathBuf::from(strip_verbatim_prefix(&path.to_string_lossy()))
+const INVALID_GIT_PATH: &str = "A Git repository path is not valid UTF-8.";
+
+// These strings can come back from the UI as command targets. A replacement
+// character could redirect the command to a different, existing directory.
+fn git_path_string(path: &Path) -> AppResult<String> {
+    path.to_str()
+        .map(strip_verbatim_prefix)
+        .ok_or_else(|| AppError::msg(INVALID_GIT_PATH))
+}
+
+// A selected symlink can resolve to an unrepresentable directory. Check the
+// existing part before Git creates files or registers a new worktree.
+fn check_git_destination(path: &Path) -> AppResult<()> {
+    for ancestor in path.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(resolved) => return git_path_string(&resolved).map(drop),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 fn to_git_path(path: &str) -> String {
-    let path = if cfg!(windows) {
-        path.replace('\\', "/")
+    if cfg!(windows) {
+        path.trim_matches(['/', '\\']).replace('\\', "/")
     } else {
-        path.to_string()
-    };
-    path.trim_matches('/').to_string()
+        path.trim_matches('/').to_owned()
+    }
 }
 
 fn looks_binary_path(path: &str) -> bool {
@@ -372,28 +394,36 @@ fn ensure_inside_workdir(repo: &Repository, relative: &str) -> AppResult<PathBuf
     }
 }
 
-pub fn canonical_workdir(repo: &Repository) -> AppResult<PathBuf> {
-    let path = workdir_owned(repo)?;
-    Ok(strip_verbatim_path(path.canonicalize().unwrap_or(path)))
-}
-
 fn safe_repo_path(path: &str) -> AppResult<String> {
-    let path = if cfg!(windows) {
-        path.replace('\\', "/")
-    } else {
-        path.to_string()
-    };
-    let path = path.trim_matches('/');
+    let path = to_git_path(path);
     if path.is_empty() {
-        return Ok(String::new());
+        return Ok(path);
     }
     let invalid_part = |part: &str| {
         part.is_empty() || part == "." || part == ".." || (cfg!(windows) && part.contains(':'))
     };
-    if path.split('/').any(invalid_part) || Path::new(path).has_root() {
+    if path.contains('\0') || path.split('/').any(invalid_part) || Path::new(&path).has_root() {
         return Err(AppError::msg("Path is invalid"));
     }
-    Ok(path.to_string())
+    Ok(path)
+}
+
+// An empty list can mean "all changes". Never silently drop an invalid entry.
+fn selected_repo_paths(paths: &[String]) -> AppResult<Vec<String>> {
+    paths
+        .iter()
+        .map(|path| {
+            let path = safe_repo_path(path)?;
+            if path.is_empty() {
+                return Err(AppError::msg("Path is invalid"));
+            }
+            Ok(path)
+        })
+        .collect()
+}
+
+fn is_full_oid(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn short_id(id: &str) -> String {

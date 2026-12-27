@@ -42,6 +42,18 @@ describe("buildChangeTree", () => {
       "folder2/item10.txt",
     ]);
   });
+
+  it("sorts by the full basename at the root and under a compacted Unicode prefix", () => {
+    const prefix = "docs/📦/v2/";
+    const names = ["b1.txt", "a10.txt", "a2.txt"];
+    const files = names.flatMap(name => [file(name), file(prefix + name)]);
+    const tree = buildChangeTree(files);
+    expect(tree.count).toBe(6);
+    expect(tree.dirs[0].label).toBe("docs/📦/v2");
+    const sorted = ["a2.txt", "a10.txt", "b1.txt"];
+    expect(tree.files.map(item => item.path)).toEqual(sorted);
+    expect(tree.dirs[0].files.map(item => item.path)).toEqual(sorted.map(name => prefix + name));
+  });
 });
 
 describe("changeRows", () => {

@@ -29,8 +29,15 @@ export function runWorkerTask<Input, Output>(
     signal?.addEventListener("abort", abort, { once: true });
     try {
       worker = create();
+      if (finished) {
+        worker.terminate();
+        return;
+      }
       worker.onmessage = ({ data }: MessageEvent<TaskResult<Output>>) => {
         if (finished) return;
+        // Treat an invalid reply like a deserialization error. Throwing in
+        // this event callback would leave the caller's promise pending.
+        if (!data || typeof data !== "object" || !("value" in data || "error" in data)) return local();
         dispose();
         if ("error" in data) reject(new Error(data.error));
         else resolve(data.value);

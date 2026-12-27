@@ -70,6 +70,24 @@ describe("credential prompt lifetime", () => {
     expect(queue.getSnapshot()).toEqual([]);
   });
 
+  it("withdraws all queued prompts for a cancelled activity before any answer is delivered", async () => {
+    const answer = vi.fn().mockResolvedValue(undefined);
+    const cancel = vi.fn().mockResolvedValue(true);
+    const queue = createAskpassQueue(answer, cancel);
+    queue.enqueue({ id: 1, prompt: "Username", activityId: "fetch" });
+    queue.enqueue({ id: 2, prompt: "Password", activityId: "clone" });
+    queue.enqueue({ id: 3, prompt: "Passphrase", activityId: "fetch" });
+    const response = queue.respond(1, null);
+    queue.enqueue({ id: 4, prompt: "Password", activityId: "fetch" });
+    queue.enqueue({ id: 4, prompt: "Password", activityId: "fetch" });
+    expect(queue.getSnapshot().map(item => item.id)).toEqual([2]);
+    expect(answer).not.toHaveBeenCalled();
+    await response;
+    await queue.respond(3, null);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith("fetch");
+    expect(answer.mock.calls).toEqual([[1, null], [3, null], [4, null]]);
+  });
+
   it("only releases an unowned prompt and does not cancel activities for submitted answers", async () => {
     const answer = vi.fn().mockResolvedValue(undefined);
     const cancel = vi.fn().mockResolvedValue(undefined);

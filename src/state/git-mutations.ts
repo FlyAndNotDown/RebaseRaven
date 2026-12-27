@@ -3,8 +3,11 @@ import { reportError } from "./repository-error";
 import { useMemo, type RefObject } from "react";
 import { t } from "@/i18n";
 import { gitApi } from "@/lib/git";
-import type { StatusSnapshot, WorkspaceSnapshot } from "@/types/git";
+import { errorCode } from "@/lib/native-error";
+import type { ReviewedHead, StatusSnapshot, WorkspaceSnapshot } from "@/types/git";
 import { commitEditorSubmission } from "./commit-editor";
+import { replayCommitBatch } from "./repository-actions";
+import { reviewedCheckout, reviewedHead, type HeadScope } from "./use-head-scope";
 import type { GitActions } from "./git-context";
 import type { RepoSession } from "./session";
 
@@ -15,9 +18,16 @@ export type GitMutation = (
   options?: { cancellable?: boolean; tabId?: string; onActivity?: (id: string) => void; paths?: string[] },
 ) => Promise<boolean>;
 
+export function reviewedWrite<T>(write: Promise<T>, message = "operations.selected_changes_changed") {
+  return write.catch((error: unknown) => {
+    if (errorCode(error) === "staleReview") throw new Error(t(message));
+    throw error;
+  });
+}
+
 type Mutations = Pick<GitActions,
   | "stage" | "unstage" | "applyLines" | "ignorePaths" | "resolveConflict" | "saveConflict" | "runMergetool"
-  | "createTag" | "deleteRemoteTag" | "pushTag" | "setRemoteUrl" | "setRemotePushUrls"
+  | "createTag" | "pushTag" | "setRemoteUrl" | "setRemotePushUrls"
   | "stashSave" | "stashApply" | "stashPop" | "stashDrop"
 >;
 
@@ -41,30 +51,28 @@ export function useGitMutations(run: GitMutation): Mutations {
       patterns.length === 1 ? t("operations.ignored", { value: patterns[0] }) : t("operations.ignoredPatterns", { count: patterns.length })),
     resolveConflict: (path, side) => run(t("operations.resolving_conflict"),
       repo => gitApi.resolveConflict(repo, path, side), t("operations.conflict_resolved")),
-    saveConflict: (path, text) => run(t("operations.saving_resolution"),
-      repo => gitApi.saveConflict(repo, path, text), t("operations.conflict_resolved")),
+    saveConflict: (path, text, fingerprint) => run(t("operations.saving_resolution"),
+      repo => reviewedWrite(gitApi.saveConflict(repo, path, text, fingerprint), "git-files.conflictChanged"),
+      t("operations.conflict_resolved")),
     runMergetool: path => run(t("operations.waiting_for_the_merge_tool", { value: path }), repo => gitApi.runMergetool(repo, path)),
     createTag: (name, message, target) => run(t("operations.creating_tag", { value: name }),
       repo => gitApi.createTag(repo, name, message, target), t("operations.created_tag", { value: name })),
-    deleteRemoteTag: (remote, name) => run(t("operations.deleting_tag_from", { value: name, value2: remote }),
-      (repo, id) => gitApi.deleteRemoteTag(repo, remote, name, id),
-      t("operations.deleted_tag_from", { value: name, value2: remote }), { cancellable: true }),
     pushTag: (remote, name) => run(t("operations.pushing_tag", { value: name }),
       (repo, id) => gitApi.pushTag(repo, remote, name, id), t("operations.pushed_tag", { value: name }), { cancellable: true }),
     setRemoteUrl: (name, url) => run(t("git.remote.updating", { name }),
       repo => gitApi.setRemoteUrl(repo, name, url), t("git.remote.updated", { name })),
     setRemotePushUrls: (name, urls, fingerprint) => run(t("git.remote.updatingPush", { name }),
       repo => gitApi.setRemotePushUrls(repo, name, urls, fingerprint), t("git.remote.pushUpdated", { name })),
-    stashSave: (message, untracked, paths) => run(t("operations.saving_stash"),
-      repo => gitApi.stashSave(repo, message, untracked, paths), t("operations.saved_stash")),
-    async stashApply(id) {
-      await run(t("operations.applying_stash"), repo => gitApi.stashApply(repo, id), t("operations.applied_stash"));
+    stashSave: (message, untracked, expected) => run(t("operations.saving_stash"),
+      repo => reviewedWrite(gitApi.stashSave(repo, message, untracked, expected)), t("operations.saved_stash")),
+    async stashApply(entryId) {
+      await run(t("operations.applying_stash"), repo => gitApi.stashApply(repo, entryId), t("operations.applied_stash"));
     },
-    async stashPop(id) {
-      await run(t("operations.popping_stash"), repo => gitApi.stashPop(repo, id), t("operations.popped_stash"));
+    async stashPop(entryId) {
+      await run(t("operations.popping_stash"), repo => gitApi.stashPop(repo, entryId), t("operations.popped_stash"));
     },
-    async stashDrop(id) {
-      await run(t("operations.dropping_stash"), repo => gitApi.stashDrop(repo, id), t("operations.dropped_stash"));
+    async stashDrop(entryId) {
+      await run(t("operations.dropping_stash"), repo => gitApi.stashDrop(repo, entryId), t("operations.dropped_stash"));
     },
   }), [run]);
 }
@@ -77,7 +85,7 @@ const OPERATION_FINISHED: Record<string, string> = {
 };
 
 type Replay = Pick<GitActions,
-  | "revertCommit" | "cherryPickCommit" | "rebaseOnto" | "rebaseInteractive" | "mergeRef"
+  | "replayCommits" | "rebaseOnto" | "rebaseInteractive" | "mergeRef"
   | "rebaseContinue" | "rebaseSkip" | "rebaseAbort" | "operationContinue" | "operationAbort"
 >;
 
@@ -85,15 +93,25 @@ export function useGitReplay(
   active: RefObject<string>,
   sessions: RefObject<Record<string, RepoSession>>,
   run: GitMutation,
-  refresh: (tabId: string) => Promise<void>,
+  runWithRecovery: GitMutation,
   clearEditor: (tabId: string, submission: ReturnType<typeof commitEditorSubmission>) => void,
 ) {
   return useMemo<Replay>(() => {
-    // A failed replay may leave conflicts. Refresh the original tab even if focus moved.
-    async function replay(label: string, action: Parameters<GitMutation>[1], success: string, tabId = active.current) {
-      const ok = await run(label, action, success, { tabId });
-      if (!ok) await refresh(tabId);
-      return ok;
+    function replay(label: string, action: Parameters<GitMutation>[1], success: string, tabId = active.current) {
+      return runWithRecovery(label, action, success, { tabId });
+    }
+
+    function integrate(
+      scope: HeadScope,
+      label: string,
+      action: (repo: string, expected: ReviewedHead) => Promise<WorkspaceSnapshot>,
+      success: string,
+    ) {
+      return replay(label, async repo => {
+        const expected = reviewedHead(scope, scope.tabId, sessions.current[scope.tabId]?.snapshot);
+        if (!expected) throw new Error(t("operations.checkout_changed"));
+        return reviewedWrite(action(repo, expected), "operations.checkout_changed");
+      }, success, scope.tabId);
     }
 
     async function resume(rebase: boolean, message?: string) {
@@ -110,23 +128,39 @@ export function useGitReplay(
     }
 
     return {
-      revertCommit: (oid, tab) => replay(t("operations.reverting", { value: oid.slice(0, 7) }),
-        repo => gitApi.revertCommit(repo, oid), t("operations.reverted_commit"), tab),
-      cherryPickCommit: (oid, tab) => replay(t("operations.cherry_picking", { value: oid.slice(0, 7) }),
-        repo => gitApi.cherryPickCommit(repo, oid), t("operations.cherry_picked_commit"), tab),
-      mergeRef: (onto, value) => replay(t("operations.merging", { value }),
-        repo => gitApi.mergeRef(repo, onto), t("operations.merged", { value })),
-      rebaseOnto: (onto, value, upstream) => replay(t("operations.rebasing_onto", { value }),
-        repo => gitApi.rebaseOnto(repo, onto, upstream), t("operations.rebased_onto", { value })),
-      rebaseInteractive: (onto, steps) => replay(t("operations.rebasing_commits"),
-        repo => gitApi.rebaseInteractive(repo, onto, steps), t("operations.rebased_commits")),
+      replayCommits(action, commits, scope) {
+        const revert = action === "revert";
+        let target: HeadScope | null = scope;
+        return replayCommitBatch(scope.tabId, commits, (oid, tabId) => replay(
+          t(revert ? "operations.reverting" : "operations.cherry_picking", { value: oid.slice(0, 7) }),
+          async repo => {
+            const expected = target && reviewedCheckout(target, tabId, sessions.current[tabId]?.snapshot);
+            if (!expected) throw new Error(t("operations.checkout_changed"));
+            const result = await reviewedWrite(gitApi.replayCommit(repo, oid, action, expected), "operations.checkout_changed");
+            // Only the tip may advance between steps, and only by one commit
+            // extending the checkout that was verified for the last step.
+            const head = result.headCommit;
+            target = head && head.id === result.repo.headId && (head.parents[0] ?? null) === expected.headId
+              ? { ...scope, headId: head.id } : null;
+            return result;
+          },
+          t(revert ? "operations.reverted_commit" : "operations.cherry_picked_commit"),
+          tabId,
+        ));
+      },
+      mergeRef: (onto, value, scope) => integrate(scope, t("operations.merging", { value }),
+        (repo, expected) => gitApi.mergeRef(repo, onto, expected), t("operations.merged", { value })),
+      rebaseOnto: (onto, value, upstream, scope) => integrate(scope, t("operations.rebasing_onto", { value }),
+        (repo, expected) => gitApi.rebaseOnto(repo, onto, upstream, expected), t("operations.rebased_onto", { value })),
+      rebaseInteractive: (onto, steps, scope) => integrate(scope, t("operations.rebasing_commits"),
+        (repo, expected) => gitApi.rebaseInteractive(repo, onto, steps, expected), t("operations.rebased_commits")),
       rebaseSkip: () => replay(t("operations.skipping_commit"), repo => gitApi.rebaseSkip(repo), t("operations.skipped_commit")),
       rebaseContinue: () => resume(true),
       operationContinue: message => resume(false, message),
       rebaseAbort: () => run(t("operations.aborting_rebase"), repo => gitApi.rebaseAbort(repo), t("operations.rebase_aborted")),
       operationAbort: () => run(t("operations.aborting"), repo => gitApi.operationAbort(repo), t("operations.aborted")),
     };
-  }, [active, sessions, run, refresh, clearEditor]);
+  }, [active, sessions, run, runWithRecovery, clearEditor]);
 }
 
 export function createGitFileActions(activeRepoPath: () => string | null): Pick<GitActions,

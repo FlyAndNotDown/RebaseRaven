@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -6,7 +7,7 @@ import { CommitFileList } from "./commit-file-list";
 
 it("keeps large comparisons bounded and selects the final path after scrolling", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  stubResizeObserver();
   const files = Array.from({ length: 10000 }, (_, index) => ({
     path: `src/file-${index}.ts`, oldPath: null, kind: "added", binary: false,
   }));

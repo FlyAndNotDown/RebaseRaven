@@ -10,9 +10,10 @@ import { toast } from "sonner";
 import { t } from "@/i18n";
 import { errorMessage, gitApi, historyRefs, isCancelled } from "@/lib/git";
 import { sameRepoPath } from "@/lib/format";
-import { DEFAULT_HISTORY_EXPANDED, renamedRemoteViews } from "@/lib/remote-refs";
-import type { BranchDeletionOwner } from "@/lib/branch-deletion";
-import { keepRemoteBranches } from "@/state/snapshot-compare";
+import { DEFAULT_HISTORY_EXPANDED, removedRemoteViews, renamedRemoteViews } from "@/lib/remote-refs";
+import type { RefDeletionOwner } from "@/lib/branch-deletion";
+import type { WorkspaceSnapshot } from "@/types/git";
+import { keepRemoteBranches, sameRevs } from "@/state/snapshot-compare";
 
 interface RefOptions extends GitSessionAccess {
   runMutation: GitMutation;
@@ -25,156 +26,144 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
   const { runActivity } = useActivityActions();
   const { ensureBranches, invalidateHistory, refetchStaleHistory, setHistoryRevs, setHistoryExpanded } = history;
 
-  const checkoutDetached = useCallback(
-    async (oid: string) => {
-      const tabId = activeTabIdRef.current;
-      const ownsSession = operations.owner(tabId);
-      const ok = await runMutation(
-        t("operations.checking_out", { value: oid.slice(0, 7) }),
-        (repoPath) => gitApi.checkoutDetached(repoPath, oid),
-        t("operations.checked_out_without_a_branch", { value: oid.slice(0, 7) }),
-      );
-      if (ok && ownsSession()) {
-        patchSession(tabId, { changeSelection: null, changeDiff: null });
-      }
-      return ok;
-    },
-    [activeTabIdRef, operations, patchSession, runMutation],
-  );
+  const targetRepo = useCallback((owner?: RefDeletionOwner) => {
+    const tabId = owner?.tabId ?? activeTabIdRef.current;
+    const tab = tabsRef.current.find(item => item.id === tabId);
+    if (tab?.kind !== "repo" || tab.vcs !== "git" || !tab.path) return null;
+    if (owner && !sameRepoPath(tab.path, owner.repoPath)) return null;
+    return { tabId, repoPath: tab.path };
+  }, [activeTabIdRef, tabsRef]);
 
-  const checkoutBranch = useCallback(
-    async (fullRef: string) => {
-      const name = fullRef.replace(/^refs\/(heads|tags|remotes)\//, "");
-      const tabId = activeTabIdRef.current;
-      const ownsSession = operations.owner(tabId);
-      const ok = await runMutation(
-        t("operations.checking_out", { value: name }),
-        (repoPath) => gitApi.checkoutBranch(repoPath, fullRef),
-        t("operations.checked_out", { value: name }),
-      );
-      if (!ok || !ownsSession()) return;
-      patchSession(tabId, {
-        changeSelection: null,
-        changeDiff: null,
-        commitsLoaded: false,
-        commitsHasMore: true,
-      });
-      refetchStaleHistory(tabId);
-    },
-    [activeTabIdRef, operations, patchSession, refetchStaleHistory, runMutation],
-  );
+  // The native write can finish after the same path has been reopened. Only
+  // the session that initiated it may update the current views and saved refs.
+  const changeRef = useCallback(async (
+    label: string,
+    action: Parameters<GitMutation>[1],
+    success: string,
+    apply: (tabId: string, previous: WorkspaceSnapshot | null, ownsSession: () => boolean) => void | Promise<void>,
+    owner?: RefDeletionOwner,
+  ) => {
+    const target = targetRepo(owner);
+    if (!target) return false;
+    const { tabId } = target;
+    const ownsSession = operations.owner(tabId);
+    const previous = sessionsRef.current[tabId]?.snapshot ?? null;
+    const ok = await runMutation(label, action, success, { tabId });
+    if (!ok || !ownsSession()) return false;
+    await apply(tabId, previous, ownsSession);
+    return true;
+  }, [operations, runMutation, sessionsRef, targetRepo]);
 
-  const createBranch = useCallback(
-    async (name: string, switchTo: boolean, start?: string) => {
-      const tabId = activeTabIdRef.current;
-      const ok = await runMutation(
-        switchTo ? t("operations.creating_and_checking_out", { value: name }) : t("operations.creating", { value: name }),
-        (repoPath) => gitApi.createBranch(repoPath, name, switchTo, start),
-        switchTo ? t("operations.created_and_checked_out", { value: name }) : t("operations.created", { value: name }),
-        { tabId },
-      );
-      if (!ok) return false;
-      patchSession(tabId, {
-        ...(switchTo
-          ? {
-              changeSelection: null,
-              changeDiff: null,
-            }
-          : {}),
-        commitsLoaded: false,
-        commitsHasMore: true,
-      });
-      refetchStaleHistory(tabId);
-      return true;
-    },
-    [activeTabIdRef, patchSession, refetchStaleHistory, runMutation],
-  );
+  const clearSelection = useCallback((tabId: string) => {
+    operations.invalidateRead(tabId, "change");
+    patchSession(tabId, { changeSelection: null, changeDiff: null, changeDiffError: null });
+  }, [operations, patchSession]);
 
-  const renameBranch = useCallback(
-    async (name: string, newName: string) => {
-      const tabId = activeTabIdRef.current;
-      const branches = sessionsRef.current[tabId]?.snapshot?.branches;
-      const ok = await runMutation(
-        t("git.branch.renaming", { name }),
-        (repoPath) => gitApi.renameBranch(repoPath, name, newName),
-        t("git.branch.renamed", { name: newName }),
-        { tabId },
-      );
-      if (!ok) return false;
-      const current = sessionsRef.current[tabId];
-      const revs = historyRefs(current?.historyRevs ?? [], branches);
+  const resetHistory = useCallback((tabId: string) => {
+    patchSession(tabId, { commitsLoaded: false, commitsHasMore: true });
+    refetchStaleHistory(tabId);
+  }, [patchSession, refetchStaleHistory]);
+
+  const checkoutDetached = useCallback((oid: string) => changeRef(
+    t("operations.checking_out", { value: oid.slice(0, 7) }),
+    repoPath => gitApi.checkoutDetached(repoPath, oid),
+    t("operations.checked_out_without_a_branch", { value: oid.slice(0, 7) }),
+    clearSelection,
+  ), [changeRef, clearSelection]);
+
+  const checkoutBranch = useCallback(async (fullRef: string) => {
+    const name = fullRef.replace(/^refs\/(heads|tags|remotes)\//, "");
+    await changeRef(
+      t("operations.checking_out", { value: name }),
+      repoPath => gitApi.checkoutBranch(repoPath, fullRef),
+      t("operations.checked_out", { value: name }),
+      tabId => {
+        clearSelection(tabId);
+        resetHistory(tabId);
+      },
+    );
+  }, [changeRef, clearSelection, resetHistory]);
+
+  const createBranch = useCallback((name: string, switchTo: boolean, start?: string) => changeRef(
+    switchTo ? t("operations.creating_and_checking_out", { value: name }) : t("operations.creating", { value: name }),
+    repoPath => gitApi.createBranch(repoPath, name, switchTo, start),
+    switchTo ? t("operations.created_and_checked_out", { value: name }) : t("operations.created", { value: name }),
+    tabId => {
+      if (switchTo) clearSelection(tabId);
+      resetHistory(tabId);
+    },
+  ), [changeRef, clearSelection, resetHistory]);
+
+  const renameBranch = useCallback((name: string, newName: string) => changeRef(
+    t("git.branch.renaming", { name }),
+    repoPath => gitApi.renameBranch(repoPath, name, newName),
+    t("git.branch.renamed", { name: newName }),
+    async (tabId, previous) => {
+      const revs = historyRefs(sessionsRef.current[tabId]?.historyRevs ?? [], previous?.branches);
       const ref = "refs/heads/" + name;
       if (revs.includes(ref)) {
         setHistoryRevs(revs.map(rev => rev === ref ? "refs/heads/" + newName : rev), tabId);
       } else {
-        patchSession(tabId, { commitsLoaded: false, commitsHasMore: true });
-        refetchStaleHistory(tabId);
+        resetHistory(tabId);
       }
       await ensureBranches(true, tabId);
-      return true;
     },
-    [activeTabIdRef, ensureBranches, patchSession, refetchStaleHistory, runMutation, sessionsRef, setHistoryRevs],
-  );
+  ), [changeRef, ensureBranches, resetHistory, sessionsRef, setHistoryRevs]);
 
-  const setBranchUpstream = useCallback(
-    async (name: string, upstream: string | null) => {
-      const tabId = activeTabIdRef.current;
-      const ok = await runMutation(
-        t("git.branch.settingUpstream", { name }),
-        (repoPath) => gitApi.setBranchUpstream(repoPath, name, upstream),
-        t("git.branch.upstreamUpdated", { name }),
-        { tabId },
-      );
-      if (!ok) return false;
-      patchSession(tabId, { commitsLoaded: false, commitsHasMore: true });
-      refetchStaleHistory(tabId);
+  const setBranchUpstream = useCallback((name: string, upstream: string | null) => changeRef(
+    t("git.branch.settingUpstream", { name }),
+    repoPath => gitApi.setBranchUpstream(repoPath, name, upstream),
+    t("git.branch.upstreamUpdated", { name }),
+    async tabId => {
+      resetHistory(tabId);
       await ensureBranches(true, tabId);
-      return true;
     },
-    [activeTabIdRef, ensureBranches, patchSession, refetchStaleHistory, runMutation],
-  );
+  ), [changeRef, ensureBranches, resetHistory]);
 
-  const deleteTag = useCallback(
-    async (name: string) => {
-      const tabId = activeTabIdRef.current;
-      const branches = sessionsRef.current[tabId]?.snapshot?.branches;
-      const ok = await runMutation(
-        t("operations.deleting_tag", { value: name }),
-        (repoPath) => gitApi.deleteTag(repoPath, name),
-        t("operations.deleted_tag", { value: name }),
-        { tabId },
-      );
-      if (!ok) return false;
-      const revs = historyRefs(sessionsRef.current[tabId]?.historyRevs ?? [], branches);
+  const deleteTag = useCallback((name: string, remotes: readonly string[] = [], owner?: RefDeletionOwner) => changeRef(
+    t("operations.deleting_tag", { value: name }),
+    repoPath => gitApi.deleteTag(repoPath, name),
+    t("operations.deleted_tag", { value: name }),
+    async (tabId, previous, ownsSession) => {
+      const revs = historyRefs(sessionsRef.current[tabId]?.historyRevs ?? [], previous?.branches);
       const ref = "refs/tags/" + name;
       if (revs.includes(ref)) setHistoryRevs(revs.filter(rev => rev !== ref), tabId);
-      return true;
+      else resetHistory(tabId);
+      // Each push keeps its own progress and cancellation, but none may be
+      // redirected to the currently active tab or a reopened repository.
+      for (const remote of new Set(remotes)) {
+        if (!ownsSession()) break;
+        await runMutation(
+          t("operations.deleting_tag_from", { value: name, value2: remote }),
+          (path, id) => gitApi.deleteRemoteTag(path, remote, name, id),
+          t("operations.deleted_tag_from", { value: name, value2: remote }),
+          { cancellable: true, tabId },
+        );
+      }
     },
-    [activeTabIdRef, runMutation, sessionsRef, setHistoryRevs],
-  );
+    owner,
+  ), [changeRef, resetHistory, runMutation, sessionsRef, setHistoryRevs]);
 
   const deleteBranch = useCallback(
-    async (fullRef: string, force = false, owner?: BranchDeletionOwner) => {
-      const tabId = owner?.tabId ?? activeTabIdRef.current;
-      const tab = tabsRef.current.find(item => item.id === tabId);
-      const repoPath = tab?.kind === "repo" ? tab.path : null;
-      if (!repoPath || (owner && !sameRepoPath(repoPath, owner.repoPath))) return false;
+    async (fullRef: string, force = false, owner?: RefDeletionOwner) => {
+      const target = targetRepo(owner);
+      if (!target) return false;
+      const { tabId, repoPath } = target;
       return operations.write<boolean | "unmerged">(tabId, false, async (ownsSession) => {
         const current = sessionsRef.current[tabId];
         const wasRemote = fullRef.startsWith("refs/remotes/");
         const name = fullRef.replace(/^refs\/(heads|remotes)\//, "");
         try {
-          const snapshot = keepRemoteBranches(
-            current?.snapshot,
-            await runActivity(
-              t("operations.deleting", { value: name }),
-              current?.snapshot?.repo.name,
-              (activityId) => gitApi.deleteBranch(repoPath, fullRef, activityId, force),
-              wasRemote,
-              tabId,
-            ),
+          const result = await runActivity(
+            t("operations.deleting", { value: name }),
+            current?.snapshot?.repo.name,
+            async activityId => ownsSession() ? gitApi.deleteBranch(repoPath, fullRef, activityId, force) : null,
+            wasRemote,
+            tabId,
           );
-          if (!ownsSession()) return true;
+          // A true result also authorizes the next branch in the reviewed batch.
+          if (!result || !ownsSession()) return false;
+          const snapshot = keepRemoteBranches(current?.snapshot, result);
           patchSession(tabId, { snapshot });
           const next = sessionsRef.current[tabId];
           const revs = historyRefs(next?.historyRevs ?? [], current?.snapshot?.branches);
@@ -184,9 +173,11 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
             invalidateHistory(tabId, next?.view === "history");
           }
           if (wasRemote) await ensureBranches(true, tabId);
+          if (!ownsSession()) return false;
           toast.success(t("operations.deleted", { value: name }));
           return true;
         } catch (error) {
+          if (!ownsSession()) return false;
           const message = errorMessage(error);
           if (!wasRemote && !force && /not fully merged/i.test(message)) return "unmerged";
           if (isCancelled(error)) toast.info(t("operations.cancelled_deleting", { value: name }));
@@ -195,7 +186,7 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
         }
       });
     },
-    [activeTabIdRef, ensureBranches, invalidateHistory, operations, patchSession, runActivity, sessionsRef, setHistoryRevs, tabsRef],
+    [ensureBranches, invalidateHistory, operations, patchSession, runActivity, sessionsRef, setHistoryRevs, targetRepo],
   );
 
   const addRemote = useCallback(
@@ -216,80 +207,61 @@ export function useGitRefs({ operations, sessionsRef, patchSession, runMutation,
         { cancellable: true, tabId },
       );
       if (!ownsSession()) return true;
-      patchSession(tabId, {
-        commitsLoaded: false,
-        commitsHasMore: true,
-      });
-      refetchStaleHistory(tabId);
+      resetHistory(tabId);
       await ensureBranches(true, tabId);
+      // A fetch can outlive the dialog, a tab switch, or newer folder choices.
+      if (ownsSession()) {
+        const expanded = sessionsRef.current[tabId]?.historyExpanded ?? DEFAULT_HISTORY_EXPANDED;
+        setHistoryExpanded([...expanded, "section:remotes", `remote:${name}`], tabId);
+      }
       return true;
     },
-    [activeTabIdRef, ensureBranches, operations, patchSession, refetchStaleHistory, runMutation],
+    [activeTabIdRef, ensureBranches, operations, resetHistory, runMutation, sessionsRef, setHistoryExpanded],
   );
 
-  const renameRemote = useCallback(async (name: string, newName: string) => {
-    const tabId = activeTabIdRef.current;
-    const previous = sessionsRef.current[tabId]?.snapshot;
-    const ok = await runMutation(t("git.remote.renaming", {name}), path => gitApi.renameRemote(path,name,newName), t("git.remote.renamed", {name:newName}), {tabId});
-    if (!ok) return false;
-    const current = sessionsRef.current[tabId];
-    if (current) {
-      const next = renamedRemoteViews(historyRefs(current.historyRevs, previous?.branches),current.historyExpanded ?? DEFAULT_HISTORY_EXPANDED,name,newName,previous?.branches.remote.map(branch => branch.name) ?? [],previous?.branches.local.map(branch => branch.name) ?? []);
-      if (current.comparison) {
-        const comparison = current.comparison;
-        const base = {rev:next.renameRef(comparison.base.rev),label:next.renameRef(comparison.base.label)};
-        const head = {rev:next.renameRef(comparison.head.rev),label:next.renameRef(comparison.head.label)};
-        if (base.rev !== comparison.base.rev || head.rev !== comparison.head.rev) void loadComparison(base,head,tabId);
-      }
-      setHistoryRevs(next.revs,tabId);
-      setHistoryExpanded(next.expanded,tabId);
-      patchSession(tabId,{commitsLoaded:false,commitsHasMore:true});
-      refetchStaleHistory(tabId);
-    }
-    await ensureBranches(true,tabId);
-    return true;
-  }, [activeTabIdRef, ensureBranches, loadComparison, patchSession, refetchStaleHistory, runMutation, sessionsRef, setHistoryExpanded, setHistoryRevs]);
-
-  const deleteRemote = useCallback(
-    async (name: string) => {
-      const tabId = activeTabIdRef.current;
-      const branches = sessionsRef.current[tabId]?.snapshot?.branches;
-      const removed = await runMutation(
-        t("operations.removing", { value: name }),
-        (repoPath) => gitApi.deleteRemote(repoPath, name),
-        t("operations.removed", { value: name }),
-        { tabId },
+  const renameRemote = useCallback((name: string, newName: string) => changeRef(
+    t("git.remote.renaming", { name }),
+    path => gitApi.renameRemote(path, name, newName),
+    t("git.remote.renamed", { name: newName }),
+    (tabId, previous) => {
+      const current = sessionsRef.current[tabId];
+      if (!current?.snapshot) return;
+      const next = renamedRemoteViews(
+        name, newName, historyRefs(current.historyRevs, previous?.branches),
+        current.historyExpanded ?? DEFAULT_HISTORY_EXPANDED, previous?.branches, current.snapshot,
       );
-      if (!removed) return false;
-      const prefix = `${name}/`;
-      const snapshot = sessionsRef.current[tabId]?.snapshot;
-      if (snapshot) {
-        patchSession(tabId, {
-          snapshot: {
-            ...snapshot,
-            remotes: snapshot.remotes.filter((remote) => remote.name !== name),
-            branches: {
-              ...snapshot.branches,
-              remote: snapshot.branches.remote.filter((branch) => !branch.name.startsWith(prefix)),
-            },
-          },
-        });
+      if (current.comparison) {
+        const { base, head } = current.comparison;
+        const renamedBase = next.renameRevision(base);
+        const renamedHead = next.renameRevision(head);
+        if (renamedBase.rev !== base.rev || renamedHead.rev !== head.rev) {
+          void loadComparison(renamedBase, renamedHead, tabId);
+        }
       }
-      const next = sessionsRef.current[tabId];
-      const revs = historyRefs(next?.historyRevs ?? [], branches);
-      const kept = revs.filter(rev => !rev.startsWith("refs/remotes/" + prefix) && rev !== name && !rev.startsWith(prefix));
-      if (kept.length !== revs.length) setHistoryRevs(kept, tabId);
-      const expanded = next?.historyExpanded;
-      if (expanded) {
-        const folder = `remote:${name}`;
-        const filtered = expanded.filter((id) => id !== folder && !id.startsWith(`${folder}/`));
-        if (filtered.length !== expanded.length) setHistoryExpanded(filtered, tabId);
-      }
-      await ensureBranches(true, tabId);
-      return true;
+      // A changed filter already fetches the new history page.
+      if (sameRevs(current.historyRevs, next.revs)) resetHistory(tabId);
+      else setHistoryRevs(next.revs, tabId);
+      setHistoryExpanded(next.expanded, tabId);
     },
-    [activeTabIdRef, ensureBranches, patchSession, runMutation, sessionsRef, setHistoryExpanded, setHistoryRevs],
-  );
+  ), [changeRef, loadComparison, resetHistory, sessionsRef, setHistoryExpanded, setHistoryRevs]);
+
+  const deleteRemote = useCallback((name: string, owner?: RefDeletionOwner) => changeRef(
+    t("operations.removing", { value: name }),
+    repoPath => gitApi.deleteRemote(repoPath, name),
+    t("operations.removed", { value: name }),
+    (tabId, previous) => {
+      const current = sessionsRef.current[tabId];
+      if (!current?.snapshot) return;
+      const next = removedRemoteViews(
+        name, historyRefs(current.historyRevs, previous?.branches), current.historyExpanded,
+        previous?.branches, current.snapshot,
+      );
+      if (next.revs.length !== current.historyRevs.length) setHistoryRevs(next.revs, tabId);
+      else resetHistory(tabId);
+      if (next.expanded) setHistoryExpanded(next.expanded, tabId);
+    },
+    owner,
+  ), [changeRef, resetHistory, sessionsRef, setHistoryExpanded, setHistoryRevs]);
 
   return {
     checkoutDetached, checkoutBranch, createBranch, renameBranch, setBranchUpstream, deleteTag, deleteBranch,

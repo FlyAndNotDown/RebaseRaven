@@ -7,7 +7,9 @@ import { toast } from "sonner";
 import { setLanguagePreference } from "@/i18n";
 import { P4_LOGIN, p4Api } from "@/lib/p4";
 import { defaultPrefs } from "@/lib/prefs";
+import { deferred } from "@/test/deferred";
 import { P4Provider, useP4, useP4Pick } from "./p4-context";
+import { LoginCancelled } from "./p4-requests";
 import type { P4Changelist } from "@/types/p4";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -29,10 +31,11 @@ function HistorySubscriber() {
   useLayoutEffect(() => { historyRender(); });
   return null;
 }
+let activeDialogs: P4Dialogs;
 let loginDialog: P4Dialogs["login"];
 function Capture() {
   const dialogs = useContext(P4DialogContext)!;
-  useLayoutEffect(() => { loginDialog = dialogs.login; });
+  useLayoutEffect(() => { activeDialogs = dialogs; loginDialog = dialogs.login; });
   const value = useP4();
   useLayoutEffect(() => { state = value; });
   return null;
@@ -54,9 +57,253 @@ beforeEach(async () => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root.render(<P4Provider><Capture /><HistorySubscriber /></P4Provider>));
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+afterEach(async () => {
+  await act(async () => root.unmount());
+  model.activeTab = tab;
+  model.tabs = [tab];
+  host.remove();
+  vi.restoreAllMocks();
+});
 
-const selection = { paths: ["//depot/main/scene"], total: 2, stream: false };
+async function activate(target: typeof tab, tabs = model.tabs) {
+  model.activeTab = target;
+  model.tabs = tabs;
+  await act(async () => root.render(<P4Provider><Capture /><HistorySubscriber /></P4Provider>));
+}
+
+async function closeWorkspace() {
+  const other = { ...tab, id: "repo:/other", path: "/other", vcs: "git" };
+  await activate(other, [other]);
+}
+
+async function reopenWorkspace() {
+  const connection = { ...state.connection! };
+  await closeWorkspace();
+  vi.mocked(p4Api.open).mockResolvedValueOnce({ status: "ready", connection, pending: [] });
+  await activate(tab, [tab]);
+  expect(state.connection).toEqual(connection);
+}
+
+it("keeps the saved tab ID when the server returns an equivalent workspace root", async () => {
+  const saved = { ...tab, id: tab.id + "/", path: tab.path + "/" };
+  await closeWorkspace();
+  await activate(saved, [saved]);
+  expect(state.connection?.root).toBe(tab.path);
+  expect(model.retargetRepoTab).not.toHaveBeenCalled();
+  await act(async () => state.setDescription("Unsubmitted draft"));
+  const other = { ...tab, id: "repo:/other", path: "/other", vcs: "git" };
+  await activate(other, [saved, other]);
+  await activate(saved);
+  expect(state.description).toBe("Unsubmitted draft");
+  expect(p4Api.open).toHaveBeenCalledTimes(2);
+  await act(async () => state.sync());
+  expect(model.runActivity).toHaveBeenCalledWith("Getting latest", "example", expect.any(Function), true, saved.id);
+});
+
+it("retires open dialogs when the workspace is reopened with identical connection details", async () => {
+  await act(async () => {
+    state.setConnectionOpen(true);
+    state.setWorkspaceOpen(true);
+    state.openIntegration();
+    state.setStreamOpen(true);
+    state.switchStream("//depot/target");
+    state.openClean("//depot/path/...");
+  });
+  expect(state.connectionOpen && state.workspaceOpen).toBe(true);
+  expect(activeDialogs.switchStream?.target).toBe("//depot/target");
+  expect(activeDialogs.integration).not.toBeNull();
+  expect(activeDialogs.stream).not.toBeNull();
+  expect(activeDialogs.scan?.scope).toBe("//depot/path/...");
+  await reopenWorkspace();
+  expect({ connection: state.connectionOpen, workspace: state.workspaceOpen }).toEqual({
+    connection: false, workspace: false,
+  });
+  expect(activeDialogs).toMatchObject({ switchStream: null, integration: null, stream: null, scan: null });
+});
+
+it("keeps an old switch completion from closing or reconnecting a reopened session", async () => {
+  const next = { ...state.connection!, stream: "//depot/dev" };
+  const switched = deferred<typeof next>();
+  vi.spyOn(p4Api, "applySwitch").mockReturnValueOnce(switched.promise);
+  let save!: Promise<void>;
+  await act(async () => { save = state.applySwitch({ target: next.stream }); });
+  await reopenWorkspace();
+  await act(async () => state.switchStream("//depot/other"));
+  await act(async () => { switched.resolve(next); await save; });
+  expect(activeDialogs.switchStream?.target).toBe("//depot/other");
+  expect(activeDialogs.update).toBeNull();
+  expect(p4Api.open).toHaveBeenCalledTimes(2);
+});
+
+const nextClient = { port: "perforce.example.com:1666", user: "alice", password: "", charset: "", client: "next" };
+
+it.each(["/workspace", "/moved"])("does not reconfigure a reopened session when an old client save returns %s", async path => {
+  const prepared = deferred<string>();
+  vi.spyOn(p4Api, "prepareClient").mockReturnValueOnce(prepared.promise);
+  let save!: Promise<void>;
+  await act(async () => { save = state.saveConnection(nextClient); });
+  await reopenWorkspace();
+  model.setTabMeta.mockClear();
+  await act(async () => { prepared.resolve(path); await save; });
+  expect(model.retargetRepoTab).not.toHaveBeenCalled();
+  expect(model.setTabMeta).not.toHaveBeenCalled();
+  expect(p4Api.open).toHaveBeenCalledTimes(2);
+  expect(state.connection?.client).toBe("example");
+});
+
+it("invalidates the actual destination tab when saving a client retargets to an existing root", async () => {
+  const destination = { ...tab, id: "p4:/another/", path: "/another/" };
+  const connection = { ...state.connection!, root: "/another" };
+  const open = vi.mocked(p4Api.open);
+  open.mockResolvedValueOnce({ status: "ready", connection, pending: [] });
+  await activate(destination, [tab, destination]);
+  await activate(tab);
+  vi.spyOn(p4Api, "prepareClient").mockResolvedValue(connection.root);
+  model.retargetRepoTab.mockReturnValueOnce({ targetId: destination.id, duplicate: true });
+  await act(async () => state.saveConnection(nextClient));
+  expect(model.retargetRepoTab).toHaveBeenCalledExactlyOnceWith(tab.id, connection.root, "next");
+  open.mockResolvedValueOnce({ status: "ready", connection: { ...connection, client: "next" }, pending: [] });
+  await activate(destination, [destination]);
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(state.connection?.client).toBe("next");
+});
+
+it("drops a submitted history failure after closing the workspace", async () => {
+  let fail!: (error: Error) => void;
+  const submitted = vi.spyOn(p4Api, "submitted").mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  let read!: Promise<void>;
+  await act(async () => { read = state.loadSubmitted(); });
+  expect(state.submittedLoading).toBe(true);
+  await closeWorkspace();
+  expect(submitted.mock.calls[0][3].aborted).toBe(true);
+  await act(async () => { fail(new Error("Disconnected")); await read; });
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("cancels both submitted reads on a filter change and keeps the replacement page active", async () => {
+  const page = deferred<Awaited<ReturnType<typeof p4Api.submitted>>>();
+  const detail = deferred<Awaited<ReturnType<typeof p4Api.describe>>>();
+  const submitted = vi.spyOn(p4Api, "submitted").mockReturnValueOnce(page.promise)
+    .mockResolvedValueOnce({ changes: [], hasMore: false, scannedThrough: null });
+  const describe = vi.spyOn(p4Api, "describe").mockReturnValueOnce(detail.promise);
+  await act(async () => {
+    void state.loadSubmitted();
+    void state.selectSubmitted("10");
+  });
+  expect(submitted.mock.calls[0][3].aborted).toBe(false);
+  expect(describe.mock.calls[0][2].aborted).toBe(false);
+  await act(async () => state.setSubmittedFilter("alice", "example"));
+  expect(submitted.mock.calls[0][3].aborted).toBe(true);
+  expect(describe.mock.calls[0][2].aborted).toBe(true);
+  expect(submitted.mock.calls[1][2]).toMatchObject({ user: "alice", client: "example", before: null });
+  expect(submitted.mock.calls[1][3].aborted).toBe(false);
+  await act(async () => {
+    page.reject(new Error("Stale page"));
+    detail.reject(new Error("Stale detail"));
+  });
+  expect(state.submittedLoading).toBe(false);
+  expect(state.submittedDescribing).toBe(false);
+  expect(state.submittedError).toBeNull();
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("finishes the activity without showing a closed workspace's pending refresh error", async () => {
+  let fail!: (error: Error) => void;
+  vi.mocked(p4Api.refreshPending).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  let read!: Promise<void>;
+  await act(async () => { read = state.refresh(); });
+  await closeWorkspace();
+  await act(async () => { fail(new Error("Disconnected")); await read; });
+  expect(model.endActivity).toHaveBeenCalledWith("activity");
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("shares an expired ticket prompt and in-flight login across concurrent workspace reads", async () => {
+  const list = vi.spyOn(p4Api, "listUsers")
+    .mockRejectedValueOnce(P4_LOGIN).mockRejectedValueOnce(P4_LOGIN).mockRejectedValueOnce(P4_LOGIN)
+    .mockResolvedValue(["example"]);
+  const signedIn = deferred<void>();
+  const login = vi.spyOn(p4Api, "login").mockReturnValueOnce(signedIn.promise);
+  const reads: Promise<unknown>[] = [];
+  const request = () => { reads.push(state.listUsers().catch(error => error)); };
+  await act(async () => { request(); request(); });
+  expect(loginDialog.open).toBe(true);
+  await act(async () => loginDialog.finish("example"));
+  expect(login).toHaveBeenCalledOnce();
+  await act(async () => request());
+  expect(loginDialog.open).toBe(false);
+  expect(list).toHaveBeenCalledTimes(3);
+  await act(async () => {
+    signedIn.resolve();
+    expect(await Promise.all(reads)).toEqual([["example"], ["example"], ["example"]]);
+  });
+  expect(list).toHaveBeenCalledTimes(6);
+  expect(login).toHaveBeenCalledOnce();
+});
+
+it("rejects all waiters on cancellation and ignores a response from the previous prompt", async () => {
+  vi.spyOn(p4Api, "listUsers").mockRejectedValue(P4_LOGIN);
+  const login = vi.spyOn(p4Api, "login").mockResolvedValue(undefined);
+  const request = () => state.listUsers().catch(error => error);
+  let reads!: Promise<unknown>[];
+  await act(async () => { reads = [request(), request()]; });
+  const previous = loginDialog;
+  await act(async () => {
+    previous.finish(null);
+    for (const error of await Promise.all(reads)) expect(error).toBeInstanceOf(LoginCancelled);
+  });
+  let next!: Promise<unknown>;
+  await act(async () => { next = request(); });
+  expect(loginDialog.open).toBe(true);
+  await act(async () => previous.finish("example"));
+  expect(login).not.toHaveBeenCalled();
+  expect(loginDialog.open).toBe(true);
+  await act(async () => { loginDialog.finish(null); expect(await next).toBeInstanceOf(LoginCancelled); });
+});
+
+it("does not restart workspace discovery after the opening login outlives its tab", async () => {
+  const connection = state.connection!;
+  await closeWorkspace();
+  const open = vi.mocked(p4Api.open).mockResolvedValueOnce({ status: "login", connection });
+  const pending = deferred<void>();
+  vi.spyOn(p4Api, "login").mockReturnValueOnce(pending.promise);
+  await activate(tab, [tab]);
+  expect(loginDialog.open).toBe(true);
+  await act(async () => loginDialog.finish("example"));
+  await closeWorkspace();
+  await act(async () => pending.resolve());
+  expect(open).toHaveBeenCalledTimes(2);
+});
+
+it("does not retry a command when login completes after close and reopen", async () => {
+  const list = vi.spyOn(p4Api, "listUsers").mockRejectedValueOnce(P4_LOGIN).mockResolvedValue(["alice"]);
+  let finish!: () => void;
+  const login = vi.spyOn(p4Api, "login").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  let read!: Promise<unknown>;
+  await act(async () => { read = state.listUsers().catch(error => error); });
+  expect(loginDialog.open).toBe(true);
+  await act(async () => { loginDialog.finish("example"); });
+  expect(login).toHaveBeenCalledOnce();
+  await reopenWorkspace();
+  await act(async () => {
+    finish();
+    expect(await read).toBeInstanceOf(LoginCancelled);
+  });
+  expect(list).toHaveBeenCalledOnce();
+});
+
+it("discards a completed file move's refresh for a reopened session", async () => {
+  let finish!: () => void;
+  vi.spyOn(p4Api, "moveFile").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  let move!: Promise<boolean>;
+  await act(async () => { move = state.renameFile("/workspace/old.txt", "new.txt"); });
+  await reopenWorkspace();
+  vi.mocked(p4Api.refreshPending).mockClear();
+  await act(async () => { finish(); expect(await move).toBe(true); });
+  expect(p4Api.refreshPending).not.toHaveBeenCalled();
+});
+
+const selection = { files: [{ depotPath: "//depot/main/scene", action: "edit", rev: "1" }], total: 2, stream: false };
 
 it.each([
   ["submitChange", "submit"],
@@ -110,6 +357,110 @@ it("keeps a confirmed changelist when its refresh fails and retries only the rea
   await act(async () => { await state.refresh(); });
   expect(create).toHaveBeenCalledOnce();
   expect(p4Api.refreshPending).toHaveBeenCalledTimes(2);
+});
+
+const shelfFile = {
+  depotPath: "//depot/main/scene", localPath: "/workspace/scene", action: "edit", rev: "2",
+  shelved: true, binary: false, status: "edit", detail: "",
+};
+const pendingShelf: P4Changelist = {
+  id: "42", user: "alice", client: "example", status: "pending", description: "Scene",
+  time: 0, shelved: true, files: [],
+};
+
+it("loads the opened preview if the selected shelved version of the same path is gone", async () => {
+  const path = shelfFile.depotPath;
+  const summary = { ...pendingShelf, files: [{ ...shelfFile, shelved: false }] };
+  vi.mocked(p4Api.refreshPending).mockResolvedValue([summary]);
+  const opened = { path, oldPath: null, binary: false, truncated: false, lines: [] };
+  const read = vi.spyOn(p4Api, "openedDiff").mockResolvedValue(opened);
+  vi.spyOn(p4Api, "shelfDiff").mockResolvedValue({ ...opened, binary: true });
+  vi.spyOn(p4Api, "shelfDetail")
+    .mockResolvedValueOnce({ ...pendingShelf, files: [shelfFile] })
+    .mockResolvedValueOnce(pendingShelf);
+  await act(async () => state.refresh());
+  await act(async () => state.loadPendingShelf("42"));
+  await act(async () => state.selectFile(path, true, "42"));
+  expect(state.diff).toMatchObject({ binary: true });
+  read.mockClear();
+  await act(async () => state.refresh());
+  await act(async () => state.loadPendingShelf("42"));
+  expect(state.selectedFile).toBe(path);
+  expect(state.selectedShelved).toBe(false);
+  expect(state.diffLoading).toBe(false);
+  expect(state.diff).toEqual(opened);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("coalesces a shelf read and retries its failure only on explicit request", async () => {
+  vi.mocked(p4Api.refreshPending).mockResolvedValueOnce([pendingShelf]);
+  const detail = vi.spyOn(p4Api, "shelfDetail")
+    .mockRejectedValueOnce(new Error("Unavailable"))
+    .mockResolvedValueOnce({ ...pendingShelf, files: [shelfFile] });
+  const diff = vi.spyOn(p4Api, "shelfDiff").mockResolvedValue({
+    path: shelfFile.depotPath, oldPath: null, binary: false, truncated: false, lines: [],
+  });
+  await act(async () => state.refresh());
+  await act(async () => { await Promise.all([state.loadPendingShelf("42"), state.loadPendingShelf("42")]); });
+  await act(async () => state.loadPendingShelf("42"));
+  expect(state.pendingShelves["42"]).toMatchObject({ status: "error", message: "Unavailable" });
+  expect(detail).toHaveBeenCalledExactlyOnceWith(state.connection, "42", true);
+  expect(diff).not.toHaveBeenCalled();
+  await act(async () => state.loadPendingShelf("42", true));
+  expect(detail).toHaveBeenCalledTimes(2);
+  expect(state.selectedShelved).toBe(true);
+  expect(state.diff).toMatchObject({ path: shelfFile.depotPath });
+  expect(diff).toHaveBeenCalledOnce();
+});
+
+it.each(["yours", "theirs", "merge"] as const)("refreshes only the resolved path after accepting %s", async mode => {
+  const file = { ...shelfFile, shelved: false, status: "conflict" };
+  const result = { ...file, status: "edit" };
+  const change = { ...pendingShelf, shelved: false, files: [file] };
+  vi.mocked(p4Api.refreshPending).mockResolvedValueOnce([change]);
+  vi.spyOn(p4Api, "openedDiff").mockResolvedValue({
+    path: file.depotPath, oldPath: null, binary: false, truncated: false, lines: [],
+  });
+  const accept = vi.spyOn(p4Api, "resolveAccept").mockResolvedValue(undefined);
+  const files = vi.spyOn(p4Api, "pendingFiles").mockResolvedValue([{ change: change.id, file: result }]);
+  await act(async () => state.refresh());
+  await act(async () => state.setDescription("Still editing"));
+  await act(async () => { expect(await state.resolveAccept(file.depotPath, mode)).toBe(true); });
+  expect(accept).toHaveBeenCalledExactlyOnceWith(state.connection, file.depotPath, mode);
+  expect(files).toHaveBeenCalledExactlyOnceWith(state.connection, [file.depotPath]);
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+  expect(state.pending[0].files).toEqual([result]);
+  expect(state.description).toBe("Still editing");
+  expect(state.selectedFile).toBe(file.depotPath);
+  expect(state.busy).toBe(false);
+});
+
+it("keeps the original resolve error when rereading the workspace also fails", async () => {
+  vi.spyOn(p4Api, "resolveAccept").mockRejectedValueOnce(new Error("Resolve rejected"));
+  vi.mocked(p4Api.refreshPending).mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => { expect(await state.resolveAccept(shelfFile.depotPath, "merge")).toBe(false); });
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("Resolve rejected");
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+  expect(state.busy).toBe(false);
+});
+
+it("keeps the reviewed conflict fingerprint through external editing and rejected apply", async () => {
+  const path = shelfFile.depotPath;
+  const review = { base: "base", yours: "one", theirs: "two", fingerprint: "reviewed" };
+  vi.spyOn(p4Api, "manualResolveView").mockResolvedValue(review);
+  const edit = vi.spyOn(p4Api, "manualResolveExternal").mockResolvedValue("edited\n");
+  const apply = vi.spyOn(p4Api, "manualResolveApply").mockRejectedValueOnce(new Error("File changed"));
+  const { fingerprint } = await state.manualResolveView(path);
+  await act(async () => {
+    const edited = await state.manualResolveExternal(path, "draft", fingerprint);
+    await expect(state.manualResolveApply(path, edited, fingerprint)).rejects.toThrow("File changed");
+  });
+  expect(edit).toHaveBeenCalledExactlyOnceWith(state.connection, path, "draft", fingerprint, model.prefs.p4MergeTool);
+  expect(apply).toHaveBeenCalledExactlyOnceWith(state.connection, path, "edited\n", fingerprint);
+  expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(state.busy).toBe(false);
 });
 
 it("shows Pending files before status enrichment and updates their conflict status", async () => {
@@ -188,6 +539,49 @@ it("summarizes successful revision updates instead of showing the last file path
   expect(toast.success).toHaveBeenCalledExactlyOnceWith("Updated 1 file.");
 });
 
+function delayNextActivity() {
+  const reserved = deferred<void>();
+  model.runActivity.mockImplementationOnce(async (_label, _detail, run) => {
+    await reserved.promise;
+    return run("activity");
+  });
+  return reserved.resolve;
+}
+
+it.each(["latest", "revision"])("drops a %s sync reserved by a closed workspace and releases the lock", async kind => {
+  const resume = delayNextActivity();
+  const onActivity = vi.fn();
+  let result!: Promise<unknown>;
+  await act(async () => {
+    result = kind === "latest" ? state.sync() : state.getRevision({
+      paths: ["//depot/a.txt"], mode: "latest", value: "", force: true, safe: false,
+      changelistFilesOnly: false, removeNotInLabel: true, preview: false,
+    }, onActivity);
+  });
+  expect(state.busy).toBe(true);
+  await reopenWorkspace();
+  vi.mocked(p4Api.refreshPending).mockClear();
+  await act(async () => { resume(); await result; });
+  expect(p4Api.sync).not.toHaveBeenCalled();
+  expect(p4Api.getRevision).not.toHaveBeenCalled();
+  expect(onActivity).not.toHaveBeenCalled();
+  expect(p4Api.refreshPending).not.toHaveBeenCalled();
+  expect(state.busy).toBe(false);
+  await act(async () => state.sync());
+  expect(p4Api.sync).toHaveBeenCalledOnce();
+});
+
+it("keeps a reserved sync with its open workspace when another tab becomes active", async () => {
+  const resume = delayNextActivity();
+  const connection = state.connection;
+  let sync!: Promise<void>;
+  await act(async () => { sync = state.sync(["//depot/main/..."]); });
+  const other = { ...tab, id: "repo:/other", path: "/other", vcs: "git" };
+  await activate(other, [tab, other]);
+  await act(async () => { resume(); await sync; });
+  expect(p4Api.sync).toHaveBeenCalledExactlyOnceWith(connection, ["//depot/main/..."], "activity", model.prefs.p4AutoResolveAfterSync);
+});
+
 it("refreshes after cancelling Get latest and unlocks the workspace for a retry", async () => {
   let finishRefresh!: (changes: P4Changelist[]) => void;
   vi.mocked(p4Api.refreshPending).mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve; }));
@@ -252,7 +646,7 @@ it("removes an obsolete pending diff after a quiet failure and retries just the 
 
 it("keeps the newest submitted selection when delayed reads settle out of order", async () => {
   const reads: Array<() => void> = [];
-  vi.spyOn(p4Api, "describe").mockImplementation((_connection, id) => new Promise(resolve => {
+  const describe = vi.spyOn(p4Api, "describe").mockImplementation((_connection, id) => new Promise(resolve => {
     reads.push(() => resolve({
       change: { id, user: "alice", client: "example", status: "submitted", description: id, time: 0, shelved: false, files: [] },
       diffs: [],
@@ -263,6 +657,8 @@ it("keeps the newest submitted selection when delayed reads settle out of order"
   });
   expect(state.submittedLoading).toBe(false);
   expect(state.submittedDescribing).toBe(true);
+  expect(describe.mock.calls.slice(0, -1).every(([, , signal]) => signal.aborted)).toBe(true);
+  expect(describe.mock.calls[19][2].aborted).toBe(false);
   await act(async () => reads[0]());
   expect(state.submittedDescribing).toBe(true);
   await act(async () => reads[19]());
@@ -287,6 +683,54 @@ it("tracks completed files across changelists and clears the percentage before r
   });
   expect(progress).toEqual([0, 66]);
   expect(model.patchActivity).toHaveBeenLastCalledWith("activity", { progress: undefined });
+});
+
+it("only requests the target preview when undo selects a conflict in another file", async () => {
+  const request = { path: "//depot/main/scene", selector: { mode: "revision" as const, revision: "2" }, changeId: "42" };
+  const preview = { target: "/workspace/scene", fingerprint: "approved", output: "" };
+  const files = ["first", "scene"].map(name => ({
+    depotPath: "//depot/main/" + name, localPath: "/workspace/" + name, action: "edit", rev: "2",
+    shelved: false, binary: false, status: name === "scene" ? "conflict" : "edit", detail: "",
+  }));
+  vi.spyOn(p4Api, "applyUndo").mockResolvedValue("done");
+  vi.mocked(p4Api.refreshPending).mockResolvedValueOnce([{
+    id: "42", user: "alice", client: "example", status: "pending", description: "Undo",
+    time: 0, shelved: false, files,
+  }]);
+  const diff = vi.spyOn(p4Api, "openedDiff").mockImplementation(async (_, path) =>
+    ({ path, oldPath: null, binary: false, truncated: false, lines: [] }));
+  await act(async () => { await state.applyUndo(request, preview); });
+  expect(state.selectedFile).toBe(request.path);
+  expect(state.resolveRequest).toMatchObject({ change: request.changeId, path: request.path });
+  expect(diff.mock.calls.map(call => call[1])).toEqual([request.path]);
+  await act(async () => state.dismissResolveRequest(state.resolveRequest!.id));
+  expect(state.resolveRequest).toBeNull();
+});
+
+it.each(["success", "failure"])("ignores a superseded post-undo refresh on late %s", async outcome => {
+  const request = { path: "//depot/main/scene", selector: { mode: "revision" as const, revision: "2" }, changeId: "42" };
+  const preview = { target: request.path, fingerprint: "approved", output: "" };
+  const pending = ["default", "42"].map(id => ({
+    id, user: "alice", client: "example", status: "pending", description: id,
+    time: 0, shelved: false, files: [],
+  }));
+  let finish!: () => void;
+  vi.spyOn(p4Api, "applyUndo").mockResolvedValue("done");
+  vi.mocked(p4Api.refreshPending).mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    if (outcome === "failure") throw new Error("Old request failed");
+    return pending;
+  }).mockResolvedValueOnce(pending);
+  let undo!: Promise<string>;
+  await act(async () => { undo = state.applyUndo(request, preview); });
+  await act(async () => state.refresh());
+  await act(async () => state.selectChange("default"));
+  await act(async () => state.setDescription("New draft"));
+  await act(async () => { finish(); expect(await undo).toBe("done"); });
+  expect(state.selectedChange).toBe("default");
+  expect(state.description).toBe("New draft");
+  expect(toast.warning).not.toHaveBeenCalled();
+  expect(state.busy).toBe(false);
 });
 
 it("blocks overlapping undo and releases the owner even if recovery fails", async () => {
@@ -321,23 +765,37 @@ it("invalidates only the workspace that started a background sync", async () => 
   });
   let sync!: Promise<unknown>;
   await act(async () => { sync = state.sync(); });
-  const activate = async (target: typeof tab) => {
-    model.activeTab = target;
-    await act(async () => root.render(<P4Provider><Capture /></P4Provider>));
-  };
-  model.tabs = [tab, other];
-  try {
-    await activate(other);
-    expect(state.connection?.root).toBe(other.path);
-    const before = state.filesEpoch;
-    await act(async () => { finish(); await sync; });
-    expect(state.filesEpoch).toBe(before);
-    await activate(tab);
-    expect(state.filesEpoch).toBe(initial + 1);
-  } finally {
-    model.activeTab = tab;
-    model.tabs = [tab];
-  }
+  await activate(other, [tab, other]);
+  expect(state.connection?.root).toBe(other.path);
+  const before = state.filesEpoch;
+  await act(async () => { finish(); await sync; });
+  expect(state.filesEpoch).toBe(before);
+  await activate(tab);
+  expect(state.filesEpoch).toBe(initial + 1);
+});
+
+it("rejects stale shelf and changelist actions before starting a mutation", async () => {
+  const remove = vi.spyOn(p4Api, "deleteShelf").mockResolvedValue(undefined);
+  const discard = vi.spyOn(p4Api, "deleteChange").mockResolvedValue(undefined);
+  const otherShelf = { ...pendingShelf, id: "43" };
+  const empty = { ...pendingShelf, id: "44", shelved: false };
+  vi.mocked(p4Api.refreshPending).mockResolvedValue([pendingShelf, otherShelf, empty]);
+  await act(async () => state.refresh());
+  const connection = state.connection!;
+  const replaced = { ...connection };
+  await act(async () => {
+    state.selectChange("43");
+    await state.deleteSelectedShelf("42", connection);
+    await state.deleteSelectedShelf("43", replaced);
+    state.selectChange("44");
+    await state.deleteSelectedShelf("44", connection);
+    expect(await state.deleteChange("44", replaced)).toBe(false);
+    expect(await state.deleteChange("42", connection)).toBe(false);
+  });
+  expect(remove).not.toHaveBeenCalled();
+  expect(discard).not.toHaveBeenCalled();
+  await act(async () => { expect(await state.deleteChange("44", connection)).toBe(true); });
+  expect(discard).toHaveBeenCalledExactlyOnceWith(connection, "44");
 });
 
 it.each([
@@ -346,14 +804,30 @@ it.each([
 ] as const)("keeps %s on the original changelist during a selection change", async (action, command) => {
   let finish!: () => void;
   const run = vi.spyOn(p4Api, command).mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  vi.mocked(p4Api.refreshPending).mockResolvedValue([pendingShelf]);
+  await act(async () => state.refresh());
+  vi.mocked(p4Api.refreshPending).mockClear();
   await act(async () => state.selectChange("42"));
   let pending!: Promise<void>;
-  await act(async () => { pending = state[action](); });
+  await act(async () => { pending = state[action]("42", state.connection!); });
   await act(async () => state.selectChange("43"));
   expect(run).toHaveBeenCalledExactlyOnceWith(state.connection, "42");
   await act(async () => { finish(); await pending; });
   expect(p4Api.refreshPending).toHaveBeenCalledOnce();
   expect(state.busy).toBe(false);
+});
+
+const reviewedRevert = [{ change: "42", path: "//depot/main/scene", action: "add", rev: "1" }];
+
+it("never replays a revert against a reopened workspace with the same connection details", async () => {
+  const revert = vi.spyOn(p4Api, "revert").mockResolvedValue(undefined);
+  const connection = state.connection!;
+  await reopenWorkspace();
+  await act(async () => {
+    expect(await state.revertPaths(connection, reviewedRevert, true)).toBe(false);
+    expect(await state.revertPaths(state.connection!, [], true)).toBe(false);
+  });
+  expect(revert).not.toHaveBeenCalled();
 });
 
 it.each(["submitChange", "submitShelf", "revertPaths", "revertUnchanged"] as const)(
@@ -364,10 +838,11 @@ it.each(["submitChange", "submitShelf", "revertPaths", "revertUnchanged"] as con
     vi.spyOn(p4Api, "revert").mockResolvedValue(undefined);
     vi.spyOn(p4Api, "revertUnchanged").mockResolvedValue(undefined);
     await act(async () => {
-      if (action === "revertPaths") await state.revertPaths(selection.paths);
+      if (action === "revertPaths") await state.revertPaths(state.connection!, reviewedRevert, false);
       else if (action === "revertUnchanged") await state.revertUnchanged();
       else await state[action]("42", "Update", selection);
     });
+    if (action === "revertPaths") expect(p4Api.revert).toHaveBeenCalledExactlyOnceWith(state.connection, reviewedRevert, false);
     expect(state.filesEpoch).toBe(epoch + 1);
   },
 );
@@ -437,4 +912,18 @@ it.each(["shelve", "restoreShelf"] as const)("only retries the interrupted %s gr
   await act(async () => { loginDialog.finish("example"); await run; });
   expect(fail.mock.calls.flat()).toEqual(["10", "20", "20"]);
   expect(p4Api.refreshPending).toHaveBeenCalledOnce();
+});
+
+it("cancels the previous pending diff and coalesces rapid selections", async () => {
+  const diff = { path: "//depot/old", oldPath: null, binary: false, truncated: false, lines: [] };
+  const read = vi.spyOn(p4Api, "openedDiff").mockImplementationOnce((_, _path, _mode, signal) =>
+    new Promise(resolve => signal.addEventListener("abort", () => resolve(diff))))
+    .mockImplementation(async (_, path) => ({ ...diff, path }));
+  await act(async () => state.selectFile(diff.path));
+  await act(async () => {
+    for (let i = 0; i < 20; i++) state.selectFile("//depot/file-" + i);
+  });
+  expect(read.mock.calls[0][3].aborted).toBe(true);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(state.diff).toEqual({ ...diff, path: "//depot/file-19" });
 });

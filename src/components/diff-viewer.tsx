@@ -1,16 +1,17 @@
 import { t, useTranslation } from "@/i18n";
 import { memo, useMemo } from "react";
-import { XIcon } from "lucide-react";
-import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
+import { CornerDownLeftIcon, InfoIcon, PilcrowIcon, XIcon } from "lucide-react";
+import { DiffSearchBar, DiffSearchScope, useDiffSearch } from "@/components/diff-search";
 import { DiffCode, type DiffLineActions } from "@/components/diff-code";
 import { ConflictEditor } from "@/components/conflict-editor";
 import { ImageDiff, isImagePath } from "@/components/image-diff";
+import { DiffReadError } from "@/components/diff-read-error";
 import { DiffSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { DiffToolbar } from "@/components/diff-toolbar";
 import { useWorkspaceSelect } from "@/state/workspace-context";
-import { useGitPick } from "@/state/git-context";
+import { useGitPick, useGitSelect } from "@/state/git-context";
 import type { FileDiff } from "@/types/diff";
 import type { FileSource } from "@/types/git";
 
@@ -20,38 +21,24 @@ export type DiffSource = "changes" | "history" | "stash";
 /** File kinds whose diff lines can be staged one by one. */
 const LINE_KINDS = new Set(["modified", "added", "untracked"]);
 
+const paneKeys = {
+  changes: ["changeSelection", "changeDiff", "changeDiffError"],
+  history: ["historySelection", "historyDiff", "historyDiffError", "commitDetails", "comparison"],
+  stash: ["stashSelection", "stashDiff", "stashDiffError", "stashDetails"],
+} as const;
+
 export function DiffViewer({ source }: { source: DiffSource }) {
   useTranslation();
+  const { applyLines, retryRevision, selectChange, closeFile } =
+    useGitPick(["applyLines", "retryRevision", "selectChange", "closeFile"]);
   const {
-    changeSelection,
-    historySelection,
-    stashSelection,
-    changeDiff,
-    historyDiff,
-    stashDiff,
-    commitDetails,
-    stashDetails,
-    snapshot,
-    comparison,
-    prefs,
-    applyLines,
-    closeFile,
-  } = useGitPick([
-    "changeSelection",
-    "historySelection",
-    "stashSelection",
-    "changeDiff",
-    "historyDiff",
-    "stashDiff",
-    "commitDetails",
-    "stashDetails",
-    "snapshot",
-    "comparison",
-    "prefs",
-    "applyLines",
-    "closeFile",
-  ]);
-  const ignoreWhitespace = prefs.diffIgnoreWhitespace;
+    changeSelection, changeDiff, changeDiffError,
+    historySelection, historyDiff, historyDiffError, commitDetails, comparison,
+    stashSelection, stashDiff, stashDiffError, stashDetails,
+  } = useGitPick(paneKeys[source]);
+  const ignoreWhitespace = useGitSelect(state => state.prefs.diffIgnoreWhitespace);
+  const repoPath = useGitSelect(state => state.snapshot?.repo.path ?? "");
+  const rebasing = useGitSelect(state => source === "changes" && state.snapshot?.repo.operation?.kind === "rebase");
   const comparing = source === "history" && comparison != null;
   const selection = comparing
     ? comparison.path
@@ -63,22 +50,13 @@ export function DiffViewer({ source }: { source: DiffSource }) {
         ? stashSelection
         : historySelection;
   const diff = source === "changes" ? changeDiff : source === "stash" ? stashDiff : historyDiff;
-  const title =
-    selection?.type === "change"
-      ? selection.path
-      : selection?.path
-        ? selection.path
-        : t("git-files.diff");
-  const changeFile =
-    source === "changes" && changeSelection
-      ? (changeSelection.staged ? snapshot?.status.staged : snapshot?.status.unstaged)?.find(
-          (file) => file.path === changeSelection.path,
-        )
-      : undefined;
-  const conflicted = changeFile?.kind === "conflicted";
+  const title = selection?.path ?? t("git-files.diff");
   const changePath = changeSelection?.path;
   const changeStaged = changeSelection?.staged ?? false;
-  const changeKind = changeFile?.kind;
+  const files = useGitSelect(state =>
+    changePath ? state.snapshot?.status[changeStaged ? "staged" : "unstaged"] : null);
+  const changeKind = useMemo(() => files?.find(file => file.path === changePath)?.kind, [changePath, files]);
+  const conflicted = changeKind === "conflicted";
   const fingerprint = changeDiff?.fingerprint;
   const lineActions = useMemo<DiffLineActions | undefined>(() => {
     // A whitespace-blind diff cannot be turned back into a patch that applies.
@@ -109,6 +87,14 @@ export function DiffViewer({ source }: { source: DiffSource }) {
     }
   }
   const imageSource = diff?.binary && isImagePath(diff.path) ? fileSource : null;
+
+  const readError = source === "changes" ? changeDiffError : source === "history" ? historyDiffError : stashDiffError;
+  if (readError != null && !conflicted && (selection || comparing)) {
+    return <DiffReadError message={readError} retry={() => {
+      if (source !== "changes") void retryRevision(source);
+      else if (changeSelection) void selectChange(changeSelection.path, changeSelection.staged);
+    }} />;
+  }
 
   if (source === "stash") {
     if (!stashSelection) {
@@ -163,11 +149,11 @@ export function DiffViewer({ source }: { source: DiffSource }) {
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {selection.type === "change" ? (
-            <span className="mr-1 text-[11px] text-muted-foreground">
+            <span className="mr-1 hidden text-[11px] text-muted-foreground @[24rem]/diff:inline">
               {selection.staged ? t("git-files.staged") : t("git-files.unstaged")}
             </span>
           ) : null}
-          <DiffToolbar textual={textual} source={fileSource && snapshot?.repo.path ? {kind: "git", repoPath: snapshot.repo.path, source: fileSource} : null} line={diff?.lines.find(item => item.newLineno)?.newLineno ?? null} allowExternalDiff={!conflicted} />
+          <DiffToolbar textual={textual} source={fileSource && repoPath ? {kind: "git", repoPath, source: fileSource} : null} line={diff?.lines.find(item => item.newLineno)?.newLineno ?? null} allowExternalDiff={!conflicted} />
           <HoverTip label={t("git-files.close")}>
             <Button
               type="button"
@@ -184,21 +170,19 @@ export function DiffViewer({ source }: { source: DiffSource }) {
       {textual ? <DiffSearchBar /> : null}
       {conflicted && selection.type === "change" ? (
         <ConflictEditor
-          key={`${snapshot?.repo.path ?? ""}:${selection.path}`}
-          repoPath={snapshot?.repo.path ?? ""}
+          key={`${repoPath}:${selection.path}`}
+          repoPath={repoPath}
           path={selection.path}
-          rebasing={snapshot?.repo.operation?.kind === "rebase"}
+          rebasing={rebasing}
         />
       ) : imageSource ? (
-        <ImageDiff repoPath={snapshot?.repo.path ?? ""} source={imageSource} refreshIdentity={diff} />
+        <ImageDiff repoPath={repoPath} source={imageSource} refreshIdentity={diff} />
       ) : diff?.binary ? (
         <p className="p-4 text-sm text-muted-foreground">{t("git-files.binaryFile")}</p>
       ) : !diff ? (
         <div className="relative min-h-0 flex-1 overflow-hidden">
           <DiffSkeleton fill />
         </div>
-      ) : diff.lines.length === 0 ? (
-        <p className="p-4 text-sm text-muted-foreground">{t("git-files.noTextDiff")}</p>
       ) : (
         <DiffLines
           key={`${source}:${title}`}
@@ -216,5 +200,32 @@ export const DiffLines = memo(function DiffLines({ diff, lineActions, split }: {
   split?: boolean;
 }) {
   const preferredSplit = useWorkspaceSelect((state) => state.prefs.diffSplit);
-  return <DiffCode diff={diff} lineActions={lineActions} split={split ?? preferredSplit} />;
+  const ignoreWhitespace = useWorkspaceSelect(state => state.prefs.diffIgnoreWhitespace);
+  const preview = useDiffSearch()?.preview;
+  const visible = preview?.diff ?? diff;
+  useTranslation();
+  return <>
+    {diff.truncated && (
+      <div role="status" className="flex shrink-0 items-center gap-1.5 border-b bg-muted/25 px-3 py-1.5 text-xs text-muted-foreground">
+        <InfoIcon className="size-3.5 shrink-0" />{t("git-files.truncated")}
+      </div>
+    )}
+    {preview?.direction && (
+      <div role="status" className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b bg-muted/25 px-3 py-1 text-xs text-muted-foreground">
+        <CornerDownLeftIcon className="size-3.5" />
+        <span>{t("git-files.endings")} <span className="font-mono">{preview.direction}</span></span>
+        <Button type="button" size="xs" variant="ghost" className="ml-auto" onClick={preview.toggle}>
+          {t(preview.hidden ? "git-files.restoreEndings" : "git-files.hideEndings")}
+        </Button>
+      </div>
+    )}
+    {visible.lines.length > 0 ? (
+      <DiffCode diff={visible} lineActions={preview?.hidden ? undefined : lineActions} split={split ?? preferredSplit} />
+    ) : !diff.truncated && (
+      <div role="status" className="flex flex-1 flex-col items-center justify-center gap-1.5 p-4 text-center text-sm text-muted-foreground">
+        {t(preview?.hidden ? "git-files.onlyEndings" : "git-files.noTextDiff")}
+        {ignoreWhitespace && <span className="flex items-center gap-1 text-xs"><PilcrowIcon className="size-3" />{t("git-files.whitespaceHidden")}</span>}
+      </div>
+    )}
+  </>;
 });

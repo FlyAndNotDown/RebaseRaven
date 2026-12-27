@@ -29,14 +29,8 @@ fn output(
 ) -> AppResult<Vec<u8>> {
     let file = tempfile::NamedTempFile::new()?;
     run_git_progress_output(repo.workdir(), args, file.reopen()?, progress)?;
-    let mut bytes = Vec::new();
-    fs::File::open(file.path())?
-        .take(JSON_LIMIT + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > JSON_LIMIT {
-        return Err(AppError::msg("Git LFS lock data exceeds 32 MiB."));
-    }
-    Ok(bytes)
+    crate::command_io::read_bounded_bytes(file.as_file(), JSON_LIMIT)?
+        .ok_or_else(|| AppError::msg("Git LFS lock data exceeds 32 MiB."))
 }
 
 fn verify_output(locks: &[LfsLock]) -> Vec<u8> {

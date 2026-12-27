@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileDiff } from "@/types/diff";
 import {
   historyGraphChanged,
+  isStatusRefresh,
   keepRemoteBranches,
   mergeRefreshHint,
   sameDiff,
@@ -43,16 +44,48 @@ describe("sameSnapshot", () => {
     expect(sameSnapshot(before, after)).toBe(false);
   });
 
+  it("distinguishes a replacement stash with the same commit, position and subject", () => {
+    const stash = { index: 0, message: "review", id: "shared", entryId: "earlier" };
+    const base = snapshot({ stashes: [stash] });
+    expect(sameSnapshot(base, snapshot({ stashes: [{ ...stash }] }))).toBe(true);
+    expect(sameSnapshot(base, snapshot({ stashes: [{ ...stash, entryId: "later" }] }))).toBe(false);
+  });
+
   it("notices a new unstaged file, a moved HEAD, and a new stash", () => {
     const base = snapshot();
     const file = { path: "a.txt", oldPath: null, kind: "modified", staged: false };
     expect(sameSnapshot(base, snapshot({ status: { staged: [], unstaged: [file] } }))).toBe(false);
     expect(sameSnapshot(base, snapshot({ repo: { ...base.repo, headId: "b2" } }))).toBe(false);
-    expect(sameSnapshot(base, snapshot({ stashes: [{ index: 0, message: "wip", id: "s1" }] }))).toBe(false);
+    expect(sameSnapshot(base, snapshot({ stashes: [{ index: 0, message: "wip", id: "s1", entryId: "entry" }] }))).toBe(false);
   });
 
   it("is never the same as a missing snapshot", () => {
     expect(sameSnapshot(null, snapshot())).toBe(false);
+  });
+
+  it("detects operation head and detached state changes with an unchanged tip", () => {
+    const base = snapshot();
+    const operation = { kind: "rebase", headName: "topic", onto: "a1", step: 1, total: 3, message: null };
+    const before = snapshot({ repo: { ...base.repo, operation } });
+    const after = snapshot({ repo: { ...base.repo, operation: { ...operation, headName: "renamed" } } });
+    expect(sameSnapshot(before, after)).toBe(false);
+    expect(sameSnapshot(base, snapshot({ branches: { ...base.branches, isDetached: true } }))).toBe(false);
+    expect(historyGraphChanged(base, snapshot({ repo: { ...base.repo, isDetached: true } }))).toBe(true);
+  });
+
+  it("refreshes the amended message and graph when a replacement keeps the HEAD id", () => {
+    const head = {
+      id: "a1", shortId: "a1", summary: "Original", body: "Details",
+      authorName: "Example", authorEmail: "author@example.invalid", timestamp: 100,
+      parents: ["p1"], refs: [], onCurrentBranch: true, onTrackingBranch: false,
+    };
+    const before = snapshot({ headCommit: head });
+    expect(sameSnapshot(before, structuredClone(before))).toBe(true);
+    for (const change of [{ summary: "Edited" }, { body: "Updated" }, { parents: ["p2"] }]) {
+      const after = snapshot({ headCommit: { ...head, ...change } });
+      expect(sameSnapshot(before, after)).toBe(false);
+      expect(historyGraphChanged(before, after)).toBe(true);
+    }
   });
 });
 
@@ -89,6 +122,34 @@ describe("historyGraphChanged", () => {
 });
 
 describe("refresh hints", () => {
+  it("reloads both previews when a selected file's parent is replaced", () => {
+    for (const refresh of [shouldReloadWorkdirDiff, shouldRefreshBinaryDiff]) {
+      const reload = (path: string) => refresh({ paths: [path], overflow: false }, "E:/repo/", "Assets/icon.png");
+      expect(reload("e:\\Repo\\Assets")).toBe(true);
+      expect(reload("E:/repo/Asset")).toBe(false);
+      expect(reload("E:/repo/Assets2")).toBe(false);
+      expect(reload("E:/repo")).toBe(true);
+      expect(reload("E:/")).toBe(false);
+    }
+  });
+
+  it("allows a linked worktree's external Git directory to trigger a diff read", () => {
+    const hint = { paths: ["E:/main/.git/worktrees/topic/index"], overflow: false };
+    expect(shouldReloadWorkdirDiff(hint, "E:/topic", "a.txt")).toBe(true);
+    expect(shouldRefreshBinaryDiff(hint, "E:/topic", "a.txt")).toBe(false);
+    expect(isStatusRefresh(hint, "E:/topic")).toBe(false);
+  });
+
+  it("uses a status-only refresh for worktree paths and the repository index", () => {
+    const statusOnly = (...paths: string[]) => isStatusRefresh({ paths, overflow: false }, "E:/repo");
+    expect(statusOnly("e:/REPO/.git/index", "E:/repo/src/thing")).toBe(true);
+    expect(statusOnly("E:/repo/.git/HEAD")).toBe(false);
+    expect(statusOnly("E:/repo/module/.git/index")).toBe(false);
+    expect(statusOnly("E:/repo")).toBe(false);
+    expect(statusOnly("E:/repo/.gitignore")).toBe(true);
+    expect(statusOnly("E:/repo/other", "E:/other/file")).toBe(false);
+  });
+
   it("refreshes unchanged binary metadata only for the selected file or owned Git metadata", () => {
     const only = (paths: string[]) => ({ paths, overflow: false });
     expect(shouldRefreshBinaryDiff(only(["E:/repo/pixel.png"]), "E:/repo", "pixel.png")).toBe(true);
@@ -112,6 +173,24 @@ describe("refresh hints", () => {
     mergeRefreshHint(hint, { paths: ["a", "b"], overflow: false });
     expect(hint).toEqual({ paths: ["a", "b"], overflow: false });
     mergeRefreshHint(hint, { paths: Array.from({ length: 60 }, (_, n) => `f${n}`), overflow: false });
+    expect(hint).toEqual({ paths: [], overflow: true });
+  });
+
+  it("keeps a refresh with unknown paths broad regardless of event order", () => {
+    for (const paths of [[[], ["E:/repo/note"]], [["E:/repo/note"], []]]) {
+      const hint = { paths: paths[0], overflow: false };
+      mergeRefreshHint(hint, { paths: paths[1], overflow: false });
+      expect(isStatusRefresh(hint, "E:/repo")).toBe(false);
+      expect(shouldRefreshBinaryDiff(hint, "E:/repo", "icon.png")).toBe(true);
+    }
+  });
+
+  it("keeps all 48 distinct paths until the next unique change", () => {
+    const paths = Array.from({ length: 48 }, (_, n) => `file-${n}`);
+    const hint = { paths: paths.slice(0, 30), overflow: false };
+    mergeRefreshHint(hint, { paths: paths.slice(20), overflow: false });
+    expect(hint).toEqual({ paths, overflow: false });
+    mergeRefreshHint(hint, { paths: ["file-0", "file-48"], overflow: false });
     expect(hint).toEqual({ paths: [], overflow: true });
   });
 

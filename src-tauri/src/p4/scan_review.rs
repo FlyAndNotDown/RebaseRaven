@@ -5,8 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::client::stable_spec;
-use super::parse::path_is_within;
+use super::parse::{path_is_within, stable_spec};
 use super::review::{hash_file, run, STALE};
 use super::workspace::P4Connection;
 use crate::error::{AppError, AppResult};

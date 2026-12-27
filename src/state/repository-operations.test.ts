@@ -1,6 +1,47 @@
 import { expect, it, vi } from "vitest";
 import { RepositoryOperations } from "./repository-operations";
 
+it("cancels only the replaced read and keeps reopened tabs independent", () => {
+  const operations = new RepositoryOperations();
+  const first = operations.latestRead("a", "history");
+  const stash = operations.latestRead("a", "stash");
+  const other = operations.latestRead("b", "history");
+  const abort = vi.fn();
+  first.addEventListener("abort", abort);
+  const second = operations.latestRead("a", "history");
+  expect(abort).toHaveBeenCalledOnce();
+  expect(first.aborted).toBe(true);
+  expect(stash.aborted).toBe(false);
+  expect(second.aborted).toBe(false);
+  operations.invalidateRead("a", "stash");
+  expect(stash.aborted).toBe(true);
+  expect(second.aborted).toBe(false);
+  operations.close("a");
+  const reopened = operations.latestRead("a", "history");
+  expect(second.aborted).toBe(true);
+  expect(other.aborted).toBe(false);
+  expect(reopened.aborted).toBe(false);
+  expect(abort).toHaveBeenCalledOnce();
+});
+
+it("distinguishes reads interrupted by a write from superseded and closed reads", async () => {
+  const operations = new RepositoryOperations();
+  const superseded = operations.read("repo");
+  const current = operations.read("repo");
+  expect(current.valid()).toBe(true);
+  expect(superseded.valid()).toBe(false);
+  await operations.write("repo", undefined, async () => {
+    expect(current.valid()).toBe(false);
+    expect(current.interrupted()).toBe(true);
+  });
+  expect(current.interrupted()).toBe(true);
+  expect(superseded.interrupted()).toBe(false);
+  operations.close("repo");
+  expect(operations.read("repo").valid()).toBe(true);
+  expect(current.valid()).toBe(false);
+  expect(current.interrupted()).toBe(false);
+});
+
 it("preempts a background fetch, then waits for native cancellation before writing", async () => {
   const operations = new RepositoryOperations();
   let finish!: () => void;

@@ -1,5 +1,7 @@
-import { activityApi } from "@/lib/activity";
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
+import { deferred } from "@/test/deferred";
+import { activityApi } from "@/lib/activity";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -13,12 +15,15 @@ import type { SparseCheckoutPreview, SparseCheckoutState, SparseCheckoutUpdate }
 import type { Activity } from "@/types/git";
 
 const model = vi.hoisted(() => ({change:vi.fn(), activities:[] as Activity[]}));
-vi.mock("@/state/git-context", () => ({useGitPick:() => ({changeSparseCheckout:model.change, activeTabId:"git:first",cancelActivity:(id:string)=>activityApi.cancel(id)}), useActivities:() => model.activities}));
+vi.mock("@/state/git-context", () => ({useGitPick:() => ({changeSparseCheckout:model.change, activeTabId:"git:first",cancelActivity:(id:string)=>activityApi.cancel(id)})}));
+vi.mock("@/state/activity-context", () => ({
+  useActivity: (id: string) => model.activities.find(item => item.id === id && item.cancellable),
+  useActivitySelector: (select: (items: Activity[]) => boolean) => select(model.activities),
+}));
 let root: Root, container: HTMLDivElement;
 function full(): SparseCheckoutState {return {enabled:false,cone:true,sparseIndex:false,rules:[],patterns:[],fingerprint:"full-checkout"};}
 function partial(): SparseCheckoutState {return {...full(),enabled:true,rules:["src"],patterns:["/*","!/*/","/src/"],fingerprint:"partial-checkout"};}
 function preview(): SparseCheckoutPreview {return {fingerprint:"reviewed-scope",selected:4,outside:2,selectedPaths:["README.md","src/main.rs"],ignoredCount:0,ignoredPaths:[],dirtyCount:0,dirtyPaths:[]};}
-function deferred<T>() {let resolve!: (value:T) => void; const promise = new Promise<T>(done => {resolve = done;}); return {promise, resolve};}
 beforeEach(() => {
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT:true}); setLanguagePreference("en");vi.restoreAllMocks();model.change.mockReset();model.activities=[];
   vi.spyOn(gitApi,"sparseCheckoutState").mockResolvedValue(full());vi.spyOn(gitApi,"previewSparseCheckout").mockResolvedValue(preview());vi.spyOn(activityApi,"cancel").mockResolvedValue(true);
@@ -39,7 +44,7 @@ async function check(label:string) {
 }
 async function rules(value:string) {
   const textarea=document.getElementById("sparse-checkout-rules") as HTMLTextAreaElement;expect(textarea).not.toBeNull();
-  await act(async () => {Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(textarea,value);textarea.dispatchEvent(new Event("input",{bubbles:true}));});
+  await fillText(textarea, value);
 }
 async function select() {await check("Use sparse checkout");await rules("src");}
 

@@ -1,21 +1,21 @@
-import { normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
+import { foldRepoPath, pathsIgnoreCase } from "@/lib/format";
 
-function pathKey(path: string): string {
-  return pathsIgnoreCase() ? path.toLowerCase() : path;
-}
-
-export type RepoChangedPayload = { path: string; paths?: string[]; overflow?: boolean };
-
-/** `changed` relative to `repoPath`, with forward slashes. Case is folded where the filesystem ignores it. */
-export function repoRelative(repoPath: string, changed: string): string | null {
-  const root = normalizeRepoPath(repoPath);
-  const norm = normalizeRepoPath(changed);
-  if (norm === root) return "";
-  const separator = pathsIgnoreCase() ? "\\" : "/";
+/** Normalize the root once for a batch of absolute watcher paths. */
+export function relativeToRepo(repoPath: string, ignoreCase = pathsIgnoreCase()) {
+  if (!repoPath || (repoPath.includes("..") && repoPath.split(ignoreCase ? /[\\/]/ : "/").includes(".."))) {
+    return () => null;
+  }
+  const root = foldRepoPath(repoPath, ignoreCase);
+  const separator = ignoreCase ? "\\" : "/";
   const prefix = root.endsWith(separator) ? root : `${root}${separator}`;
-  if (!norm.startsWith(prefix)) return null;
-  const relative = norm.slice(prefix.length);
-  return pathsIgnoreCase() ? relative.replace(/\\/g, "/") : relative;
+  return (changed: string): string | null => {
+    const norm = foldRepoPath(changed, ignoreCase);
+    if (norm === root) return "";
+    if (!norm.startsWith(prefix)) return null;
+    const suffix = norm.slice(prefix.length);
+    const relative = ignoreCase ? suffix.replace(/\\/g, "/") : suffix;
+    return relative.includes("..") && /(?:^|\/)\.\.(?:\/|$)/.test(relative) ? null : relative;
+  };
 }
 
 function parentDir(rel: string) {
@@ -33,23 +33,40 @@ function insideGitDir(rel: string) {
  */
 export function dirsToReload(repoPath: string, changed: string[] | null, loaded: string[]): string[] {
   if (changed === null || changed.length === 0) return loaded;
-  const byKey = new Map(loaded.map((dir) => [pathKey(dir), dir]));
-  const dirs = new Set<string>();
+  const ignoreCase = pathsIgnoreCase();
+  const relative = relativeToRepo(repoPath, ignoreCase);
+  const changes = new Set<string>();
+  const parents = new Set<string>();
+  let shortestChange = Infinity;
   for (const path of changed) {
-    const rel = repoRelative(repoPath, path);
-    if (rel === null || rel === "" || insideGitDir(rel)) continue;
-    const dir = byKey.get(pathKey(parentDir(rel)));
-    if (dir !== undefined) dirs.add(dir);
+    const rel = relative(path);
+    if (rel === "") return loaded;
+    if (rel === null || insideGitDir(rel)) continue;
+    changes.add(rel);
+    parents.add(parentDir(rel));
+    shortestChange = Math.min(shortestChange, rel.length);
   }
-  return [...dirs];
+  if (!changes.size) return [];
+  // A single event can replace a whole subtree. Search can open a nested
+  // listing without loading its parents, so check even unlisted ancestors.
+  return loaded.filter(dir => {
+    const key = ignoreCase ? dir.toLowerCase() : dir;
+    if (parents.has(key)) return true;
+    for (let current = key; current.length >= shortestChange; current = parentDir(current)) {
+      if (changes.has(current)) return true;
+    }
+    return false;
+  });
 }
 
-/** Whether an open file's text or blame may be stale: the file itself changed, or HEAD, refs, or the index did. */
+/** A file, its containing directory, or the repository's Git metadata changed. */
 export function touchesFile(repoPath: string, changed: string[] | null, file: string): boolean {
   if (changed === null || changed.length === 0) return true;
-  const target = pathKey(file);
+  const ignoreCase = pathsIgnoreCase();
+  const relative = relativeToRepo(repoPath, ignoreCase);
+  const target = ignoreCase ? file.replace(/\\/g, "/").toLowerCase() : file;
   return changed.some((path) => {
-    const rel = repoRelative(repoPath, path);
-    return rel !== null && (pathKey(rel) === target || insideGitDir(rel));
+    const rel = relative(path);
+    return rel !== null && (rel === "" || rel === target || target.startsWith(`${rel}/`) || insideGitDir(rel));
   });
 }

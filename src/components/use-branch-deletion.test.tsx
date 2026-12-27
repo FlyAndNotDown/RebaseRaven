@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { useBranchDeletion } from "./use-branch-deletion";
 import { setLanguagePreference } from "@/i18n";
-import type { BranchDeletionOwner } from "@/lib/branch-deletion";
+import type { RefDeletionOwner } from "@/lib/branch-deletion";
 
 const deleteBranch = vi.hoisted(() => vi.fn());
 vi.mock("@/state/git-context", () => ({ useGitPick: () => ({ deleteBranch }) }));
@@ -18,7 +18,7 @@ it("keeps both confirmations and the optional upstream deletion on the initiatin
     upstream: "origin/topic", upstreamRef: "refs/remotes/origin/topic",
   };
   const complete = vi.fn();
-  function Harness({ tab }: { tab: BranchDeletionOwner }) {
+  function Harness({ tab }: { tab: RefDeletionOwner }) {
     const { requestDelete, dialog } = useBranchDeletion(tab, complete);
     return <><button onClick={() => requestDelete(branch)}>Start</button>{dialog}</>;
   }

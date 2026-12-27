@@ -59,10 +59,10 @@ pub(crate) async fn p4_reopen(
 #[tauri::command]
 pub(crate) async fn p4_revert(
     connection: p4::P4Connection,
-    files: Vec<String>,
-    wipe: Option<Vec<String>>,
+    files: Vec<p4::P4RevertFile>,
+    delete_added: bool,
 ) -> AppResult<()> {
-    blocking(move || p4::revert(&connection, &files, wipe.as_deref().unwrap_or(&[]))).await
+    blocking(move || p4::revert(&connection, files, delete_added)).await
 }
 
 #[tauri::command]

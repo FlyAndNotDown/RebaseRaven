@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createP4PreviewGate, p4DisplayError, p4OperationErrorKey, p4OperationKey } from "./p4-operation-preview";
+import { createP4PreviewGate, p4DisplayError, p4OperationErrorKey, p4OperationKey, validP4Range, validP4Revision } from "./p4-operation-preview";
 import { i18n } from "@/i18n";
 import type { P4Connection, P4IntegrateRequest, P4UndoRequest } from "@/types/p4";
 
@@ -8,10 +8,38 @@ const connection: P4Connection = {
 };
 const integrate: P4IntegrateRequest = { source: "//depot/main/file.txt", target: "C:\\work\\client\\file.txt", range: null, changeId: "default" };
 
+describe("Perforce revision validation", () => {
+  it("accepts only positive canonical decimal revisions up to the native limit", () => {
+    for (const value of ["1", "10", "18446744073709551615"]) expect(validP4Revision(value)).toBe(true);
+    for (const value of ["", "0", "01", "1.5", "2e3", "+1", "-1", " 1", "1\n", "18446744073709551616", "1".repeat(50_000)]) {
+      expect(validP4Revision(value)).toBe(false);
+    }
+  });
+
+  it("orders valid endpoints without rounding or comparing differing digit counts lexically", () => {
+    expect(validP4Range("9", "10")).toBe(true);
+    expect(validP4Range("10", "9")).toBe(false);
+    expect(validP4Range("21", "21")).toBe(true);
+    expect(validP4Range("9007199254740993", "9007199254740992")).toBe(false);
+    expect(validP4Range("0", "1")).toBe(false);
+    expect(validP4Range("1", "2.5")).toBe(false);
+  });
+});
+
 describe("Perforce operation preview approval", () => {
+  it("keeps empty command failures visible without replacing typed errors or trimming diagnostics", () => {
+    for (const error of [null, undefined, "", new Error(" \n "), { message: "" }]) {
+      expect(p4DisplayError(error, "en")).toBe("Perforce command failed");
+      expect(p4DisplayError(error, "zh-CN")).toBe(i18n.getResource("zh-CN", "translation", "p4.feedback.failed"));
+    }
+    expect(p4DisplayError({ code: "staleReview", message: "" }, "en")).toContain("workspace changed");
+    expect(p4DisplayError("  server message\n", "en")).toBe("  server message\n");
+  });
   it("localizes known application errors while preserving native command diagnostics", () => {
     expect(p4OperationErrorKey("The operation or workspace changed. Preview it again before applying.")).toBe("p4-operations.errors.stale");
     expect(p4OperationErrorKey("Perforce client error: fixture diagnostic")).toBeNull();
+    expect(p4OperationErrorKey("constructor")).toBeNull();
+    expect(p4DisplayError(new Error("__proto__"), "zh-CN")).toBe("__proto__");
   });
   it("translates move, delete, and lock validation without rewriting server data or sentinels", () => {
     const messages = [

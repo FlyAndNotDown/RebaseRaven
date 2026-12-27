@@ -1,5 +1,5 @@
 import { useWorkspaceNavigation } from "@/state/workspace-navigation";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FolderOpenIcon, InfoIcon, Loader2Icon, RefreshCwIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -10,11 +10,13 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Label } from "@/components/ui/label";
 import { HoverTip } from "@/components/ui/tooltip";
-import { createExclusiveAction, createLatestRequest } from "@/lib/async-scope";
+import { createExclusiveAction } from "@/lib/async-scope";
 import { errorMessage, gitApi } from "@/lib/git";
-import { fileName, pathsIgnoreCase, sameRepoPath } from "@/lib/format";
+import { joinRoot, rootFolderName, trimRootSeparators } from "@/lib/file-search";
+import { findRepoTab } from "@/state/session";
+import { useGitPreview } from "@/state/use-git-preview";
 import { useGitPick } from "@/state/git-context";
-import type { WorktreeInfo, WorktreePreview, WorktreeRequest } from "@/types/git";
+import type { WorktreeInfo, WorktreeRequest } from "@/types/git";
 
 export type WorktreeDialogAction = { kind: "repairAll" } | { kind: Exclude<WorktreeRequest["kind"], "repairAll">; tree: WorktreeInfo };
 
@@ -29,47 +31,37 @@ export function WorktreeDialog({ repoPath, action, onClose, onDone }: {
   const { changeWorktree, tabs } = useGitPick(["changeWorktree", "tabs"]);
   const tree = "tree" in action ? action.tree : null;
   const needsFolder = action.kind === "move" || action.kind === "repair";
-  const [destination, setDestination] = useState(action.kind === "move" ? `${tree?.path}-moved` : "");
+  const [destination, setDestination] = useState(() =>
+    action.kind === "move" ? `${trimRootSeparators(action.tree.path)}-moved` : "");
   const [reason, setReason] = useState("");
-  const [epoch, setEpoch] = useState(0);
-  const [request] = useState(createLatestRequest);
   const [mutation] = useState(createExclusiveAction);
-  const [result, setResult] = useState<{ key: string; value: WorktreePreview } | null>(null);
-  const [failure, setFailure] = useState<{ key: string; value: string } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const mounted = useRef(false);
   const content = useRef<HTMLDivElement>(null);
   const formId = useId();
-  const value: WorktreeRequest = { kind: action.kind, path: tree?.path ?? "", destination, reason };
-  const key = JSON.stringify([repoPath, value, epoch]);
+  const value = useMemo<WorktreeRequest>(() => ({
+    kind: action.kind, path: tree?.path ?? "", destination, reason,
+  }), [action.kind, tree?.path, destination, reason]);
   const complete = !needsFolder || Boolean(destination);
+  const load = useCallback(() => gitApi.previewWorktreeChange(repoPath, value), [repoPath, value]);
+  const review = useGitPreview(complete ? load : null, 200);
+  const preview = review.value;
+  const lockReason = (preview?.tree ?? tree)?.lockReason;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => {
-    if (!complete) return;
-    let cancel: (() => void) | undefined;
-    const timer = window.setTimeout(() => {
-      const [path, input] = JSON.parse(key) as [string, WorktreeRequest, number];
-      cancel = request.run(() => gitApi.previewWorktreeChange(path, input), next => setResult({ key, value: next }), caught => setFailure({ key, value: errorMessage(caught) }));
-    }, 200);
-    return () => { window.clearTimeout(timer); cancel?.(); };
-  }, [complete, key, request]);
-  const preview = result?.key === key ? result.value : null;
-  const previewError = failure?.key === key ? failure.value : null;
-  const sourceTab = preview?.tree ? tabs.find(tab => tab.kind === "repo" && tab.vcs === "git" && sameRepoPath(tab.path, preview.tree!.path)) : null;
-  const destinationTab = preview?.destination ? tabs.find(tab => tab.kind === "repo" && tab.vcs === "git" && sameRepoPath(tab.path, preview.destination)) : null;
+  const sourceTab = preview?.tree && findRepoTab(tabs, preview.tree.path, "git");
+  const destinationTab = preview?.destination && findRepoTab(tabs, preview.destination, "git");
   const duplicate = sourceTab && destinationTab && sourceTab.id !== destinationTab.id;
-  const error = saveError ?? previewError ?? (duplicate ? t("git.worktree.duplicateTabs") : null);
+  const error = saveError ?? review.error ?? (duplicate ? t("git.worktree.duplicateTabs") : null);
   const ready = Boolean(preview && !error && !busy && !browsing);
-  function reload() { setSaveError(null); setEpoch(next => next + 1); }
+  function reload() { setSaveError(null); review.reload(); }
   async function browse() {
     setBrowsing(true);
     try {
       const chosen = await open({ defaultPath: repoPath, directory: true, multiple: false, title: t(action.kind === "move" ? "git.worktree.chooseParent" : "git.worktree.chooseRelocated") });
       if (mounted.current && typeof chosen === "string") {
-        const name = fileName(tree?.path ?? "") || "worktree";
-        setDestination(action.kind === "move" ? `${chosen.replace(pathsIgnoreCase() ? /[/\\]+$/ : /\/+$/, "")}/${name}` : chosen);
+        setDestination(action.kind === "move" ? joinRoot(chosen, rootFolderName(action.tree.path) || "worktree") : chosen);
         setSaveError(null);
       }
     } catch (caught) { if (mounted.current) setSaveError(errorMessage(caught)); }
@@ -100,12 +92,12 @@ export function WorktreeDialog({ repoPath, action, onClose, onDone }: {
           <DialogDescription className="break-all font-mono text-xs">{tree?.path ?? repoPath}</DialogDescription>
         </DialogHeader>
         {action.kind === "lock" ? <div className="space-y-2"><Label htmlFor={`${formId}-reason`}>{t("git.worktree.reason")}</Label><Input id={`${formId}-reason`} autoFocus value={reason} maxLength={4096} disabled={busy} placeholder={t("git.worktree.optionalReason")} onChange={event => { setReason(event.target.value); setSaveError(null); }} /></div> : null}
-        {action.kind === "unlock" && (preview?.tree?.lockReason || tree?.lockReason) ? <p className="break-words rounded-md border p-3 text-sm text-muted-foreground">{preview?.tree?.lockReason || tree?.lockReason}</p> : null}
+        {action.kind === "unlock" && lockReason ? <p className="break-words rounded-md border p-3 text-sm text-muted-foreground">{lockReason}</p> : null}
         {needsFolder ? <div className="space-y-2">
           <Label htmlFor={`${formId}-folder`}>{t(action.kind === "move" ? "git.worktree.destination" : "git.worktree.relocatedFolder")}</Label>
           <div className="flex items-center gap-2"><Input id={`${formId}-folder`} autoFocus value={destination} disabled={busy || browsing} spellCheck={false} className="font-mono" onChange={event => { setDestination(event.target.value); setSaveError(null); }} /><HoverTip label={t("git.worktree.browse")}><Button type="button" variant="outline" size="icon" disabled={busy || browsing} aria-label={t("git.worktree.browse")} onClick={() => void browse()}><FolderOpenIcon /></Button></HoverTip></div>
         </div> : null}
-        {complete && !preview && !previewError ? <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2Icon className="size-3.5 animate-spin motion-reduce:animate-none" />{t("git.worktree.inspecting")}</p> : null}
+        {review.loading ? <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2Icon className="size-3.5 animate-spin motion-reduce:animate-none" />{t("git.worktree.inspecting")}</p> : null}
         {error ? <p role="alert" className="break-words text-sm text-destructive">{error}</p> : null}
       </form></ScrollArea>
       <DialogFooter className="items-center sm:justify-between">
