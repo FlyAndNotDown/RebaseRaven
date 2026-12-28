@@ -17,10 +17,12 @@ export function P4ChangeDialog({
   onConfirm,
   onClose,
   onCloseAutoFocus,
+  renderPreview,
   ...change
 }: {
   request: ChangeDialogRequest;
   openedCount: number;
+  renderPreview?: (path: string) => ReactNode;
   source?: { files: P4File[]; stream: boolean } | null;
   loadFailure?: ReactNode;
   openedStream?: boolean;
@@ -47,6 +49,7 @@ export function P4ChangeDialog({
   const blocked = busy || working;
   // Freeze the reviewed files when the list first loads. Refreshes must never add files to a submit.
   const [review, setReview] = useState(source);
+  const [previewPath, setPreviewPath] = useState<string>();
   const [picked, setPicked] = useState(() => new Set(source?.files.map(file => file.depotPath)));
   if (!review && source) {
     setReview(source);
@@ -87,9 +90,13 @@ export function P4ChangeDialog({
     return review?.stream ? "p4.changeDialog.shelfStream" : "p4.changeDialog.submitShelfDescription";
   }
 
+  const previewFile = renderPreview && review?.files.length
+    ? previewPath ?? review.files[0].depotPath
+    : undefined;
+
   return (
     <Dialog open onOpenChange={(open) => !open && !running.current && onClose()}>
-      <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-lg" showCloseButton={!working} onCloseAutoFocus={onCloseAutoFocus}>
+      <DialogContent className={previewFile ? "max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-5xl" : "max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-lg"} showCloseButton={!working} onCloseAutoFocus={onCloseAutoFocus}>
         <form className="grid min-w-0 grid-cols-1 gap-4" onSubmit={(event) => { event.preventDefault(); void confirm(); }}>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 pr-7">
@@ -114,8 +121,16 @@ export function P4ChangeDialog({
             />
           </div>
           {review === null && available && (loadFailure ?? <p role="status" className="text-sm text-muted-foreground">{t("p4.loading")}</p>)}
-          {review && review.files.length > 0 && <P4FilePicker files={review.files} picked={picked} disabled={blocked}
-            onChange={paths => { setPicked(paths); setFailed(false); }} />}
+          {review && review.files.length > 0 && (
+            <div className={previewFile ? "grid min-w-0 gap-3 sm:grid-cols-[18rem_minmax(0,1fr)]" : undefined}>
+              <P4FilePicker files={review.files} picked={picked} disabled={blocked}
+                previewPath={previewFile} onPreview={renderPreview ? setPreviewPath : undefined}
+                onChange={paths => { setPicked(paths); setFailed(false); }} />
+              {previewFile && <div className="relative h-[40vh] min-w-0 overflow-hidden rounded-md border">
+                {renderPreview?.(previewFile)}
+              </div>}
+            </div>
+          )}
           {submitting && !submittingShelf && shelved ? <div className="grid gap-2"><p role="alert" className="text-xs text-muted-foreground">{t("p4.changeDialog.shelvedSubmit")}</p>{onManageShelf ? <Button variant="outline" size="sm" className="justify-self-start" disabled={blocked} onClick={onManageShelf}>{t("p4.deleteShelf")}</Button> : null}</div> : null}
           {submittingShelf && hasOpened ? <p role="alert" className="text-xs text-muted-foreground">{t("p4.changeDialog.submitShelfOpened")}</p> : null}
           {!available ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.unavailable")}</p> : null}

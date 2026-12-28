@@ -9,7 +9,7 @@ import { useGitPick } from "@/state/git-context";
 
 export function StashFiles() {
   useTranslation();
-  const { stashDiffError, stashSelection, stashDetails, stashes, selectStashFile, stashApply, stashPop, closeStash } = useGitPick([
+  const { stashDiffError, stashSelection, stashDetails, stashes, selectStashFile, stashApply, stashPop, closeStash, openInEditor, revealRepoFile } = useGitPick([
     "stashDiffError",
     "stashSelection",
     "stashDetails",
@@ -18,6 +18,8 @@ export function StashFiles() {
     "stashApply",
     "stashPop",
     "closeStash",
+    "openInEditor",
+    "revealRepoFile",
   ]);
   const onSelect = useCallback(
     (path: string) => {
@@ -89,7 +91,7 @@ export function StashFiles() {
           {t("git-files.emptyStash")}
         </div>
       ) : (
-        <CommitFileList files={ready.files} selectedPath={stashSelection.path} onSelect={onSelect} />
+        <CommitFileList onOpenEditor={openInEditor} onReveal={revealRepoFile} files={ready.files} selectedPath={stashSelection.path} onSelect={onSelect} />
       )}
     </div>
   );

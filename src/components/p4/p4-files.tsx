@@ -170,21 +170,22 @@ export function P4Files() {
     }
   }
 
-  async function showInExplorer(entry: FileTreeEntry) {
+  async function openLocalPath(path: string, run: (local: string) => Promise<void>) {
     if (!connection) return;
     try {
-      const local = entry.path.startsWith("//") ? (await p4Api.locate(connection, entry.path)).local : entry.path;
+      const local = path.startsWith("//") ? (await p4Api.locate(connection, path)).local : path;
       if (!local) {
         toast.error(t("p4.thatPathIsNotInThisWorkspace"));
         return;
       }
-      if (entry.dir) await gitApi.openInFileManager(local);
-      else await gitApi.revealInFileManager(local);
+      await run(local);
     } catch (caught) {
       const message = errorMessage(caught);
       if (message && message !== "Login cancelled") notifyP4Error(message);
     }
   }
+
+  const openFileInEditor = (path: string) => void openLocalPath(path, gitApi.openInEditor);
 
   function fileMenu(entry: FileTreeEntry) {
     if (entry.path === "//") return <ContextMenuContent>
@@ -218,6 +219,9 @@ export function P4Files() {
           <ContextMenuItem disabled={p4.busy} onClick={() => p4.openClean(entry.path)}><BrushCleaningIcon />{t("p4.clean.menu")}</ContextMenuItem>
         </> : null}
         {!entry.dir ? <>
+          <ContextMenuItem onSelect={() => openFileInEditor(entry.path)}>
+            <FilePenIcon />{t("git.ui.open_in_editor")}
+          </ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem disabled={p4.busy} onClick={() => setOperation({ kind: "integrate", path: entry.path, depot: mode === "depot" })}>
             <GitMergeIcon />{t(mode === "workspace" ? "p4-operations.integrate.intoMenu" : "p4-operations.integrate.title")}
@@ -250,7 +254,7 @@ export function P4Files() {
               <ContextMenuItem onClick={() => void revealLocation(entry, "workspace")}>
                 <FolderIcon />{t("p4.workspace")}</ContextMenuItem>
             )}
-            <ContextMenuItem onClick={() => void showInExplorer(entry)}>
+            <ContextMenuItem onClick={() => void openLocalPath(entry.path, entry.dir ? gitApi.openInFileManager : gitApi.revealInFileManager)}>
               <FolderOpenIcon />{t("p4.fileExplorer")}</ContextMenuItem>
           </ContextMenuSubContent>
         </ContextMenuSub>
@@ -286,6 +290,7 @@ export function P4Files() {
                       key={connectionKey}
                       selected={selected}
                       onSelect={choose}
+                      onOpenFileExternal={openFileInEditor}
                       onSelectDirectory={chooseDirectory}
                       onResolved={setSelected}
                       reveal={reveal?.mode === "workspace" ? reveal : null}
@@ -302,6 +307,7 @@ export function P4Files() {
                       key={connectionKey}
                       selected={selected}
                       onSelect={choose}
+                      onOpenFileExternal={openFileInEditor}
                       onSelectDirectory={chooseDirectory}
                       onResolved={setSelected}
                       reveal={reveal?.mode === "depot" ? reveal : null}
@@ -335,6 +341,7 @@ export function P4Files() {
                         toPath={searchPath}
                         selected={selected}
                         onOpenFile={choose}
+                        onOpenFileExternal={openFileInEditor}
                         onOpenDirectory={chooseDirectory}
                         decorate={decorateSearchEntry}
                         onLoadDir={loadSearchDirectory}
@@ -488,6 +495,7 @@ function P4DirectoryTree({
   onSelect,
   onSelectDirectory,
   onResolved,
+  onOpenFileExternal,
   reveal,
   menu,
 }: {
@@ -496,6 +504,7 @@ function P4DirectoryTree({
   onSelect: (path: string) => void;
   onSelectDirectory: (path: string) => void;
   onResolved: (path: string) => void;
+  onOpenFileExternal: (path: string) => void;
   reveal: TreeReveal | null;
   menu: (entry: FileTreeEntry) => ReactNode;
 }) {
@@ -536,6 +545,7 @@ function P4DirectoryTree({
       selected={selected}
       onToggle={(path) => void toggle(path)}
       onOpenFile={onSelect}
+      onOpenFileExternal={onOpenFileExternal}
       onOpenDirectory={onSelectDirectory}
       loading={loadingNames}
       menu={menu}

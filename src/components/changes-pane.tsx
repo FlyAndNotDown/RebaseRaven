@@ -66,6 +66,7 @@ import { filesStillMatch, reviewFiles, stagingPaths } from "@/state/change-selec
 import { useHeadScope, type HeadScope } from "@/state/use-head-scope";
 import { useGitPick } from "@/state/git-context";
 import type { FileStatus, ReviewedChanges } from "@/types/git";
+import { FileTreeFilter } from "@/components/file-tree";
 import { CommitForm } from "./commit-form";
 import { useDialogSave } from "./use-dialog-save";
 
@@ -148,6 +149,8 @@ export function ChangesPane() {
     paths: new Set(),
     anchor: null,
   });
+  const [fileFilter, setFileFilter] = useState("");
+  const needle = fileFilter.trim().toLowerCase();
   const tree = prefs.changesTree;
   const staged = snapshot?.status.staged;
   const unstaged = snapshot?.status.unstaged;
@@ -185,10 +188,14 @@ export function ChangesPane() {
   const stashTarget = current?.action === "stash" ? current.expected : null;
   const stashUntracked = current?.includesUntracked ?? false;
 
+  const shown = useMemo(() => needle ? {
+    unstaged: files.unstaged.filter(file => file.path.toLowerCase().includes(needle)),
+    staged: files.staged.filter(file => file.path.toLowerCase().includes(needle)),
+  } : files, [files, needle]);
   const sources = useMemo(() => tree ? {
-    unstaged: buildChangeTree(files.unstaged),
-    staged: buildChangeTree(files.staged),
-  } : files, [files, tree]);
+    unstaged: buildChangeTree(shown.unstaged),
+    staged: buildChangeTree(shown.staged),
+  } : shown, [shown, tree]);
   // Derive range selection and keyboard navigation from the same visible rows.
   const { rows, order, combined } = useMemo(() => {
     const rows: ListRow[] = [];
@@ -196,10 +203,10 @@ export function ChangesPane() {
     const combined: Extract<ChangeRow, { kind: "file" }>[] = [];
     for (const section of SECTIONS) {
       const open = sectionOpen[section];
-      rows.push({ kind: "section", section, count: files[section].length, open });
+      rows.push({ kind: "section", section, count: shown[section].length, open });
       if (!open) continue;
-      if (files[section].length === 0) rows.push({ kind: "empty", section });
-      for (const row of changeRows(section, sources[section], collapsed)) {
+      if (!needle && shown[section].length === 0) rows.push({ kind: "empty", section });
+      for (const row of changeRows(section, sources[section], needle ? new Set() : collapsed)) {
         rows.push(row);
         if (row.kind === "file") {
           order[section].push(row.file.path);
@@ -208,7 +215,7 @@ export function ChangesPane() {
       }
     }
     return { rows, order, combined };
-  }, [collapsed, files, sectionOpen, sources]);
+  }, [collapsed, needle, sectionOpen, shown, sources]);
   const windowed = useWindowedRows(rows.length, ROW_HEIGHT);
 
   const activeSection: ChangeSection | null = changeSelection
@@ -495,7 +502,7 @@ export function ChangesPane() {
             <span className="text-xs font-medium">{t(SECTION_TITLE[row.section])}</span>
             <span className="tabular-nums text-xs text-muted-foreground">{count}</span>
           </button>
-          {count > 0 ? (
+          {count > 0 && !needle ? (
             <Button
               variant="ghost"
               size="xs"
@@ -573,6 +580,7 @@ export function ChangesPane() {
               tabIndex={-1}
               className="flex min-w-0 flex-1 items-baseline gap-2 text-left"
               onClick={(event) => clickFile(event, section, file.path)}
+              onDoubleClick={file.kind === "deleted" ? undefined : () => void openInEditor(file.path)}
             >
               <span className={cn("w-3 shrink-0 font-mono text-[11px] font-medium", fileKindClass(file.kind))}>
                 {fileKindLabel(file.kind)}
@@ -624,6 +632,11 @@ export function ChangesPane() {
           ]}
         />
       </div>
+      <FileTreeFilter title={t("git.ui.changed_files")} query={fileFilter} onQuery={value => {
+        setFileFilter(value);
+        setSelection(current => ({ section: current.section, paths: new Set(), anchor: null }));
+      }} leading={false} />
+      {needle && !shown.staged.length && !shown.unstaged.length && <p className="px-3 py-2 text-xs text-muted-foreground">{t("git-files.noMatches")}</p>}
       <ScrollArea className="min-h-0 flex-1" viewportRef={windowed.viewportRef}>
         <div
           role="listbox"

@@ -36,7 +36,7 @@ export function useP4Queries(
     filelog: (path, cursor, signal) => read(c => p4Api.filelog(c, path, cursor, signal)),
     pathHistory: (path, request, signal) => read(c => p4Api.submitted(c, path, request, signal)),
     describeSubmitted: async (id, signal) => (await read(c => p4Api.describe(c, id, signal))).change,
-    annotate: (path, revision, signal) => read(c => p4Api.annotate(c, path, revision, signal)),
+    annotate: (path, revision, signal, plain) => read(c => p4Api.annotate(c, path, revision, signal, plain)),
     manualResolveView: path => read(c => p4Api.manualResolveView(c, path)),
     listShelves: (user, client, before, loaded, signal) => read(connection =>
       withCancellableRead(signal, id => p4Api.listShelves(connection, user, client, before, loaded, id))),

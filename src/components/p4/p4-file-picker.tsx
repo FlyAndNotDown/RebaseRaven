@@ -10,10 +10,12 @@ import { p4ActionStatus, sharedDepotDirectory } from "@/lib/p4";
 import { useFileWindow } from "@/lib/use-file-window";
 import type { P4File } from "@/types/p4";
 
-export function P4FilePicker({ files, picked, disabled, onChange }: {
+export function P4FilePicker({ files, picked, disabled, onChange, previewPath, onPreview }: {
   files: P4File[];
   picked: ReadonlySet<string>;
   disabled: boolean;
+  previewPath?: string;
+  onPreview?: (path: string) => void;
   onChange: (paths: Set<string>) => void;
 }) {
   const { t } = useTranslation();
@@ -41,7 +43,18 @@ export function P4FilePicker({ files, picked, disabled, onChange }: {
       <ScrollArea type="auto" scrollbars="vertical" gutter={false} viewportRef={viewportRef} viewportClassName="max-h-[30vh]">
         <div style={padding}>
           {visible.map(file => (
-            <Label key={file.depotPath} className="h-8 px-3 py-1 font-normal hover:bg-muted/50">
+            onPreview ? (
+              <div key={file.depotPath} className="flex h-8 items-center gap-2 px-3 hover:bg-muted/50">
+                <Checkbox aria-label={file.depotPath} checked={picked.has(file.depotPath)} disabled={disabled}
+                  onCheckedChange={checked => toggle(file.depotPath, checked === true)} />
+                <button type="button" title={file.depotPath} aria-current={previewPath === file.depotPath}
+                  className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 text-left aria-[current=true]:bg-muted"
+                  onClick={() => onPreview(file.depotPath)}>
+                  <FileStatusIcon status={p4ActionStatus(file.action)} />
+                  <ShelfFilePath path={file.depotPath} directory={directory} />
+                </button>
+              </div>
+            ) : <Label key={file.depotPath} className="h-8 px-3 py-1 font-normal hover:bg-muted/50">
               <Checkbox aria-label={file.depotPath} checked={picked.has(file.depotPath)} disabled={disabled}
                 onCheckedChange={checked => toggle(file.depotPath, checked === true)} />
               <FileStatusIcon status={p4ActionStatus(file.action)} />

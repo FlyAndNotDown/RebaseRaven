@@ -22,6 +22,13 @@ pub use submission::{submit, submit_shelf, P4SubmitSelection};
 mod submitted;
 pub use submitted::{describe, filelog, revision_diff, submitted, P4HistoryCursor, P4RevisionPage};
 mod pending;
+
+/// Order changelist files by name, breaking ties with the complete depot path.
+pub(super) fn file_name_sort_key(depot_path: &str) -> (String, String) {
+    let path = depot_path.to_lowercase();
+    let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+    (name, path)
+}
 use pending::load_pending_summary;
 pub use pending::{pending_files, refresh_pending, OpenedFile};
 mod opened_diff;

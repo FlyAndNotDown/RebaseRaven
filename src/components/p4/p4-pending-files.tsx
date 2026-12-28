@@ -54,6 +54,7 @@ export function PendingFiles({
   onSelect,
   onPointerDown,
   onContextMenu,
+  onOpenFile,
   menu,
 }: {
   changeId: string;
@@ -64,7 +65,8 @@ export function PendingFiles({
   selectedShelved: boolean;
   className: string;
   onSelect: (event: MouseEvent, path: string) => void;
-  onPointerDown: (event: ReactPointerEvent, file: PendingDragFile) => void;
+  onPointerDown?: (event: ReactPointerEvent, file: PendingDragFile) => void;
+  onOpenFile?: (path: string) => void;
   onContextMenu?: (file: PendingDragFile) => void;
   menu?: (entry: PendingFile, file: PendingDragFile) => ReactNode;
 }) {
@@ -89,7 +91,8 @@ export function PendingFiles({
           active && "bg-muted",
         )}
         onClick={(event) => onSelect(event, file.depotPath)}
-        onPointerDown={(event) => onPointerDown(event, drag)}
+        onPointerDown={(event) => onPointerDown?.(event, drag)}
+        onDoubleClick={() => onOpenFile?.(file.depotPath)}
         onContextMenu={() => onContextMenu?.(drag)}
       >
         <FileStatusIcon status={file.status || p4ActionStatus(file.action)} className="mr-1" />

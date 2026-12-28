@@ -1,5 +1,6 @@
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
 import { formatNumber, useTranslation } from "@/i18n";
+import { useDiffBlame } from "@/components/line-blame";
 import { useDiffSearch } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -81,6 +82,9 @@ export const DiffCode = memo(function DiffCode({
   const staged = lineActions?.staged;
   const canDiscard = !staged && lineActions?.allowDiscard;
   const search = useDiffSearch();
+  const blame = useDiffBlame()?.cell;
+  const margin = split ? 10 : 16;
+  const grid = blame ? { gridTemplateColumns: `${margin}rem 3rem 1.25rem minmax(0,1fr)` } : undefined;
   const lineSpans = useMemo(() => diffLineSpans(diff.lines), [diff]);
   const syntax = useSyntaxRanges(diff);
   // The text widths are independent of pane size, split mode and font metrics.
@@ -96,9 +100,9 @@ export const DiffCode = memo(function DiffCode({
   const charsPerSide = useMemo(() => {
     if (!split || paneWidth <= 0) return 0;
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const side = (paneWidth - 16) / 2 - 4.25 * rem;
+    const side = ((blame ? Math.max(paneWidth, 46 * rem) : paneWidth) - 16) / 2 - (4.25 + (blame ? margin : 0)) * rem;
     return Math.max(1, Math.floor(side / ch) - 1);
-  }, [ch, paneWidth, split]);
+  }, [ch, paneWidth, split, blame, margin]);
   const estimatedHeights = useMemo(() => {
     if (!pairs) return null;
     return pairs.map((row) => {
@@ -304,12 +308,14 @@ export const DiffCode = memo(function DiffCode({
     return (
       <div
         key={index}
+        style={grid}
         className={cn(
           "grid h-5 grid-cols-[3rem_1.25rem_minmax(0,1fr)] px-2",
           rowTone(line, highlighted),
           picked.has(index) && "shadow-[inset_3px_0_0_var(--diff-hunk)]",
         )}
       >
+        {blame?.(line)}
         <span className={cn("col-span-2 grid grid-cols-[3rem_1.25rem]", gutterClass(index))} {...gutterProps(index)}>
           <span className="pr-2 text-right text-muted-foreground/70 tabular-nums">
             {line.kind === "hunk" ? "" : (line.newLineno ?? line.oldLineno ?? "")}
@@ -334,14 +340,15 @@ export const DiffCode = memo(function DiffCode({
     }
     const line = diff.lines[index];
     return (
-      <span
+      <span style={grid}
         className={cn(
-          "grid min-h-5 min-w-0 grid-cols-[3rem_1.25rem_minmax(0,1fr)] items-start",
+          "group/credit compact grid min-h-5 min-w-0 grid-cols-[3rem_1.25rem_minmax(0,1fr)] items-start",
           rowTone(line, highlighted),
           picked.has(index) && "shadow-[inset_3px_0_0_var(--diff-hunk)]",
           side === "right" && "border-l border-border",
         )}
       >
+        {blame?.(line, side === "left")}
         <span
           className={cn("col-span-2 grid grid-cols-[3rem_1.25rem] self-start", gutterClass(index))}
           {...gutterProps(index)}
@@ -400,8 +407,8 @@ export const DiffCode = memo(function DiffCode({
       ) : null}
       <ScrollArea className="min-h-0 flex-1" gutter={false} viewportRef={rows.viewportRef}>
         <pre
-          className={cn("font-mono text-[12px] leading-5 [tab-size:4]", pairs && "w-full")}
-          style={pairs ? undefined : { minWidth: `calc(${DIFF_GUTTER} + ${widest}ch)` }}
+          className={cn("font-mono text-[12px] leading-5 [tab-size:4]", pairs && "w-full", pairs && blame && "min-w-[46rem]")}
+          style={pairs ? undefined : { minWidth: `calc(${blame ? margin : 0}rem + ${DIFF_GUTTER} + ${widest}ch)` }}
         >
           <div className="transition-none" style={{ height: rows.before }} />
           {pairs

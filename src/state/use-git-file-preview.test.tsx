@@ -12,7 +12,7 @@ let changed: (paths: string[] | null) => void;
 vi.mock("./use-repo-changed", () => ({ useRepoChanged: (_path: string, fn: typeof changed) => { changed = fn; } }));
 
 function Preview() {
-  const { preview } = useGitFilePreview("/repo", "file");
+  const { preview } = useGitFilePreview("/repo", "file", true);
   return <div>{preview.status === "ready" ? preview.file.text + (preview.hunks?.[0]?.author ?? "") : preview.status}</div>;
 }
 

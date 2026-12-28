@@ -13,7 +13,7 @@ type Preview =
   | { status: "ready"; file: FileText; hunks: BlameHunk[] | null; blaming: boolean };
 
 /** The file pane is keyed by path. Initial reads and watcher refreshes have one owner. */
-export function useGitFilePreview(repoPath: string, path: string) {
+export function useGitFilePreview(repoPath: string, path: string, enabled: boolean) {
   const { beginActivity, endActivity } = useActivityActions();
   const [preview, setPreview] = useState<Preview>({ status: "loading" });
   const owner = useRef<AbortController | null>(null);
@@ -44,8 +44,8 @@ export function useGitFilePreview(repoPath: string, path: string) {
       file = reader.file;
       if (signal.aborted) return;
       finish();
-      setPreview({ status: "ready", file, hunks: null, blaming: Boolean(reader.blame) });
-      if (!reader.blame) return;
+      setPreview({ status: "ready", file, hunks: null, blaming: enabled && Boolean(reader.blame) });
+      if (!enabled || !reader.blame) return;
       if (!quiet) activity = beginActivity(t("git-files.blamingFile"), path);
       const hunks = await reader.blame();
       if (!signal.aborted) setPreview({ status: "ready", file, hunks, blaming: false });
@@ -62,7 +62,7 @@ export function useGitFilePreview(repoPath: string, path: string) {
       finish();
       if (owner.current === controller) owner.current = null;
     }
-  }, [beginActivity, endActivity, path, repoPath]);
+  }, [beginActivity, endActivity, path, repoPath, enabled]);
 
   useEffect(() => {
     let live = true;

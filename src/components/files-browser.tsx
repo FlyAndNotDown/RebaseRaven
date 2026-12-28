@@ -6,6 +6,7 @@ import { DiffReadError } from "@/components/diff-read-error";
 import { useReadRequest } from "@/state/use-read-request";
 import { SyntaxLine } from "@/components/syntax-text";
 import { useFileSyntax } from "@/lib/use-file-syntax";
+import { DiffBlame, BlameToggle, BlameMessage, type MessageReader } from "@/components/line-blame";
 import { DiffToolbar } from "@/components/diff-toolbar";
 import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
 import { t, useTranslation } from "@/i18n";
@@ -79,6 +80,9 @@ export function FilesBrowser() {
 
   const fileMenu = (entry: FileTreeEntry) => (
     <ContextMenuContent>
+      {!entry.dir && <ContextMenuItem onClick={() => void openInEditor(entry.path)}>
+        <SquarePenIcon />{t("git.ui.open_in_editor")}
+      </ContextMenuItem>}
       <ContextMenuItem onClick={() => void revealRepoFile(entry.path)}>
         <FolderOpenIcon />{t("git.ui.reveal_in_file_manager")}
       </ContextMenuItem>
@@ -130,6 +134,7 @@ export function FilesBrowser() {
                   setOpen((current) => new Set(current).add(dir));
                   if (!directoryListing(entries, dir)) void loadDir(dir);
                 }}
+                onOpenFileExternal={next => void openInEditor(next)}
                 onOpenFile={(next) => {
                   setPath(next);
                   setPin(null);
@@ -147,7 +152,8 @@ export function FilesBrowser() {
                     toPath={relativePath}
                     selected={path}
                     menu={fileMenu}
-                    onOpenFile={(next) => {
+                    onOpenFileExternal={next => void openInEditor(next)}
+                onOpenFile={(next) => {
                       setPath(next);
                       setPin(null);
                     }}
@@ -228,13 +234,21 @@ function FileBrowsePane({
   path: string;
   onOpenCommit: (hunk: BlameHunk) => void;
 }) {
-  const { preview, retry } = useGitFilePreview(repoPath, path);
+  const [enabled, setEnabled] = useState(false);
+  const read = useCallback((id: string) => gitApi.getCommitMessage(repoPath, id), [repoPath]);
+  const { preview, retry } = useGitFilePreview(repoPath, path, enabled);
   if (preview.status === "error") {
     return <div className="relative flex-1"><DiffReadError message={preview.message} retry={retry} /></div>;
   }
   const ready = preview.status === "ready" ? preview : null;
   return (
+    <>
+    {ready && !ready.file.binary && <div className="flex h-8 shrink-0 items-center justify-end border-b px-2">
+      <BlameToggle enabled={enabled} toggle={() => setEnabled(!enabled)} loading={ready.blaming} />
+    </div>}
     <FileBrowse
+      enabled={enabled}
+      read={read}
       path={path}
       textLoading={!ready}
       blameLoading={ready?.blaming ?? false}
@@ -243,6 +257,7 @@ function FileBrowsePane({
       hunks={ready?.hunks ?? null}
       onOpenCommit={onOpenCommit}
     />
+    </>
   );
 }
 
@@ -289,17 +304,19 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
 }
 
 const FILE_ROW_HEIGHT = 20;
-const BLAME_GUTTER = "14rem";
+const BLAME_GUTTER = "17rem";
 const BLAME_FILL = "color-mix(in oklch, var(--foreground) 5%, var(--background))";
 const BLAME_HOT = "color-mix(in oklch, var(--foreground) 16%, var(--background))";
 
 function BlameMargin({
+  read,
   row,
   divided,
   hot,
   onOpenCommit,
 }: {
   row: BlameRow;
+  read: MessageReader;
   divided: boolean;
   hot: boolean;
   onOpenCommit: (hunk: BlameHunk) => void;
@@ -322,6 +339,7 @@ function BlameMargin({
       ) : null}
       {label && hunk ? (
         <>
+          <span className="font-mono text-[11px]">{hunk.commitId.slice(0, 7)}</span>
           <BuiltinAvatar name={hunk.author} className="size-3.5" />
           <span className={cn("min-w-0 flex-1 truncate text-[11px]", hot ? "text-foreground" : "text-foreground/80")}>
             {hunk.author}
@@ -351,7 +369,7 @@ function BlameMargin({
   const open = () => onOpenCommit(hunk);
   if (!label) {
     return (
-      <HoverTip label={row.tip}>
+      <HoverTip label={<span>{row.tip}<BlameMessage read={read} id={hunk.commitId} /></span>}>
       <div
         className={cn(className, "cursor-pointer")}
         style={{ background: fill }}
@@ -363,7 +381,7 @@ function BlameMargin({
     );
   }
   return (
-    <HoverTip label={row.tip}>
+    <HoverTip label={<span>{row.tip}<BlameMessage read={read} id={hunk.commitId} /></span>}>
     <button
       type="button"
       aria-label={t("git-files.blameAuthor", { author: hunk.author, when: row.when })}
@@ -395,6 +413,8 @@ const FileLine = memo(function FileLine({
   index,
   hot,
   ranges,
+  enabled,
+  read,
   blameLoading,
   onOpenCommit,
   ...row
@@ -402,6 +422,8 @@ const FileLine = memo(function FileLine({
   index: number;
   hot: boolean;
   ranges: TokenRange[] | undefined;
+  enabled: boolean;
+  read: MessageReader;
   blameLoading: boolean;
   onOpenCommit: (hunk: BlameHunk) => void;
 }) {
@@ -409,9 +431,9 @@ const FileLine = memo(function FileLine({
     <div
       data-block={row.hunk || row.dirty ? row.block : undefined}
       className="grid h-5"
-      style={{ gridTemplateColumns: FILE_COLUMNS, background: hot ? BLAME_HOT : undefined }}
+      style={{ gridTemplateColumns: enabled ? FILE_COLUMNS : '2.75rem minmax(0,1fr)', background: hot ? BLAME_HOT : undefined }}
     >
-      {blameLoading ? (
+      {!enabled ? null : blameLoading ? (
         <div
           className="sticky left-0 z-20 flex h-5 items-center border-r border-border pr-2 pl-2.5"
           style={{ background: BLAME_FILL }}
@@ -419,11 +441,11 @@ const FileLine = memo(function FileLine({
           <Skeleton className="h-2.5 flex-1" />
         </div>
       ) : (
-        <BlameMargin row={row} divided={index > 0 && row.label} hot={hot} onOpenCommit={onOpenCommit} />
+        <BlameMargin read={read} row={row} divided={index > 0 && row.label} hot={hot} onOpenCommit={onOpenCommit} />
       )}
       <span
         className="sticky z-10 pr-2 text-right text-muted-foreground/70 tabular-nums select-none"
-        style={{ left: BLAME_GUTTER, background: hot ? BLAME_HOT : "var(--background)" }}
+        style={{ left: enabled ? BLAME_GUTTER : 0, background: hot ? BLAME_HOT : "var(--background)" }}
       >
         {index + 1}
       </span>
@@ -437,6 +459,8 @@ const FileLine = memo(function FileLine({
 const FileBrowse = memo(function FileBrowse({
   path,
   textLoading,
+  enabled,
+  read,
   blameLoading,
   binary,
   text,
@@ -445,6 +469,8 @@ const FileBrowse = memo(function FileBrowse({
 }: {
   path: string;
   textLoading: boolean;
+  enabled: boolean;
+  read: MessageReader;
   blameLoading: boolean;
   binary: boolean;
   text: string | null;
@@ -488,7 +514,7 @@ const FileBrowse = memo(function FileBrowse({
     <ScrollArea className="min-h-0 flex-1" viewportRef={visibleRows.viewportRef}>
       <div
         className="font-mono text-[12px] leading-5 [tab-size:4]"
-        style={{ minWidth: `calc(${BLAME_GUTTER} + 3.75rem + ${widest}ch)` }}
+        style={{ minWidth: `calc(${enabled ? BLAME_GUTTER : '0rem'} + 3.75rem + ${widest}ch)` }}
         onMouseOver={(event) => {
           const next = blockFromEvent(event);
           setActiveBlock((current) => (current === next ? current : next));
@@ -506,6 +532,8 @@ const FileBrowse = memo(function FileBrowse({
               index={index}
               hot={hot}
               ranges={syntax?.at(index)}
+              enabled={enabled}
+              read={read}
               blameLoading={blameLoading}
               onOpenCommit={onOpenCommit}
             />
@@ -617,10 +645,12 @@ function FileCommitDiff({
   const image = source && diff.binary && isImagePath(diff.path);
   const textual = !diff.binary && !image;
   return (
+    <DiffBlame diff={diff} source={source ? { kind: "git", repoPath, source } : null}>
     <DiffSearchScope lines={diff} enabled={textual} className="absolute inset-0">
       <div className="flex h-10 shrink-0 items-center justify-end border-b px-2"><DiffToolbar textual={Boolean(textual)} source={source ? {kind:"git", repoPath, source} : null} line={diff.lines.find(line => line.newLineno)?.newLineno ?? null} /></div>
       <DiffSearchBar />
       {image ? <ImageDiff repoPath={repoPath} source={source} refreshIdentity={diff} /> : diff.binary ? <p className="p-4 text-sm text-muted-foreground">{t("git-files.binaryFile")}</p> : <DiffLines diff={diff} />}
     </DiffSearchScope>
+    </DiffBlame>
   );
 }

@@ -109,12 +109,17 @@ export function savePendingDescription(
   };
 }
 
+function pendingSortKey(file: P4File) {
+  const path = file.depotPath.toLowerCase();
+  return `${path.slice(path.lastIndexOf("/") + 1)}\0${path}`;
+}
+
 function sortedFiles(files: P4File[]) {
-  return files.map(file => ({ file, key: file.depotPath.toLowerCase() }))
+  return files.map(file => ({ file, key: pendingSortKey(file) }))
     .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 
-// Native pending lists are sorted by lowercase depot path. Keep existing
+// Native pending lists are sorted by lowercase file name, then depot path. Keep existing
 // rows first on ties, including shelves that share a path with an opened file.
 function mergePendingFiles(original: P4File[], paths: Set<string>, added: P4File[]) {
   const updates = sortedFiles(added);
@@ -128,7 +133,7 @@ function mergePendingFiles(original: P4File[], paths: Set<string>, added: P4File
       continue;
     }
     if (!sorted) continue;
-    const key = file.depotPath.toLowerCase();
+    const key = pendingSortKey(file);
     if (key < previous) { sorted = false; continue; }
     while (index < updates.length && updates[index].key < key) files.push(updates[index++].file);
     files.push(file);

@@ -101,6 +101,7 @@
   "selectedLines_other": "已选择 {{value}} 行",
   "discardLineCount_one": "丢弃这一行？",
   "discardLineCount_other": "丢弃 {{value}} 行？",
+  "toggleBlame": "行追溯",
   "blameAuthor": "{{author}}，{{when}}",
   "fullEditing": "编辑全文",
   "blockEditing": "逐块编辑",

@@ -114,8 +114,10 @@ export const p4Api = {
   shelfDiff: (connection: P4Connection, depotPath: string, changeId: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
     withCancellableRead(signal, activityId => call<FileDiff>("p4_shelf_diff", { connection, depotPath, changeId, ignoreWhitespace, activityId })),
   imagePair: (connection: P4Connection, source: P4FileSource) => call<ImagePair>("p4_image_pair", {connection, source}),
-  annotate: (connection: P4Connection, depotPath: string, revision: string, signal: AbortSignal) =>
-    withCancellableRead(signal, activityId => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision, activityId })),
+  diffBlame: (connection: P4Connection, source: P4FileSource, before: boolean, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<P4BlameLine[]>("p4_diff_blame", { connection, source, before, activityId })),
+  annotate: (connection: P4Connection, depotPath: string, revision: string, signal: AbortSignal, plain = false) =>
+    withCancellableRead(signal, activityId => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision, plain, activityId })),
   compareFiles: (connection: P4Connection, request: P4CompareRequest, ignoreWhitespace = false) =>
     call<P4Comparison>("p4_compare_files", { connection, request, ignoreWhitespace })
       .then((result) => compareP4Text(result, ignoreWhitespace)),

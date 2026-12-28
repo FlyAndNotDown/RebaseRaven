@@ -23,6 +23,8 @@ export function CommitFiles() {
     closeComparison,
     selectCompareFile,
     closeCommit,
+    openInEditor,
+    revealRepoFile,
   } = useGitPick([
     "historyDiffError",
     "commitDetails",
@@ -33,6 +35,8 @@ export function CommitFiles() {
     "closeComparison",
     "selectCompareFile",
     "closeCommit",
+    "openInEditor",
+    "revealRepoFile",
   ]);
   const selectedPath = comparison ? comparison.path : historySelection?.path;
   const onSelect = useCallback(
@@ -89,7 +93,7 @@ export function CommitFiles() {
             {t("git-files.noDifferences")}
           </div>
         ) : (
-          <CommitFileList className="border-t" files={comparison.files} selectedPath={selectedPath} onSelect={selectCompareFile} />
+          <CommitFileList onOpenEditor={openInEditor} onReveal={revealRepoFile} className="border-t" files={comparison.files} selectedPath={selectedPath} onSelect={selectCompareFile} />
         )}
       </div>
     );
@@ -159,7 +163,7 @@ export function CommitFiles() {
           </HoverTip>
         </div>
       } />
-      <CommitFileList className="border-t" files={commitDetails.files} selectedPath={selectedPath} onSelect={onSelect} />
+      <CommitFileList onOpenEditor={openInEditor} onReveal={revealRepoFile} className="border-t" files={commitDetails.files} selectedPath={selectedPath} onSelect={onSelect} />
     </div>
   );
 }

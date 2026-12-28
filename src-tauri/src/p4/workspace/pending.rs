@@ -129,7 +129,7 @@ fn group_pending(
     for change in &mut changes {
         change
             .files
-            .sort_by_cached_key(|file| file.depot_path.to_lowercase());
+            .sort_by_cached_key(|file| file_name_sort_key(&file.depot_path));
         change.stream = open_stream
             .as_ref()
             .filter(|(id, _)| *id == change.id)

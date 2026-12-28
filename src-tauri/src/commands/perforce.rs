@@ -150,14 +150,28 @@ pub(crate) async fn p4_image_pair(
 }
 
 #[tauri::command]
+pub(crate) async fn p4_diff_blame(
+    connection: p4::P4Connection,
+    source: p4::P4FileSource,
+    before: bool,
+    activity_id: String,
+) -> AppResult<Vec<p4::P4BlameLine>> {
+    cancellable_read(activity_id, move || {
+        p4::diff_blame(&connection, &source, before)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn p4_annotate(
+    plain: Option<bool>,
     connection: p4::P4Connection,
     depot_path: String,
     revision: String,
     activity_id: String,
 ) -> AppResult<Vec<p4::P4BlameLine>> {
     cancellable_read(activity_id, move || {
-        p4::annotate(&connection, &depot_path, &revision)
+        p4::annotate(&connection, &depot_path, &revision, plain.unwrap_or(false))
     })
     .await
 }

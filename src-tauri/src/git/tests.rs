@@ -2026,6 +2026,40 @@ fn git_log_parser_reads_fields_and_parents() {
 }
 
 #[test]
+fn diff_blame_tracks_index_offsets_and_history_after_rename() {
+    let (root, repo) = temp_repo();
+    commit_file(&repo, &root, "old.txt", "first\nlast\n", "original");
+    let original = head_id(&repo);
+    run_git_stdout(&root, &["mv", "--", "old.txt", "current.txt"]).unwrap();
+    run_git_stdout(&root, &["commit", "-q", "-m", "rename"]).unwrap();
+    let source = FileSource::Commit {
+        oid: head_id(&repo),
+        path: "current.txt".into(),
+        old_path: Some("old.txt".into()),
+    };
+    for before in [true, false] {
+        let reader = FileBlame::diff_side(&repo, source.clone(), before)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reader.read().unwrap()[0].commit_id, original);
+    }
+    fs::write(root.join("current.txt"), "added\nfirst\nlast\n").unwrap();
+    run_git_stdout(&root, &["add", "current.txt"]).unwrap();
+    fs::write(root.join("current.txt"), "last\n").unwrap();
+    for staged in [false, true] {
+        let source = FileSource::Workdir {
+            path: "current.txt".into(),
+            staged,
+        };
+        let reader = FileBlame::diff_side(&repo, source, true).unwrap().unwrap();
+        let hunks = reader.read().unwrap();
+        assert_eq!(hunks[0].start, if staged { 0 } else { 1 });
+        assert_eq!(hunks[0].commit_id, original);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn blame_recovers_the_historical_filename_for_disjoint_lines_after_a_rename() {
     let (root, repo) = temp_repo();
     let original = "naïve sample.txt";

@@ -101,6 +101,7 @@
   "selectedLines_other": "{{value}} lines selected",
   "discardLineCount_one": "Discard this line?",
   "discardLineCount_other": "Discard {{value}} lines?",
+  "toggleBlame": "Blame",
   "blameAuthor": "{{author}}, {{when}}",
   "fullEditing": "Edit full text",
   "blockEditing": "Edit conflict blocks",

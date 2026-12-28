@@ -1,3 +1,4 @@
+import { FileTreeFilter } from "@/components/file-tree";
 import { usePendingSelection } from "./use-pending-selection";
 import { createRevertRequest, NewChangeDialog, DeleteShelfDialog, RevertDialog, type RevertRequest } from "./p4-pending-dialogs";
 import { type PendingDragFile } from "@/state/p4-mutations";
@@ -8,9 +9,10 @@ import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-strea
 import { PendingShelfGroup, ShelfReadError } from "@/components/p4/p4-pending-shelf";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { memo, useEffect, useMemo, useState } from "react";
-import { GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
+import { GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, FilePenIcon, FolderOpenIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
+import { P4SubmitPreview } from "@/components/p4/p4-submit-preview";
 import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
 import { openedFile, PendingFiles, type PendingFile } from "@/components/p4/p4-pending-files";
 import { P4Diff } from "@/components/p4/p4-diff";
@@ -32,7 +34,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { changeSummary } from "@/lib/p4";
+import { changeSummary, p4Api } from "@/lib/p4";
+import { errorMessage, gitApi } from "@/lib/git";
+import { notifyP4Error } from "@/lib/p4-output-notice";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
 import { useP4PendingExpansion } from "@/state/use-p4-pending-expansion";
@@ -64,6 +68,8 @@ export function P4Pending() {
     "selectedFile", "selectedShelved", "shelveFiles", "shelveSelected", "submitChange",
     "submitShelf",
   ]);
+  const [fileFilter, setFileFilter] = useState("");
+  const needle = fileFilter.trim().toLowerCase();
   const [streamWorkOpen, setStreamWorkOpen] = useState(false);
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [creating, setCreating] = useState(false);
@@ -107,6 +113,19 @@ export function P4Pending() {
   useEffect(() => {
     if (shelfId && !dialogShelf) void loadPendingShelf(shelfId);
   }, [loadPendingShelf, shelfId, dialogShelf]);
+
+  const matchingChanges = useMemo(() => {
+    if (!needle) return null;
+    return p4.pending.flatMap(change => {
+      const shelf = p4.pendingShelves[change.id];
+      const opened = change.files.filter(file => file.depotPath.toLowerCase().includes(needle));
+      const shelved = shelf?.status === "ready"
+        ? shelf.detail.files.filter(file => file.depotPath.toLowerCase().includes(needle))
+        : [];
+      return opened.length || shelved.length || (change.shelved && shelf?.status !== "ready")
+        ? [{ change, opened, shelved }] : [];
+    });
+  }, [needle, p4.pending, p4.pendingShelves]);
 
   function requestDeletion(kind: "change" | "shelf", id: string) {
     if (!p4.connection || p4.busy) return;
@@ -238,6 +257,21 @@ export function P4Pending() {
     );
   }
 
+  async function runOnWorkspaceFile(path: string, run: (local: string) => Promise<void>) {
+    if (!p4.connection) return;
+    try {
+      const { local } = await p4Api.locate(p4.connection, path);
+      if (!local) {
+        toast.error(t("p4.thatPathIsNotInThisWorkspace"));
+        return;
+      }
+      await run(local);
+    } catch (error) {
+      const message = errorMessage(error);
+      if (message && message !== "Login cancelled") notifyP4Error(message);
+    }
+  }
+
   function openedMenu(entry: PendingFile, file: PendingDragFile) {
     const targets = openedSelection(picked, file, entry);
     const canShelve = targets.some((item) => item.change !== "default");
@@ -256,6 +290,11 @@ export function P4Pending() {
             <ContextMenuSeparator />
           </>
         ) : null}
+        <ContextMenuItem onSelect={() => void runOnWorkspaceFile(file.path, gitApi.openInEditor)}>
+          <FilePenIcon />{t("git.ui.open_in_editor")}</ContextMenuItem>
+        <ContextMenuItem onSelect={() => void runOnWorkspaceFile(file.path, gitApi.revealInFileManager)}>
+          <FolderOpenIcon />{t("git.ui.reveal_in_file_manager")}</ContextMenuItem>
+        <ContextMenuSeparator />
         <ContextMenuItem disabled={p4.busy} onSelect={() => void p4.revertUnchanged({ paths: targets.map((item) => item.path) })}>
           <UndoDotIcon />{t("p4.revertUnchanged")}
         </ContextMenuItem>
@@ -294,21 +333,26 @@ export function P4Pending() {
   return (
     <>
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
-        <ResizablePanel id="p4-pending-tree" defaultSize="42%" minSize="26%" maxSize="68%">
+        <ResizablePanel id="p4-pending-tree" defaultSize="26%" minSize="26%" maxSize="68%">
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <div className="flex h-10 shrink-0 items-center justify-between border-b px-3">
               <span className="text-sm font-medium">{t("p4.pending")}</span>
               <Button type="button" size="xs" variant="ghost" disabled={p4.busy} onClick={() => setCreating(true)}>
                 <PlusIcon />{t("p4.new")}</Button>
             </div>
+            <FileTreeFilter title={t("p4.pending")} query={fileFilter} onQuery={value => {
+              setFileFilter(value);
+              setPicked(new Set());
+            }} leading={false} />
+            {matchingChanges?.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">{t("git-files.noMatches")}</p>}
             <div ref={setFileViewport} className={cn("min-h-0 flex-1 overflow-auto px-1 py-1", dragKind && "[&_*]:cursor-grabbing")}>
               <div>
-              {p4.pending.map((change) => {
+              {(matchingChanges ?? p4.pending.map(change => ({ change, opened: change.files, shelved: null }))).map(({ change, opened, shelved }) => {
                 const shelf = p4.pendingShelves[change.id];
-                const open = openChanges.has(change.id);
+                const open = Boolean(needle) || openChanges.has(change.id);
                 const active = change.id === p4.selectedChange;
                 const selectedPath = active ? p4.selectedFile : null;
-                const showShelf = open && change.id !== "default";
+                const showShelf = open && change.id !== "default" && (!needle || !!shelved?.length || (change.shelved && shelf?.status !== "ready"));
                 return (
                   <div key={change.id}>
                     <LazyContextMenu content={() => changeMenu(change)}>
@@ -326,6 +370,7 @@ export function P4Pending() {
                             type="button"
                             className="flex size-7 shrink-0 items-center justify-center"
                             aria-expanded={open}
+                            disabled={Boolean(needle)}
                             aria-label={open ? t("p4.collapseChangelist") : t("p4.expandChangelist")}
                             onClick={() => {
                               if (didDrag.current) return;
@@ -366,14 +411,18 @@ export function P4Pending() {
                           </button> : null}
                           <PendingFiles
                             changeId={change.id}
-                            files={change.files}
+                            files={opened}
                             viewport={fileViewport}
                             picked={picked}
                             selectedPath={selectedPath}
                             selectedShelved={p4.selectedShelved}
                             className="pl-7"
-                            onSelect={(event, path) => pickFile(event, { change: change.id, path, shelved: false })}
-                            onPointerDown={beginPointer}
+                            onSelect={(event, path) => {
+                              if (needle) { setPicked(new Set()); chooseFile(change.id, path, false); }
+                              else pickFile(event, { change: change.id, path, shelved: false });
+                            }}
+                            onOpenFile={path => void runOnWorkspaceFile(path, gitApi.openInEditor)}
+                            onPointerDown={needle ? undefined : beginPointer}
                             onContextMenu={selectForMenu}
                             menu={openedMenu}
                           />
@@ -388,18 +437,21 @@ export function P4Pending() {
                           >
                             <PendingShelfGroup
                               id={change.id} exists={change.shelved} shelf={shelf} busy={p4.busy}
-                              open={shelvedOpen.has(change.id)} load={loadPendingShelf}
+                              open={Boolean(needle && shelved?.length) || shelvedOpen.has(change.id)} load={loadPendingShelf}
                               onToggle={() => { if (!didDrag.current) toggleShelved(change.id); }}
                               onUnshelve={() => openRestore(change.id)}
                               onDelete={() => requestDeletion("shelf", change.id)}
                               onStream={path => setStreamDiff({kind: "shelf", path, change: change.id})}
                             >
                               <PendingFiles
-                                changeId={change.id} files={shelf?.status === "ready" ? shelf.detail.files : []}
+                                changeId={change.id} files={shelved ?? (shelf?.status === "ready" ? shelf.detail.files : [])}
                                 viewport={fileViewport}
                                 picked={picked} selectedPath={selectedPath} selectedShelved={p4.selectedShelved}
-                                className="pl-12" onPointerDown={beginPointer}
-                                onSelect={(event, path) => pickFile(event, { change: change.id, path, shelved: true })}
+                                className="pl-12" onPointerDown={needle ? undefined : beginPointer}
+                                onSelect={(event, path) => {
+                                  if (needle) { setPicked(new Set()); chooseFile(change.id, path, true); }
+                                  else pickFile(event, { change: change.id, path, shelved: true });
+                                }}
                                 menu={(_, file) => <ContextMenuContent><ContextMenuItem disabled={p4.busy} onSelect={() => {
                                   openRestore(change.id, selectedShelfPaths(file));
                                 }}><ArchiveRestoreIcon />{t("p4.unshelve")}</ContextMenuItem></ContextMenuContent>}
@@ -417,7 +469,7 @@ export function P4Pending() {
           </div>
         </ResizablePanel>
         <ResizableHandle />
-        <ResizablePanel id="p4-diff" defaultSize="58%" minSize="30%">
+        <ResizablePanel id="p4-diff" defaultSize="74%" minSize="30%">
           {needsShelf && selectedShelf?.status === "error" ? (
             <ShelfReadError message={selectedShelf.message} retry={() => void loadPendingShelf(p4.selectedChange, true)} />
           ) : p4.diffError ? (
@@ -443,6 +495,9 @@ export function P4Pending() {
           key={`${changeDialog.mode}:${changeDialog.id}`}
           request={changeDialog}
           openedCount={openedFiles.length}
+          renderPreview={changeDialog.mode === "edit" ? undefined : path => (
+            <P4SubmitPreview path={path} changeId={changeDialog.id} shelved={changeDialog.mode === "submitShelf"} />
+          )}
           source={changeDialog.mode === "edit" ? undefined : changeDialog.mode === "submit"
             ? { files: openedFiles, stream: Boolean(dialogChange?.stream) }
             : dialogShelf?.status === "ready"
