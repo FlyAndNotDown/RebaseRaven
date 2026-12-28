@@ -151,7 +151,7 @@ export interface P4ContextValue {
   filelog: (path: string, cursor: P4HistoryCursor | null, signal: AbortSignal) => Promise<P4RevisionPage>;
   pathHistory: (path: string, request: P4HistoryRequest, signal: AbortSignal) => Promise<P4ChangePage>;
   describeSubmitted: (id: string, signal: AbortSignal) => Promise<P4Changelist>;
-  annotate: (depotPath: string, revision: string, signal: AbortSignal) => Promise<P4BlameLine[]>;
+  annotate: (depotPath: string, revision: string, signal: AbortSignal, plain?: boolean) => Promise<P4BlameLine[]>;
   compareFiles: (request: P4CompareRequest) => Promise<FileDiff>;
   revisionDiff: (depotPath: string, rev: string, signal: AbortSignal) => Promise<FileDiff | null>;
   searchSubmitted: (

@@ -168,6 +168,8 @@ it("opens the historical name from blame and keeps keyboard focus on the selecte
   }));
   state.fileFocus = { path: "src/note.txt", mode: "browse", nonce: 1 };
   await render();
+  expect(host.textContent).not.toContain("Not committed");
+  await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "Blame")!.click());
   expect(host.textContent).toContain("Not committed");
   expect(host.querySelectorAll("[data-block] button")).toHaveLength(1);
   await click("[data-block] button");

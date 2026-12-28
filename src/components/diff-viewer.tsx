@@ -9,6 +9,7 @@ import { DiffReadError } from "@/components/diff-read-error";
 import { DiffSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
+import { DiffBlame } from "@/components/line-blame";
 import { DiffToolbar } from "@/components/diff-toolbar";
 import { useWorkspaceSelect } from "@/state/workspace-context";
 import { useGitPick, useGitSelect } from "@/state/git-context";
@@ -137,6 +138,7 @@ export function DiffViewer({ source }: { source: DiffSource }) {
   if (!selection) return null;
 
   return (
+    <DiffBlame diff={diff} source={textual && fileSource && repoPath ? { kind: "git", repoPath, source: fileSource } : null}>
     <DiffSearchScope lines={diff} enabled={textual} className="absolute inset-0">
       <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b px-3">
         <div className="min-w-0">
@@ -191,6 +193,7 @@ export function DiffViewer({ source }: { source: DiffSource }) {
         />
       )}
     </DiffSearchScope>
+    </DiffBlame>
   );
 }
 

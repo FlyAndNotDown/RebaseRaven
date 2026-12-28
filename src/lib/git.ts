@@ -188,6 +188,24 @@ export const gitApi = {
       close: () => reader?.close(),
     };
   },
+  diffBlame: async (repoPath: string, source: FileSource, before: boolean, signal: AbortSignal) => {
+    const rid = await call<number | null>("open_diff_blame", { repoPath, source, before });
+    if (rid === null) return [];
+    const reader = new Resource(rid);
+    let closed = false;
+    const close = () => {
+      if (!closed) void reader.close().catch(() => {});
+      closed = true;
+    };
+    signal.addEventListener("abort", close, { once: true });
+    try {
+      signal.throwIfAborted();
+      return await call<BlameHunk[]>("file_blame", { rid });
+    } finally {
+      signal.removeEventListener("abort", close);
+      close();
+    }
+  },
   openFileHistory: async (repoPath: string, path: string) => {
     const rid = await call<number>("open_git_file_history", { repoPath, path });
     const resource = new Resource(rid);

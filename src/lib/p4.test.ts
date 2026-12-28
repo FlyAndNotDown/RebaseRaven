@@ -82,7 +82,9 @@ describe("file history activities", () => {
     ["p4_submitted", { path, request }, (signal: AbortSignal) => p4Api.submitted(connection, path, request, signal)],
     ["p4_describe", { changeId: "42" }, (signal: AbortSignal) => p4Api.describe(connection, "42", signal)],
     ["p4_filelog", { path, cursor }, (signal: AbortSignal) => p4Api.filelog(connection, path, cursor, signal)],
-    ["p4_annotate", { depotPath: path, revision: "3" }, (signal: AbortSignal) => p4Api.annotate(connection, path, "3", signal)],
+    ["p4_annotate", { depotPath: path, revision: "3", plain: true }, (signal: AbortSignal) => p4Api.annotate(connection, path, "3", signal, true)],
+    ["p4_diff_blame", { source: { kind: "opened", path }, before: true }, (signal: AbortSignal) => p4Api.diffBlame(connection, { kind: "opened", path }, true, signal)],
+    ["p4_annotate", { depotPath: path, revision: "3", plain: false }, (signal: AbortSignal) => p4Api.annotate(connection, path, "3", signal)],
     ["p4_revision_diff", { depotPath: path, rev: "3", ignoreWhitespace: true },
       (signal: AbortSignal) => p4Api.revisionDiff(connection, path, "3", true, signal)],
   ] as const)("cancels and releases only the reservation dispatched to %s", async (command, args, read) => {

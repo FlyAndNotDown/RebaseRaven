@@ -232,6 +232,8 @@ pub fn read_file(repo: &Repository, path: &str) -> AppResult<FileText> {
 /// Only text previews own a blame resource. Reuse their repository and
 /// interrupt the subprocess independently of its blocking stdout reader.
 pub struct FileBlame {
+    revision: Option<String>,
+    index: bool,
     repo: Repository,
     path: String,
     processes: ReadProcesses,
@@ -242,6 +244,8 @@ impl FileBlame {
         let path = safe_repo_path(path)?;
         let file = read_file(repo, &path)?;
         let blame = (!file.binary).then(|| Self {
+            revision: None,
+            index: false,
             repo: repo.clone(),
             path,
             processes: ReadProcesses::default(),
@@ -249,12 +253,98 @@ impl FileBlame {
         Ok((file, blame))
     }
 
+    pub fn diff_side(
+        repo: &Repository,
+        source: FileSource,
+        before: bool,
+    ) -> AppResult<Option<Self>> {
+        let mut index = false;
+        let (path, revision) = match source {
+            FileSource::Workdir { path, staged } => {
+                index = !staged;
+                (path, "HEAD".to_owned())
+            }
+            FileSource::Commit {
+                oid,
+                path,
+                old_path,
+            } => {
+                let commit = peel_commit(repo, &oid)?;
+                if before {
+                    let Some(parent) = commit.parents.first() else {
+                        return Ok(None);
+                    };
+                    (old_path.unwrap_or(path), parent.clone())
+                } else {
+                    (path, commit.id)
+                }
+            }
+            FileSource::Compare {
+                base,
+                head,
+                path,
+                old_path,
+            } => {
+                let (base, head) = repo::comparison_commits(repo, &base, &head)?;
+                if before {
+                    (old_path.unwrap_or(path), base)
+                } else {
+                    (path, head)
+                }
+            }
+            FileSource::Stash { .. } => {
+                return Err(AppError::msg("Choose a commit or workspace file."))
+            }
+        };
+        let path = safe_repo_path(&path)?;
+        if revision == "HEAD" && !in_head(repo, &path) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            repo: repo.clone(),
+            path,
+            revision: Some(revision),
+            index,
+            processes: ReadProcesses::default(),
+        }))
+    }
+
     pub fn read(&self) -> AppResult<Vec<BlameHunk>> {
         self.processes.active()?;
-        let mut child = spawn_git_stdout(
-            self.repo.workdir(),
-            &["blame", "-w", "--porcelain", "--", &self.path],
-        )?;
+        let mut args = vec!["blame", "-w", "--porcelain"];
+        let snapshot;
+        if let Some(revision) = &self.revision {
+            let spec = format!("{}:{}", if self.index { ":0" } else { revision }, self.path);
+            let Some(blob) = objects::BlobReader::new(self.repo.workdir())
+                .read_checked(&spec, MAX_TEXT_BYTES as usize)?
+            else {
+                return Ok(Vec::new());
+            };
+            let objects::Blob::Bytes(bytes) = blob else {
+                return Err(AppError::msg("File too large for line history."));
+            };
+            if self.index {
+                // Unstaged diff line numbers refer to the index, which can differ from HEAD.
+                use std::io::Write;
+                snapshot =
+                    tempfile::NamedTempFile::new().map_err(|e| AppError::msg(e.to_string()))?;
+                snapshot
+                    .as_file()
+                    .write_all(&bytes)
+                    .map_err(|e| AppError::msg(e.to_string()))?;
+                args.extend([
+                    "--contents",
+                    snapshot
+                        .path()
+                        .to_str()
+                        .ok_or_else(|| AppError::msg("Invalid temporary path"))?,
+                ]);
+            } else {
+                args.push(revision);
+            }
+        }
+        args.extend(["--", &self.path]);
+        let mut child = spawn_git_stdout(self.repo.workdir(), &args)?;
         let stdout = child.stdout.take().expect("piped Git output");
         let child = self.processes.track(child)?;
         let hunks = parse_blame_porcelain(BufReader::new(stdout), &self.path)?;
@@ -264,7 +354,7 @@ impl FileBlame {
         self.processes.active()?;
         match result {
             Ok(()) => Ok(hunks),
-            Err(_) if !in_head(&self.repo, &self.path) => Ok(Vec::new()),
+            Err(_) if self.revision.is_none() && !in_head(&self.repo, &self.path) => Ok(Vec::new()),
             Err(err) => Err(err),
         }
     }

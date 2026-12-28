@@ -62,10 +62,24 @@ pub struct P4BlameLine {
     pub content: String,
 }
 
+pub fn diff_blame(
+    connection: &P4Connection,
+    source: &super::P4FileSource,
+    before: bool,
+) -> AppResult<Vec<P4BlameLine>> {
+    let (base, head) = super::images::file_versions(connection, source)?;
+    let version = if before { base } else { head };
+    if version.absent {
+        return Ok(Vec::new());
+    }
+    read_lines(connection, version, false)
+}
+
 pub fn annotate(
     connection: &P4Connection,
     depot_path: &str,
     revision: &str,
+    plain: bool,
 ) -> AppResult<Vec<P4BlameLine>> {
     let source = version(
         connection,
@@ -75,11 +89,33 @@ pub fn annotate(
             revision: revision.to_string(),
         },
     )?;
-    if source.absent || source.binary {
+    read_lines(connection, source, plain)
+}
+
+fn read_lines(
+    connection: &P4Connection,
+    source: Version,
+    plain: bool,
+) -> AppResult<Vec<P4BlameLine>> {
+    if source.absent || source.binary || source.spec.is_none() {
         return Err(AppError::msg(ANNOTATION_UNAVAILABLE));
     }
     let (bytes, truncated) = read_version(connection, &source, TEXT_LIMIT)?;
     validate_annotation_source(&bytes, truncated)?;
+    if plain {
+        return Ok(std::str::from_utf8(&bytes)
+            .map_err(|_| AppError::msg(ANNOTATION_UNAVAILABLE))?
+            .lines()
+            .enumerate()
+            .map(|(i, content)| P4BlameLine {
+                line: i + 1,
+                content: content.to_owned(),
+                change: String::new(),
+                user: String::new(),
+                time: String::new(),
+            })
+            .collect());
+    }
     let output = run(
         connection,
         &[

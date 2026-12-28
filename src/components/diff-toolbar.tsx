@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { DiffSearchButton, useDiffSearch } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
+import { useDiffBlame } from "@/components/line-blame";
 import { t, useTranslation } from "@/i18n";
 import { openDiffEditor, openExternalDiff, type DiffToolSource } from "@/lib/diff-tools";
 import { errorMessage } from "@/lib/git";
@@ -16,6 +17,7 @@ export function DiffToolbar({ textual, source, line = null, split, allowExternal
   allowExternalDiff?: boolean;
 }) {
   useTranslation();
+  const blame = useDiffBlame();
   const { prefs, setDiffOptions } = useWorkspacePick(["prefs", "setDiffOptions"]);
   const preview = useDiffSearch()?.preview;
   const sideBySide = split ?? prefs.diffSplit;
@@ -38,6 +40,7 @@ export function DiffToolbar({ textual, source, line = null, split, allowExternal
           </HoverTip>
         </div>
       )}
+      {blame?.toggle}
       <DiffSearchButton />
       <HoverTip label={t("git-files.sideBySide")}><Button type="button" size="icon-xs" variant={sideBySide ? "secondary" : "ghost"} aria-pressed={sideBySide} aria-label={t("git-files.sideBySide")} onClick={() => void setDiffOptions({ split: !sideBySide })}><Columns2Icon /></Button></HoverTip>
       <HoverTip label={ignoreWhitespace ? t("git-files.whitespaceHint") : t("git-files.hideWhitespace")}><Button type="button" size="icon-xs" variant={ignoreWhitespace ? "secondary" : "ghost"} aria-pressed={ignoreWhitespace} aria-label={t("git-files.hideWhitespace")} onClick={() => void setDiffOptions({ ignoreWhitespace: !ignoreWhitespace })}><PilcrowIcon /></Button></HoverTip>

@@ -217,6 +217,20 @@ pub(crate) async fn read_file(
 }
 
 #[tauri::command]
+pub(crate) async fn open_diff_blame(
+    webview: tauri::Webview,
+    repo_path: String,
+    source: git::FileSource,
+    before: bool,
+) -> AppResult<Option<tauri::ResourceId>> {
+    let reader = with_repo_async(repo_path, move |repo| {
+        git::FileBlame::diff_side(repo, source, before)
+    })
+    .await?;
+    Ok(reader.map(|reader| webview.resources_table().add(reader)))
+}
+
+#[tauri::command]
 pub(crate) async fn file_blame(
     webview: tauri::Webview,
     rid: tauri::ResourceId,

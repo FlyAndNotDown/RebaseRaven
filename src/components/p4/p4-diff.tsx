@@ -1,3 +1,4 @@
+import { DiffBlame } from "@/components/line-blame";
 import { DiffToolbar } from "@/components/diff-toolbar";
 import { PathLabel } from "@/components/path-label";
 import { useP4Pick } from "@/state/p4-context";
@@ -75,6 +76,7 @@ export function P4Diff({
     );
   }
   return (
+    <DiffBlame diff={diff} source={loading || image ? null : source}>
     <DiffSearchScope lines={diff} enabled={!loading && !error && !diff.binary && !image} className={frame}>
       {chrome ? (
         <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b px-3">
@@ -101,5 +103,6 @@ export function P4Diff({
         <DiffLines diff={diff} split={sideBySide} />
       )}
     </DiffSearchScope>
+    </DiffBlame>
   );
 }

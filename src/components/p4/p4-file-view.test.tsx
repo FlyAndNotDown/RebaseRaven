@@ -31,15 +31,26 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 
 it("shows latest submitted content and line authors without loading changelist details or a diff", async () => {
   await render();
-  expect(calls.annotate).toHaveBeenCalledExactlyOnceWith("//depot/app.ts", "4", expect.any(AbortSignal));
+  expect(calls.annotate).toHaveBeenCalledExactlyOnceWith("//depot/app.ts", "4", expect.any(AbortSignal), true);
   expect(host.textContent).toContain("const streaming = true;");
+  expect(host.textContent).not.toContain("morgan");
+  await toggle();
+  expect(calls.annotate).toHaveBeenLastCalledWith("//depot/app.ts", "4", expect.any(AbortSignal));
   expect(host.textContent).toContain("morgan");
+  await toggle();
+  expect(host.textContent).not.toContain("morgan");
+  expect(calls.annotate).toHaveBeenCalledTimes(2);
   expect(calls.describeSubmitted).not.toHaveBeenCalled(); expect(calls.revisionDiff).not.toHaveBeenCalled();
   expect(host.textContent).not.toContain("Line history");
 });
 
+async function toggle() {
+  await act(async () => [...host.querySelectorAll("button")].find(item => item.textContent === "Blame")!.click());
+}
+
 it("keeps line changelists inspectable", async () => {
   await render();
+  await toggle();
   await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="View changelist #1284"]')!.click());
   expect(calls.selectSubmitted).toHaveBeenCalledWith("1284"); expect(calls.setView).toHaveBeenCalledWith("submitted");
 });
@@ -51,7 +62,7 @@ it("discards an old file response after switching files", async () => {
   expect(calls.filelog.mock.calls[0][2].aborted).toBe(true);
   expect(calls.filelog.mock.calls[1][2].aborted).toBe(false);
   await act(async () => finish(page("//depot/old.ts")));
-  expect(calls.annotate).toHaveBeenCalledExactlyOnceWith("//depot/new.ts", "4", expect.any(AbortSignal));
+  expect(calls.annotate).toHaveBeenCalledExactlyOnceWith("//depot/new.ts", "4", expect.any(AbortSignal), true);
 });
 
 it("aborts pending line history on file replacement and ignores its late response", async () => {
