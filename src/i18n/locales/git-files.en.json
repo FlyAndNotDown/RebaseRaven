@@ -93,6 +93,8 @@
   "diff": "Diff",
   "renamedFrom": "renamed from {{path}}",
   "selectLine": "Select line {{number}}",
+  "addedLine": "Added line",
+  "deletedLine": "Deleted line",
   "stageHunk": "Stage hunk",
   "unstageHunk": "Unstage hunk",
   "stageLines": "Stage lines",
