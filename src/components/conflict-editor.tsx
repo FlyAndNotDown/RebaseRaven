@@ -1,7 +1,9 @@
+import { ConflictHistory } from "@/lib/conflict-history";
+import { ConflictBlocks } from "./conflict-blocks";
 import { SyntaxText, SyntaxTextarea } from "@/components/syntax-text";
 import { DiffSearchBar, DiffSearchButton, DiffSearchScope, DiffSearchSelection } from "@/components/diff-search";
 import { formatNumber, t, useTranslation } from "@/i18n";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDownIcon, ChevronUpIcon, Columns2Icon, ExternalLinkIcon, Redo2Icon, Undo2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -9,13 +11,15 @@ import {
   applyConflictChoice,
   conflictHunks,
   conflictSegments,
+  hasConflictMarkers,
   replaceRange,
   setConflictSide,
   visibleBody,
   type ConflictSide,
+  type ConflictSegment,
 } from "@/lib/conflict-text";
 import { errorMessage, gitApi } from "@/lib/git";
-import { hasConflictMarkers } from "@/lib/three-way-text";
+import type { ConflictView } from "@/types/git";
 import { cn } from "@/lib/utils";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { useGitPick } from "@/state/git-context";
@@ -23,7 +27,7 @@ import { useGitPick } from "@/state/git-context";
 export function ConflictEditor({ repoPath, path, rebasing }: { repoPath: string; path: string; rebasing: boolean }) {
   useTranslation();
   const { saveConflict, resolveConflict, runMergetool } = useGitPick(["saveConflict", "resolveConflict", "runMergetool"]);
-  const [view, setView] = useState<{ text: string; binary: boolean } | null>(null);
+  const [view, setView] = useState<ConflictView | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -42,7 +46,10 @@ export function ConflictEditor({ repoPath, path, rebasing }: { repoPath: string;
     <Button size="xs" variant="outline" onClick={() => void runMergetool(path)}>{t("git-files.openMergeTool")}</Button>
   </div>;
   return <ConflictTextEditor key={repoPath + path} path={path} initialText={view.text} current={current} incoming={incoming}
-    onSave={async (text) => { await saveConflict(path, view.text.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text); }}
+    onSave={async text => {
+      const result = view.text.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text;
+      await saveConflict(path, result, view.fingerprint);
+    }}
     onExternal={async () => { await runMergetool(path); }} />;
 }
 
@@ -59,14 +66,15 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   displayError?: (error: unknown) => string;
 }) {
   useTranslation();
-  const [text, setText] = useState(() => initialText.replace(/\r\n/g, "\n"));
+  const [history] = useState(() => new ConflictHistory(initialText.replace(/\r\n/g, "\n")));
+  const [revision, setRevision] = useState(history.state);
+  const { text, canUndo, canRedo } = revision;
   const [whole, setWhole] = useState(false);
   const { prefs, setDiffOptions } = useWorkspacePick(["prefs", "setDiffOptions"]);
   const split = prefs.diffSplit;
   const editor = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const textRef = useRef(text);
   const busyRef = useRef(false);
   const blocked = busy || disabled;
   useLayoutEffect(() => { busyRef.current = blocked; }, [blocked]);
@@ -79,24 +87,17 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
     catch (caught) { setError(displayError(caught)); }
     finally { busyRef.current = false; setBusy(false); }
   }
-  const save = () => perform(async () => { await onSave?.(textRef.current); });
+  const save = () => perform(async () => { await onSave?.(history.state.text); });
   const runExternal = () => perform(async () => {
-    const next = await onExternal(textRef.current);
-    if (typeof next === "string") replaceText(next.replace(/\r\n/g, "\n"), true);
+    const next = await onExternal(history.state.text);
+    if (typeof next === "string") setRevision(history.edit(next.replace(/\r\n/g, "\n")));
   });
   const [active, setActive] = useState(0);
-  const [canUndo, setCanUndo] = useState(false);
-  const [canRedo, setCanRedo] = useState(false);
   const pendingScroll = useRef<number | null>(null);
   const hunkRefs = useRef<Array<HTMLDivElement | null>>([]);
-  const past = useRef<string[]>([]);
-  const future = useRef<string[]>([]);
-  const echo = useRef(false);
-  useLayoutEffect(() => {
-    textRef.current = text;
-  });
-  const hunks = conflictHunks(text);
-  const segments = conflictSegments(text);
+  const hunks = useMemo(() => conflictHunks(text), [text]);
+  const segments = useMemo(() => conflictSegments(text, hunks), [text, hunks]);
+  const searchLines = useMemo(() => text.split("\n"), [text]);
   const shown = hunks.length === 0 ? 0 : Math.min(active, hunks.length - 1);
 
   useEffect(() => {
@@ -106,61 +107,11 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
     hunkRefs.current[index]?.scrollIntoView({ block: "center" });
   }, [text, shown]);
 
-  useEffect(() => {
-    const id = window.setTimeout(() => {
-      echo.current = false;
-    }, 0);
-    return () => window.clearTimeout(id);
-  }, [text]);
-
-  function replaceText(next: string, record: boolean) {
-    const currentText = textRef.current;
-    if (next === currentText) return;
-    if (record) {
-      past.current.push(currentText);
-      if (past.current.length > 200) past.current.shift();
-      future.current = [];
-      setCanUndo(true);
-      setCanRedo(false);
-    }
-    echo.current = true;
-    textRef.current = next;
-    setText(next);
-  }
-
   function edit(next: string) {
-    if (blocked || echo.current) return;
-    replaceText(next, true);
+    // Block offsets belong to the rendered revision.
+    if (busyRef.current || history.state !== revision) return;
+    setRevision(history.edit(next));
   }
-
-  function undo() {
-    const prev = past.current.pop();
-    if (prev == null) return;
-    future.current.push(textRef.current);
-    setCanUndo(past.current.length > 0);
-    setCanRedo(true);
-    echo.current = true;
-    textRef.current = prev;
-    setText(prev);
-  }
-
-  function redo() {
-    const next = future.current.pop();
-    if (next == null) return;
-    past.current.push(textRef.current);
-    setCanUndo(true);
-    setCanRedo(future.current.length > 0);
-    echo.current = true;
-    textRef.current = next;
-    setText(next);
-  }
-
-  const undoRef = useRef(undo);
-  const redoRef = useRef(redo);
-  useLayoutEffect(() => {
-    undoRef.current = undo;
-    redoRef.current = redo;
-  });
 
   useEffect(() => {
     function onKey(event: globalThis.KeyboardEvent) {
@@ -177,19 +128,21 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
         if (field && (!field.closest("[data-conflict-editor]") || field.closest('[role="search"]'))) return;
       }
       event.preventDefault();
-      if (undoKey) undoRef.current();
-      else redoRef.current();
+      setRevision(undoKey ? history.undo() : history.redo());
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [history]);
 
   function choose(index: number, side: ConflictSide) {
-    const next = applyConflictChoice(textRef.current, index, side);
-    const count = conflictHunks(next).length;
-    const focus = count === 0 ? 0 : Math.min(index, count - 1);
+    if (busyRef.current || history.state !== revision) return;
+    const hunk = hunks[index];
+    if (!hunk) return;
+    const next = applyConflictChoice(text, hunk, side);
+    const remaining = hunks.length - 1;
+    const focus = remaining === 0 ? 0 : Math.min(index, remaining - 1);
     pendingScroll.current = focus;
-    edit(next);
+    setRevision(history.edit(next));
     setActive(focus);
   }
 
@@ -199,7 +152,7 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   }
 
   return (
-    <DiffSearchScope lines={text.split("\n")} className="flex-1" onOpen={() => setWhole(true)}>
+    <DiffSearchScope lines={searchLines} className="flex-1" onOpen={() => setWhole(true)}>
     <div className="flex min-h-0 flex-1 flex-col" data-conflict-editor="">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b px-3">
         <IconButton label={t("git-files.previousConflict")} disabled={blocked || hunks.length === 0 || shown === 0} onClick={() => go(shown - 1)}>
@@ -208,10 +161,10 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
         <IconButton label={t("git-files.nextConflict")} disabled={blocked || hunks.length === 0 || shown >= hunks.length - 1} onClick={() => go(shown + 1)}>
           <ChevronDownIcon />
         </IconButton>
-        <IconButton label={t("git-files.undo")} disabled={blocked || !canUndo} onClick={undo}>
+        <IconButton label={t("git-files.undo")} disabled={blocked || !canUndo} onClick={() => setRevision(history.undo())}>
           <Undo2Icon />
         </IconButton>
-        <IconButton label={t("git-files.redo")} disabled={blocked || !canRedo} onClick={redo}>
+        <IconButton label={t("git-files.redo")} disabled={blocked || !canRedo} onClick={() => setRevision(history.redo())}>
           <Redo2Icon />
         </IconButton>
         <span className="text-xs text-muted-foreground">
@@ -236,17 +189,16 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
       {whole ? <div className={cn("grid min-h-0 flex-1", split && "grid-cols-2")}>
         {split ? <section className="flex min-h-0 min-w-0 flex-col border-r"><MarkerLine>{t("git-files.beforeEdits")}</MarkerLine><pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-5 [tab-size:4]"><SyntaxText path={path} text={initialText.replace(/\r\n/g, "\n")} /></pre></section> : null}
         <section className="flex min-h-0 min-w-0 flex-col"><MarkerLine>{t("git-files.mergedResult")}</MarkerLine><SyntaxTextarea path={path} ref={editor} aria-label={t("git-files.mergedResult")} value={text} disabled={blocked} onChange={(event) => edit(event.target.value)} spellCheck={false} wrap="off" className="min-h-0 flex-1" inputClassName="h-full w-full resize-none p-3 font-mono text-xs leading-5 outline-none [tab-size:4]" /></section>
-      </div> : <div className="min-h-0 flex-1 overflow-auto">
-        <div className="min-w-0 py-2">
-          {segments.map((segment) =>
+      </div> : <ConflictBlocks segments={segments} active={shown} split={split}
+          render={(segment, position) =>
             segment.kind === "text" ? (
               <FitText
                 path={path}
                 disabled={blocked}
-                key={`text-${segment.start}`}
-                value={shownText(segment.text, segment.end < text.length)}
+                key={textGapKey(segments[position - 1])}
+                value={segment.end < text.length ? visibleBody(segment.text) : segment.text}
                 onChange={(value) =>
-                  edit(replaceRange(textRef.current, segment.start, segment.end, storedText(value, segment.end < text.length)))
+                  edit(replaceRange(text, segment.start, segment.end, segment.end < text.length ? value + "\n" : value))
                 }
               />
             ) : (
@@ -278,11 +230,11 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
                 <div className={cn("grid min-w-0", split && "grid-cols-2 divide-x")}>
                   <section className="min-w-0">
                     <MarkerLine>{current}</MarkerLine>
-                    <FitText path={path} disabled={blocked} value={visibleBody(segment.hunk.ours)} label={current} className="bg-diff-del-bg text-diff-del" onChange={(value) => edit(setConflictSide(textRef.current, segment.index, "ours", value))} />
+                    <FitText path={path} disabled={blocked} value={visibleBody(segment.hunk.ours)} label={current} className="bg-diff-del-bg text-diff-del" onChange={(value) => edit(setConflictSide(text, segment.hunk, "ours", value))} />
                   </section>
                   <section className="min-w-0">
                     <MarkerLine>{incoming}</MarkerLine>
-                    <FitText path={path} disabled={blocked} value={visibleBody(segment.hunk.theirs)} label={incoming} className="bg-diff-add-bg text-diff-add" onChange={(value) => edit(setConflictSide(textRef.current, segment.index, "theirs", value))} />
+                    <FitText path={path} disabled={blocked} value={visibleBody(segment.hunk.theirs)} label={incoming} className="bg-diff-add-bg text-diff-add" onChange={(value) => edit(setConflictSide(text, segment.hunk, "theirs", value))} />
                   </section>
                 </div>
                 {segment.hunk.hasBase ? <details>
@@ -290,10 +242,9 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
                   <pre className="overflow-x-auto bg-muted/30 px-3 font-mono text-[12px] leading-5 whitespace-pre text-muted-foreground"><SyntaxText path={path} text={visibleBody(segment.hunk.base) || " "} /></pre>
                 </details> : null}
               </div>
-            ),
-          )}
-        </div>
-      </div>}
+            )
+          }
+      />}
     </div>
     </DiffSearchScope>
   );
@@ -322,17 +273,13 @@ function IconButton({
   );
 }
 
-function shownText(text: string, hideTrailingBreak: boolean): string {
-  return hideTrailingBreak && text.endsWith("\n") ? text.slice(0, -1) : text;
-}
-
-function storedText(value: string, hideTrailingBreak: boolean): string {
-  if (!hideTrailingBreak || value.endsWith("\n")) return value;
-  return `${value}\n`;
-}
-
 function MarkerLine({ children }: { children: string }) {
   return <div className="bg-muted/50 px-3 font-mono text-[12px] leading-5 text-muted-foreground">{children}</div>;
+}
+
+// An editable gap belongs to the preceding conflict, independent of byte offsets.
+function textGapKey(previous?: ConflictSegment) {
+  return previous?.kind === "conflict" ? `after-${previous.index}` : "leading";
 }
 
 function FitText({

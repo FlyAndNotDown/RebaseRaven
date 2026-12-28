@@ -1,33 +1,27 @@
-import { activityApi } from "./activity";
-import { normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
+import { relativeToRepo } from "@/lib/repo-paths";
 
-function containsFolder(parent: string, folder: string) {
-  const prefix = normalizeRepoPath(parent);
-  const path = normalizeRepoPath(folder);
-  const separator = pathsIgnoreCase() ? "\\" : "/";
-  return path === prefix || path.startsWith(prefix.endsWith(separator) ? prefix : prefix + separator);
+function hasSelectedParent(path: string, selected: Map<string, string>) {
+  for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1)) {
+    if (selected.has(path.slice(0, end))) return true;
+  }
+  return false;
 }
 
 /** A recursive scan needs each subtree only once. Reject the entire pick if any folder is outside. */
 export function addScanFolders(root: string, current: string[], chosen: string[]): string[] | null {
-  const separator = pathsIgnoreCase() ? "\\" : "/";
-  if (!root || chosen.some(path => !containsFolder(root, path) || normalizeRepoPath(path).split(separator).includes(".."))) return null;
-  let folders = [...current];
-  for (const path of chosen) {
-    if (folders.some(parent => containsFolder(parent, path))) continue;
-    folders = folders.filter(child => !containsFolder(path, child));
-    folders.push(path);
+  const relative = relativeToRepo(root);
+  if (relative(root) === null) return null;
+  const selected = new Map<string, string>();
+  for (const path of [...current, ...chosen]) {
+    const key = relative(path);
+    if (key === null) return null;
+    if (!selected.has(key)) selected.set(key, path);
+  }
+  const whole = selected.get("");
+  if (whole !== undefined) return [whole];
+  const folders: string[] = [];
+  for (const [key, path] of selected) {
+    if (!hasSelectedParent(key, selected)) folders.push(path);
   }
   return folders;
-}
-
-export async function abortableScan<T>(signal: AbortSignal, id: string, read: () => Promise<T>) {
-  signal.throwIfAborted();
-  const abort = () => { void activityApi.cancel(id).catch(() => {}); };
-  signal.addEventListener("abort", abort, {once: true});
-  try {
-    return await read();
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
 }

@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use super::cli;
-use super::parse::{parse_ztag, path_is_within, spec_field, valid_depot_path};
+use super::parse::{parse_ztag, path_is_within, valid_depot_path};
 use super::workspace::{env_for, workspace_directory_path, workspace_file_spec, P4Connection};
 use crate::error::{AppError, AppResult};
 use crate::git::strip_verbatim_prefix;
@@ -152,14 +152,7 @@ fn pending_change(
     }
     let id = positive_number(id)?.to_string();
     let spec = run(&["change".into(), "-o".into(), id.clone()])?;
-    if spec_field(&spec, "Status") != "pending"
-        || spec_field(&spec, "User") != connection.user
-        || spec_field(&spec, "Client") != connection.client
-    {
-        return Err(AppError::msg(
-            "Choose your own pending changelist in this workspace.",
-        ));
-    }
+    super::review::verify_pending_owner(connection, &spec)?;
     Ok(id)
 }
 

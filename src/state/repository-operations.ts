@@ -1,23 +1,38 @@
-type ReadScope = "commits" | "history" | "stash" | "compare" | "change";
+import { LatestPreview } from "./latest-preview";
+import type { RefObject } from "react";
+import type { RepoSession } from "./session";
+
+export interface GitSessionAccess {
+  operations: RepositoryOperations;
+  sessionsRef: RefObject<Record<string, RepoSession>>;
+  patchSession: (id: string, patch: Partial<RepoSession>) => void;
+}
+
+type ReadScope = "workspace" | "commits" | "history" | "stash" | "change";
 
 // A tab can close and reopen at the same path while a native command is running.
 // Keep its write queue until it drains, but revoke the old tab's publication rights.
 export class RepositoryOperations {
-  private sessions = new Map<string, { revision: number; writing: boolean; reads: Map<ReadScope, symbol> }>();
+  private sessions = new Map<string, { revision: number; writing: boolean; preview: LatestPreview; reads: Map<ReadScope, AbortController> }>();
   private writes = new Map<string, Promise<void>>();
   private background = new Map<string, AbortController>();
 
   private session(id: string) {
     let session = this.sessions.get(id);
     if (!session) {
-      session = { revision: 0, writing: false, reads: new Map() };
+      session = { revision: 0, writing: false, preview: new LatestPreview(), reads: new Map() };
       this.sessions.set(id, session);
     }
     return session;
   }
 
   close(id: string) {
+    const session = this.sessions.get(id);
     this.sessions.delete(id);
+    if (session) {
+      session.preview.cancel();
+      for (const request of session.reads.values()) request.abort();
+    }
     this.background.get(id)?.abort();
   }
 
@@ -28,13 +43,23 @@ export class RepositoryOperations {
 
   latestRead(id: string, scope: ReadScope) {
     const { reads } = this.session(id);
-    const request = Symbol(scope);
+    const previous = reads.get(scope);
+    const request = new AbortController();
     reads.set(scope, request);
-    return () => this.sessions.get(id)?.reads.get(scope) === request;
+    previous?.abort();
+    return request.signal;
+  }
+
+  changePreview(id: string) {
+    return this.session(id).preview;
   }
 
   invalidateRead(id: string, scope: ReadScope) {
-    this.sessions.get(id)?.reads.delete(scope);
+    if (scope === "change") this.sessions.get(id)?.preview.cancel();
+    const reads = this.sessions.get(id)?.reads;
+    const request = reads?.get(scope);
+    reads?.delete(scope);
+    request?.abort();
   }
 
   pendingWrite(id: string) {
@@ -43,8 +68,14 @@ export class RepositoryOperations {
 
   read(id: string) {
     const session = this.session(id);
-    const revision = ++session.revision;
-    return () => this.sessions.get(id) === session && !session.writing && session.revision === revision;
+    const revision = session.revision;
+    const signal = this.latestRead(id, "workspace");
+    // A newer read supersedes this one. A write may update only a subset of
+    // the snapshot, so a watcher must retain changes that the write interrupted.
+    return {
+      valid: () => !signal.aborted && !session.writing && session.revision === revision,
+      interrupted: () => !signal.aborted && session.revision !== revision,
+    };
   }
 
   write<T>(id: string, obsolete: T, task: (ownsSession: () => boolean) => Promise<T>): Promise<T> {

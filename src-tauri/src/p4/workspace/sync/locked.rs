@@ -66,6 +66,7 @@ struct PreviewRow {
     client_file: Option<String>,
     data: Option<String>,
     code0: Option<u32>,
+    total_file_count: Option<serde_json::Value>,
 }
 
 fn exact_depot(path: &str) -> bool {
@@ -82,8 +83,11 @@ enum PreviewEntry {
     UpToDate,
 }
 
-fn preview_entry(line: &str) -> Option<PreviewEntry> {
+fn preview_entry(line: &str, reported_total: &mut Option<u64>) -> Option<PreviewEntry> {
     let row: PreviewRow = serde_json::from_str(line).ok()?;
+    if let Some(total) = row.total_file_count.as_ref().and_then(file_count) {
+        *reported_total = Some(total);
+    }
     if let (Some(depot), Some(local)) = (row.depot_file, row.client_file) {
         return (exact_depot(&depot) && !local.contains('\u{fffd}')).then_some(
             PreviewEntry::File {
@@ -121,13 +125,14 @@ fn prepare(
     let mut targets = BufWriter::new(tempfile::spooled_tempfile(256 * 1024));
     let mut blocked = Vec::new();
     let mut complete = true;
+    let mut reported_total = None;
     let mut count = 0;
     let mut write_error = None;
     let success = preview(&mut |line| {
         if !complete || write_error.is_some() {
             return false;
         }
-        match preview_entry(line) {
+        match preview_entry(line, &mut reported_total) {
             Some(PreviewEntry::UpToDate) => true,
             Some(PreviewEntry::File { depot, local }) => {
                 if let Some(local) = local {
@@ -148,8 +153,10 @@ fn prepare(
         }
     })?;
     if !success || !complete {
+        // A diagnostic can invalidate the filtered target list without
+        // invalidating the server's count for the original scope.
         return Ok(Plan {
-            total: None,
+            total: if success { reported_total } else { None },
             targets: None,
         });
     }
@@ -350,6 +357,26 @@ mod tests {
             assert!(plan.targets.is_none());
         }
         assert!(!output.only_skips());
+    }
+
+    #[test]
+    fn an_unknown_diagnostic_keeps_the_server_count_but_not_partial_targets() {
+        let plan = prepare(
+            "",
+            &mut SyncOutput::default(),
+            |record| {
+                record(
+                    r#"{"depotFile":"//depot/a","clientFile":"C:/work/a","totalFileCount":"3"}"#,
+                );
+                record(r#"{"data":"Unexpected server diagnostic"}"#);
+                Ok(true)
+            },
+            |_| true,
+            || panic!("incomplete preview"),
+        )
+        .unwrap();
+        assert_eq!(plan.total, Some(3));
+        assert!(plan.targets.is_none());
     }
 
     #[test]

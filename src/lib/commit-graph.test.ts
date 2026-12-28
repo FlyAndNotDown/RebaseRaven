@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layoutCommitGraph } from "./commit-graph";
+import { layoutCommitGraph, updateCommitGraph } from "./commit-graph";
 
 function assert(condition: boolean, message: string) {
   expect(condition, message).toBe(true);
@@ -113,4 +113,72 @@ describe("layoutCommitGraph", () => {
   it("does not let a later side child steal the merge", laterSideChildDoesNotStealMerge);
   it("keeps each joining branch's color", mergeLineKeepsBranchColor);
   it("interleaves a side tip by date", sideTipInterleavesByDate);
+});
+
+it("continues merge lanes over pages and invalidates replaced prefixes", () => {
+  const commits = [
+    { id: "merge", parents: ["left", "right"] },
+    { id: "right", parents: ["base"] },
+    { id: "left", parents: ["base"] },
+    { id: "base", parents: [] },
+  ];
+  const first = updateCommitGraph(commits.slice(0, 2));
+  const full = updateCommitGraph(commits, first);
+  expect(full.rows).toEqual(layoutCommitGraph(commits));
+  expect(full.rows[1]).toBe(first.rows[1]);
+  expect(first.rows).toHaveLength(2);
+  expect(updateCommitGraph(first.commits, first)).toBe(first);
+  expect(updateCommitGraph([...first.commits], first).rows).toBe(first.rows);
+  const changed = [commits[0], commits[2], commits[1], commits[3]];
+  expect(updateCommitGraph(changed, full).rows).toEqual(layoutCommitGraph(changed));
+  expect(updateCommitGraph(first.commits, full).rows).toEqual(first.rows);
+});
+
+it("keeps a linear prefix immutable and stops at an already visited parent", () => {
+  const first = { id: "a", parents: ["b"] };
+  const page = updateCommitGraph([first]);
+  const next = updateCommitGraph([first, { id: "b", parents: ["c"] }, { id: "c", parents: ["a"] }], page);
+  expect(next.rows.map(row => row.lines.length)).toEqual([1, 1, 0]);
+  expect(page.lanes).toEqual(["b"]);
+  const fork = updateCommitGraph([first, { id: "b", parents: ["c"] }], page);
+  expect(fork.rows[1].lines).toEqual(next.rows[1].lines);
+});
+
+it("keeps pass-throughs and lane colors across uneven pages of interleaved branches", () => {
+  const width = 12;
+  const commits = Array.from({ length: 120 }, (_, index) => ({
+    id: String(index),
+    parents: index + width < 120 ? [String(index + width)] : [],
+  }));
+  const expected = layoutCommitGraph(commits);
+  let page = updateCommitGraph(commits.slice(0, 3));
+  for (const end of [11, 12, 37, 83, 119, 120]) {
+    const before = page;
+    page = updateCommitGraph(commits.slice(0, end), before);
+    expect(page.rows).toEqual(expected.slice(0, end));
+    expect(before.rows).toEqual(expected.slice(0, before.commits.length));
+  }
+  const middle = page.rows[63];
+  expect(middle.lane).toBe(3);
+  expect(middle.lines).toHaveLength(width);
+  for (const line of middle.lines) {
+    expect(line.to).toBe(line.from);
+    expect(line.color).toBe(line.from);
+  }
+});
+
+it("recognizes earlier parents across many small pages without mutating the cached prefix", () => {
+  const commits = Array.from({ length: 35 }, (_, i) => ({
+    id: String(i), parents: i === 34 ? ["0", "17", "32"] : [String(i + 1)],
+  }));
+  let layout = updateCommitGraph(commits.slice(0, 2));
+  for (let end = 4; end <= 34; end += 2) {
+    const previous = layout;
+    layout = updateCommitGraph(commits.slice(0, end), previous);
+    expect(layout.rows[end - 3]).toBe(previous.rows[end - 3]);
+    expect(previous.rows).toHaveLength(end - 2);
+  }
+  const full = updateCommitGraph(commits, layout);
+  expect(full.rows).toEqual(layoutCommitGraph(commits));
+  expect(full.rows.at(-1)?.lines).toEqual([]);
 });

@@ -1,5 +1,4 @@
 use crate::error::{AppError, AppResult};
-use crate::git::LineEndingChange;
 use base64::Engine;
 use serde::Serialize;
 use std::path::Path;
@@ -9,6 +8,9 @@ use std::path::Path;
 pub struct DiffLine {
     pub kind: String,
     pub content: String,
+    /// Absent for headers, unmarked lines and lines without a final newline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crlf: Option<bool>,
     pub old_lineno: Option<u32>,
     pub new_lineno: Option<u32>,
 }
@@ -21,9 +23,6 @@ pub struct FileDiff {
     pub binary: bool,
     pub truncated: bool,
     pub lines: Vec<DiffLine>,
-    /// Set when the changes are mostly a line-ending conversion.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub line_endings: Option<LineEndingChange>,
 }
 
 #[derive(Debug, Clone, Serialize)]

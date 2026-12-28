@@ -1,47 +1,36 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 export function useFileQuery<T>(
   scope: string,
   query: string,
-  run: (query: string) => Promise<T>,
+  run: (query: string, signal: AbortSignal) => Promise<T>,
   delay = 200,
 ) {
-  const [result, setResult] = useState<{ scope: string; query: string; value: T } | null>(null);
-  const [pending, setPending] = useState(false);
-  const [settled, setSettled] = useState("");
-  const runRef = useRef(run);
+  const [settled, setSettled] = useState<{ scope: string; needle: string; value: T | null } | null>(null);
+  const search = useEffectEvent(run);
   const needle = query.trim();
-  useEffect(() => {
-    runRef.current = run;
-  });
 
   useEffect(() => {
     if (!needle || !scope) return;
-    let live = true;
-    const timer = window.setTimeout(() => {
-      setPending(true);
-      void runRef
-        .current(needle)
-        .then((value) => {
-          if (live) setResult({ scope, query: needle, value });
-        })
-        .catch(() => {
-          if (live) setSettled(`${scope}\n${needle}`);
-        })
-        .finally(() => {
-          if (live) setPending(false);
-        });
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(async () => {
+      const value = await search(needle, signal).catch(() => null);
+      if (!signal.aborted) setSettled({ scope, needle, value });
     }, delay);
     return () => {
-      live = false;
       window.clearTimeout(timer);
+      controller.abort();
+      // Returning to this term must start a new search after success or failure.
+      setSettled(current => current?.scope === scope && current.needle === needle ? null : current);
     };
   }, [needle, scope, delay]);
 
-  const current = result?.query === needle && result.scope === scope;
+  const active = Boolean(needle && scope);
+  const current = settled?.needle === needle && settled.scope === scope;
   return {
-    active: needle.length > 0,
-    searching: needle.length > 0 && settled !== `${scope}\n${needle}` && (pending || !current),
-    result: current && result ? result.value : null,
+    active,
+    searching: active && !current,
+    result: current ? settled.value : null,
   };
 }

@@ -1,59 +1,55 @@
+import { HistoryFooter } from "@/components/history-footer";
+import { useHistoryPaging } from "@/lib/use-history-paging";
+import { Button } from "@/components/ui/button";
+import { useP4FilterOptions } from "./use-p4-filter-options";
+import { useSubmittedSearch } from "./use-submitted-search";
 import { P4FilterMenu as FilterMenu, withCurrent } from "@/components/p4/p4-filter-menu";
 import { P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { t, useTranslation } from "@/i18n";
-import { useEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { DownloadIcon, HistoryIcon } from "lucide-react";
-import { AuthorName, ExactTime } from "@/components/revision-meta";
+import { HistoryMetadata } from "@/components/revision-meta";
 import { ChangeNumber, SubmittedHistoryMarker } from "@/components/p4/change-badge";
 import { P4ChangeFiles } from "@/components/p4/p4-change-files";
 import { P4Diff } from "@/components/p4/p4-diff";
 import { P4GetRevisionDialog, type P4RevisionTarget } from "@/components/p4/p4-get-revision-dialog";
 import { HistorySkeleton } from "@/components/skeletons";
 import {
-  ContextMenu,
+  LazyContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { notifyP4Error } from "@/lib/p4-output-notice";
-import { errorMessage } from "@/lib/git";
+import { p4DisplayError } from "@/lib/p4-operation-preview";
+import { DiffReadError } from "@/components/diff-read-error";
+import { useP4RevisionDiff } from "./use-p4-revision-diff";
 import { changeSummary } from "@/lib/p4";
+import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { type useP4, useP4Pick } from "@/state/p4-context";
-import type { FileDiff } from "@/types/diff";
 import type { P4Changelist } from "@/types/p4";
 
-interface SubmittedSearch {
-  query: string;
-  user: string;
-  client: string;
-  changes: P4Changelist[];
-  hasMore: boolean;
-  scannedThrough: number | null;
-}
-
-export type SubmittedHistoryModel = Pick<ReturnType<typeof useP4>, "submitted" | "submittedHasMore" | "submittedUser" | "submittedClient" | "selectedSubmitted" | "submittedDetail" | "submittedLoading" | "loadSubmitted" | "selectSubmitted" | "setSubmittedFilter" | "searchSubmitted">;
+export type SubmittedHistoryModel = Pick<ReturnType<typeof useP4>, "submitted" | "submittedHasMore" | "submittedUser" | "submittedClient" | "selectedSubmitted" | "submittedDetail" | "submittedLoading" | "submittedDescribing" | "loadSubmitted" | "selectSubmitted" | "setSubmittedFilter" | "searchSubmitted"> & {
+  failure?: { message: string; retry: () => void };
+};
 
 export function P4Submitted({history, historyScope, layout = "columns"}: {history?: SubmittedHistoryModel; historyScope?: string; layout?: "columns" | "stacked"} = {}) {
   const stacked = layout === "stacked";
   useTranslation();
   const context = useP4Pick([
-    "busy", "connection", "getRevision", "listClients", "listUsers",
-    "loadSubmitted", "revisionDiff", "searchSubmitted", "selectSubmitted", "selectedSubmitted",
-    "setSubmittedFilter", "submitted", "submittedClient", "submittedDetail", "submittedHasMore",
-    "submittedLoading", "submittedUser",
+    "busy", "connection", "getRevision",
+    "loadSubmitted", "searchSubmitted", "selectSubmitted", "selectedSubmitted",
+    "setSubmittedFilter", "submitted", "submittedClient", "submittedDetail", "submittedError", "submittedHasMore",
+    "submittedLoading", "submittedDescribing", "submittedUser",
   ]);
   const p4 = history ? {...context, ...history} : context;
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
-  const [users, setUsers] = useState<string[]>([]);
-  const [clients, setClients] = useState<string[]>([]);
-  const [search, setSearch] = useState<SubmittedSearch | null>(null);
-  const [searching, setSearching] = useState(false);
+  const { users, clients, ensureUsers, ensureClients } = useP4FilterOptions(p4.submittedUser);
   const [revisionTarget, setRevisionTarget] = useState<P4RevisionTarget | null>(null);
   const connection = p4.connection;
   const scope = connection ? `${connection.port}\n${connection.client}` : "";
@@ -62,47 +58,32 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     if (!needle) return p4.submitted;
     return p4.submitted.filter((change) => changeMatches(change, needle));
   }, [needle, p4.submitted]);
-  const remoteReady =
-    needle.length > 0 &&
-    search?.query === needle &&
-    search.user === p4.submittedUser &&
-    search.client === p4.submittedClient;
-  const changes = useMemo(() => {
-    if (!needle || !remoteReady || !search) return localMatches;
-    return mergeById(search.changes, localMatches);
-  }, [localMatches, needle, remoteReady, search]);
-  const hasMore = needle ? Boolean(remoteReady && search?.hasMore) : p4.submittedHasMore;
-  const listRef = useRef<HTMLDivElement>(null);
+  const { page: search, searching, loadMore: loadSearchPage, failure: searchFailure } = useSubmittedSearch(needle, scope, p4);
+  const failure = searchFailure
+    ? { message: p4DisplayError(searchFailure.error), retry: searchFailure.retry }
+    : history?.failure;
+  const changes = useMemo(() => search ? mergeById(search.changes, localMatches) : localMatches, [localMatches, search]);
+  const hasMore = needle ? !!search?.hasMore : p4.submittedHasMore;
+  const { viewportRef, viewport, start, end, before, after } = useWindowedRows(changes.length, 28, 12, 640);
   const paging = useRef(false);
   const detail = p4.submittedDetail;
   const selectSubmitted = p4.selectSubmitted;
   const selectedSubmitted = p4.selectedSubmitted;
   const submitted = p4.submitted;
   const submittedLoading = p4.submittedLoading;
-  const selectedRow = submitted.find((change) => change.id === selectedSubmitted) ?? null;
-  const meta = detail ?? selectedRow;
-  const file =
-    picked && detail?.files.some((item) => item.depotPath === picked)
-      ? picked
-      : (detail?.files[0]?.depotPath ?? null);
-  const fileItem = detail?.files.find((item) => item.depotPath === file) ?? null;
-  const diffPath = fileItem?.depotPath ?? "";
-  const diffRev = fileItem?.rev ?? "";
-  const [loadedDiff, setLoadedDiff] = useState<{ key: string; diff: FileDiff | null } | null>(null);
-  const revisionDiff = p4.revisionDiff;
-  const diffKey = diffPath && diffRev ? `${diffPath}\0${diffRev}` : "";
-  const diff = loadedDiff?.key === diffKey ? loadedDiff.diff : null;
-  const diffLoading = diffKey !== "" && loadedDiff?.key !== diffKey;
+  const meta = useMemo(() => detail ?? submitted.find(change => change.id === selectedSubmitted) ?? null,
+    [detail, submitted, selectedSubmitted]);
+  const fileItem = useMemo(() => detail?.files.find(item => item.depotPath === picked) ?? detail?.files[0], [detail, picked]);
+  const file = fileItem?.depotPath ?? null;
+  const { result, loading: diffLoading, retry, diff } = useP4RevisionDiff(fileItem);
   const loadSubmitted = p4.loadSubmitted;
-  const listUsers = p4.listUsers;
-  const listClients = p4.listClients;
   const currentUser = connection?.user ?? "";
-  const loaded = useRef({ scope: "", users: false, clientsFor: "" });
+  const loaded = useRef("");
 
   useEffect(() => {
     if (history) return;
-    if (!connection || loaded.current.scope === scope) return;
-    loaded.current = { scope, users: false, clientsFor: "" };
+    if (!connection || loaded.current === scope) return;
+    loaded.current = scope;
     void loadSubmitted(false);
   }, [connection, history, loadSubmitted, scope]);
 
@@ -111,113 +92,9 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     void selectSubmitted(submitted[0].id);
   }, [selectSubmitted, selectedSubmitted, submitted, submittedLoading]);
 
-  useEffect(() => {
-    if (!diffPath || !diffRev) return;
-    const key = `${diffPath}\0${diffRev}`;
-    let live = true;
-    void revisionDiff(diffPath, diffRev)
-      .then((next) => {
-        if (live) setLoadedDiff({ key, diff: next });
-      })
-      .catch((caught) => {
-        if (!live) return;
-        setLoadedDiff({ key, diff: null });
-        const message = errorMessage(caught);
-        if (message && message !== "Login cancelled") notifyP4Error(message);
-      });
-    return () => {
-      live = false;
-    };
-  }, [diffPath, diffRev, revisionDiff]);
-
-  function ensureUsers() {
-    if (!connection || loaded.current.users) return;
-    loaded.current.users = true;
-    void listUsers()
-      .then(setUsers)
-      .catch(() => {
-        loaded.current.users = false;
-      });
-  }
-
-  function ensureClients(user: string) {
-    if (!connection || !user || loaded.current.clientsFor === user) return;
-    loaded.current.clientsFor = user;
-    void listClients(user)
-      .then(setClients)
-      .catch(() => {
-        loaded.current.clientsFor = "";
-        setClients([]);
-      });
-  }
-
-  const searchSubmitted = p4.searchSubmitted;
-  const submittedUser = p4.submittedUser;
-  const submittedClient = p4.submittedClient;
-
-  useEffect(() => {
-    if (!connection || !needle) return;
-    let live = true;
-    const timer = window.setTimeout(() => {
-      setSearching(true);
-      void searchSubmitted(needle, null, 40, 500)
-        .then((page) => {
-          if (!live || !page) return;
-          setSearch({
-            query: needle,
-            user: submittedUser,
-            client: submittedClient,
-            changes: page.changes,
-            hasMore: page.hasMore,
-            scannedThrough: page.scannedThrough,
-          });
-        })
-        .finally(() => {
-          if (live) setSearching(false);
-        });
-    }, 250);
-    return () => {
-      live = false;
-      window.clearTimeout(timer);
-    };
-  }, [connection, needle, searchSubmitted, submittedClient, submittedUser]);
-
   async function loadMore() {
+    if (needle) return loadSearchPage();
     if (paging.current) return;
-    if (needle) {
-      if (!remoteReady || !search?.hasMore || search.scannedThrough == null || searching) return;
-      paging.current = true;
-      setSearching(true);
-      try {
-        let cursor: number | null = search.scannedThrough;
-        let more = true;
-        let accumulated = search.changes;
-        let rounds = 0;
-        while (more && cursor != null && rounds < 6) {
-          rounds += 1;
-          const page = await searchSubmitted(needle, cursor, 40, 400);
-          if (!page) {
-            more = false;
-            break;
-          }
-          const beforeCount = accumulated.length;
-          accumulated = appendChanges(accumulated, page.changes);
-          more = page.hasMore;
-          cursor = page.scannedThrough;
-          if (accumulated.length > beforeCount) break;
-        }
-        setSearch((current) => {
-          if (!current || current.query !== needle || current.user !== submittedUser || current.client !== submittedClient) {
-            return current;
-          }
-          return { ...current, changes: accumulated, hasMore: more, scannedThrough: cursor };
-        });
-      } finally {
-        paging.current = false;
-        setSearching(false);
-      }
-      return;
-    }
     if (!p4.submittedHasMore || p4.submittedLoading) return;
     paging.current = true;
     try {
@@ -227,34 +104,20 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     }
   }
 
-  const loadMoreRef = useRef(loadMore);
-  const autoLoads = useRef({ key: "", count: 0 });
-  useEffect(() => {
-    loadMoreRef.current = loadMore;
-  });
+  const page = needle ? search : changes.length ? changes : null;
+  useHistoryPaging(viewport, page, hasMore && !searching && !submittedLoading && !searchFailure, loadMore);
 
-  useEffect(() => {
-    const node = listRef.current;
-    if (!node || !hasMore || searching || p4.submittedLoading) return;
-    if (!needle && changes.length === 0) return;
-    if (node.scrollHeight > node.clientHeight + 48) return;
-    const key = `${needle}\n${submittedUser}\n${submittedClient}`;
-    if (autoLoads.current.key !== key) autoLoads.current = { key, count: 0 };
-    if (autoLoads.current.count >= 4) return;
-    autoLoads.current.count += 1;
-    void loadMoreRef.current();
-  }, [changes.length, hasMore, needle, p4.submittedLoading, search?.scannedThrough, searching, submittedClient, submittedUser]);
+  const detailError = history ? null : context.submittedError;
+  const describing = p4.submittedDescribing && !detail && !detailError;
+  const listBusy = needle ? searching : submittedLoading;
 
-  function onScroll(event: UIEvent<HTMLDivElement>) {
-    const node = event.currentTarget;
-    if (node.scrollHeight - node.scrollTop - node.clientHeight > 240) return;
-    void loadMoreRef.current();
-  }
-
-  const describing = Boolean(selectedSubmitted) && !detail && submittedLoading;
-  const listBusy = needle ? searching : submittedLoading && !describing;
-
-  return (
+  return <>
+    {failure ? (
+      <div role="alert" className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs text-destructive">
+        <span className="min-w-0 flex-1 break-words">{failure.message}</span>
+        <Button size="xs" variant="outline" onClick={failure.retry}>{t("common.retry")}</Button>
+      </div>
+    ) : null}
     <ResizablePanelGroup orientation={stacked ? "vertical" : "horizontal"} className="min-h-0 min-w-0 flex-1">
       <ResizablePanel id="p4-submitted-list" defaultSize={stacked ? "48%" : "40%"} minSize={stacked ? "22%" : "28%"} maxSize={stacked ? "75%" : "56%"}>
         <div className="absolute inset-0 flex min-h-0 flex-col">
@@ -271,7 +134,6 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
                   const client = user && user === p4.submittedUser ? p4.submittedClient : "";
                   p4.setSubmittedFilter(user, client);
                   if (user) ensureClients(user);
-                  else setClients([]);
                 }}
               />
               <FilterMenu
@@ -293,7 +155,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
               className="h-8"
             />
           </div>
-          <div ref={listRef} className="relative min-h-0 flex-1 overflow-auto px-1 py-1" onScroll={onScroll}>
+          <div ref={viewportRef} className="@container relative min-h-0 flex-1 overflow-auto px-1 py-1">
             {changes.length === 0 ? (
               listBusy ? (
                 <HistorySkeleton fill label={needle ? t("p4.searchingChangelists") : t("p4.loadingChangelists")} />
@@ -304,54 +166,17 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
               )
             ) : (
               <>
-                {changes.map((change, index) => {
-                  const active = change.id === p4.selectedSubmitted;
-                  return (
-                    <ContextMenu key={change.id}>
-                      <ContextMenuTrigger asChild>
-                        <button
-                          type="button"
-                          className={cn(
-                            "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/70",
-                            active && "bg-muted",
-                          )}
-                          onClick={() => void p4.selectSubmitted(change.id)}
-                        >
-                          <SubmittedHistoryMarker before={index > 0} after={index < changes.length - 1 || hasMore} className="-my-1.5" />
-                          <ChangeNumber id={change.id} />
-                          <span className="min-w-0 flex-1 truncate text-xs">
-                            {changeSummary(change.description) || t("p4.noDescription")}
-                          </span>
-                          <AuthorName vcs="perforce" name={change.user} />
-                          <ExactTime time={change.time} />
-                        </button>
-                      </ContextMenuTrigger>
-                      <ContextMenuContent className="min-w-44">
-                        <ContextMenuItem disabled={p4.busy} onSelect={() => {
-                          void p4.getRevision({
-                            paths: [],
-                            ...(historyScope ? {targets:[{path:historyScope,recursive:true}]} : {changeId:change.id}),
-                            mode: "latest",
-                            value: "",
-                            force: false,
-                            safe: false,
-                            changelistFilesOnly: false,
-                            removeNotInLabel: false,
-                            preview: false,
-                          }).catch(() => { /* The operation reports errors. */ });
-                        }}>
-                          <DownloadIcon />{t("p4.getLatest")}
-                        </ContextMenuItem>
-                        <ContextMenuItem disabled={p4.busy} onSelect={() => setRevisionTarget(historyScope ? {path:historyScope,recursive:true,revision:change.id} : {changeId:change.id,revision:change.id})}><HistoryIcon />{t("p4.getRevision")}</ContextMenuItem>
-                      </ContextMenuContent>
-                    </ContextMenu>
-                  );
-                })}
-                {listBusy ? (
-                  <p className="px-2 py-2 text-center text-xs text-muted-foreground">
-                    {needle ? t("p4.searchingOlderChangelists") : t("p4.loading")}
-                  </p>
-                ) : null}
+                <div style={{ paddingTop: before, paddingBottom: after }}>
+                  {changes.slice(start, end).map((change, offset) => (
+                    <SubmittedRow key={change.id} change={change} active={change.id === selectedSubmitted}
+                      before={start + offset > 0} after={start + offset < changes.length - 1 || hasMore}
+                      busy={p4.busy} historyScope={historyScope} getRevision={p4.getRevision}
+                      selectSubmitted={selectSubmitted} setRevisionTarget={setRevisionTarget} />
+                  ))}
+                </div>
+                {(!needle || search || listBusy) && (
+                  <HistoryFooter loading={listBusy} hasMore={hasMore} />
+                )}
               </>
             )}
           </div>
@@ -364,30 +189,40 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
       <ResizablePanel id="p4-submitted-main" defaultSize={stacked ? "52%" : "60%"} minSize={stacked ? "25%" : "36%"}>
         <ResizablePanelGroup orientation={stacked ? "horizontal" : "vertical"} className="min-h-0 min-w-0">
           <ResizablePanel id="p4-submitted-files" defaultSize={stacked ? "34%" : "32%"} minSize={stacked ? "20%" : "16%"} maxSize={stacked ? "55%" : undefined}>
-            <P4ChangeFiles detail={detail} summary={meta} file={file} loading={Boolean(p4.selectedSubmitted && !detail)} binaryPath={diff?.binary ? diff.path : undefined} onSelect={setPicked} onStream={detail?.stream ? () => setStreamDiff({kind:"submitted", path:detail.stream!.path, change:detail.id}) : undefined} />
+            <P4ChangeFiles detail={detail} summary={meta} file={file} loading={describing} binaryPath={diff?.binary ? diff.path : undefined} onSelect={setPicked} onStream={detail?.stream ? () => setStreamDiff({kind:"submitted", path:detail.stream!.path, change:detail.id}) : undefined} />
           </ResizablePanel>
           <ResizableHandle withHandle />
           <ResizablePanel id="p4-submitted-diff" defaultSize={stacked ? "66%" : "68%"} minSize={stacked ? "30%" : "24%"}>
-            <P4Diff
-              fileSource={file && detail?.files.find((entry) => entry.depotPath === file) ? {kind:"revision",path:file,revision:detail.files.find((entry) => entry.depotPath === file)!.rev} : undefined}
-              diff={diff}
-              loading={diffLoading || (Boolean(p4.selectedSubmitted) && !detail)}
-              empty={
-                !p4.selectedSubmitted
-                  ? t("p4.selectAChangelist")
-                  : detail && detail.files.length === 0
-                    ? t("p4.noFilesInThisChangelist")
-                    : file
-                      ? t("p4.noDifferencesInThisFile")
-                      : t("p4.selectAFileToSeeItsDiff")
-              }
-            />
+            {detailError && selectedSubmitted ? (
+              <div role="alert" className="flex h-full items-start gap-2 overflow-auto p-3 text-xs text-destructive">
+                <span className="min-w-0 flex-1 break-words">{detailError}</span>
+                <Button size="xs" variant="outline" onClick={() => void p4.selectSubmitted(selectedSubmitted)}>
+                  {t("common.retry")}
+                </Button>
+              </div>
+            ) : result?.status === "error" ? (
+              <DiffReadError message={p4DisplayError(result.error)} retry={retry} />
+            ) : (
+              <P4Diff
+                fileSource={fileItem ? { kind: "revision", path: fileItem.depotPath, revision: fileItem.rev } : undefined}
+                diff={diff}
+                loading={diffLoading || describing}
+                empty={
+                  !p4.selectedSubmitted
+                    ? t("p4.selectAChangelist")
+                    : detail && detail.files.length === 0
+                      ? t("p4.noFilesInThisChangelist")
+                      : file
+                        ? t("p4.noDifferencesInThisFile")
+                        : t("p4.selectAFileToSeeItsDiff")
+                }
+              />
+            )}
           </ResizablePanel>
         </ResizablePanelGroup>
       </ResizablePanel>
     </ResizablePanelGroup>
-
-  );
+  </>;
 }
 
 function changeMatches(change: P4Changelist, needle: string) {
@@ -407,7 +242,55 @@ function mergeById(remote: P4Changelist[], local: P4Changelist[]) {
   return [...byId.values()].sort((left, right) => Number(right.id) - Number(left.id));
 }
 
-function appendChanges(current: P4Changelist[], next: P4Changelist[]) {
-  const seen = new Set(current.map((change) => change.id));
-  return [...current, ...next.filter((change) => !seen.has(change.id))];
-}
+const SubmittedRow = memo(function SubmittedRow({
+  change, active, before, after, historyScope, busy, getRevision, selectSubmitted, setRevisionTarget,
+}: Pick<ReturnType<typeof useP4>, "busy" | "getRevision" | "selectSubmitted"> & {
+  change: P4Changelist;
+  active: boolean;
+  before: boolean;
+  after: boolean;
+  historyScope?: string;
+  setRevisionTarget: (target: P4RevisionTarget) => void;
+}) {
+  useTranslation();
+  return (
+    <LazyContextMenu content={() => (
+      <ContextMenuContent className="min-w-44">
+        <ContextMenuItem disabled={busy} onSelect={() => {
+          void getRevision({
+            paths: [],
+            ...(historyScope ? {targets:[{path:historyScope,recursive:true}]} : {changeId:change.id}),
+            mode: "latest",
+            value: "",
+            force: false,
+            safe: false,
+            changelistFilesOnly: false,
+            removeNotInLabel: false,
+            preview: false,
+          }).catch(() => { /* The operation reports errors. */ });
+        }}>
+          <DownloadIcon />{t("p4.getLatest")}
+        </ContextMenuItem>
+        <ContextMenuItem disabled={busy} onSelect={() => setRevisionTarget(historyScope ? {path:historyScope,recursive:true,revision:change.id} : {changeId:change.id,revision:change.id})}><HistoryIcon />{t("p4.getRevision")}</ContextMenuItem>
+      </ContextMenuContent>
+    )}>
+      <ContextMenuTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            "flex h-7 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/70",
+            active && "bg-muted",
+          )}
+          onClick={() => void selectSubmitted(change.id)}
+        >
+          <SubmittedHistoryMarker before={before} after={after} className="-my-1.5" />
+          <ChangeNumber id={change.id} />
+          <span title={change.description} className="min-w-0 flex-1 truncate text-xs">
+            {changeSummary(change.description) || t("p4.noDescription")}
+          </span>
+          <HistoryMetadata vcs="perforce" name={change.user} time={change.time} />
+        </button>
+      </ContextMenuTrigger>
+    </LazyContextMenu>
+  );
+});

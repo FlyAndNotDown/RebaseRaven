@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -14,7 +15,9 @@ const close=vi.fn();let root:Root,container:HTMLDivElement;
 async function render() {await act(async()=>root.render(<TooltipProvider><RepoSettingsDialog open onOpenChange={close}/></TooltipProvider>));}
 function button(text:string) {const found=[...document.querySelectorAll("button")].find(button=>!button.closest(".hidden") && button.textContent?.trim()===text);expect(found,`Missing visible button: ${text}`).toBeDefined();return found!;}
 async function click(text:string) {await act(async()=>button(text).click());}
-async function name(value:string) {await act(async()=>{const field=document.getElementById("repo-config-user.name")!;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(field,value);field.dispatchEvent(new Event("input",{bubbles:true}));});}
+function name(value: string) {
+  return fillText(document.getElementById("repo-config-user.name")!, value);
+}
 beforeEach(()=>{
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();model={snapshot:{repo:{path:"/work/first"}} as WorkspaceSnapshot,setOpenPanel:vi.fn()};
   vi.spyOn(gitApi,"getRepositorySettings").mockResolvedValue({worktree:false,readOnly:false,fingerprint:"initial",fields:[

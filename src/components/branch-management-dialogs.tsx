@@ -1,5 +1,6 @@
 import { ChoiceSelect } from "@/components/ui/choice-select";
-import { useEffect, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useReadRequest } from "@/state/use-read-request";
 import { InfoIcon, Loader2Icon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { Button } from "@/components/ui/button";
@@ -9,29 +10,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { HoverTip } from "@/components/ui/tooltip";
 import { Label } from "@/components/ui/label";
 import { errorMessage, gitApi } from "@/lib/git";
-import { createExclusiveAction } from "@/lib/async-scope";
+import { useDialogSave } from "./use-dialog-save";
+import { RemoteProbeFeedback, useRemoteUrl } from "./remote-url";
 import type { BranchInfo, RemoteInfo, RemotePushSettings } from "@/types/git";
-
-function useDialogSave(onDone: () => void) {
-  const [mutation] = useState(createExclusiveAction);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  function save(action: () => Promise<boolean>) {
-    void mutation.run(async () => {
-      setBusy(true);
-      setFailed(false);
-      try {
-        if (await action()) onDone();
-        else setFailed(true);
-      } catch {
-        setFailed(true);
-      } finally {
-        setBusy(false);
-      }
-    });
-  }
-  return { mutation, busy, failed, setFailed, save };
-}
 
 export function RenameBranchDialog({branch,...props}: {
   branch:BranchInfo;
@@ -56,11 +37,11 @@ function RenameGitItemDialog({originalName,kind,existingNames,onOpenChange,onRen
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState(originalName);
-  const { mutation, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false));
+  const { dismiss, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false), originalName);
   const next = name.trim();
   const taken = next !== originalName && existingNames.includes(next);
   return (
-    <Dialog open onOpenChange={(open) => { if (!mutation.busy) onOpenChange(open); }}>
+    <Dialog open onOpenChange={open => { if (!open) dismiss(); }}>
       <DialogContent>
         <form onSubmit={(event) => {
           event.preventDefault();
@@ -78,7 +59,7 @@ function RenameGitItemDialog({originalName,kind,existingNames,onOpenChange,onRen
             {failed ? <p role="alert" className="text-xs text-destructive">{t(`git.${kind}.renameFailed`)}</p> : null}
           </div>
           <DialogFooter>
-            <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button>
+            <Button variant="outline" disabled={busy} onClick={dismiss}>{t("common.cancel")}</Button>
             <Button type="submit" disabled={!next || next === originalName || taken || busy}>
               {busy ? <Loader2Icon aria-hidden className="animate-spin motion-reduce:animate-none" /> : null}
               <span role={busy ? "status" : undefined}>{t(busy ? `git.${kind}.renamingLabel` : `git.${kind}.rename`)}</span>
@@ -98,11 +79,11 @@ export function BranchUpstreamDialog({ branch, remoteBranches, onOpenChange, onS
 }) {
   const { t } = useTranslation();
   const [upstream, setUpstream] = useState(branch.upstream ?? "");
-  const { mutation, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false));
+  const { dismiss, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false), branch.fullRef);
   const names = remoteBranches.map((item) => item.name);
   const missing = Boolean(upstream && !names.includes(upstream));
   return (
-    <Dialog open onOpenChange={(open) => { if (!mutation.busy) onOpenChange(open); }}>
+    <Dialog open onOpenChange={open => { if (!open) dismiss(); }}>
       <DialogContent>
         <form onSubmit={(event) => {
           event.preventDefault();
@@ -120,7 +101,7 @@ export function BranchUpstreamDialog({ branch, remoteBranches, onOpenChange, onS
             {failed ? <p role="alert" className="text-xs text-destructive">{t("git.branch.upstreamFailed")}</p> : null}
           </div>
           <DialogFooter>
-            <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button>
+            <Button variant="outline" disabled={busy} onClick={dismiss}>{t("common.cancel")}</Button>
             <Button type="submit" disabled={busy || missing || upstream === (branch.upstream ?? "")}>
               {busy ? <Loader2Icon aria-hidden className="animate-spin motion-reduce:animate-none" /> : null}
               <span role={busy ? "status" : undefined}>{t(busy ? "git.branch.saving" : "common.save")}</span>
@@ -139,33 +120,14 @@ export function EditRemoteDialog({ remote, repoPath, onOpenChange, onSave }: {
   onSave: (name: string, url: string) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
-  const [url, setUrl] = useState(remote.url ?? "");
-  const { mutation, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false));
-  const [probeAction] = useState(createExclusiveAction);
-  const [testing, setTesting] = useState(false);
-  const [probe, setProbe] = useState<{ ok: boolean; message: string } | null>(null);
-  const next = url.trim();
-  async function test() {
-    if (!next || mutation.busy) return;
-    await probeAction.run(async () => {
-      setTesting(true);
-      setProbe(null);
-      try {
-        const result = await gitApi.probeRemoteUrl(repoPath, next);
-        setProbe({ ok: true, message: t("git.remote.reachable", { count: result.heads }) });
-      } catch (error) {
-        setProbe({ ok: false, message: errorMessage(error) });
-      } finally {
-        setTesting(false);
-      }
-    });
-  }
+  const { url, setUrl, next, busy, failed, save, testing, test, probe, dismiss } =
+    useRemoteUrl(repoPath, remote.url ?? "", onOpenChange);
   return (
-    <Dialog open onOpenChange={(open) => { if (!mutation.busy) onOpenChange(open); }}>
+    <Dialog open onOpenChange={open => { if (!open) dismiss(); }}>
       <DialogContent>
         <form onSubmit={(event) => {
           event.preventDefault();
-          if (!next || next === remote.url || busy || probeAction.busy) return;
+          if (!next || next === remote.url || busy || testing) return;
           save(() => onSave(remote.name, next));
         }}>
           <DialogHeader>
@@ -174,9 +136,9 @@ export function EditRemoteDialog({ remote, repoPath, onOpenChange, onSave }: {
           </DialogHeader>
           <div className="my-4 grid gap-2">
             <Label htmlFor="edit-remote-url">{t("git.remote.url")}</Label>
-            <Input id="edit-remote-url" autoFocus className="font-mono" value={url} disabled={busy || testing} onChange={(event) => { setUrl(event.target.value); setProbe(null); setFailed(false); }} />
+            <Input id="edit-remote-url" autoFocus className="font-mono" value={url} disabled={busy || testing} onChange={(event) => setUrl(event.target.value)} />
             {remote.pushUrl && remote.pushUrl !== remote.url ? <p className="break-all text-xs text-muted-foreground">{t("git.remote.explicitPushUrl", { url: remote.pushUrl })}</p> : null}
-            {probe ? <p role={probe.ok ? "status" : "alert"} className={probe.ok ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>{probe.message}</p> : null}
+            <RemoteProbeFeedback probe={probe} />
             {failed ? <p role="alert" className="text-xs text-destructive">{t("git.remote.saveFailed")}</p> : null}
           </div>
           <DialogFooter>
@@ -184,7 +146,7 @@ export function EditRemoteDialog({ remote, repoPath, onOpenChange, onSave }: {
               {testing ? <Loader2Icon aria-hidden className="animate-spin motion-reduce:animate-none" /> : null}
               <span role={testing ? "status" : undefined}>{t(testing ? "git.remote.testing" : "git.remote.test")}</span>
             </Button>
-            <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button>
+            <Button variant="outline" disabled={busy} onClick={dismiss}>{t("common.cancel")}</Button>
             <Button type="submit" disabled={!next || next === remote.url || busy || testing}>
               {busy ? <Loader2Icon aria-hidden className="animate-spin motion-reduce:animate-none" /> : null}
               <span role={busy ? "status" : undefined}>{t(busy ? "git.branch.saving" : "common.save")}</span>
@@ -196,36 +158,113 @@ export function EditRemoteDialog({ remote, repoPath, onOpenChange, onSave }: {
   );
 }
 
-export function RemotePushUrlsDialog({repoPath,name,onOpenChange,onSave}: {
-  repoPath:string;
-  name:string;
-  onOpenChange:(open:boolean)=>void;
-  onSave:(name:string,urls:string[],fingerprint:string)=>Promise<boolean>;
+export function RemotePushUrlsDialog({ repoPath, name, onOpenChange, onSave }: {
+  repoPath: string;
+  name: string;
+  onOpenChange: (open: boolean) => void;
+  onSave: (name: string, urls: string[], fingerprint: string) => Promise<boolean>;
 }) {
-  const {t} = useTranslation();
-  const [loaded,setLoaded] = useState<RemotePushSettings|null>(null);
-  const [text,setText] = useState("");
-  const [error,setError] = useState("");
-  const [attempt,setAttempt] = useState(0);
-  const {mutation,busy,failed,setFailed,save} = useDialogSave(() => onOpenChange(false));
-  useEffect(() => {
-    let live = true;
-    void gitApi.remotePushSettings(repoPath,name).then(value => {
-      if (live) {setLoaded(value); setText(value.urls.join("\n")); setError("");}
-    }).catch((caught:unknown) => {if (live) setError(errorMessage(caught));});
-    return () => {live = false;};
-  }, [repoPath,name,attempt]);
-  const urls = text.split(/\r?\n/).filter(line => line.length > 0);
-  const dirty = loaded && JSON.stringify(urls) !== JSON.stringify(loaded.urls);
-  function reload() {setLoaded(null); setError(""); setFailed(false); setAttempt(value => value + 1);}
-  return <Dialog open onOpenChange={open => {if (!mutation.busy) onOpenChange(open);}}><DialogContent className="sm:max-w-xl">
-    <form onSubmit={event => {event.preventDefault(); if (loaded && dirty && !loaded.inherited && !mutation.busy) save(() => onSave(name,urls,loaded.fingerprint));}}>
-      <DialogHeader><DialogTitle>{t("git.remote.editPushUrls")}</DialogTitle><DialogDescription className="font-mono">{name}</DialogDescription></DialogHeader>
-      <div className="my-4 grid gap-3">
-        {loaded ? <><div className="flex items-center gap-2"><Label htmlFor="remote-push-urls">{t("git.remote.pushUrls")}</Label><HoverTip label={t(loaded.inherited ? "git.remote.inheritedPushHint" : "git.remote.pushUrlsHint")}><InfoIcon className="size-3.5 text-muted-foreground" /></HoverTip>{loaded.inherited ? <span className="ml-auto rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground">{t("git.remote.inherited")}</span> : null}</div><Textarea id="remote-push-urls" autoFocus spellCheck={false} value={text} readOnly={loaded.inherited} disabled={busy} className="h-32 min-h-32 resize-none whitespace-pre-wrap break-all font-mono text-xs [field-sizing:fixed]" onChange={event => {setText(event.target.value); setFailed(false);}} />{!urls.length && loaded.fallbackUrls.length ? <div className="grid gap-1 text-xs text-muted-foreground"><span>{t("git.remote.usingFetchUrls")}</span><pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px]">{loaded.fallbackUrls.join("\n")}</pre></div> : null}</> : !error ? <div className="flex min-h-32 items-center justify-center"><Loader2Icon className="size-5 animate-spin text-muted-foreground" /></div> : null}
-        {error || failed ? <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{error || t("git.remote.pushSaveFailed")}</p> : null}
+  const { t } = useTranslation();
+  const load = useCallback(() => gitApi.remotePushSettings(repoPath, name), [repoPath, name]);
+  const { result, retry } = useReadRequest(load);
+  const { mutation, dismiss, busy, failed, setFailed, save } = useDialogSave(() => onOpenChange(false), load);
+  const [draft, setDraft] = useState<string | null>(null);
+  const settings = result?.status === "ready" ? result.value : null;
+  const error = result?.status === "error"
+    ? errorMessage(result.error).trim() || t("git.remote.pushLoadFailed")
+    : failed ? t("git.remote.pushSaveFailed") : null;
+
+  // A new read also replaces the configuration fingerprint that owns the draft.
+  if (!result && draft !== null) setDraft(null);
+  if (!result && failed) setFailed(false);
+  const text = draft ?? settings?.urls.join("\n") ?? "";
+  const urls = useMemo(() => text.split(/\r?\n/).filter(Boolean), [text]);
+  const dirty = settings && (urls.length !== settings.urls.length || urls.some((url, i) => url !== settings.urls[i]));
+  const canSave = dirty && !settings.inherited && !busy;
+
+  return (
+    <Dialog open onOpenChange={open => { if (!open) dismiss(); }}>
+      <DialogContent className="sm:max-w-xl">
+        <form onSubmit={event => {
+          event.preventDefault();
+          if (canSave && settings) save(() => onSave(name, urls, settings.fingerprint));
+        }}>
+          <DialogHeader>
+            <DialogTitle>{t("git.remote.editPushUrls")}</DialogTitle>
+            <DialogDescription className="font-mono">{name}</DialogDescription>
+          </DialogHeader>
+          <div className="my-4 grid gap-3">
+            {settings ? (
+              <PushUrlFields
+                settings={settings}
+                text={text}
+                busy={busy}
+                showFallback={!urls.length}
+                onChange={value => { setDraft(value); setFailed(false); }}
+              />
+            ) : !error ? (
+              <div className="flex min-h-32 items-center justify-center">
+                <Loader2Icon className="size-5 animate-spin text-muted-foreground" />
+              </div>
+            ) : null}
+            {error ? <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{error}</p> : null}
+          </div>
+          <DialogFooter>
+            {error ? (
+              <Button variant="outline" className="mr-auto" disabled={busy} onClick={() => { if (!mutation.busy) retry(); }}>
+                {t("git.remote.reload")}
+              </Button>
+            ) : null}
+            <Button variant="outline" disabled={busy} onClick={dismiss}>{t("common.cancel")}</Button>
+            <Button type="submit" disabled={!canSave}>
+              {busy ? <Loader2Icon className="animate-spin" /> : null}{t("common.save")}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PushUrlFields({ settings, text, busy, showFallback, onChange }: {
+  settings: RemotePushSettings;
+  text: string;
+  busy: boolean;
+  showFallback: boolean;
+  onChange: (text: string) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <div className="flex items-center gap-2">
+        <Label htmlFor="remote-push-urls">{t("git.remote.pushUrls")}</Label>
+        <HoverTip label={t(settings.inherited ? "git.remote.inheritedPushHint" : "git.remote.pushUrlsHint")}>
+          <InfoIcon className="size-3.5 text-muted-foreground" />
+        </HoverTip>
+        {settings.inherited ? (
+          <span className="ml-auto rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            {t("git.remote.inherited")}
+          </span>
+        ) : null}
       </div>
-      <DialogFooter>{error || failed ? <Button variant="outline" className="mr-auto" disabled={busy} onClick={reload}>{t("git.remote.reload")}</Button> : null}<Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button><Button type="submit" disabled={busy || !loaded || loaded.inherited || !dirty}>{busy ? <Loader2Icon className="animate-spin" /> : null}{t("common.save")}</Button></DialogFooter>
-    </form>
-  </DialogContent></Dialog>;
+      <Textarea
+        id="remote-push-urls"
+        autoFocus
+        spellCheck={false}
+        value={text}
+        readOnly={settings.inherited}
+        disabled={busy}
+        className="h-32 min-h-32 resize-none whitespace-pre-wrap break-all font-mono text-xs [field-sizing:fixed]"
+        onChange={event => onChange(event.target.value)}
+      />
+      {showFallback && settings.fallbackUrls.length ? (
+        <div className="grid gap-1 text-xs text-muted-foreground">
+          <span>{t("git.remote.usingFetchUrls")}</span>
+          <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px]">
+            {settings.fallbackUrls.join("\n")}
+          </pre>
+        </div>
+      ) : null}
+    </>
+  );
 }

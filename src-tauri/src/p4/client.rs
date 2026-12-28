@@ -1,12 +1,13 @@
 //! Workspace settings preserve server-managed and unexposed form fields.
-use super::parse::{parse_ztag, set_spec_field, spec_field};
+use super::config::ConfigUpdate;
+use super::parse::{block, parse_ztag, spec_field, stable_spec, update_form, FormEdit};
 use super::review::{allow_empty, run};
-use super::workspace::{connection_after_create, env_for, update_config_file, P4Connection};
+use super::workspace::{connection_after_create, env_for, validate_workspace_root, P4Connection};
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,60 +27,6 @@ pub struct P4WorkspaceSettings {
     pub stream: String,
     pub limit_view_supported: bool,
     pub fingerprint: String,
-}
-
-pub(super) fn stable_spec(spec: &str) -> String {
-    spec.lines()
-        .filter(|line| !line.starts_with("Access:"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-pub(super) fn block(spec: &str, field: &str) -> Vec<String> {
-    let mut active = false;
-    let mut lines = Vec::new();
-    for line in spec.lines() {
-        if line.starts_with(&format!("{field}:")) {
-            active = true;
-            continue;
-        }
-        if active && !line.is_empty() && !line.starts_with(char::is_whitespace) {
-            break;
-        }
-        if active
-            && !line.trim().is_empty()
-            && (!line.trim_start().starts_with('#')
-                || (field == "View" && line.trim_start().starts_with("##")))
-        {
-            lines.push(line.trim_start().to_string());
-        }
-    }
-    lines
-}
-
-pub(super) fn set_block(spec: &str, field: &str, lines: &[String]) -> String {
-    let mut result = String::new();
-    let mut active = false;
-    for line in spec.lines() {
-        if line.starts_with(&format!("{field}:")) {
-            active = true;
-            continue;
-        }
-        if active && !line.is_empty() && !line.starts_with(char::is_whitespace) {
-            active = false;
-        }
-        if !active {
-            result.push_str(line);
-            result.push('\n');
-        }
-    }
-    result.push_str(&format!("{field}:\n"));
-    for line in lines {
-        result.push('\t');
-        result.push_str(line);
-        result.push('\n');
-    }
-    result
 }
 
 fn fingerprint(connection: &P4Connection, spec: &str) -> String {
@@ -123,11 +70,7 @@ pub fn workspace_settings(connection: &P4Connection) -> AppResult<P4WorkspaceSet
 }
 
 fn edited_spec(spec: &str, edit: &P4WorkspaceEdit) -> AppResult<String> {
-    if !Path::new(&edit.root).is_absolute() || edit.root.contains(['\0', '\r', '\n']) {
-        return Err(AppError::msg(
-            "Choose an absolute folder for the workspace.",
-        ));
-    }
+    validate_workspace_root(&edit.root)?;
     if !matches!(
         edit.line_end.as_str(),
         "local" | "unix" | "mac" | "win" | "share"
@@ -165,15 +108,17 @@ fn edited_spec(spec: &str, edit: &P4WorkspaceEdit) -> AppResult<String> {
     {
         return Err(AppError::msg("Enter one valid workspace mapping per line."));
     }
-    let mut updated = set_spec_field(spec, "Root", &edit.root);
-    updated = set_spec_field(&updated, "LineEnd", &edit.line_end);
+    let mut edits = vec![
+        FormEdit::Value("Root", &edit.root),
+        FormEdit::Value("LineEnd", &edit.line_end),
+    ];
     if edit.limit_view != block(spec, "LimitView") {
-        updated = set_block(&updated, "LimitView", &edit.limit_view);
+        edits.push(FormEdit::Block("LimitView", &edit.limit_view));
     }
     if stream.is_empty() {
-        updated = set_block(&updated, "View", &edit.view);
+        edits.push(FormEdit::Block("View", &edit.view));
     }
-    Ok(updated)
+    Ok(update_form(spec, &edits))
 }
 
 pub fn save_workspace(
@@ -205,11 +150,14 @@ pub fn save_workspace(
     }
     let root = PathBuf::from(&edit.root);
     std::fs::create_dir_all(&root)?;
-    super::cli::run_p4_ok(&env_for(connection), &["client", "-i"], Some(&updated))?;
     let mut env = env_for(connection);
+    let config = moving
+        .then(|| ConfigUpdate::prepare(&root, &env))
+        .transpose()?;
+    super::cli::run_p4_ok(&env, &["client", "-i"], Some(&updated))?;
     env.cwd = root.clone();
-    if moving {
-        update_config_file(&root, &env)?;
+    if let Some(config) = config {
+        config.commit()?;
     }
     connection_after_create(&env, &root, &spec_field(&updated, "Stream"))
 }
@@ -238,7 +186,22 @@ mod tests {
         assert_eq!(spec_field(&updated, "Options"), spec_field(SPEC, "Options"));
         assert_eq!(spec_field(&updated, "LineEnd"), "unix");
         assert_eq!(block(&updated, "LimitView"), edit().limit_view);
+        assert_eq!(edited_spec(&updated, &edit()).unwrap(), updated);
     }
+    #[test]
+    fn block_updates_use_the_same_field_boundaries_as_scalar_edits() {
+        let source = "Description:\r\n\tView: example\r\nVIEW: \r\n  # note\r\n\t## inherited\r\n\r\n\t//depot/... //test/...\r\nChangeView:\r\n\t//depot/...@10\r\n";
+        assert_eq!(
+            block(source, "View"),
+            ["## inherited", "//depot/... //test/..."]
+        );
+        let updated = edited_spec(source, &edit()).unwrap();
+        assert!(!updated.contains("VIEW:"));
+        assert_eq!(block(&updated, "View"), edit().view);
+        assert!(updated.contains("\tView: example\n"));
+        assert_eq!(block(&updated, "ChangeView"), ["//depot/...@10"]);
+    }
+
     #[test]
     fn stream_overrides_are_editable_without_rewriting_the_generated_view_or_flags() {
         let spec = format!("{SPEC}Stream: //depot/main\nLimitView:\n\t//depot/main/...\n");

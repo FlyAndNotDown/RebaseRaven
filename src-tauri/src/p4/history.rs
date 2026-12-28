@@ -1,20 +1,21 @@
 //! Explicit file versions shared by text, image and workspace comparisons.
 
 use super::cli;
-use super::parse::{file_type_is_binary, parse_ztag, valid_depot_path};
+use super::parse::{file_type_is_binary, parse_ztag, valid_depot_path, ztag_field};
 use super::review::run;
 use super::workspace::{
     content_file_diff, env_for, workspace_directory_path, workspace_file_spec, P4Connection,
 };
 use crate::diff::FileDiff;
 use crate::error::{AppError, AppResult};
-use crate::git::DiffOptions;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const TEXT_LIMIT: usize = 2 * 1024 * 1024;
+const ANNOTATION_LINES: usize = 20_000;
+const ANNOTATION_LIMIT: &str = "Line history is limited to 2 MiB and 20000 lines.";
+const ANNOTATION_UNAVAILABLE: &str = "Select a live text revision for line history.";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(
@@ -75,21 +76,10 @@ pub fn annotate(
         },
     )?;
     if source.absent || source.binary {
-        return Err(AppError::msg(
-            "Select a live text revision for line history.",
-        ));
+        return Err(AppError::msg(ANNOTATION_UNAVAILABLE));
     }
     let (bytes, truncated) = read_version(connection, &source, TEXT_LIMIT)?;
-    if truncated || bytes.split(|byte| *byte == b'\n').count() > 20_000 {
-        return Err(AppError::msg(
-            "Line history is limited to 2 MiB and 20000 lines.",
-        ));
-    }
-    if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
-        return Err(AppError::msg(
-            "Select a live text revision for line history.",
-        ));
-    }
+    validate_annotation_source(&bytes, truncated)?;
     let output = run(
         connection,
         &[
@@ -103,24 +93,35 @@ pub fn annotate(
     parse_annotations(&output)
 }
 
+fn validate_annotation_source(bytes: &[u8], truncated: bool) -> AppResult<()> {
+    // A final newline terminates the last annotated line, not an extra blank line.
+    if truncated
+        || bytes
+            .split_inclusive(|byte| *byte == b'\n')
+            .nth(ANNOTATION_LINES)
+            .is_some()
+    {
+        return Err(AppError::msg(ANNOTATION_LIMIT));
+    }
+    if bytes.contains(&0) || std::str::from_utf8(bytes).is_err() {
+        return Err(AppError::msg(ANNOTATION_UNAVAILABLE));
+    }
+    Ok(())
+}
+
 fn parse_annotations(output: &str) -> AppResult<Vec<P4BlameLine>> {
     let mut lines = Vec::new();
-    let (mut change, mut user, mut time) = (String::new(), String::new(), String::new());
-    for raw in output.lines() {
-        let Some(tag) = raw.strip_prefix("... ") else {
-            continue;
-        };
-        let (key, value) = tag.split_once(' ').unwrap_or((tag, ""));
+    let (mut change, mut user, mut time) = ("", "", "");
+    for (key, value) in output.lines().filter_map(ztag_field) {
         match key {
-            "upper" => {
-                change.clear();
-                user.clear();
-                time.clear();
-            }
-            "lower" => change = value.to_string(),
-            "user" => user = value.to_string(),
-            "time" => time = value.to_string(),
+            "upper" => (change, user, time) = ("", "", ""),
+            "lower" => change = value,
+            "user" => user = value,
+            "time" => time = value,
             "data" => {
+                if lines.len() >= ANNOTATION_LINES {
+                    return Err(AppError::msg(ANNOTATION_LIMIT));
+                }
                 if change.is_empty()
                     || !change.bytes().all(|byte| byte.is_ascii_digit())
                     || user.is_empty()
@@ -129,9 +130,9 @@ fn parse_annotations(output: &str) -> AppResult<Vec<P4BlameLine>> {
                 }
                 lines.push(P4BlameLine {
                     line: lines.len() + 1,
-                    change: change.clone(),
-                    user: user.clone(),
-                    time: time.clone(),
+                    change: change.to_owned(),
+                    user: user.to_owned(),
+                    time: time.to_owned(),
                     content: value.to_string(),
                 });
             }
@@ -277,13 +278,7 @@ pub(super) fn read_version(
         return Ok((Vec::new(), false));
     }
     if let Some(local) = &version.local {
-        let mut bytes = Vec::new();
-        fs::File::open(local)?
-            .take((limit + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        let truncated = bytes.len() > limit;
-        bytes.truncate(limit);
-        return Ok((bytes, truncated));
+        return Ok(crate::fsutil::read_regular_prefix(local, limit)?);
     }
     cli::read_file_prefix(
         &env_for(connection),
@@ -302,14 +297,13 @@ fn empty_diff(path: &str, binary: bool) -> FileDiff {
         binary,
         truncated: false,
         lines: Vec::new(),
-        line_endings: None,
     }
 }
 
 pub fn compare_files(
     connection: &P4Connection,
     request: &P4CompareRequest,
-    options: DiffOptions,
+    ignore_whitespace: bool,
 ) -> AppResult<P4Comparison> {
     let base = version(connection, &request.path, &request.base)?;
     let head = version(connection, &request.path, &request.head)?;
@@ -338,9 +332,8 @@ pub fn compare_files(
     if let (Some(before), Some(after)) = (&base.spec, &head.spec) {
         let diff = cli::preview_diff(
             &env_for(connection),
-            &["diff2", &cli::unified_diff(options), before, after],
+            &["diff2", cli::unified_diff(ignore_whitespace), before, after],
             path,
-            options.limits(),
         )?;
         return Ok(P4Comparison::Diff { diff });
     }
@@ -399,6 +392,65 @@ mod tests {
 
 #[cfg(test)]
 mod annotation_tests {
+    #[test]
+    fn annotations_bound_the_number_of_returned_records_too() {
+        let mut output = String::from("... upper 10\n... lower 4\n... user alice\n");
+        output.push_str(&"... data\n".repeat(20_000));
+        assert_eq!(super::parse_annotations(&output).unwrap().len(), 20_000);
+        output.push_str("... data extra\n");
+        assert_eq!(
+            super::parse_annotations(&output).unwrap_err().to_string(),
+            super::ANNOTATION_LIMIT
+        );
+    }
+
+    #[test]
+    fn annotation_source_counts_terminated_and_unterminated_lines_consistently() {
+        use super::validate_annotation_source;
+        for ending in ["\n", "\r\n"] {
+            let mut source = format!("text{ending}").repeat(19_999);
+            source.push_str("last");
+            assert!(validate_annotation_source(source.as_bytes(), false).is_ok());
+            source.push_str(ending);
+            assert!(validate_annotation_source(source.as_bytes(), false).is_ok());
+            source.push_str("extra");
+            assert!(validate_annotation_source(source.as_bytes(), false).is_err());
+            source.push_str(ending);
+            assert!(validate_annotation_source(source.as_bytes(), false).is_err());
+        }
+        assert!(validate_annotation_source(b"", false).is_ok());
+        assert!(validate_annotation_source(&vec![b'\n'; 20_000], false).is_ok());
+        assert!(validate_annotation_source(&vec![b'\n'; 20_001], false).is_err());
+    }
+
+    #[test]
+    fn annotation_source_refuses_partial_or_non_text_previews() {
+        use super::validate_annotation_source;
+        assert!(validate_annotation_source(b"partial", true).is_err());
+        assert!(validate_annotation_source(b"zero\0byte", false).is_err());
+        assert!(validate_annotation_source(b"\xff", false).is_err());
+    }
+
+    #[test]
+    fn annotations_cannot_inherit_an_author_from_the_previous_revision() {
+        let output = "... upper 9\n... lower 4\n... user alice\n... data before\n\
+                      ... ... upper 10\n... lower 7\n... data missing metadata";
+        assert!(super::parse_annotations(output).is_err());
+    }
+
+    #[test]
+    fn annotations_accept_repeated_tag_prefixes_without_trimming_the_source() {
+        let output = "... ... upper 9\r\n... ... lower 4\r\n... ... user alice\r\n\
+                      ... ... time 100\r\n... ... data ... source  \r\n... ... data";
+        let lines = super::parse_annotations(output).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].user, "alice");
+        assert_eq!(lines[0].change, "4");
+        assert_eq!(lines[0].time, "100");
+        assert_eq!(lines[0].content, "... source  ");
+        assert_eq!(lines[1].content, "");
+    }
+
     #[test]
     fn annotations_keep_source_whitespace_and_skip_file_metadata() {
         let output = "... depotFile //depot/file\n... time 100\n\n... upper 9\n... lower 3\n... user alice\n... time 2026/01/01 10:00:00\n... data   indented \n\n... upper 9\n... lower 8\n... user bob\n... time 2026/01/02 10:00:00\n... data \n";

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from "@/test/resize-observer";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -18,11 +19,11 @@ const workspace = {
   setConnectionOpen: vi.fn(),
 };
 vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => ({ prefs, updatePrefs }) }));
-vi.mock("@/state/p4-context", () => ({ useP4: () => ({ connection: { client: "example" }, ...workspace, sync }) }));
+vi.mock("@/state/p4-context", () => ({ useP4Pick: () => ({ connection: { client: "example" }, ...workspace, sync }) }));
 let root: Root, container: HTMLDivElement;
 async function render() { await act(async () => root.render(<TooltipProvider><P4Header /></TooltipProvider>)); }
 async function open() { await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Get latest"]')!.click()); }
-beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); setLanguagePreference("en"); vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }); vi.clearAllMocks(); prefs = { ...defaultPrefs }; container = document.createElement("div"); document.body.append(container); root = createRoot(container); });
+beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); setLanguagePreference("en"); stubResizeObserver(); vi.clearAllMocks(); prefs = { ...defaultPrefs }; container = document.createElement("div"); document.body.append(container); root = createRoot(container); });
 afterEach(async () => { workspace.busy = false; await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it("exposes each workspace action directly and disables it while busy", async () => {

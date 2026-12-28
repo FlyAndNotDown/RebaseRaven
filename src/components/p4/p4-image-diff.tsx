@@ -3,11 +3,11 @@ import { ImageComparison } from "@/components/image-diff";
 import { createImageLoader, imageLoadKey } from "@/lib/image-load";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { p4Api } from "@/lib/p4";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import type { P4Connection, P4FileSource } from "@/types/p4";
 
 export function P4ImageDiff({ source, refreshIdentity, captions, single = false }: { source: P4FileSource; refreshIdentity: object; captions?: [string, string]; single?: boolean }) {
-  const { connection } = useP4();
+  const { connection } = useP4Pick(["connection"]);
   const scope = JSON.stringify(connection);
   const sourceKey = JSON.stringify(source);
   const key = imageLoadKey(scope, source);

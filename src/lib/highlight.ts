@@ -1,3 +1,4 @@
+import type { SyntaxSource } from "./syntax-requests";
 import Prism from "prismjs";
 // Order matters: each grammar extends the ones imported before it.
 import "prismjs/components/prism-c";
@@ -20,7 +21,6 @@ import "prismjs/components/prism-scss";
 import "prismjs/components/prism-markdown";
 import "prismjs/components/prism-yaml";
 import "prismjs/components/prism-toml";
-import "prismjs/components/prism-ini";
 import "prismjs/components/prism-bash";
 import "prismjs/components/prism-powershell";
 import "prismjs/components/prism-batch";
@@ -91,7 +91,36 @@ const TOKEN_CLASS: Record<string, string> = {
 const MAX_LINE = 2000;
 const MAX_TOTAL = 400_000;
 
-type Flat = { text: string; cls: string | null };
+// INI is line-oriented. A single configuration value can exceed Prism's line
+// budget, but only the first '=' is needed to color the entire assignment.
+function iniRanges(line: string): TokenRange[] {
+  const start = line.length - line.trimStart().length;
+  const end = line.trimEnd().length;
+  if (start >= end) return [];
+  if (line[start] === ";" || line[start] === "#") return [{ start, end, cls: "comment" }];
+  if (line[start] === "[") {
+    const close = line.indexOf("]", start + 1);
+    const stop = close < 0 ? end : close;
+    return stop > start + 1 ? [{ start: start + 1, end: stop, cls: "tag" }] : [];
+  }
+  const equal = line.indexOf("=", start);
+  if (equal <= start) return [];
+  const keyEnd = line.slice(0, equal).trimEnd().length;
+  const ranges = [{ start, end: keyEnd, cls: "property" }];
+  const valueStart = line.length - line.slice(equal + 1).trimStart().length;
+  if (valueStart < end) ranges.push({ start: valueStart, end, cls: "string" });
+  return ranges;
+}
+
+// Bound both the scan and the number of spans in editable merge previews.
+function highlightIni(lines: string[]): TokenRange[][] {
+  let remaining = 2 * 1024 * 1024;
+  return lines.map((line, index) => {
+    if (index >= 20_000 || line.length > remaining) return [];
+    remaining -= line.length;
+    return iniRanges(line);
+  });
+}
 
 function tokenClass(token: Prism.Token): string | null {
   if (token.type === "title") return TOKEN_CLASS["class-name"];
@@ -104,98 +133,106 @@ function tokenClass(token: Prism.Token): string | null {
   return null;
 }
 
-function flatten(stream: Prism.TokenStream, inherited: string | null, out: Flat[]) {
-  if (typeof stream === "string") {
-    out.push({ text: stream, cls: inherited });
-    return;
+// Prism's greedy generic-function rule rescans even long comments in full.
+// A TypeScript call with type arguments needs both brackets in the same block.
+const plainTypeScript = new WeakMap<Prism.Grammar, Prism.Grammar>();
+function blockGrammar(text: string, grammar: Prism.Grammar) {
+  if (grammar !== Prism.languages.typescript && grammar !== Prism.languages.tsx) return grammar;
+  const open = text.indexOf("<");
+  if (open >= 0 && text.indexOf(">", open + 1) >= 0) return grammar;
+  let plain = plainTypeScript.get(grammar);
+  if (!plain) {
+    plain = { ...grammar };
+    if ("generic-function" in plain) delete plain["generic-function"];
+    plainTypeScript.set(grammar, plain);
   }
-  if (Array.isArray(stream)) {
-    for (const item of stream) flatten(item, inherited, out);
-    return;
-  }
-  flatten(stream.content, tokenClass(stream) ?? inherited, out);
+  return plain;
 }
 
-function withinLimits(lines: string[]): boolean {
-  let total = 0;
-  for (const line of lines) {
-    if (line.length > MAX_LINE) return false;
-    total += line.length;
-    if (total > MAX_TOTAL) return false;
-  }
-  return true;
-}
-
-/** Tokenizes consecutive lines as one block and returns ranges per line. */
-function tokenizeBlock(texts: string[], grammar: Prism.Grammar): TokenRange[][] {
-  const out: TokenRange[][] = texts.map(() => []);
-  const flat: Flat[] = [];
-  flatten(Prism.tokenize(texts.join("\n"), grammar), null, flat);
+/** Consume nested tokens in source order, writing directly to the visible rows. */
+function tokenizeBlock(text: string, grammar: Prism.Grammar, rows: (TokenRange[] | undefined)[]) {
   let line = 0;
   let column = 0;
-  for (const piece of flat) {
-    const parts = piece.text.split("\n");
-    parts.forEach((part, index) => {
-      if (index > 0) {
-        line += 1;
-        column = 0;
-      }
-      if (part && piece.cls && line < out.length) {
-        out[line].push({ start: column, end: column + part.length, cls: piece.cls });
-      }
-      column += part.length;
-    });
-  }
-  return out;
-}
-
-/** Syntax ranges for a whole file, or null when the language is unknown or the text is too large. */
-export function highlightText(lines: string[], language: string): TokenRange[][] | null {
-  const grammar = Prism.languages[language];
-  if (!grammar || !withinLimits(lines)) return null;
-  return tokenizeBlock(lines, grammar);
-}
-
-/**
- * Syntax ranges for every line of a diff, or null when the language is
- * unknown. Each hunk's old side (context and removals) and new side (context
- * and additions) are tokenized as whole blocks, so comments and strings that
- * span lines stay colored; context lines take their colors from the new side.
- */
-export function highlightDiff(
-  lines: { kind: string; text: string }[],
-  language: string,
-): TokenRange[][] | null {
-  const grammar = Prism.languages[language];
-  if (!grammar || !withinLimits(lines.map((line) => line.text))) return null;
-
-  const result: TokenRange[][] = lines.map(() => []);
-  let oldSide: number[] = [];
-  let newSide: number[] = [];
-  const flush = () => {
-    const oldRanges = tokenizeBlock(oldSide.map((index) => lines[index].text), grammar);
-    oldSide.forEach((index, position) => {
-      if (lines[index].kind === "delete") result[index] = oldRanges[position];
-    });
-    const newRanges = tokenizeBlock(newSide.map((index) => lines[index].text), grammar);
-    newSide.forEach((index, position) => {
-      result[index] = newRanges[position];
-    });
-    oldSide = [];
-    newSide = [];
-  };
-  lines.forEach((line, index) => {
-    if (line.kind === "hunk") {
-      flush();
-    } else if (line.kind === "delete") {
-      oldSide.push(index);
-    } else if (line.kind === "add") {
-      newSide.push(index);
+  function visit(stream: Prism.TokenStream, cls: string | null) {
+    if (Array.isArray(stream)) {
+      for (const child of stream) visit(child, cls);
+    } else if (typeof stream !== "string") {
+      visit(stream.content, tokenClass(stream) ?? cls);
     } else {
-      oldSide.push(index);
-      newSide.push(index);
+      let start = 0;
+      for (;;) {
+        const newline = stream.indexOf("\n", start);
+        const end = column + (newline < 0 ? stream.length : newline) - start;
+        if (cls && end > column) rows[line]?.push({ start: column, end, cls });
+        if (newline < 0) {
+          column = end;
+          return;
+        }
+        line++;
+        column = 0;
+        start = newline + 1;
+      }
     }
-  });
-  flush();
-  return result;
+  }
+  visit(Prism.tokenize(text, blockGrammar(text, grammar)), null);
+}
+
+type DiffRow = { kind: string; text: string };
+
+/** Plain text uses the new side only. In a diff, each side needs its own
+ * multiline context, and unchanged rows take their colors from the new side. */
+function highlightRows(texts: string[], language: string, diff?: DiffRow[]): TokenRange[][] | null {
+  if (language === "ini") return highlightIni(texts);
+  const grammar = Prism.languages[language];
+  if (!grammar) return null;
+
+  const oldSide: number[] = [];
+  const newSide: number[] = [];
+  const result: TokenRange[][] = texts.map(() => []);
+  let remaining = MAX_TOTAL;
+  const flush = (side: number[]) => {
+    if (!side.length) return;
+    // Old context is needed to tokenize deletions but never supplies their
+    // neighboring context rows' colors. Skip that side for addition-only hunks.
+    const visible = (index: number) => side === newSide || diff?.[index].kind === "delete";
+    if (side === newSide || side.some(visible)) {
+      const text = side.map(index => texts[index]).join("\n");
+      tokenizeBlock(text, grammar, side.map(index => visible(index) ? result[index] : undefined));
+    }
+    side.length = 0;
+  };
+
+  for (let index = 0; index < texts.length; index++) {
+    const kind = diff?.[index].kind ?? "add";
+    const length = texts[index].length;
+    // Never feed a minified line to Prism or join unrelated tokens across it.
+    // A skipped addition must not interrupt a multiline token on the old side.
+    if (kind === "hunk" || length > MAX_LINE) {
+      if (kind !== "add") flush(oldSide);
+      if (kind !== "delete") flush(newSide);
+      continue;
+    }
+    if (length + 1 > remaining) break;
+    remaining -= length + 1;
+    if (kind !== "add") oldSide.push(index);
+    if (kind !== "delete") newSide.push(index);
+  }
+  flush(oldSide);
+  flush(newSide);
+  return remaining === MAX_TOTAL ? null : result;
+}
+
+export function highlightText(lines: string[], language: string): TokenRange[][] | null {
+  return highlightRows(lines, language);
+}
+
+export function highlightDiff(lines: DiffRow[], language: string): TokenRange[][] | null {
+  const texts = lines.map(line => line.kind === "hunk" ? "" : line.text);
+  return highlightRows(texts, language, lines);
+}
+
+export function highlightSource(source: SyntaxSource) {
+  return source.kind === "diff"
+    ? highlightDiff(source.lines, source.language)
+    : highlightText(source.lines, source.language);
 }

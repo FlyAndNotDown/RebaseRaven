@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,7 +12,6 @@ import { sitemapDocument } from "../site/prerender";
 
 const buildDate = new Date("2026-02-01T12:00:00.000Z");
 const previousDate = new Date("2026-01-01T12:00:00.000Z");
-const digest = (content: string) => createHash("sha256").update(content).digest("hex");
 
 const temporary: string[] = [];
 afterEach(async () => {
@@ -83,93 +83,110 @@ async function publication() {
   }
   await writeFile(path.join(root, "sitemap.xml"), sitemapDocument(buildDate));
   const context = { eventName: "workflow_dispatch", ref: "refs/heads/master", actor: "maintainer", repo: { owner: "maintainer", repo: "sample-app" } };
-  const github = { rest: {
-    repos: {
-      getLatestRelease: vi.fn(async () => ({ data: { tag_name: "v0.0.1", draft: false, prerelease: false } })),
-      getContent: vi.fn(async ({ path: filename }: { path: string }) => ({ data: {
-        type: "file", encoding: "base64", sha: digest(Buffer.from(filename).toString("base64")),
-        content: Buffer.from(filename === "sitemap.xml" ? sitemapDocument(previousDate) : filename).toString("base64"),
-      } })),
-    },
-    git: {
-      getRef: vi.fn(async () => ({ data: { object: { sha: "previous" } } })),
-      createBlob: vi.fn(async ({ content }: { content: string }) => ({ data: { sha: digest(content) } })),
-      createTree: vi.fn(async () => ({ data: { sha: "tree" } })),
-      createCommit: vi.fn(async () => ({ data: { sha: "commit" } })),
-      updateRef: vi.fn(async () => ({})), createRef: vi.fn(async () => ({})),
-    },
-  } };
-  return { github, context, directory: root, tag: "v0.0.1" };
+  const latest = { data: { tag_name: "v0.0.1", draft: false, prerelease: false } };
+  const getLatestRelease = vi.fn(async () => latest);
+  const github = { rest: { repos: { getLatestRelease } } };
+  const remote = await directory();
+  execFileSync("git", ["init", "--bare", "--quiet", remote]);
+  const git = (...args: string[]) => execFileSync("git", [
+    "-c", "user.name=Fixture", "-c", "user.email=test@example.test", ...args,
+  ], { cwd: remote, encoding: "utf8" }).trim();
+  return { github, context, directory: root, tag: latest.data.tag_name, remote, git, latest, getLatestRelease };
 }
 
-describe("atomic website branch", () => {
-  it("updates only the website branch and preserves its parent without force pushing", async () => {
+async function seed(input: Awaited<ReturnType<typeof publication>>, sitemap = sitemapDocument(previousDate)) {
+  const file = path.join(input.directory, "sitemap.xml");
+  await writeFile(file, sitemap);
+  input.git("--work-tree", input.directory, "-c", "core.autocrlf=false", "add", "--force", "--all");
+  const sha = input.git("commit-tree", input.git("write-tree"), "-m", "Prior website");
+  input.git("update-ref", "refs/heads/website", sha);
+  await writeFile(file, sitemapDocument(buildDate));
+  return sha;
+}
+
+describe("atomic website branch", { timeout: 30000 }, () => {
+  it("publishes a complete snapshot with binary assets and drops obsolete files on the next push", async () => {
     const input = await publication();
-    await expect(publishSite(input)).resolves.toBe("commit");
-    expect(input.github.rest.git.createCommit).toHaveBeenCalledWith(expect.objectContaining({ parents: ["previous"] }));
-    expect(input.github.rest.git.updateRef).toHaveBeenCalledExactlyOnceWith({ ...input.context.repo, ref: "heads/website", sha: "commit", force: false });
-    expect(input.github.rest.git.createRef).not.toHaveBeenCalled();
+    const obsolete = path.join(input.directory, "old.woff2");
+    await writeFile(obsolete, "obsolete");
+    const previous = await seed(input);
+    await rm(obsolete);
+    const binary = Buffer.from([0, 255, 13, 10, 128, 0]);
+    await writeFile(path.join(input.directory, "new.woff2"), binary);
+    const sha = await publishSite(input);
+    expect(input.git("for-each-ref", "--format=%(refname)")).toBe("refs/heads/website");
+    expect(input.git("rev-parse", "website")).toBe(sha);
+    expect(input.git("rev-parse", "website^")).toBe(previous);
+    expect(input.git("ls-tree", "--name-only", "website", "old.woff2")).toBe("");
+    expect(execFileSync("git", ["show", "website:new.woff2"], { cwd: input.remote })).toEqual(binary);
   });
 
-  it("preserves each unchanged page's lastmod across repeated builds", async () => {
+  it("preserves unchanged pages' lastmod in the published and local sitemaps", async () => {
     const input = await publication();
+    await seed(input);
     await publishSite(input);
     const sitemap = await readFile(path.join(input.directory, "sitemap.xml"), "utf8");
-    expect(sitemapEntries(sitemap).map((entry: { lastModified: string }) => entry.lastModified))
-      .toEqual([previousDate.toISOString(), previousDate.toISOString()]);
-    expect(input.github.rest.repos.getContent).toHaveBeenCalledWith(expect.objectContaining({ ref: "previous", path: "sitemap.xml" }));
-    const uploaded = input.github.rest.git.createBlob.mock.calls.map(([request]) => Buffer.from(request.content, "base64").toString("utf8"));
-    expect(uploaded).toContain(sitemap);
-    expect(uploaded).not.toContain(sitemapDocument(buildDate));
+    expect(sitemap).toBe(sitemapDocument(previousDate));
+    expect(input.git("show", "website:sitemap.xml")).toBe(sitemap.trim());
   });
 
   it("updates only the changed language page's lastmod", async () => {
     const input = await publication();
+    await seed(input);
     await writeFile(path.join(input.directory, "zh-CN/index.html"), "Updated translated product metadata and content");
     await publishSite(input);
-    expect(sitemapEntries(await readFile(path.join(input.directory, "sitemap.xml"), "utf8"))
+    expect(sitemapEntries(input.git("show", "website:sitemap.xml"))
       .map((entry: { lastModified: string }) => entry.lastModified))
       .toEqual([previousDate.toISOString(), buildDate.toISOString()]);
   });
 
   it("uses build timestamps for the first publication and migration from an undated sitemap", async () => {
-    for (const firstPublication of [false, true]) {
-      const input = await publication();
-      if (firstPublication) input.github.rest.git.getRef.mockRejectedValueOnce(Object.assign(new Error("Missing branch"), { status: 404 }));
-      else input.github.rest.repos.getContent.mockResolvedValueOnce({ data: {
-        type: "file", encoding: "base64", sha: "sitemap",
-        content: Buffer.from(sitemapDocument(previousDate).replace(/<lastmod>[^<]+<\/lastmod>/g, "")).toString("base64"),
-      } });
-      await publishSite(input);
-      expect(await readFile(path.join(input.directory, "sitemap.xml"), "utf8")).toBe(sitemapDocument(buildDate));
-      if (firstPublication) expect(input.github.rest.git.createRef).toHaveBeenCalledExactlyOnceWith({ ...input.context.repo, ref: "refs/heads/website", sha: "commit" });
-    }
+    const input = await publication();
+    await publishSite(input);
+    expect(input.git("show", "website:sitemap.xml")).toBe(sitemapDocument(buildDate).trim());
+
+    const legacy = await publication();
+    const undated = sitemapDocument(previousDate).replace(/<lastmod>[^<]+<\/lastmod>/g, "");
+    await seed(legacy, undated);
+    await publishSite(legacy);
+    expect(legacy.git("show", "website:sitemap.xml")).toBe(sitemapDocument(buildDate).trim());
   });
 
-  it("does not publish when the previous sitemap cannot be read", async () => {
+  it("does not overwrite a concurrent website publication", async () => {
     const input = await publication();
-    input.github.rest.repos.getContent.mockRejectedValueOnce(Object.assign(new Error("Unavailable"), { status: 503 }));
-    await expect(publishSite(input)).rejects.toThrow("Unavailable");
-    expect(input.github.rest.git.updateRef).not.toHaveBeenCalled();
+    const previous = await seed(input);
+    input.getLatestRelease.mockResolvedValueOnce(input.latest).mockImplementationOnce(async () => {
+      const tree = input.git("rev-parse", previous + "^{tree}");
+      const other = input.git("commit-tree", tree, "-p", previous, "-m", "Concurrent update");
+      input.git("update-ref", "refs/heads/website", other);
+      return input.latest;
+    });
+    await expect(publishSite(input)).rejects.toThrow();
+    expect(input.git("log", "-1", "--format=%s", "website")).toBe("Concurrent update");
+  });
+
+  it("rejects hidden files before publishing the build directory", async () => {
+    const input = await publication();
+    await writeFile(path.join(input.directory, ".unexpected"), "hidden");
+    await expect(publishSite(input)).rejects.toThrow("Invalid website asset");
+    expect(input.git("for-each-ref")).toBe("");
   });
 
   it("does not publish a stale release or an upload interrupted by a newer release", async () => {
     for (const late of [false, true]) {
       const input = await publication();
-      const next = { data: { tag_name: "v0.0.2", draft: false, prerelease: false } };
-      if (late) input.github.rest.repos.getLatestRelease.mockResolvedValueOnce({ data: { tag_name: "v0.0.1", draft: false, prerelease: false } });
-      input.github.rest.repos.getLatestRelease.mockResolvedValue(next);
+      if (late) input.getLatestRelease.mockResolvedValueOnce(input.latest);
+      input.getLatestRelease.mockResolvedValue({ data: { tag_name: "v0.0.2", draft: false, prerelease: false } });
       await expect(publishSite(input)).rejects.toThrow("latest public stable release");
-      expect(input.github.rest.git.updateRef).not.toHaveBeenCalled();
-      expect(input.github.rest.git.createRef).not.toHaveBeenCalled();
+      expect(input.git("for-each-ref")).toBe("");
     }
   });
 
-  it("rejects non-owner and source-branch publication before uploading assets", async () => {
+  it.each([{ ref: "refs/heads/dev" }, { actor: "other" }])("rejects unauthorized publication from %j", async override => {
     const input = await publication();
-    input.context.ref = "refs/heads/dev";
+    Object.assign(input.context, override);
     await expect(publishSite(input)).rejects.toThrow("Only the repository owner");
-    expect(input.github.rest.git.createBlob).not.toHaveBeenCalled();
+    expect(input.git("for-each-ref")).toBe("");
   });
 });
 

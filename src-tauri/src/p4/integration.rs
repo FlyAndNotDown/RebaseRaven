@@ -5,8 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::client::stable_spec;
-use super::parse::{parse_ztag, spec_field};
+use super::parse::{parse_ztag, spec_field, stable_spec};
 use super::review::{allow_empty, hash_file, number, pending_change, run, P4ReconcileFile, STALE};
 use super::specs::{read_spec, P4SpecKind};
 use super::workspace::P4Connection;

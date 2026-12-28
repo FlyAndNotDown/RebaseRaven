@@ -1,4 +1,7 @@
-import { p4ComparisonDiff, type P4Comparison } from "@/lib/p4-comparison";
+import { withCancellableRead } from "./activity";
+import { joinRoot } from "./file-search";
+import { compareP4Text } from "./compare-p4-text";
+import type { P4Comparison } from "@/lib/p4-comparison";
 import { Channel, Resource, invoke } from "@tauri-apps/api/core";
 import { t } from "@/i18n";
 import type {
@@ -17,6 +20,8 @@ import type {
   P4WorkspaceSettings,
   P4ChangePage,
   P4Changelist,
+  P4RevertFile,
+  P4SubmitSelection,
   P4CheckedConnection,
   P4Connection,
   P4CreateRequest,
@@ -42,12 +47,11 @@ import type {
   P4FileSource,
   P4RevisionPage,
   P4HistoryCursor,
-  P4PathHistoryRequest,
+  P4HistoryRequest,
 } from "@/types/p4";
-import type { DiffOptions, FileDiff, ImagePair } from "@/types/diff";
-import { defaultDiffOptions } from "@/lib/prefs";
+import type { FileDiff, ImagePair } from "@/types/diff";
 import { reportP4Availability, reportP4Error } from "./executable-availability";
-import { pathsIgnoreCase } from "@/lib/format";
+import { pathsIgnoreCase, stripWindowsPrefix } from "@/lib/format";
 import type { P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";
 import type { P4SpecKind, P4SpecEdit, P4Spec, P4SpecPage, P4LabelFiles, P4LabelTagRequest, P4LabelTagPreview } from "@/types/p4-specs";
 import type { P4StreamWork, P4StreamWorkRequest, P4StreamWorkPreview, P4StreamDiffRequest, P4StreamSetup, P4StreamSpec, P4StreamSpecEdit } from "@/types/p4-stream-specs";
@@ -76,8 +80,8 @@ export const p4Api = {
   streamWork: (connection: P4Connection) => call<P4StreamWork>("p4_stream_work", {connection}),
   previewStreamWork: (connection: P4Connection, request: P4StreamWorkRequest) => call<P4StreamWorkPreview>("p4_preview_stream_work", {connection, request}),
   applyStreamWork: (connection: P4Connection, request: P4StreamWorkRequest, fingerprint: string) => call<P4StreamWork>("p4_apply_stream_work", {connection, request, fingerprint}),
-  streamChangeDiff: (connection: P4Connection, request: P4StreamDiffRequest, options: DiffOptions = defaultDiffOptions) =>
-    call<FileDiff>("p4_stream_change_diff", {connection, request, options}),
+  streamChangeDiff: (connection: P4Connection, request: P4StreamDiffRequest, ignoreWhitespace = false) =>
+    call<FileDiff>("p4_stream_change_diff", {connection, request, ignoreWhitespace}),
 
   newStreamSpec: (connection: P4Connection, setup: P4StreamSetup) => call<P4StreamSpec>("p4_new_stream_spec", {connection, setup}),
   readStreamSpec: (connection: P4Connection, path: string) => call<P4StreamSpec>("p4_read_stream_spec", {connection, path}),
@@ -95,54 +99,30 @@ export const p4Api = {
   open: (path: string, onPreview?: (partial: Extract<P4OpenResult, {status: "ready"}>) => void) =>
     readWithPreview<P4OpenResult, Extract<P4OpenResult, {status: "ready"}>>("p4_open", { path }, onPreview),
   pendingFiles: (connection: P4Connection, paths: string[]) => call<{ change: string; file: P4File }[]>("p4_pending_files", { connection, paths }),
-  refreshPending: (connection: P4Connection, onPreview?: (partial: P4Changelist[]) => void) =>
-    readWithPreview<P4Changelist[], P4Changelist[]>("p4_refresh_pending", { connection }, onPreview),
-  submitted: (
-    connection: P4Connection,
-    user: string,
-    client: string,
-    limit = 50,
-    before?: number | null,
-  ) => call<P4ChangePage>("p4_submitted", { connection, user, client, limit, before: before ?? null }),
-  searchSubmitted: (
-    connection: P4Connection,
-    user: string,
-    client: string,
-    query: string,
-    before: number | null,
-    matchLimit: number,
-    scanLimit: number,
-  ) =>
-    call<P4ChangePage>("p4_search_submitted", {
-      connection,
-      user,
-      client,
-      query,
-      before,
-      matchLimit,
-      scanLimit,
-    }),
+  refreshPending: (connection: P4Connection, onPreview?: (partial: P4Changelist[]) => void, activityId?: string, fresh = false) =>
+    readWithPreview<P4Changelist[], P4Changelist[]>("p4_refresh_pending", { connection, fresh, activityId: activityId ?? null }, onPreview),
+  submitted: (connection: P4Connection, path: string | null, request: P4HistoryRequest, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<P4ChangePage>("p4_submitted", { connection, path, request, activityId })),
   listUsers: (connection: P4Connection) => call<string[]>("p4_list_users", { connection }),
   listClients: (connection: P4Connection, user: string) =>
     call<string[]>("p4_list_clients", { connection, user }),
-  describe: (connection: P4Connection, changeId: string) =>
-    call<P4Describe>("p4_describe", { connection, changeId }),
-  openedDiff: (connection: P4Connection, path: string, options: DiffOptions = defaultDiffOptions) =>
-    call<P4OpenedDiff>("p4_opened_diff", { connection, path, options }),
+  describe: (connection: P4Connection, changeId: string, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<P4Describe>("p4_describe", { connection, changeId, activityId })),
+  openedDiff: (connection: P4Connection, path: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<P4OpenedDiff>("p4_opened_diff", { connection, path, ignoreWhitespace, activityId })),
   revisionTargets: (connection: P4Connection, changeId: string) => call<string[]>("p4_revision_targets", { connection, changeId }),
-  shelfDiff: (connection: P4Connection, depotPath: string, changeId: string, options: DiffOptions = defaultDiffOptions) =>
-    call<FileDiff>("p4_shelf_diff", { connection, depotPath, changeId, options }),
+  shelfDiff: (connection: P4Connection, depotPath: string, changeId: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<FileDiff>("p4_shelf_diff", { connection, depotPath, changeId, ignoreWhitespace, activityId })),
   imagePair: (connection: P4Connection, source: P4FileSource) => call<ImagePair>("p4_image_pair", {connection, source}),
-  annotate: (connection: P4Connection, depotPath: string, revision: string) => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision }),
-  compareFiles: (connection: P4Connection, request: P4CompareRequest, options: DiffOptions = defaultDiffOptions) =>
-    call<P4Comparison>("p4_compare_files", { connection, request, options })
-      .then((result) => p4ComparisonDiff(result, options)),
-  revisionDiff: (connection: P4Connection, depotPath: string, rev: string, options: DiffOptions = defaultDiffOptions) =>
-    call<FileDiff>("p4_revision_diff", { connection, depotPath, rev, options }),
-  filelog: (connection: P4Connection, path: string, cursor: P4HistoryCursor | null = null) =>
-    call<P4RevisionPage>("p4_filelog", { connection, path, cursor }),
-  pathHistory: (connection: P4Connection, path: string, request: P4PathHistoryRequest) =>
-    call<P4ChangePage>("p4_path_history", {connection, path, request}),
+  annotate: (connection: P4Connection, depotPath: string, revision: string, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision, activityId })),
+  compareFiles: (connection: P4Connection, request: P4CompareRequest, ignoreWhitespace = false) =>
+    call<P4Comparison>("p4_compare_files", { connection, request, ignoreWhitespace })
+      .then((result) => compareP4Text(result, ignoreWhitespace)),
+  revisionDiff: (connection: P4Connection, depotPath: string, rev: string, ignoreWhitespace: boolean, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<FileDiff>("p4_revision_diff", { connection, depotPath, rev, ignoreWhitespace, activityId })),
+  filelog: (connection: P4Connection, path: string, cursor: P4HistoryCursor | null, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<P4RevisionPage>("p4_filelog", { connection, path, cursor, activityId })),
   locate: (connection: P4Connection, path: string) =>
     call<P4Location>("p4_locate", { connection, path }),
   listDir: (connection: P4Connection, relative: string, onNames?: (entries: P4DirEntry[]) => void) =>
@@ -151,9 +131,8 @@ export const p4Api = {
     call<P4DirEntry[]>("p4_list_depot", { connection, path }),
   listingStatus: (connection: P4Connection, directory: string, depot: boolean) =>
     call<P4EntryStatus[]>("p4_listing_status", { connection, directory, depot }),
-  searchDepot: (connection: P4Connection, query: string) =>
-    call<P4FileSearch>("p4_search_depot", { connection, query }),
-  cancelDepotSearch: (connection: P4Connection) => call<void>("p4_cancel_depot_search", { connection }),
+  searchDepot: (connection: P4Connection, query: string, signal: AbortSignal) =>
+    withCancellableRead(signal, activityId => call<P4FileSearch>("p4_search_depot", { connection, query, activityId })),
   openWorkspaceSearch: async (connection: P4Connection, query: string) => {
     const rid = await call<number>("p4_open_workspace_search", {connection, query});
     const resource = new Resource(rid);
@@ -172,8 +151,8 @@ export const p4Api = {
   workspaceSettings: (connection: P4Connection) => call<P4WorkspaceSettings>("p4_workspace_settings", {connection}),
   saveWorkspace: (connection: P4Connection, edit: P4WorkspaceEdit, fingerprint: string) =>
     call<P4Connection>("p4_save_workspace", { connection, edit, fingerprint }),
-  submit: (connection: P4Connection, changeId: string, description: string) =>
-    call<void>("p4_submit", { connection, changeId, description }),
+  submit: (connection: P4Connection, changeId: string, description: string, selection: P4SubmitSelection) =>
+    call<void>("p4_submit", { connection, changeId, description, selection }),
   saveChange: (connection: P4Connection, changeId: string, description: string) =>
     call<string>("p4_save_change", { connection, changeId, description }),
   newChange: (connection: P4Connection, description: string) =>
@@ -184,10 +163,10 @@ export const p4Api = {
     call<void>("p4_move_file", { connection, source, destination }),
   reopen: (connection: P4Connection, changeId: string, files: string[]) =>
     call<void>("p4_reopen", { connection, changeId, files }),
-  revert: (connection: P4Connection, files: string[], wipe?: string[]) =>
-    call<void>("p4_revert", { connection, files, wipe: wipe ?? null }),
+  revert: (connection: P4Connection, files: P4RevertFile[], deleteAdded: boolean) =>
+    call<void>("p4_revert", { connection, files, deleteAdded }),
   revertUnchanged: (connection: P4Connection, scope: {changeId?:string; paths?:string[]} = {}) => call<void>("p4_revert_unchanged", { connection, changeId:scope.changeId ?? null, paths:scope.paths ?? [] }),
-  submitShelf: (connection: P4Connection, changeId: string, description: string) => call<void>("p4_submit_shelf", {connection, changeId, description}),
+  submitShelf: (connection: P4Connection, changeId: string, description: string, selection: P4SubmitSelection) => call<void>("p4_submit_shelf", {connection, changeId, description, selection}),
   shelve: (connection: P4Connection, changeId: string, files?: string[]) =>
     call<void>("p4_shelve", { connection, changeId, files: files ?? null }),
   deleteShelf: (connection: P4Connection, changeId: string) =>
@@ -197,15 +176,16 @@ export const p4Api = {
   manualResolveExternal: (connection: P4Connection, path: string, text: string, fingerprint: string, tool: string) => call<string>("p4_manual_resolve_external", { connection, path, text, fingerprint, tool }),
   manualResolveApply: (connection: P4Connection, path: string, text: string, fingerprint: string) =>
     call<void>("p4_manual_resolve_apply", { connection, path, text, fingerprint }),
-  resolveView: (connection: P4Connection, path: string, options: DiffOptions = defaultDiffOptions) =>
-    call<P4ResolveView>("p4_resolve_view", { connection, path, options }),
+  resolveView: (connection: P4Connection, path: string, ignoreWhitespace = false) =>
+    call<P4ResolveView>("p4_resolve_view", { connection, path, ignoreWhitespace }),
   resolveAccept: (connection: P4Connection, path: string, mode: "yours" | "theirs" | "merge") =>
     call<void>("p4_resolve_accept", { connection, path, mode }),
   sync: (connection: P4Connection, paths: string[], activityId?: string, autoResolve = false) =>
     call<P4SyncResult>("p4_sync", { connection, paths, autoResolve, activityId: activityId ?? null }),
   getRevision: (connection: P4Connection, request: P4GetRevision, activityId?: string) =>
     call<string | P4SyncSummary>("p4_get_revision", { connection, request, activityId: activityId ?? null }),
-  listShelves: (connection: P4Connection, user: string, client: string, before: number | null) => call<P4ChangePage>("p4_list_shelves", { connection, user, client, before }),
+  listShelves: (connection: P4Connection, user: string, client: string, before: number | null, loaded: number, activityId: string) =>
+    call<P4ChangePage>("p4_list_shelves", { connection, user, client, before, loaded, activityId }),
   shelfDetail: (connection: P4Connection, changeId: string, pending = false) => call<P4Changelist>("p4_shelf_detail", { connection, changeId, pending }),
   previewUnshelve: (connection: P4Connection, request: P4UnshelveRequest) => call<P4OperationPreview>("p4_preview_unshelve", { connection, request }),
   restoreShelf: (connection: P4Connection, request: P4UnshelveRequest, fingerprint?: string) =>
@@ -275,6 +255,10 @@ export function formatSyncCounts({updated, added, deleted}: Pick<P4SyncSummary, 
   return [head, ...rest].join(t("p4.sync.separator")) + t("p4.sync.punctuation");
 }
 
+export function ownsChange(change: P4Changelist, connection: P4Connection | null) {
+  return !!connection && change.user === connection.user && change.client === connection.client;
+}
+
 export function changeSummary(description: string): string {
   return description
     .split("\n")
@@ -311,9 +295,13 @@ export function sharedDepotDirectory(files: readonly { depotPath: string }[]): s
   return prefix;
 }
 
+export function workspaceFilePath(root: string, relative: string) {
+  return joinRoot(root, pathsIgnoreCase() ? relative.replace(/\\/g, "/") : relative);
+}
+
 export function relativeToRoot(root: string, path: string, ignoreCase = pathsIgnoreCase()): string {
   if (!root) return "";
-  const parts = (value: string) => (ignoreCase ? value.replace(/\\/g, "/") : value).replace(/\/+$/, "").split("/");
+  const parts = (value: string) => (ignoreCase ? stripWindowsPrefix(value).replace(/\\/g, "/") : value).replace(/\/+$/, "").split("/");
   const rootParts = parts(root);
   const pathParts = parts(path);
   if (rootParts.includes("..") || pathParts.includes("..")) return "";

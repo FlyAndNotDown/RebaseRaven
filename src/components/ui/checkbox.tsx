@@ -4,6 +4,7 @@ import * as React from "react"
 import { cn } from "cn"
 import { Checkbox as CheckboxPrimitive } from "radix-ui"
 
+import { MinusIcon } from "lucide-react"
 import { IconPlaceholder } from "@/components/icon-placeholder"
 
 function Checkbox({
@@ -23,13 +24,13 @@ function Checkbox({
         data-slot="checkbox-indicator"
         className="grid place-content-center text-current transition-none [&>svg]:size-3.5"
       >
-        <IconPlaceholder
+        {props.checked === "indeterminate" ? <MinusIcon /> : <IconPlaceholder
           lucide="CheckIcon"
           tabler="IconCheck"
           hugeicons="Tick02Icon"
           phosphor="CheckIcon"
           remixicon="RiCheckLine"
-        />
+        />}
       </CheckboxPrimitive.Indicator>
     </CheckboxPrimitive.Root>
   )

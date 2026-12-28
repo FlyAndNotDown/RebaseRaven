@@ -12,7 +12,7 @@ const calls = vi.hoisted(() => ({setView:vi.fn(),setP4View:vi.fn(),updatePrefs:v
 let prefs:AppPrefs;
 let vcs:"git"|"perforce";
 vi.mock("@/state/git-context", () => ({useGitPick:() => ({...calls,prefs,view:"changes",activeTab:{kind:"repo",vcs},openPanel:null})}));
-vi.mock("@/state/p4-context", () => ({useP4:() => ({view:"pending",setView:calls.setP4View})}));
+vi.mock("@/state/p4-context", () => ({useP4Pick:() => ({view:"pending",setView:calls.setP4View})}));
 vi.mock("@/components/lazy-dialogs", () => ({SettingsDialog:() => null}));
 let root:Root, container:HTMLDivElement;
 function rows() { return [...container.querySelectorAll<HTMLButtonElement>('[data-sidebar-view]')]; }
@@ -54,6 +54,17 @@ it("saves the final drop even when movement and release occur before the next re
 it("restores the original order without saving when a drag is cancelled", async () => {
   await render();await press("pending");await move(1000);expect(order().at(-1)).toBe("pending");await release("pointercancel");
   expect(order()).toEqual(defaultPrefs.p4SidebarOrder);expect(calls.updatePrefs).not.toHaveBeenCalled();
+});
+
+it("restores the saved order when the window loses focus during a drag", async () => {
+  await render();
+  await press("pending");
+  await move(1000);
+  expect(order().at(-1)).toBe("pending");
+  await act(async () => { window.dispatchEvent(new Event("blur")); });
+  await release();
+  expect(order()).toEqual(defaultPrefs.p4SidebarOrder);
+  expect(calls.updatePrefs).not.toHaveBeenCalled();
 });
 
 it("does not save an unfinished drag into another repository type", async () => {

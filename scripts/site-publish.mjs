@@ -1,4 +1,7 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { promisify } from "node:util";
 import path from "node:path";
 import { assertReleaseOwner, releaseAssets, validateUpdaterSignature } from "./release-github.mjs";
 import { parseReleaseTag } from "./release-version.mjs";
@@ -56,33 +59,27 @@ async function siteFiles(directory, prefix = "") {
   return files.sort();
 }
 
-async function preserveSitemapDates({ github, repository, previous, tree, sitemap }) {
-  if (!previous) return sitemap;
-  const previousFile = async (filename) => {
-    try {
-      const { data } = await github.rest.repos.getContent({ ...repository, ref: previous, path: filename });
-      if (data.type !== "file") throw new Error(`Invalid published website asset: ${filename}.`);
-      return data;
-    } catch (error) { if (error.status !== 404) throw error; }
-  };
-  const published = await previousFile("sitemap.xml");
-  if (!published) return sitemap;
-  if (published.encoding !== "base64") throw new Error("Cannot read the published sitemap.");
-  const dates = new Map(sitemapEntries(Buffer.from(published.content, "base64").toString("utf8"))
-    .map((entry) => [entry.location, entry.lastModified]));
-  const replacements = await Promise.all(sitemapEntries(sitemap).map(async (entry) => {
+const run = promisify(execFile);
+
+async function preserveSitemapDates(git, previous, sitemap) {
+  if (!(await git("ls-tree", "--name-only", previous, "--", "sitemap.xml"))) return sitemap;
+  const published = await git("show", `${previous}:sitemap.xml`);
+  const dates = new Map(sitemapEntries(published).map(entry => [entry.location, entry.lastModified]));
+  const changed = new Set((await git("diff", "--cached", "--no-renames", "--name-only", previous)).split("\n"));
+  for (const entry of sitemapEntries(sitemap)) {
     const lastModified = dates.get(entry.location);
-    if (!validSitemapDate(lastModified)) return [entry.xml, entry.xml];
     const filename = `${new URL(entry.location).pathname.slice(1)}index.html`;
-    const page = await previousFile(filename);
-    if (page?.sha !== tree.find((asset) => asset.path === filename)?.sha) return [entry.xml, entry.xml];
-    return [entry.xml, entry.xml.replace(/<lastmod>[^<]+<\/lastmod>/, `<lastmod>${lastModified}</lastmod>`)];
-  }));
-  for (const [before, after] of replacements) sitemap = sitemap.replace(before, after);
+    if (validSitemapDate(lastModified) && !changed.has(filename)) {
+      sitemap = sitemap.replace(entry.xml, entry.xml.replace(/<lastmod>[^<]+<\/lastmod>/, `<lastmod>${lastModified}</lastmod>`));
+    }
+  }
   return sitemap;
 }
 
-export async function publishSite({ github, context, directory, tag }) {
+export async function publishSite({
+  github, context, directory, tag,
+  remote = `https://github.com/${context.repo.owner}/${context.repo.repo}.git`,
+}) {
   assertReleaseOwner({
     eventName: context.eventName, ref: context.ref, actor: context.actor,
     triggeringActor: process.env.GITHUB_TRIGGERING_ACTOR, owner: context.repo.owner,
@@ -102,35 +99,41 @@ export async function publishSite({ github, context, directory, tag }) {
   const sitemap = await readFile(path.join(directory, "sitemap.xml"), "utf8");
   const violations = validateSiteSitemap(sitemap);
   if (violations.length) throw new Error(violations.join("\n"));
-  let previous;
+
+  // Ship one Git pack instead of making a write request per asset. A fresh index
+  // contains only this build, so removed assets disappear without touching the checkout.
+  const staging = await mkdtemp(path.join(tmpdir(), "website-publish-"));
   try {
-    previous = (await github.rest.git.getRef({ ...context.repo, ref: `heads/${WEBSITE_BRANCH}` })).data.object.sha;
-  } catch (error) { if (error.status !== 404) throw error; }
-  const tree = [];
-  const upload = async (filename) => {
-    const content = await readFile(path.join(directory, filename));
-    const { data: blob } = await github.rest.git.createBlob({ ...context.repo, content: content.toString("base64"), encoding: "base64" });
-    tree.push({ path: filename, mode: "100644", type: "blob", sha: blob.sha });
-  };
-  const assets = files.filter((filename) => filename !== "sitemap.xml");
-  // Limit upload concurrency while preserving a single atomic branch update.
-  let index = 0;
-  await Promise.all(Array.from({ length: Math.min(4, assets.length) }, async () => {
-    while (index < assets.length) await upload(assets[index++]);
-  }));
-  await writeFile(path.join(directory, "sitemap.xml"), await preserveSitemapDates({
-    github, repository: context.repo, previous, tree, sitemap,
-  }));
-  await upload("sitemap.xml");
-  const { data: snapshot } = await github.rest.git.createTree({ ...context.repo, tree: tree.sort((a, b) => a.path.localeCompare(b.path)) });
-  const { data: commit } = await github.rest.git.createCommit({
-    ...context.repo, message: `chore(site): publish ${tag}`, tree: snapshot.sha, parents: previous ? [previous] : [],
-  });
-  await assertLatest();
-  if (previous) {
-    await github.rest.git.updateRef({ ...context.repo, ref: `heads/${WEBSITE_BRANCH}`, sha: commit.sha, force: false });
-  } else {
-    await github.rest.git.createRef({ ...context.repo, ref: `refs/heads/${WEBSITE_BRANCH}`, sha: commit.sha });
+    await run("git", ["init", "--quiet", staging]);
+    const git = async (...args) => {
+      const { stdout } = await run("git", [
+        `--git-dir=${path.join(staging, ".git")}`, `--work-tree=${path.resolve(directory)}`,
+        "-c", "core.autocrlf=false", "-c", "core.filemode=false",
+        "-c", "credential.helper=", "-c", "credential.https://github.com.helper=!gh auth git-credential",
+        ...args,
+      ], { cwd: directory, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+      return stdout.trim();
+    };
+    const ref = `refs/heads/${WEBSITE_BRANCH}`;
+    const [previous] = (await git("ls-remote", "--refs", remote, ref)).split("\t");
+    await git("add", "--force", "--all", "--", ".");
+    if (previous) {
+      await git("fetch", "--quiet", "--no-tags", "--depth=1", remote, previous);
+      const updated = await preserveSitemapDates(git, previous, sitemap);
+      if (updated !== sitemap) {
+        await writeFile(path.join(directory, "sitemap.xml"), updated);
+        await git("add", "--force", "--", "sitemap.xml");
+      }
+    }
+    const tree = await git("write-tree");
+    const sha = await git(
+      "-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+      "commit-tree", tree, ...(previous ? ["-p", previous] : []), "-m", `chore(site): publish ${tag}`,
+    );
+    await assertLatest();
+    await git("push", remote, `${sha}:${ref}`);
+    return sha;
+  } finally {
+    await rm(staging, { recursive: true, force: true });
   }
-  return commit.sha;
 }

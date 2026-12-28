@@ -8,7 +8,7 @@ import { setLanguagePreference } from "@/i18n";
 import type { P4ResolveView } from "@/types/p4";
 
 const calls = vi.hoisted(() => ({ resolveView: vi.fn(), resolveAccept: vi.fn(), manualResolveView: vi.fn(), manualResolveExternal: vi.fn(), manualResolveApply: vi.fn() }));
-vi.mock("@/state/p4-context", () => ({ useP4: () => ({ ...calls, busy: false }) }));
+vi.mock("@/state/p4-context", () => ({ useP4Pick: () => ({ ...calls, busy: false }) }));
 vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => ({ prefs: { diffSplit: false }, setDiffOptions: vi.fn() }) }));
 vi.mock("@/components/p4/p4-diff", () => ({ P4Diff: () => <div>Revision preview</div> }));
 let root: Root, container: HTMLDivElement;
@@ -85,4 +85,24 @@ it("retains the edited result after a save failure and preserves workspace line 
   await act(async () => button("Save and resolve").click());
   expect(calls.manualResolveApply).toHaveBeenLastCalledWith("//depot/app.ts", "incoming\r\n", "reviewed");
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("cancels a pending merge before opening the external tool", async () => {
+  const terminate = vi.fn();
+  const postMessage = vi.fn();
+  vi.stubGlobal("Worker", class {
+    terminate = terminate;
+    postMessage = postMessage;
+  });
+  try {
+    await render();
+    await act(async () => button("Open in merge tool").click());
+    expect(postMessage).toHaveBeenCalledWith(["base\n", "local\n", "incoming\n"]);
+    expect(calls.manualResolveExternal).not.toHaveBeenCalled();
+    await act(async () => button("Back to resolve options").click());
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(calls.manualResolveExternal).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

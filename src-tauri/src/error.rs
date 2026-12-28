@@ -10,6 +10,10 @@ pub enum AppError {
     Message(String),
     #[error("{CANCELLED}")]
     Cancelled,
+    #[error("Use either content: or regex: in a history search.")]
+    ConflictingHistoryFilters,
+    #[error("Folder not found")]
+    FolderMissing,
     #[error("{GIT_MISSING}")]
     GitMissing,
     #[error("{P4_MISSING}")]
@@ -51,6 +55,8 @@ impl Serialize for AppError {
         use serde::ser::SerializeStruct;
         let code = match self {
             Self::Cancelled => "cancelled",
+            Self::ConflictingHistoryFilters => "conflictingHistoryFilters",
+            Self::FolderMissing => "folderMissing",
             Self::GitMissing => "gitMissing",
             Self::P4Missing => "p4Missing",
             Self::P4Login => "p4LoginRequired",
@@ -68,6 +74,9 @@ impl Serialize for AppError {
 pub type AppResult<T> = Result<T, AppError>;
 
 pub(crate) fn redact_credentials(message: &str) -> String {
+    if !message.contains("://") {
+        return message.to_owned();
+    }
     static USERINFO: OnceLock<regex::Regex> = OnceLock::new();
     static URLS: OnceLock<regex::Regex> = OnceLock::new();
     let userinfo = USERINFO.get_or_init(|| {

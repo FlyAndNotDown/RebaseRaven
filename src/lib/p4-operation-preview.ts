@@ -1,4 +1,5 @@
 import { errorCode, errorMessage } from "./native-error";
+import { ownValue } from "./record";
 import type { P4Connection, P4IntegrateRequest, P4UndoRequest } from "@/types/p4";
 import { t } from "@/i18n";
 
@@ -8,7 +9,23 @@ export const P4_STREAM_SPEC_STALE = "The stream definition changed. Reload it be
 
 export type P4OperationKind = "integrate" | "undo";
 
+const MAX_REVISION = "18446744073709551615";
+
+// Rust accepts positive u64s. Compare canonical decimal strings without losing
+// precision above Number.MAX_SAFE_INTEGER or parsing unbounded pasted input.
+export function validP4Revision(value: string) {
+  return value.length <= MAX_REVISION.length && /^[1-9]\d*$/.test(value) &&
+    (value.length < MAX_REVISION.length || value <= MAX_REVISION);
+}
+
+export function validP4Range(from: string, to: string) {
+  return validP4Revision(from) && validP4Revision(to) &&
+    (from.length === to.length ? from <= to : from.length < to.length);
+}
+
 const operationErrors: Record<string, string> = {
+  "The changelist has changed. Refresh and review the files again.": "submitStale",
+  "Choose individual files from the changelist.": "submitFiles",
   "Choose at least one cleanup action.": "cleanAction",
   "Cleanup requires file and folder names without wildcards or control characters.": "cleanPath",
   "Cleanup supports regular workspace files only.": "cleanRegular",
@@ -51,7 +68,7 @@ const operationErrors: Record<string, string> = {
   "The server returned an invalid job field definition.": "jobSchema",
   "Enter one job name without wildcards or search operators.": "jobName",
   "The job, changelist, or fix changed. Preview the association again.": "fixStale",
-  "The job or its field definition changed. Reload it before saving or deleting.": "jobStale",
+  [P4_JOB_STALE]: "jobStale",
   [P4_STREAM_SPEC_STALE]: "streamSpecStale",
   "This stream already exists. Choose another path.": "streamSpecExists",
   "Enter one stream path without wildcards or revision suffixes.": "streamSpecPath",
@@ -157,17 +174,20 @@ const operationErrors: Record<string, string> = {
 
 export function p4OperationErrorKey(error: unknown): string | null {
   if (errorCode(error) === "staleReview") return "p4-operations.errors.stale";
-  const key = operationErrors[errorMessage(error)];
+  const key = ownValue(operationErrors, errorMessage(error));
   return key ? `p4-operations.errors.${key}` : null;
 }
 
 /** Localize only exact application messages; native command diagnostics stay intact. */
 export function p4DisplayError(error: unknown, language?: string): string {
   const message = errorMessage(error);
+  const copy = /^Check new changelist (\d+) before retrying\. The original shelf is intact\. ([\s\S]+)$/.exec(message);
+  if (copy) return t("p4-operations.errors.submitCopy", {id: copy[1], message: copy[2], lng: language});
   const field = /^Enter a valid value for (.+)\.$/.exec(message)?.[1];
   if (field) return t("p4-operations.errors.jobFieldValue", {field, lng: language});
   const key = p4OperationErrorKey(error);
-  return key ? t(key, { lng: language }) : message;
+  if (key) return t(key, { lng: language });
+  return error != null && message.trim() ? message : t("p4.feedback.failed", { lng: language });
 }
 
 export function p4OperationKey(kind: P4OperationKind, connection: P4Connection, request: P4IntegrateRequest | P4UndoRequest): string {

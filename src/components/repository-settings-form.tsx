@@ -52,7 +52,17 @@ export function RepositorySettingsForm({repoPath, onClose, onBusyChange, onSpars
         <div className="flex items-center gap-2 text-xs text-muted-foreground"><span>{t(settings.worktree ? "git.repositorySettings.worktree" : "git.repositorySettings.repository")}</span><HoverTip label={t(settings.worktree ? "git.repositorySettings.worktreeHint" : "git.repositorySettings.scopeHint")}><InfoIcon className="size-3.5" /></HoverTip></div>
         {settings.readOnly ? <p role="alert" className="text-xs text-destructive">{t("git.repositorySettings.readOnly")}</p> : null}
         {settings.fields.map(field => <RepositoryField key={field.key} field={field} value={draft[field.key] ?? null} busy={busy} readOnly={settings.readOnly} onChange={value => edit(field.key,value)} />)}
-      </> : !error ? <div role="status" aria-label={t("git.repositorySettings.loading")} className="grid gap-4"><Skeleton className="h-14" /><Skeleton className="h-14" /><Skeleton className="h-14" /></div> : null}
+      </> : !error ? (
+        <div data-loading-placeholder="" role="status" aria-label={t("git.repositorySettings.loading")} className="grid gap-4">
+          <Skeleton className="h-3 w-32" />
+          {Array.from({ length: 3 }, (_, index) => (
+            <div key={index} className="grid gap-2">
+              <Skeleton className="h-3 w-24" />
+              <Skeleton className="h-8 w-full" />
+            </div>
+          ))}
+        </div>
+      ) : null}
       {error ? <p role="alert" className="whitespace-pre-wrap break-words text-xs text-destructive">{error}</p> : null}
     </div>
     {(onSparse || onLfs) ? <div className="flex shrink-0 flex-wrap gap-2 border-t pt-4">

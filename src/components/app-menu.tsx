@@ -16,22 +16,21 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HoverTip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { disambiguateRepoLabels, displayPath } from "@/lib/format";
+import { recentRepositories } from "./recent-repositories";
 import { useWorkspacePick } from "@/state/workspace-context";
-import { asVcs } from "@/state/session";
 import { VcsIcon } from "@/components/vcs-icon";
 
 export function AppMenu() {
   useTranslation();
   const { openFolder, openPath } = useWorkspaceNavigation();
-  const { recents, setOpenPanel } = useWorkspacePick(["recents", "setOpenPanel"]);
+  const { recents: saved, setOpenPanel } = useWorkspacePick(["recents", "setOpenPanel"]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const [cloneOpen, setCloneOpen] = useState(false);
   const [initializeOpen, setInitializeOpen] = useState(false);
   const hovering = useRef(false);
   const menuOpenRef = useRef(false);
-  const labels = useMemo(() => disambiguateRepoLabels(recents), [recents]);
+  const recents = useMemo(() => recentRepositories(saved), [saved]);
 
   return (
     <div className="flex h-full shrink-0 items-center pl-1.5">
@@ -86,26 +85,19 @@ export function AppMenu() {
                 {recents.length === 0 ? (
                   <DropdownMenuItem disabled>{t("desktop.appMenu.no_recent_repositories")}</DropdownMenuItem>
                 ) : (
-                  recents.map((repo) => {
-                    const label = asVcs(repo.vcs) === "perforce" ? repo.name : (labels.get(repo.path) ?? repo.name);
-                    const path = displayPath(repo.path);
-                    return (
-                      <DropdownMenuItem
-                        key={`${asVcs(repo.vcs)}:${repo.path}`}
-                        onSelect={() => void openPath(repo.path, repo.vcs ? asVcs(repo.vcs) : undefined)}
-                      >
-                            <span className="flex w-full min-w-0 items-center gap-2">
-                          <VcsIcon vcs={asVcs(repo.vcs)} className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="truncate">{label}</span>
-                          <HoverTip label={path}>
-                            <span className="truncate font-mono text-[11px] text-muted-foreground">{path}</span>
+                  recents.map((repo) => (
+                    <DropdownMenuItem key={repo.id} onSelect={() => void openPath(repo.path, repo.openAs)}>
+                      <span className="flex w-full min-w-0 items-center gap-2">
+                        <VcsIcon vcs={repo.vcs} className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate">{repo.label}</span>
+                          <HoverTip label={repo.displayPath}>
+                            <span className="truncate font-mono text-[11px] text-muted-foreground">{repo.displayPath}</span>
                           </HoverTip>
-                          </span>
                         </span>
-                      </DropdownMenuItem>
-                    );
-                  })
+                      </span>
+                    </DropdownMenuItem>
+                  ))
                 )}
               </div>
             </DropdownMenuSubContent>

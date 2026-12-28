@@ -1,17 +1,16 @@
 import { joinRoot } from "@/lib/file-search";
+import { isComposingKey } from "@/lib/shortcuts";
 import { t, useTranslation } from "@/i18n";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 import {
   AppWindowIcon,
   ArchiveIcon,
-  ArrowUpFromLineIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   Columns2Icon,
   CopyIcon,
   FileIcon,
   FilePenIcon,
-  FilePenLineIcon,
   FileSearchIcon,
   FileXIcon,
   FilesIcon,
@@ -23,25 +22,15 @@ import {
   ListIcon,
   MinusIcon,
   PlusIcon,
-  SearchIcon,
   Trash2Icon,
-  Undo2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { FileSearchBar } from "@/components/file-search-bar";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { HoverTip } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  ContextMenu,
+  LazyContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
@@ -59,9 +48,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import {
+  buildChangeTree,
   changeRows,
+  filePathsUnder,
   ignoreExtensionPattern,
   ignorePathPattern,
   rangeBetween,
@@ -71,11 +61,14 @@ import {
 import { fileKindClass, fileKindLabel } from "@/lib/file-kind";
 import { fileName, parentPath } from "@/lib/format";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
-import { formatCombo, isComposingKey } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
+import { filesStillMatch, reviewFiles, stagingPaths } from "@/state/change-selection";
+import { useHeadScope, type HeadScope } from "@/state/use-head-scope";
 import { useGitPick } from "@/state/git-context";
-import { resolveCommitEditor } from "@/state/commit-editor";
-import type { FileStatus, WorkspaceSnapshot } from "@/types/git";
+import type { FileStatus, ReviewedChanges } from "@/types/git";
+import { FileTreeFilter } from "@/components/file-tree";
+import { CommitForm } from "./commit-form";
+import { useDialogSave } from "./use-dialog-save";
 
 const ROW_HEIGHT = 28;
 const SECTIONS: ChangeSection[] = ["unstaged", "staged"];
@@ -88,18 +81,12 @@ type ListRow =
 
 type ChangeListSelection = { section: ChangeSection; paths: ReadonlySet<string>; anchor: string | null };
 
-const CONTINUE_LABEL: Record<string, string> = {
-  merge: "git.ui.continue_merge",
-  rebase: "git.ui.continue_rebase",
-  "cherry-pick": "git.ui.continue_cherry_pick",
-  revert: "git.ui.continue_revert",
+type FileReview = {
+  action: "discard" | "stash";
+  owner: HeadScope;
+  expected: ReviewedChanges;
+  includesUntracked: boolean;
 };
-
-function headCommitMessage(snapshot: WorkspaceSnapshot) {
-  const head = snapshot.headCommit;
-  if (!head) return "";
-  return head.body ? `${head.summary}\n\n${head.body}` : head.summary;
-}
 
 function plural(count: number, noun: string) {
   return t(noun === "file" ? "git.dynamic.fileCount" : "git.dynamic.changedFileCount", { count });
@@ -107,30 +94,10 @@ function plural(count: number, noun: string) {
 
 function rowKey(row: ListRow) {
   if (row.kind === "file") return `${row.section}:file:${row.file.path}`;
-  if (row.kind === "dir") return `${row.section}:dir:${row.path}`;
+  if (row.kind === "dir") return `${row.section}:dir:${row.dir.path}`;
   return `${row.section}:${row.kind}`;
 }
 
-/** Filtered file matches in display order, assuming everything is expanded. */
-function computeChangeMatches(
-  files: Record<ChangeSection, FileStatus[]>,
-  tree: boolean,
-  query: string,
-  caseSensitive: boolean,
-) {
-  const needle = query.trim();
-  const list: { section: ChangeSection; path: string }[] = [];
-  if (!needle) return list;
-  const lowered = needle.toLowerCase();
-  const hit = (path: string) => (caseSensitive ? path.includes(needle) : path.toLowerCase().includes(lowered));
-  for (const section of SECTIONS) {
-    const filtered = files[section].filter((file) => hit(file.path));
-    for (const row of changeRows(section, filtered, tree, new Set())) {
-      if (row.kind === "file") list.push({ section, path: row.file.path });
-    }
-  }
-  return list;
-}
 export function ChangesPane() {
   useTranslation();
   const {
@@ -141,9 +108,6 @@ export function ChangesPane() {
     stage,
     unstage,
     discard,
-    commit,
-    commitAndPush,
-    operationContinue,
     stashSave,
     ignorePaths,
     showFile,
@@ -153,15 +117,9 @@ export function ChangesPane() {
     openDifftool,
     runMergetool,
     updatePrefs,
-    commitDraft,
-    commitEditor,
-    setCommitEditor,
     activeTabId,
   } = useGitPick([
     "snapshot",
-    "commitDraft",
-    "commitEditor",
-    "setCommitEditor",
     "activeTabId",
     "changeSelection",
     "prefs",
@@ -169,9 +127,6 @@ export function ChangesPane() {
     "stage",
     "unstage",
     "discard",
-    "commit",
-    "commitAndPush",
-    "operationContinue",
     "stashSave",
     "ignorePaths",
     "showFile",
@@ -182,15 +137,8 @@ export function ChangesPane() {
     "runMergetool",
     "updatePrefs",
   ]);
-  const operation = snapshot?.repo.operation ?? null;
-  const editor = resolveCommitEditor({ snapshot, commitDraft, commitEditor });
-  const { text: message, amend, preparedMessage } = editor;
-  function setMessage(text: string) {
-    setCommitEditor(activeTabId, { ...editor, text });
-  }
-  const [committing, setCommitting] = useState(false);
-  const [discardTarget, setDiscardTarget] = useState<string[] | null>(null);
-  const [stashTarget, setStashTarget] = useState<string[] | null>(null);
+  const owner = useHeadScope(activeTabId, snapshot);
+  const [review, setReview] = useState<FileReview | null>(null);
   const [sectionOpen, setSectionOpen] = useState<Record<ChangeSection, boolean>>({
     unstaged: true,
     staged: true,
@@ -201,14 +149,8 @@ export function ChangesPane() {
     paths: new Set(),
     anchor: null,
   });
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchCase, setSearchCase] = useState(false);
-  const [matchIndex, setMatchIndex] = useState(0);
-  const [searchCollapsed, setSearchCollapsed] = useState<ReadonlySet<string>>(() => new Set());
-  const [searchSectionsClosed, setSearchSectionsClosed] = useState<ReadonlySet<ChangeSection>>(() => new Set());
-  const panelRef = useRef<HTMLDivElement>(null);
-  const appliedMatch = useRef("");
+  const [fileFilter, setFileFilter] = useState("");
+  const needle = fileFilter.trim().toLowerCase();
   const tree = prefs.changesTree;
   const staged = snapshot?.status.staged;
   const unstaged = snapshot?.status.unstaged;
@@ -216,63 +158,64 @@ export function ChangesPane() {
     () => ({ unstaged: unstaged ?? [], staged: staged ?? [] }),
     [staged, unstaged],
   );
-  const searching = searchQuery.trim().length > 0;
-  const filteredFiles = useMemo(() => {
-    if (!searching) return files;
-    const needle = searchQuery.trim();
-    const lowered = needle.toLowerCase();
-    const hit = (path: string) => (searchCase ? path.includes(needle) : path.toLowerCase().includes(lowered));
-    return {
-      unstaged: files.unstaged.filter((file) => hit(file.path)),
-      staged: files.staged.filter((file) => hit(file.path)),
-    };
-  }, [files, searchCase, searchQuery, searching]);
-  const conflicted = files.unstaged.some((file) => file.kind === "conflicted");
-
-  const sectionRows = useMemo(
-    () => ({
-      unstaged: changeRows("unstaged", filteredFiles.unstaged, tree, searching ? searchCollapsed : collapsed),
-      staged: changeRows("staged", filteredFiles.staged, tree, searching ? searchCollapsed : collapsed),
-    }),
-    [collapsed, filteredFiles, tree, searching, searchCollapsed],
-  );
-  const rows = useMemo(() => {
-    const list: ListRow[] = [];
-    for (const section of SECTIONS) {
-      if (searching && filteredFiles[section].length === 0) continue;
-      const open = searching ? !searchSectionsClosed.has(section) : sectionOpen[section];
-      list.push({ kind: "section", section, count: filteredFiles[section].length, open });
-      if (!open) continue;
-      if (filteredFiles[section].length === 0) list.push({ kind: "empty", section });
-      for (const row of sectionRows[section]) list.push(row);
+  const { byPath, changedCount } = useMemo(() => {
+    const unstaged = new Map(files.unstaged.map(file => [file.path, file]));
+    const staged = new Map(files.staged.map(file => [file.path, file]));
+    let changedCount = unstaged.size;
+    for (const path of staged.keys()) {
+      if (!unstaged.has(path)) changedCount++;
     }
-    return list;
-  }, [filteredFiles, sectionOpen, sectionRows, searching, searchSectionsClosed]);
-  // Visible files of each section in display order, for range selection and arrow keys.
-  const order = useMemo(() => {
-    const visible = (section: ChangeSection) => {
-      const open = searching ? !searchSectionsClosed.has(section) : sectionOpen[section];
-      return open
-        ? sectionRows[section].flatMap((row) => (row.kind === "file" ? [row.file.path] : []))
-        : [];
+    return {
+      byPath: { unstaged, staged },
+      changedCount,
     };
-    return { unstaged: visible("unstaged"), staged: visible("staged") };
-  }, [sectionOpen, sectionRows, searching, searchSectionsClosed]);
-  const matches = useMemo(
-    // Count every filtered file, even inside collapsed sections or folders;
-    // navigation reveals them, matching the pending-changelist search.
-    () => (searching ? computeChangeMatches(files, tree, searchQuery, searchCase) : []),
-    [searching, searchQuery, searchCase, files, tree],
-  );
-  const matchCount = matches.length;
-  const activeMatch = matchCount > 0 ? matches[Math.min(matchIndex, matchCount - 1)] : undefined;
-  const byPath = useMemo(
-    () => ({
-      unstaged: new Map(files.unstaged.map((file) => [file.path, file])),
-      staged: new Map(files.staged.map((file) => [file.path, file])),
-    }),
-    [files],
-  );
+  }, [files]);
+
+  function confirmFiles(action: FileReview["action"], paths: string[]) {
+    const files = reviewFiles(paths, byPath);
+    if (!files || !snapshot) return;
+    setReview({
+      action, owner,
+      expected: { branch: owner.branch, headId: snapshot.repo.headId, files },
+      includesUntracked: files.some(file => file.unstaged.kind === "untracked"),
+    });
+  }
+
+  const current = useMemo(() => review && review.owner === owner && filesStillMatch(review.expected.files, byPath)
+    ? review : null, [review, owner, byPath]);
+  if (review && !current) setReview(null);
+  const discardTarget = current?.action === "discard" ? current.expected : null;
+  const stashTarget = current?.action === "stash" ? current.expected : null;
+  const stashUntracked = current?.includesUntracked ?? false;
+
+  const shown = useMemo(() => needle ? {
+    unstaged: files.unstaged.filter(file => file.path.toLowerCase().includes(needle)),
+    staged: files.staged.filter(file => file.path.toLowerCase().includes(needle)),
+  } : files, [files, needle]);
+  const sources = useMemo(() => tree ? {
+    unstaged: buildChangeTree(shown.unstaged),
+    staged: buildChangeTree(shown.staged),
+  } : shown, [shown, tree]);
+  // Derive range selection and keyboard navigation from the same visible rows.
+  const { rows, order, combined } = useMemo(() => {
+    const rows: ListRow[] = [];
+    const order: Record<ChangeSection, string[]> = { unstaged: [], staged: [] };
+    const combined: Extract<ChangeRow, { kind: "file" }>[] = [];
+    for (const section of SECTIONS) {
+      const open = sectionOpen[section];
+      rows.push({ kind: "section", section, count: shown[section].length, open });
+      if (!open) continue;
+      if (!needle && shown[section].length === 0) rows.push({ kind: "empty", section });
+      for (const row of changeRows(section, sources[section], needle ? new Set() : collapsed)) {
+        rows.push(row);
+        if (row.kind === "file") {
+          order[section].push(row.file.path);
+          combined.push(row);
+        }
+      }
+    }
+    return { rows, order, combined };
+  }, [collapsed, needle, sectionOpen, shown, sources]);
   const windowed = useWindowedRows(rows.length, ROW_HEIGHT);
 
   const activeSection: ChangeSection | null = changeSelection
@@ -284,123 +227,15 @@ export function ChangesPane() {
     activeSection === section && changeSelection?.path === path;
   const isSelected = (section: ChangeSection, path: string) =>
     (selection.section === section && selection.paths.has(path)) || isActive(section, path);
-  const selectedIn = (section: ChangeSection) =>
-    selection.section === section
-      ? [...selection.paths].filter((path) => byPath[section].has(path))
-      : [];
-  /** The files a row action applies to: the selection when the row is part of it. */
-  const targetsFor = (section: ChangeSection, path: string) => {
-    const selected = selectedIn(section);
-    return selected.length > 1 && selected.includes(path) ? selected : [path];
-  };
-
-  function computeMatches(query: string, caseSensitive: boolean) {
-    return computeChangeMatches(files, tree, query, caseSensitive);
-  }
-
-  /** Expand the section and folders holding a match being navigated to. */
-  function revealSearchMatch(query: string, caseSensitive: boolean, match: { section: ChangeSection; path: string } | undefined) {
-    if (!match) return;
-    setSearchSectionsClosed((current) => {
-      if (!current.has(match.section)) return current;
-      const next = new Set(current);
-      next.delete(match.section);
-      return next;
-    });
-    const needle = query.trim();
-    const lowered = needle.toLowerCase();
-    const hit = (path: string) => (caseSensitive ? path.includes(needle) : path.toLowerCase().includes(lowered));
-    const expanded = changeRows(match.section, files[match.section].filter((file) => hit(file.path)), tree, new Set());
-    const keys = expanded.flatMap((row) =>
-      row.kind === "dir" && row.paths.includes(match.path) ? [`${match.section}:${row.path}`] : [],
-    );
-    if (keys.length) {
-      setSearchCollapsed((current) => {
-        if (!keys.some((key) => current.has(key))) return current;
-        const next = new Set(current);
-        for (const key of keys) next.delete(key);
-        return next;
-      });
-    }
-    setSelection({ section: match.section, paths: new Set([match.path]), anchor: match.path });
-    void selectChange(match.path, match.section === "staged");
-  }
-
-  useEffect(() => {
-    if (!searching || !activeMatch) return;
-    const key = `${activeMatch.section}:${activeMatch.path}`;
-    if (appliedMatch.current === key) return;
-    const index = rows.findIndex(
-      (row) => row.kind === "file" && row.section === activeMatch.section && row.file.path === activeMatch.path,
-    );
-    if (index < 0) return;
-    appliedMatch.current = key;
-    const viewport = windowed.viewport;
-    if (!viewport) return;
-    const top = index * ROW_HEIGHT;
-    if (top < viewport.scrollTop) viewport.scrollTo({ top });
-    else if (top + ROW_HEIGHT > viewport.scrollTop + viewport.clientHeight) {
-      viewport.scrollTo({ top: top + ROW_HEIGHT - viewport.clientHeight });
-    }
-  }, [activeMatch, rows, searching, windowed.viewport]);
-
-  useEffect(() => {
-    const keydown = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || isComposingKey(event) || event.altKey) return;
-      const find = (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f";
-      const step = searchOpen && event.key === "F3" && !event.ctrlKey && !event.metaKey;
-      const dismiss = searchOpen && event.key === "Escape" && !event.ctrlKey && !event.metaKey;
-      if (!find && !step && !dismiss) return;
-      const node = panelRef.current;
-      if (!node || node.getClientRects().length === 0) return;
-      if (!(event.target instanceof Element) || !node.contains(event.target)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (dismiss) closeSearch();
-      else if (find) setSearchOpen(true);
-      else stepSearch(event.shiftKey ? -1 : 1);
-    };
-    window.addEventListener("keydown", keydown, true);
-    return () => window.removeEventListener("keydown", keydown, true);
-  });
-
-  function openSearch() {
-    setSearchOpen(true);
-  }
-
-  function closeSearch() {
-    appliedMatch.current = "";
-    setSearchOpen(false);
-    setSearchQuery("");
-    setMatchIndex(0);
-    setSearchCollapsed(new Set());
-    setSearchSectionsClosed(new Set());
-  }
-
-  function stepSearch(delta: number) {
-    if (!matchCount) return;
-    const next = (Math.min(matchIndex, matchCount - 1) + delta + matchCount) % matchCount;
-    setMatchIndex(next);
-    revealSearchMatch(searchQuery, searchCase, matches[next]);
-  }
-
-  function changeSearchQuery(value: string) {
-    setSearchQuery(value);
-    setMatchIndex(0);
-    revealSearchMatch(value, searchCase, computeMatches(value, searchCase)[0]);
-  }
-
-  const canAmend = Boolean(snapshot?.headCommit) && !operation;
-  const canCommit = (operation
-    ? !committing && !conflicted
-    : !committing && message.trim().length > 0 && (amend ? canAmend : files.staged.length > 0));
-  const canCommitAndPush = !operation && canCommit && Boolean(snapshot?.repo.currentBranch && snapshot.remotes.length);
-  const canOpenCommitMenu = !operation && !committing;
-  const primaryLabel = operation
-    ? t(CONTINUE_LABEL[operation.kind] ?? "git.ui.continue")
-    : amend
-      ? t("git.ui.amend")
-      : t("git.ui.commit");
+  const selectedPaths = useMemo(
+    () => [...selection.paths].filter((path) => byPath[selection.section].has(path)),
+    [byPath, selection],
+  );
+  /** A rendered path is already known to exist in its section. */
+  const targetsFor = (section: ChangeSection, path: string) =>
+    section === selection.section && selectedPaths.length > 1 && selection.paths.has(path)
+      ? selectedPaths
+      : [path];
 
   function focusFile(section: ChangeSection, path: string) {
     void selectChange(path, section === "staged");
@@ -447,21 +282,13 @@ export function ChangesPane() {
 
   function primaryAction(section: ChangeSection, paths: string[]) {
     if (paths.length === 0) return;
-    if (section === "staged") void unstage(paths);
-    else void stage(paths);
+    const targets = stagingPaths(paths, byPath[section]);
+    if (section === "staged") void unstage(targets);
+    else void stage(targets);
   }
 
   function toggleFolder(section: ChangeSection, path: string) {
     const key = `${section}:${path}`;
-    if (searching) {
-      setSearchCollapsed((current) => {
-        const next = new Set(current);
-        if (next.has(key)) next.delete(key);
-        else next.add(key);
-        return next;
-      });
-      return;
-    }
     setCollapsed((current) => {
       const next = new Set(current);
       if (next.has(key)) next.delete(key);
@@ -471,13 +298,14 @@ export function ChangesPane() {
   }
 
   function onListKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const combined = SECTIONS.flatMap((section) =>
-      order[section].map((path) => ({ section, path })),
-    );
-    if (combined.length === 0) return;
+    if (!combined.length || event.defaultPrevented || isComposingKey(event.nativeEvent)) return;
+    // Buttons and portalled menus own their keyboard actions. Only a file row
+    // shares the list shortcuts when it retains focus after a pointer click.
+    const target = event.target;
+    if (target !== event.currentTarget && !(target instanceof HTMLElement && target.hasAttribute("data-change-file"))) return;
     const current = changeSelection
       ? combined.findIndex(
-          (item) => item.section === activeSection && item.path === changeSelection.path,
+          (item) => item.section === activeSection && item.file.path === changeSelection.path,
         )
       : -1;
     const section = current >= 0 ? combined[current].section : combined[0].section;
@@ -487,26 +315,26 @@ export function ChangesPane() {
       const next =
         combined[Math.min(combined.length - 1, Math.max(0, current < 0 ? 0 : current + step))];
       if (event.shiftKey && next.section === selection.section) {
-        const anchor = selection.anchor ?? changeSelection?.path ?? next.path;
+        const anchor = selection.anchor ?? changeSelection?.path ?? next.file.path;
         setSelection({
           section: next.section,
-          paths: new Set(rangeBetween(order[next.section], anchor, next.path)),
+          paths: new Set(rangeBetween(order[next.section], anchor, next.file.path)),
           anchor,
         });
-        focusFile(next.section, next.path);
+        focusFile(next.section, next.file.path);
       } else {
-        selectOnly(next.section, next.path);
+        selectOnly(next.section, next.file.path);
       }
       return;
     }
     if (current < 0) return;
-    const targets = targetsFor(section, combined[current].path);
+    const targets = targetsFor(section, combined[current].file.path);
     if (event.key === " " || event.key === "Enter") {
       event.preventDefault();
       primaryAction(section, targets);
     } else if ((event.key === "Delete" || event.key === "Backspace") && section === "unstaged") {
       event.preventDefault();
-      setDiscardTarget(targets);
+      confirmFiles("discard", targets);
     } else if (event.key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       setSelection({ section, paths: new Set(order[section]), anchor: order[section][0] ?? null });
@@ -522,62 +350,26 @@ export function ChangesPane() {
     }
   }
 
-  async function runCommit(next: string, nextAmend: boolean, push = false) {
-    setCommitting(true);
-    try {
-      return await (push ? commitAndPush(next, nextAmend) : commit(next, nextAmend));
-    } finally {
-      setCommitting(false);
-    }
-  }
-
-  async function runContinue(next: string) {
-    setCommitting(true);
-    try {
-      const edited = next.trim() && next.trim() !== preparedMessage.trim() ? next : undefined;
-      await operationContinue(edited);
-    } finally {
-      setCommitting(false);
-    }
-  }
-
-  function submitCommit() {
-    if (!canCommit) return;
-    if (operation) void runContinue(message);
-    else void runCommit(message, amend);
-  }
-
-  function submitCommitAndPush() {
-    if (!canCommitAndPush) return;
-    void runCommit(message, amend, true);
-  }
-
-  function toggleAmend(next: boolean) {
-    setCommitEditor(activeTabId, { ...editor, amend: next,
-      text: next && snapshot && !message.trim() ? headCommitMessage(snapshot) : message,
-    });
-  }
-
   function fileMenu(section: ChangeSection, file: FileStatus) {
     const targets = targetsFor(section, file.path);
     const many = targets.length > 1;
+    const action = section === "staged" ? t("git.ui.unstage") : t("git.ui.stage");
     const untracked = targets.every((path) => byPath[section].get(path)?.kind === "untracked");
     const tracked = file.kind !== "untracked" && file.kind !== "added";
     const extension = ignoreExtensionPattern(file.path);
     const folder = parentPath(file.path);
     return (
-      <ContextMenuContent className="min-w-52">
+      <ContextMenuContent className={many ? "min-w-64" : "min-w-52"}>
         <ContextMenuItem onClick={() => primaryAction(section, targets)}>
           {section === "staged" ? <MinusIcon /> : <PlusIcon />}
-          {section === "staged" ? t("git.ui.unstage") : t("git.ui.stage")}
-          {many ? ` ${plural(targets.length, "file")}` : ""}
+          {many ? `${action} ${plural(targets.length, "file")}` : action}
         </ContextMenuItem>
         {section === "unstaged" ? (
           <>
-            <ContextMenuItem onClick={() => setStashTarget(targets)}>
+            <ContextMenuItem onClick={() => confirmFiles("stash", targets)}>
               <ArchiveIcon />{t(many ? "git.dynamic.stashFiles" : "git.dynamic.stashChanges", { count: targets.length })}
             </ContextMenuItem>
-            <ContextMenuItem variant="destructive" onClick={() => setDiscardTarget(targets)}>
+            <ContextMenuItem variant="destructive" onClick={() => confirmFiles("discard", targets)}>
               <Trash2Icon />{t(many ? "git.dynamic.discardMenuFiles" : "git.dynamic.discardChanges", { count: targets.length })}
             </ContextMenuItem>
           </>
@@ -661,29 +453,30 @@ export function ChangesPane() {
   }
 
   function folderMenu(row: Extract<ChangeRow, { kind: "dir" }>) {
-    const allUntracked = row.paths.every((path) => byPath[row.section].get(path)?.kind === "untracked");
+    const paths = filePathsUnder(row.dir);
+    const allUntracked = paths.every((path) => byPath[row.section].get(path)?.kind === "untracked");
     return (
       <ContextMenuContent className="min-w-52">
-        <ContextMenuItem onClick={() => primaryAction(row.section, row.paths)}>
+        <ContextMenuItem onClick={() => primaryAction(row.section, paths)}>
           {row.section === "staged" ? <MinusIcon /> : <PlusIcon />}
           {row.section === "staged" ? t("git.ui.unstage_folder") : t("git.ui.stage_folder")}
         </ContextMenuItem>
         {row.section === "unstaged" ? (
           <>
-            <ContextMenuItem onClick={() => setStashTarget(row.paths)}>
+            <ContextMenuItem onClick={() => confirmFiles("stash", paths)}>
               <ArchiveIcon />{t("git.ui.stash_folder")}</ContextMenuItem>
-            <ContextMenuItem variant="destructive" onClick={() => setDiscardTarget(row.paths)}>
+            <ContextMenuItem variant="destructive" onClick={() => confirmFiles("discard", paths)}>
               <Trash2Icon />{t("git.ui.discard_folder")}</ContextMenuItem>
             {allUntracked ? (
-              <ContextMenuItem onClick={() => void ignorePaths([ignorePathPattern(row.path, true)])}>
+              <ContextMenuItem onClick={() => void ignorePaths([ignorePathPattern(row.dir.path, true)])}>
                 <FileXIcon />{t("git.ui.add_folder_to_gitignore")}</ContextMenuItem>
             ) : null}
           </>
         ) : null}
         <ContextMenuSeparator />
-        <ContextMenuItem onClick={() => void revealRepoFile(row.path)}>
+        <ContextMenuItem onClick={() => void revealRepoFile(row.dir.path)}>
           <FolderOpenIcon />{t("git.ui.reveal_in_file_manager")}</ContextMenuItem>
-        <ContextMenuItem onClick={() => void copyText(row.path)}>
+        <ContextMenuItem onClick={() => void copyText(row.dir.path)}>
           <CopyIcon />{t("git.ui.copy_relative_path")}</ContextMenuItem>
       </ContextMenuContent>
     );
@@ -693,21 +486,13 @@ export function ChangesPane() {
     if (row.kind === "section") {
       const count = row.count;
       const label = row.section === "staged" ? t("git.ui.unstage_all") : t("git.ui.stage_all");
-      const sectionFiles = searching ? filteredFiles[row.section] : files[row.section];
       return (
         <div className="flex h-7 items-center gap-1 px-2">
           <button
             type="button"
             className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left hover:bg-muted/70"
             onClick={() =>
-              searching
-                ? setSearchSectionsClosed((current) => {
-                    const next = new Set(current);
-                    if (next.has(row.section)) next.delete(row.section);
-                    else next.add(row.section);
-                    return next;
-                  })
-                : setSectionOpen((current) => ({ ...current, [row.section]: !current[row.section] }))
+              setSectionOpen((current) => ({ ...current, [row.section]: !current[row.section] }))
             }
             aria-expanded={row.open}
           >
@@ -717,11 +502,11 @@ export function ChangesPane() {
             <span className="text-xs font-medium">{t(SECTION_TITLE[row.section])}</span>
             <span className="tabular-nums text-xs text-muted-foreground">{count}</span>
           </button>
-          {count > 0 ? (
+          {count > 0 && !needle ? (
             <Button
               variant="ghost"
               size="xs"
-              onClick={() => primaryAction(row.section, sectionFiles.map((file) => file.path))}
+              onClick={() => primaryAction(row.section, files[row.section].map((file) => file.path))}
             >
               {label}
             </Button>
@@ -738,7 +523,7 @@ export function ChangesPane() {
     }
     if (row.kind === "dir") {
       return (
-        <ContextMenu>
+        <LazyContextMenu content={() => folderMenu(row)}>
           <ContextMenuTrigger asChild>
             <div
               className="group mx-2 flex h-7 items-center gap-1 rounded-md pr-1 text-sm hover:bg-muted/70"
@@ -747,37 +532,36 @@ export function ChangesPane() {
               <button
                 type="button"
                 className="flex min-w-0 flex-1 items-center gap-1 text-left"
-                onClick={() => toggleFolder(row.section, row.path)}
+                onClick={() => toggleFolder(row.section, row.dir.path)}
                 aria-expanded={row.open}
               >
                 <ChevronRightIcon
                   className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", row.open && "rotate-90")}
                 />
                 <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{row.label}</span>
-                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{row.paths.length}</span>
+                <span className="truncate">{row.dir.label}</span>
+                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{row.dir.count}</span>
               </button>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
                 className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
-                onClick={() => primaryAction(row.section, row.paths)}
-                aria-label={t(row.section === "staged" ? "git.dynamic.unstageFolder" : "git.dynamic.stageFolder", { path: row.path })}
+                onClick={() => primaryAction(row.section, filePathsUnder(row.dir))}
+                aria-label={t(row.section === "staged" ? "git.dynamic.unstageFolder" : "git.dynamic.stageFolder", { path: row.dir.path })}
               >
                 {row.section === "staged" ? <MinusIcon /> : <PlusIcon />}
               </Button>
             </div>
           </ContextMenuTrigger>
-          {folderMenu(row)}
-        </ContextMenu>
+        </LazyContextMenu>
       );
     }
     const { file, section } = row;
     const directory = parentPath(file.path);
     const selected = isSelected(section, file.path);
     return (
-      <ContextMenu>
+      <LazyContextMenu content={() => fileMenu(section, file)}>
         <ContextMenuTrigger asChild>
           <div
             className={cn(
@@ -785,10 +569,6 @@ export function ChangesPane() {
               selected && "bg-muted",
             )}
             style={{ paddingLeft: 6 + row.depth * 14 + (tree ? 18 : 0) }}
-            onDoubleClick={(event) => {
-              event.preventDefault();
-              if (file.kind !== "deleted") void openInEditor(file.path);
-            }}
             onContextMenu={() => {
               if (!selected) selectOnly(section, file.path);
             }}
@@ -796,9 +576,11 @@ export function ChangesPane() {
             <HoverTip label={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
             <button
               type="button"
+              data-change-file=""
               tabIndex={-1}
               className="flex min-w-0 flex-1 items-baseline gap-2 text-left"
               onClick={(event) => clickFile(event, section, file.path)}
+              onDoubleClick={file.kind === "deleted" ? undefined : () => void openInEditor(file.path)}
             >
               <span className={cn("w-3 shrink-0 font-mono text-[11px] font-medium", fileKindClass(file.kind))}>
                 {fileKindLabel(file.kind)}
@@ -822,23 +604,19 @@ export function ChangesPane() {
             </Button>
           </div>
         </ContextMenuTrigger>
-        {fileMenu(section, file)}
-      </ContextMenu>
+      </LazyContextMenu>
     );
   }
 
-  const totalSelected = selectedIn(selection.section).length;
-  const stashUntracked = (stashTarget ?? []).some(
-    (path) => byPath.unstaged.get(path)?.kind === "untracked",
-  );
+  const totalSelected = selectedPaths.length;
 
   return (
-    <div ref={panelRef} data-pane-search="" className="absolute inset-0 flex min-h-0 flex-col">
+    <div className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b px-3">
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {totalSelected > 1
             ? t("git.dynamic.selectedCount", { count: totalSelected })
-            : plural(new Set([...files.unstaged, ...files.staged].map((file) => file.path)).size, "changed file")}
+            : plural(changedCount, "changed file")}
         </span>
         <SegmentedControl
           label={t("git.ui.changed_files_layout")}
@@ -854,33 +632,11 @@ export function ChangesPane() {
           ]}
         />
       </div>
-      <div className="flex h-9 shrink-0 items-center justify-end gap-1 border-b px-2">
-        <HoverTip label={`${t("git-files.fileSearch.find")} (${formatCombo({ key: "f", mod: true })})`}>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant={searchOpen ? "secondary" : "ghost"}
-            aria-label={t("git-files.fileSearch.find")}
-            aria-pressed={searchOpen}
-            onClick={() => (searchOpen ? closeSearch() : openSearch())}
-          >
-            <SearchIcon />
-          </Button>
-        </HoverTip>
-      </div>
-      {searchOpen ? (
-        <FileSearchBar
-          ns="git-files.fileSearch"
-          query={searchQuery}
-          onQueryChange={changeSearchQuery}
-          matchCase={searchCase}
-          onToggleCase={() => { setSearchCase((value) => !value); setMatchIndex(0); }}
-          position={matchCount > 0 ? Math.min(matchIndex, matchCount - 1) : -1}
-          total={matchCount}
-          onStep={stepSearch}
-          onClose={closeSearch}
-        />
-      ) : null}
+      <FileTreeFilter title={t("git.ui.changed_files")} query={fileFilter} onQuery={value => {
+        setFileFilter(value);
+        setSelection(current => ({ section: current.section, paths: new Set(), anchor: null }));
+      }} leading={false} />
+      {needle && !shown.staged.length && !shown.unstaged.length && <p className="px-3 py-2 text-xs text-muted-foreground">{t("git-files.noMatches")}</p>}
       <ScrollArea className="min-h-0 flex-1" viewportRef={windowed.viewportRef}>
         <div
           role="listbox"
@@ -890,9 +646,6 @@ export function ChangesPane() {
           className="py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
           onKeyDown={onListKeyDown}
         >
-          {searching && matchCount === 0 ? (
-            <div className="px-3 py-8 text-center text-xs text-muted-foreground" role="status">{t("git-files.fileSearch.noMatches")}</div>
-          ) : null}
           <div style={{ height: windowed.before }} />
           {rows.slice(windowed.start, windowed.end).map((row) => (
             <div key={rowKey(row)}>{renderRow(row)}</div>
@@ -901,107 +654,39 @@ export function ChangesPane() {
         </div>
       </ScrollArea>
 
-      <form
-        className="shrink-0 border-t p-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          submitCommit();
-        }}
-      >
-        <Textarea
-          value={message}
-          onChange={(event) => setMessage(event.target.value)}
-          placeholder={t("git.ui.commit_message")}
-          className="min-h-20 resize-none"
-          onKeyDown={(event) => {
-            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-              event.preventDefault();
-              submitCommit();
-            }
-          }}
-        />
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={!files.unstaged.length}
-            onClick={() => setDiscardTarget(files.unstaged.map((file) => file.path))}
-          >
-            <Undo2Icon data-icon="inline-start" />{t("git.ui.discard_all")}</Button>
-          <div className="inline-flex overflow-hidden rounded-lg">
-            <HoverTip label={operation && conflicted ? t("git.ui.resolve_every_conflict_first") : undefined}>
-              <span className="inline-flex">
-                <Button type="submit" disabled={!canCommit} className="rounded-none">
-                  {primaryLabel}
-                </Button>
-              </span>
-            </HoverTip>
-            {operation ? null : (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    disabled={!canOpenCommitMenu}
-                    aria-label={t("git.ui.commit_options")}
-                    className="rounded-none border-l border-primary-foreground/20 px-1.5"
-                  >
-                    <ChevronDownIcon />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-max">
-                  <DropdownMenuItem
-                    className="whitespace-nowrap"
-                    disabled={!canCommitAndPush}
-                    onClick={submitCommitAndPush}
-                  ><ArrowUpFromLineIcon />{t(amend ? "git.ui.amend_and_push" : "git.ui.commit_and_push")}</DropdownMenuItem>
-                  <DropdownMenuCheckboxItem
-                    checked={amend}
-                    disabled={!canAmend}
-                    className="whitespace-nowrap"
-                    onCheckedChange={(checked) => toggleAmend(checked === true)}
-                  ><FilePenLineIcon />{t("git.ui.amend_last_commit")}</DropdownMenuCheckboxItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </div>
-        </div>
-      </form>
+      <CommitForm onDiscardAll={() => confirmFiles("discard", files.unstaged.map(file => file.path))} />
 
-      <Dialog open={!!discardTarget} onOpenChange={(open) => !open && setDiscardTarget(null)}>
+      <Dialog open={!!discardTarget} onOpenChange={(open) => !open && setReview(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {discardTarget && discardTarget.length === 1
-                ? t("git.dynamic.discardFile", { name: fileName(discardTarget[0]) })
-                : t("git.dynamic.discardFiles", { count: discardTarget?.length ?? 0 })}
+              {discardTarget?.files.length === 1
+                ? t("git.dynamic.discardFile", { name: fileName(discardTarget.files[0].unstaged.path) })
+                : t("git.dynamic.discardFiles", { count: discardTarget?.files.length ?? 0 })}
             </DialogTitle>
             <DialogDescription>{t("git.ui.this_restores_the_selected_files_to_head_and_deletes_untracked_files_this_cannot_be_undone")}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDiscardTarget(null)}>{t("git.ui.cancel")}</Button>
+            <Button variant="outline" onClick={() => setReview(null)}>{t("git.ui.cancel")}</Button>
             <Button
               variant="destructive"
               onClick={() => {
                 if (discardTarget) void discard(discardTarget);
-                setDiscardTarget(null);
+                setReview(null);
               }}
             >{t("git.ui.discard")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!stashTarget} onOpenChange={(open) => !open && setStashTarget(null)}>
+      <Dialog open={!!stashTarget} onOpenChange={(open) => !open && setReview(null)}>
         <DialogContent className="sm:max-w-md">
           {stashTarget ? (
             <StashPathsForm
-              count={stashTarget.length}
+              target={stashTarget}
               includesUntracked={stashUntracked}
-              onCancel={() => setStashTarget(null)}
-              onStash={async (stashMessage) => {
-                const ok = await stashSave(stashMessage, stashUntracked, stashTarget);
-                if (ok) setStashTarget(null);
-              }}
+              onCancel={() => setReview(null)}
+              onStash={message => stashSave(message, stashUntracked, stashTarget)}
             />
           ) : null}
         </DialogContent>
@@ -1011,29 +696,28 @@ export function ChangesPane() {
 }
 
 function StashPathsForm({
-  count,
+  target,
   includesUntracked,
   onCancel,
   onStash,
 }: {
-  count: number;
+  target: ReviewedChanges;
   includesUntracked: boolean;
   onCancel: () => void;
-  onStash: (message: string) => Promise<void>;
+  onStash: (message: string) => Promise<boolean>;
 }) {
   useTranslation();
   const [stashMessage, setStashMessage] = useState("");
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, save } = useDialogSave(onCancel, target);
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        setSaving(true);
-        void onStash(stashMessage.trim()).finally(() => setSaving(false));
+        save(() => onStash(stashMessage.trim()));
       }}
     >
       <DialogHeader>
-        <DialogTitle>{t("git.dynamic.stashFilesTitle", { count })}</DialogTitle>
+        <DialogTitle>{t("git.dynamic.stashFilesTitle", { count: target.files.length })}</DialogTitle>
         <DialogDescription>{t("git.ui.saves_the_changes_to_these_files_in_a_new_stash_and_restores_them_to_head")}{includesUntracked ? t("git.dynamic.untrackedIncluded") : ""}
         </DialogDescription>
       </DialogHeader>

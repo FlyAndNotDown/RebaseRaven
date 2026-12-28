@@ -1,8 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { addScanFolders, abortableScan } from "./p4-workspace-scan";
-import { activityApi } from "./activity";
+import { addScanFolders } from "./p4-workspace-scan";
 
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 it("folds Windows scopes by path component and preserves sibling names", () => {
   vi.stubGlobal("navigator", {userAgent: "Windows"});
@@ -13,17 +12,27 @@ it("folds Windows scopes by path component and preserves sibling names", () => {
   expect(addScanFolders(root, [], ["w:/project/../outside"])).toBeNull();
 });
 
-it("stops a native scan once when closing the scan dialog", async () => {
-  vi.useFakeTimers();
-  const cancel = vi.spyOn(activityApi, "cancel").mockResolvedValue(true);
-  const controller = new AbortController();
-  let finish!: () => void;
-  const read = abortableScan(controller.signal, "test-scan", () => new Promise<void>(resolve => {finish = resolve;}));
-  controller.abort();
-  await vi.advanceTimersByTimeAsync(100);
-  expect(cancel.mock.calls).toEqual([["test-scan"]]);
-  finish();
-  await read;
-  await vi.advanceTimersByTimeAsync(250);
-  expect(cancel).toHaveBeenCalledTimes(1);
+it("keeps the first spelling and pick order of distinct top-level scopes", () => {
+  vi.stubGlobal("navigator", { userAgent: "Windows" });
+  const root = "D:\\workspace";
+  const current = ["D:/workspace/A/child", "D:/workspace/B"];
+  const chosen = ["d:/Workspace/c", "D:/workspace/C/", "D:/workspace/A", "d:/workspace/B/child"];
+  expect(addScanFolders(root, current, chosen)).toEqual(["D:/workspace/B", "d:/Workspace/c", "D:/workspace/A"]);
+  expect(addScanFolders(root, current, [...chosen, root, "D:/workspace/D"])).toEqual([root]);
+  expect(addScanFolders(root, current, [root, "D:/elsewhere"])).toBeNull();
+  expect(current).toEqual(["D:/workspace/A/child", "D:/workspace/B"]);
+});
+
+it("compares POSIX paths component by component, including the filesystem root", () => {
+  vi.stubGlobal("navigator", { userAgent: "Linux" });
+  const paths = ["/art/shaders", "/Art", "/artwork", "/art\\shaders", "/art/"];
+  expect(addScanFolders("/", [], paths)).toEqual(["/Art", "/artwork", "/art\\shaders", "/art/"]);
+  expect(addScanFolders("/", paths, ["/"])).toEqual(["/"]);
+  expect(addScanFolders("/art", [], ["/art/shaders/../../other"])).toBeNull();
+  expect(addScanFolders("/art/../other", [], ["/art/../other/src"])).toBeNull();
+});
+
+it("rejects an obsolete scope when the active workspace changes", () => {
+  vi.stubGlobal("navigator", { userAgent: "Linux" });
+  expect(addScanFolders("/new", ["/old/assets"], ["/new/assets"])).toBeNull();
 });

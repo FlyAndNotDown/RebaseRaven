@@ -1,3 +1,4 @@
+import { ActivityProgress } from "@/components/activity-progress";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { InfoIcon, LoaderCircleIcon, RefreshCwIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
@@ -11,7 +12,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { HoverTip } from "@/components/ui/tooltip";
 import { gitApi } from "@/lib/git";
 import { sparseCheckoutError } from "@/lib/sparse-checkout";
-import { useActivities, useGitPick } from "@/state/git-context";
+import { useActivity, useActivitySelector } from "@/state/activity-context";
+import { useGitPick } from "@/state/git-context";
 import type { SparseCheckoutPreview, SparseCheckoutRequest, SparseCheckoutState } from "@/types/sparse-checkout";
 
 export function SparseCheckoutDialog({open, onOpenChange}: {open:boolean; onOpenChange:(open:boolean)=>void}) {
@@ -23,7 +25,6 @@ export function SparseCheckoutDialog({open, onOpenChange}: {open:boolean; onOpen
 export function SparseCheckoutSession({repoPath, onClose}: {repoPath:string; onClose:()=>void}) {
   const {t} = useTranslation();
   const {changeSparseCheckout, activeTabId, cancelActivity} = useGitPick(["changeSparseCheckout", "activeTabId", "cancelActivity"]);
-  const activities = useActivities();
   const [state, setState] = useState<SparseCheckoutState | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [cone, setCone] = useState(true);
@@ -52,8 +53,8 @@ export function SparseCheckoutSession({repoPath, onClose}: {repoPath:string; onC
     void gitApi.sparseCheckoutState(repoPath).then(value => {if (active) {receive(value); setLoading(false);}}).catch((caught:unknown) => {if (active) {setError(sparseCheckoutError(caught)); setLoading(false);}});
     return () => {active = false; live.current = false;};
   }, [repoPath, attempt]);
-  const ownerBusy = activities.some(activity => activity.tabId === activeTabId);
-  const activity = activities.find(item => item.id === activityId && item.cancellable);
+  const ownerBusy = useActivitySelector(items => items.some(activity => activity.tabId === activeTabId));
+  const activity = useActivity(activityId, true);
   const blocked = loading || working === "apply" || ownerBusy;
   const accepted = reviewed?.key === key ? reviewed : null;
   const dirty = Boolean(state && (enabled !== state.enabled || enabled && (cone !== state.cone || sparseIndex !== state.sparseIndex || (cone ? directories : patterns) !== state.rules.join("\n"))));
@@ -113,6 +114,7 @@ export function SparseCheckoutSession({repoPath, onClose}: {repoPath:string; onC
       </> : null}
       {error ? <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{error}</p> : null}
     </div>
+    {activity ? <ActivityProgress activity={activity} /> : null}
     <DialogFooter className="flex-wrap">
       {working === "apply"
         ? <Button variant="outline" className="sm:mr-auto" disabled={!activity || activity.cancelling} onClick={() => {if (activity) void cancelActivity(activity.id);}}>{t(activity?.cancelling ? "desktop.activityMeter.stopping" : "git.sparse.cancel")}</Button>

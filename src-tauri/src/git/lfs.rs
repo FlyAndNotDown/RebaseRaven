@@ -106,34 +106,20 @@ pub struct LfsOutcome {
 }
 
 fn read_json<T: DeserializeOwned>(repo: &Repository, args: &[&str]) -> AppResult<T> {
-    let mut child = spawn_git_stdout_env(
+    let child = spawn_git_stdout_env(
         repo.workdir(),
         args,
         &[("GIT_LFS_TRACK_NO_INSTALL_HOOKS", "1")],
     )?;
-    let result = (|| {
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| AppError::msg("Could not read Git LFS data."))?;
-        let mut bytes = Vec::new();
-        stdout.take(JSON_LIMIT + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > JSON_LIMIT {
-            return Err(AppError::msg("Git LFS data exceeds 32 MiB."));
-        }
-        if !child.wait()?.success() {
-            return Err(AppError::msg(
-                "Could not read Git LFS data. Check your Git LFS installation.",
-            ));
-        }
-        serde_json::from_slice(&bytes).map_err(|_| {
-            AppError::msg("Could not read Git LFS JSON data. Update Git LFS and try again.")
-        })
-    })();
-    if result.is_err() {
-        stop_child(&mut child);
-    }
-    result
+    let bytes = read_git_response(
+        child,
+        JSON_LIMIT,
+        "Could not read Git LFS data. Check your Git LFS installation.",
+        "Git LFS data exceeds 32 MiB.",
+    )?;
+    serde_json::from_slice(&bytes).map_err(|_| {
+        AppError::msg("Could not read Git LFS JSON data. Update Git LFS and try again.")
+    })
 }
 
 fn attribute_directory(repo: &Repository, source: &str) -> AppResult<PathBuf> {
@@ -174,18 +160,15 @@ fn attribute_directory(repo: &Repository, source: &str) -> AppResult<PathBuf> {
     Ok(parent.to_path_buf())
 }
 
+fn read_attributes(path: &Path) -> AppResult<Vec<u8>> {
+    files::read_text_bytes(path)?
+        .ok_or_else(|| AppError::msg("Git LFS attribute files must be smaller than 2 MiB."))
+}
+
 fn hash_file(path: &Path, hash: &mut impl Hasher) -> AppResult<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => fs::read_link(path)?.hash(hash),
-        Ok(_) => {
-            let (bytes, too_large) = files::read_text_prefix(path)?;
-            if too_large {
-                return Err(AppError::msg(
-                    "Git LFS attribute files must be smaller than 2 MiB.",
-                ));
-            }
-            bytes.hash(hash);
-        }
+        Ok(_) => read_attributes(path)?.hash(hash),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None::<u8>.hash(hash),
         Err(error) => return Err(error.into()),
     }
@@ -206,43 +189,74 @@ fn local_pattern<'a>(pattern: &'a str, source: &str) -> AppResult<&'a str> {
         .ok_or_else(|| AppError::msg("Refresh and select an editable Git LFS rule."))
 }
 
-fn matching_rule(line: &str, pattern: &str) -> bool {
+fn tracked_pattern(line: &str) -> Option<&str> {
     let mut fields = line.split_whitespace();
-    fields.next() == Some(pattern) && fields.any(|value| value == "filter=lfs")
+    let pattern = fields.next()?;
+    fields.any(|value| value == "filter=lfs").then_some(pattern)
 }
 
-fn editable_rule(repo: &Repository, pattern: &LfsPattern) -> bool {
-    if !pattern.tracked || attribute_directory(repo, &pattern.source).is_err() {
-        return false;
+/// Match all rules from one source against the same bytes used to detect
+/// external changes. Release the index before reading the next source.
+fn index_patterns(
+    repo: &Repository,
+    patterns: &mut [LfsPattern],
+    hash: &mut impl Hasher,
+) -> AppResult<()> {
+    for rule in patterns.iter_mut() {
+        // Source files use native separators; globs keep their backslash escapes.
+        if cfg!(windows) {
+            rule.source = rule.source.replace('\\', "/");
+        }
+        rule.editable = false;
     }
-    let Ok(relative) = local_pattern(&pattern.pattern, &pattern.source) else {
-        return false;
-    };
-    let Ok((bytes, truncated)) = files::read_text_prefix(&repo.workdir().join(&pattern.source))
-    else {
-        return false;
-    };
-    !truncated
-        && String::from_utf8(bytes)
-            .is_ok_and(|text| text.lines().any(|line| matching_rule(line, relative)))
+    patterns.sort_by(|a, b| (&a.source, &a.pattern).cmp(&(&b.source, &b.pattern)));
+    let mut root_seen = false;
+    for group in patterns.chunk_by_mut(|a, b| a.source == b.source) {
+        if !group.iter().any(|rule| rule.tracked) {
+            continue;
+        }
+        let Ok(directory) = attribute_directory(repo, &group[0].source) else {
+            continue;
+        };
+        let Ok(bytes) = read_attributes(&directory.join(".gitattributes")) else {
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        let tracked: HashSet<_> = text.lines().filter_map(tracked_pattern).collect();
+        for rule in group.iter_mut() {
+            rule.editable = rule.tracked
+                && local_pattern(&rule.pattern, &rule.source)
+                    .is_ok_and(|relative| tracked.contains(relative));
+        }
+        if group.iter().any(|rule| rule.editable) {
+            let source = &group[0].source;
+            source.hash(hash);
+            bytes.hash(hash);
+            root_seen |= source == ".gitattributes";
+        }
+    }
+    // Tracking a new pattern can also create or modify a root file with no
+    // existing LFS rules, including when Git LFS is not installed yet.
+    if !root_seen {
+        ".gitattributes".hash(hash);
+        hash_file(&repo.workdir().join(".gitattributes"), hash)?;
+    }
+    Ok(())
 }
 
 fn remove_rule(repo: &Repository, pattern: &str, source: &str) -> AppResult<()> {
     let directory = attribute_directory(repo, source)?;
     let relative = local_pattern(pattern, source)?;
     let path = directory.join(".gitattributes");
-    let (before, truncated) = files::read_text_prefix(&path)?;
-    if truncated {
-        return Err(AppError::msg(
-            "Git LFS attribute files must be smaller than 2 MiB.",
-        ));
-    }
+    let before = read_attributes(&path)?;
     let text = std::str::from_utf8(&before)
         .map_err(|_| AppError::msg("Refresh and select an editable Git LFS rule."))?;
     // Native untrack cannot round-trip literal glob escapes from track --json.
     let after: String = text
         .split_inclusive('\n')
-        .filter(|line| !matching_rule(line, relative))
+        .filter(|line| tracked_pattern(line) != Some(relative))
         .collect();
     if after.as_bytes() == before {
         return Err(AppError::msg(
@@ -255,11 +269,19 @@ fn remove_rule(repo: &Repository, pattern: &str, source: &str) -> AppResult<()> 
     file.write_all(after.as_bytes())?;
     file.flush()?;
     attribute_directory(repo, source)?;
-    if fs::read(&path)? != before {
+    if files::read_text_bytes(&path)?.as_deref() != Some(before.as_slice()) {
         return Err(AppError::msg(STALE));
     }
     file.persist(&path).map_err(|error| error.error)?;
     Ok(())
+}
+
+fn filters_configured(config: &[u8]) -> bool {
+    let present = |key| {
+        config::value(config, key)
+            .is_some_and(|value| !String::from_utf8_lossy(value).trim().is_empty())
+    };
+    present("filter.lfs.process") || (present("filter.lfs.clean") && present("filter.lfs.smudge"))
 }
 
 pub fn lfs_state(repo: &Repository) -> AppResult<LfsState> {
@@ -268,10 +290,6 @@ pub fn lfs_state(repo: &Repository) -> AppResult<LfsState> {
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string());
-    let configured = config_get(repo, "filter.lfs.process").is_some_and(|value| !value.is_empty())
-        || ["filter.lfs.clean", "filter.lfs.smudge"]
-            .iter()
-            .all(|key| config_get(repo, key).is_some_and(|value| !value.is_empty()));
     let mut patterns = Vec::new();
     let mut files = Vec::new();
     if version.is_some() {
@@ -286,14 +304,6 @@ pub fn lfs_state(repo: &Repository) -> AppResult<LfsState> {
         patterns = read_json::<Patterns>(repo, &["lfs", "track", "--json"])?
             .patterns
             .unwrap_or_default();
-        for pattern in &mut patterns {
-            // Source files use native separators; glob patterns keep their backslash escapes.
-            if cfg!(windows) {
-                pattern.source = pattern.source.replace('\\', "/");
-            }
-            pattern.editable = editable_rule(repo, pattern);
-        }
-        patterns.sort_by(|a, b| (&a.source, &a.pattern).cmp(&(&b.source, &b.pattern)));
         files = read_json::<Files>(repo, &["lfs", "ls-files", "--json"])?
             .files
             .unwrap_or_default();
@@ -311,6 +321,12 @@ pub fn lfs_state(repo: &Repository) -> AppResult<LfsState> {
     }
     let remotes = remote_names(repo)?;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
+    index_patterns(repo, &mut patterns, &mut hash)?;
+    let config = Config::Repository(repo).matching(
+        &[],
+        r"(^lfs\.|^filter\.lfs\.|^core\.hookspath$|^remote\..*\.(url|pushurl|lfsurl|lfspushurl)$)",
+    )?;
+    let configured = filters_configured(&config);
     (
         repo.workdir(),
         repo.path(),
@@ -323,23 +339,8 @@ pub fn lfs_state(repo: &Repository) -> AppResult<LfsState> {
         &remotes,
     )
         .hash(&mut hash);
-    let config = run_git(repo.workdir(), &["config", "--null", "--get-regexp", "(^lfs\\.|^filter\\.lfs\\.|^core\\.hookspath$|^remote\\..*\\.(url|pushurl|lfsurl|lfspushurl)$)"])?;
-    if !config.status.success() && config.status.code() != Some(1) {
-        return Err(git_output_error(config));
-    }
-    config.stdout.hash(&mut hash);
-    for source in std::iter::once(".gitattributes")
-        .chain(
-            patterns
-                .iter()
-                .filter(|pattern| pattern.editable)
-                .map(|pattern| pattern.source.as_str()),
-        )
-        .chain(std::iter::once(".lfsconfig"))
-    {
-        source.hash(&mut hash);
-        hash_file(&repo.workdir().join(source), &mut hash)?;
-    }
+    config.hash(&mut hash);
+    hash_file(&repo.workdir().join(".lfsconfig"), &mut hash)?;
     Ok(LfsState {
         version,
         filters_configured: configured,

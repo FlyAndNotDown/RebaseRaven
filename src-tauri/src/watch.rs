@@ -2,10 +2,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use notify::event::{CreateKind, ModifyKind, RenameMode};
 use notify::{
     Config, ErrorKind, Event, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher,
 };
@@ -18,6 +19,7 @@ use crate::git::strip_verbatim_prefix;
 const DEBOUNCE: Duration = Duration::from_millis(600);
 const MAX_CHANGED_PATHS: usize = 48;
 const IGNORE_BATCH: usize = 256;
+const MAX_IGNORE_CACHE: usize = 16 * IGNORE_BATCH;
 /// Walk this many levels so output folders are never part of a recursive watch.
 /// Deeper folders get one recursive watch, and new directories above this depth
 /// are attached when they are created.
@@ -61,24 +63,12 @@ enum WatchFault {
     Other(notify::Error),
 }
 
+#[derive(Default)]
 pub struct WatchState {
     watchers: Arc<Mutex<HashMap<String, WatchEntry>>>,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
     plan: Arc<Mutex<WatchPlan>>,
-    attach: Mutex<Option<mpsc::Sender<AttachRequest>>>,
-    started: Mutex<bool>,
-}
-
-impl Default for WatchState {
-    fn default() -> Self {
-        Self {
-            watchers: Arc::new(Mutex::new(HashMap::new())),
-            pending: Arc::new(Mutex::new(HashMap::new())),
-            plan: Arc::new(Mutex::new(WatchPlan::default())),
-            attach: Mutex::new(None),
-            started: Mutex::new(false),
-        }
-    }
+    attach: OnceLock<mpsc::Sender<AttachRequest>>,
 }
 
 fn skip_watch_dir(name: &str) -> bool {
@@ -97,22 +87,27 @@ fn skip_watch_dir(name: &str) -> bool {
     )
 }
 
-fn ignored(path: &Path) -> bool {
-    let mut under_git = false;
-    for component in path.components() {
-        let Some(name) = component.as_os_str().to_str() else {
-            continue;
-        };
-        if under_git && name == "objects" {
+fn ignored(root: &Path, path: &Path) -> bool {
+    // Linked worktrees also watch Git metadata outside the worktree root.
+    // Worktree lockfiles such as Cargo.lock must pass through to check-ignore.
+    let git_scratch = || {
+        path.extension()
+            .is_some_and(|ext| ext == "lock" || ext == "tmp")
+    };
+    let Ok(relative) = path.strip_prefix(root) else {
+        return git_scratch();
+    };
+    let mut parts = relative.iter();
+    while let Some(name) = parts.next() {
+        if name == ".git" {
+            // A branch name can contain any of the directory names below.
+            return parts.next().is_some_and(|part| part == "objects") || git_scratch();
+        }
+        if name.to_str().is_some_and(skip_watch_dir) {
             return true;
         }
-        if skip_watch_dir(name) {
-            return true;
-        }
-        under_git = name == ".git";
     }
-    let text = path.to_string_lossy();
-    text.ends_with(".lock") || text.ends_with(".tmp")
+    false
 }
 
 /// The fixed list above plus the repository's own ignore rules (`.gitignore`
@@ -151,40 +146,45 @@ impl IgnoreRules {
     }
 
     /// One native ignore query for a batch of paths. A failure delivers events.
-    fn ignored_set(&self, queries: &[String]) -> HashSet<String> {
+    fn ignored_set(&self, queries: &[Option<String>]) -> HashSet<String> {
         let Some(repo) = &self.repo else {
             return HashSet::new();
         };
         let mut ignored = HashSet::new();
         let mut missing = Vec::new();
+        let mut stamps = Vec::new();
+        // Finish the filesystem reads before taking the shared cache lock.
+        let batch = ignore_stamps(repo, queries);
         {
-            let guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
-            for query in queries {
-                let stamp = ignore_stamp(repo, query);
-                if let Some((cached_stamp, value)) = guard.get(query) {
-                    if *cached_stamp == stamp {
-                        if *value {
-                            ignored.insert(query.clone());
+            let cache = self.cache.lock().unwrap_or_else(|err| err.into_inner());
+            for (query, stamp) in batch {
+                if let Some(&(cached_stamp, value)) = cache.get(query) {
+                    if cached_stamp == stamp {
+                        if value {
+                            ignored.insert(query.to_owned());
                         }
                         continue;
                     }
                 }
-                missing.push((query.clone(), stamp));
+                missing.push(query.to_owned());
+                stamps.push(stamp);
             }
         }
         if missing.is_empty() {
             return ignored;
         }
-        let asked: Vec<String> = missing.iter().map(|(query, _)| query.clone()).collect();
-        let found = crate::git::ignored_queries(repo, &asked).unwrap_or_default();
-        let mut guard = self.cache.lock().unwrap_or_else(|err| err.into_inner());
-        for (query, stamp) in missing {
-            let value = found.contains(&query);
-            if value {
-                ignored.insert(query.clone());
-            }
-            guard.insert(query, (stamp, value));
+        let Ok(found) = crate::git::ignored_queries(repo, &missing) else {
+            return ignored;
+        };
+        let mut cache = self.cache.lock().unwrap_or_else(|err| err.into_inner());
+        if cache.len() + missing.len() > MAX_IGNORE_CACHE {
+            cache.clear();
         }
+        for (query, stamp) in missing.into_iter().zip(stamps) {
+            let value = found.contains(&query);
+            cache.insert(query, (stamp, value));
+        }
+        ignored.extend(found);
         ignored
     }
 
@@ -200,7 +200,7 @@ impl IgnoreRules {
                 .iter()
                 .map(|path| self.query_path(path.as_ref(), dir))
                 .collect();
-            let ignored = self.ignored_set(&queries.iter().flatten().cloned().collect::<Vec<_>>());
+            let ignored = self.ignored_set(&queries);
             visible.extend(batch.into_iter().zip(queries).filter_map(|(path, query)| {
                 (!query.is_some_and(|query| ignored.contains(&query))).then_some(path)
             }));
@@ -209,7 +209,12 @@ impl IgnoreRules {
     }
 }
 
-fn ignore_stamp(repo: &crate::git::Repository, query: &str) -> u128 {
+/// The index and excludes apply to the whole batch. Sibling files also
+/// share the same chain of ancestor .gitignore files.
+fn ignore_stamps<'a>(
+    repo: &crate::git::Repository,
+    queries: &'a [Option<String>],
+) -> Vec<(&'a str, u128)> {
     fn mtime(path: &Path) -> u128 {
         fs::metadata(path)
             .and_then(|meta| meta.modified())
@@ -218,48 +223,76 @@ fn ignore_stamp(repo: &crate::git::Repository, query: &str) -> u128 {
             .map(|duration| duration.as_nanos())
             .unwrap_or(0)
     }
-    let mut stamp = mtime(&repo.path().join("index"));
-    stamp = stamp.wrapping_add(mtime(&repo.path().join("info").join("exclude")));
-    stamp = stamp.wrapping_add(mtime(&repo.commondir().join("info").join("exclude")));
-    stamp = stamp.wrapping_add(mtime(&repo.workdir().join(".gitignore")));
-    let mut dir = Path::new(query.trim_end_matches('/'));
-    while let Some(parent) = dir.parent() {
-        stamp = stamp.wrapping_add(mtime(&repo.workdir().join(parent).join(".gitignore")));
-        if parent.as_os_str().is_empty() {
-            break;
-        }
-        dir = parent;
+    let mut queries = queries.iter().flatten().peekable();
+    if queries.peek().is_none() {
+        return Vec::new();
     }
-    stamp
+    let mut base = mtime(&repo.path().join("index"))
+        .wrapping_add(mtime(&repo.commondir().join("info/exclude")));
+    if repo.commondir() != repo.path() {
+        base = base.wrapping_add(mtime(&repo.path().join("info/exclude")));
+    }
+    let mut directories = HashMap::new();
+    queries
+        .map(|query| {
+            let mut stamp = base;
+            for parent in Path::new(query).ancestors().skip(1) {
+                let modified = directories
+                    .entry(parent)
+                    .or_insert_with(|| mtime(&repo.workdir().join(parent).join(".gitignore")));
+                stamp = stamp.wrapping_add(*modified);
+            }
+            (query.as_str(), stamp)
+        })
+        .collect()
 }
 
 /// `path` relative to `root` with forward slashes; None for the root itself or outside it.
 fn relative_path(root: &Path, path: &Path) -> Option<String> {
-    let root = strip_verbatim_prefix(&root.to_string_lossy());
-    let path = strip_verbatim_prefix(&path.to_string_lossy());
-    let rel = Path::new(&path).strip_prefix(Path::new(&root)).ok()?;
-    let parts: Vec<_> = rel
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy())
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("/"))
+    #[cfg(windows)]
+    let (root, path) = (
+        PathBuf::from(strip_verbatim_prefix(&root.to_string_lossy())),
+        PathBuf::from(strip_verbatim_prefix(&path.to_string_lossy())),
+    );
+    let rel = path.strip_prefix(root).ok()?;
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    let name = rel.to_string_lossy();
+    Some(if cfg!(windows) {
+        name.replace('\\', "/")
+    } else {
+        name.into_owned()
+    })
 }
 
-fn relative_depth(root: &str, path: &Path) -> Option<usize> {
-    let root_text = strip_verbatim_prefix(root);
-    let path_text = strip_verbatim_prefix(&path.to_string_lossy());
-    Path::new(&path_text)
-        .strip_prefix(Path::new(&root_text))
-        .ok()
-        .map(|rel| rel.components().count())
-        .filter(|depth| *depth > 0)
+fn attachment_depth(root: &Path, path: &Path) -> Option<u8> {
+    let relative = relative_path(root, path)?;
+    let mut depth = 0;
+    for part in relative.split('/') {
+        if matches!(part, ".git" | "..") || depth == WATCH_SPLIT_DEPTH {
+            return None;
+        }
+        depth += 1;
+    }
+    // A queued directory or one of its parents may have been replaced by a link.
+    path.ancestors()
+        .take(depth as usize)
+        .all(|dir| dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
+        .then_some(depth)
 }
 
-fn should_attach(root: &str, path: &Path) -> bool {
-    let Some(depth) = relative_depth(root, path) else {
-        return false;
-    };
-    depth <= WATCH_SPLIT_DEPTH as usize && path.is_dir()
+fn created_paths(event: &Event) -> &[PathBuf] {
+    match event.kind {
+        EventKind::Modify(ModifyKind::Name(RenameMode::From))
+        | EventKind::Create(CreateKind::File) => &[],
+        // Paired rename notifications list the old name first.
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
+            event.paths.get(1..).unwrap_or_default()
+        }
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)) => &event.paths,
+        _ => &[],
+    }
 }
 
 fn is_watch_limit(err: &notify::Error) -> bool {
@@ -302,11 +335,11 @@ fn watch_tree(
                         .into_iter()
                         .flatten()
                         .flatten()
+                        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
                         .map(|entry| entry.path())
                         .filter(|path| {
                             path.file_name().is_some_and(|name| name != ".git")
-                                && !ignored(path)
-                                && path.is_dir()
+                                && !ignored(&rules.root, path)
                         }),
                 );
             }
@@ -383,15 +416,16 @@ fn note_change(
         return;
     }
     for path in paths {
+        let text = path.to_string_lossy();
+        if slot.paths.iter().any(|existing| existing == &text) {
+            continue;
+        }
         if slot.paths.len() >= IGNORE_BATCH {
             slot.overflow = true;
             slot.paths.clear();
             return;
         }
-        let text = path.to_string_lossy().into_owned();
-        if !slot.paths.iter().any(|existing| existing == &text) {
-            slot.paths.push(text);
-        }
+        slot.paths.push(text.into_owned());
     }
 }
 
@@ -415,21 +449,18 @@ fn event_handler(
         ) {
             return;
         }
-        event.paths.retain(|path| !ignored(path));
-        if event.paths.is_empty() {
-            return;
-        }
-        if matches!(event.kind, EventKind::Create(_)) {
-            for changed in &event.paths {
-                if should_attach(&path, changed) {
-                    let _ = attach.send(AttachRequest {
-                        root: path.clone(),
-                        path: changed.clone(),
-                    });
-                }
+        for changed in created_paths(&event) {
+            if !ignored(&rules.root, changed) && attachment_depth(&rules.root, changed).is_some() {
+                let _ = attach.send(AttachRequest {
+                    root: path.clone(),
+                    path: changed.clone(),
+                });
             }
         }
-        note_change(&pending, &path, &event.paths, &rules, false);
+        event.paths.retain(|path| !ignored(&rules.root, path));
+        if !event.paths.is_empty() {
+            note_change(&pending, &path, &event.paths, &rules, false);
+        }
     }
 }
 
@@ -483,16 +514,8 @@ fn watch_path(
     Ok(WatchEntry { watcher, rules })
 }
 
-fn ensure_debouncer(app: &AppHandle, state: &WatchState) {
-    let mut started = state.started.lock().unwrap_or_else(|err| err.into_inner());
-    if *started {
-        return;
-    }
-    *started = true;
-    drop(started);
-
-    let (sender, receiver) = mpsc::channel();
-    *state.attach.lock().unwrap_or_else(|err| err.into_inner()) = Some(sender);
+fn start_debouncer(app: &AppHandle, state: &WatchState) -> mpsc::Sender<AttachRequest> {
+    let (sender, receiver) = mpsc::channel::<AttachRequest>();
     let pending = state.pending.clone();
     let watchers = state.watchers.clone();
     let app = app.clone();
@@ -514,6 +537,9 @@ fn ensure_debouncer(app: &AppHandle, state: &WatchState) {
                 continue;
             };
             for path in rules.visible_paths(paths.into_iter().collect(), true) {
+                let Some(depth) = attachment_depth(&rules.root, &path) else {
+                    continue;
+                };
                 let mut map = watchers.lock().unwrap_or_else(|err| err.into_inner());
                 let Some(entry) = map
                     .get_mut(&root)
@@ -521,9 +547,7 @@ fn ensure_debouncer(app: &AppHandle, state: &WatchState) {
                 else {
                     break;
                 };
-                let depth = relative_depth(&root, &path)
-                    .expect("attached directory must be in the repository");
-                let _ = watch_tree(&mut *entry.watcher, &path, depth as u8, &rules);
+                let _ = watch_tree(&mut *entry.watcher, &path, depth, &rules);
             }
         }
 
@@ -567,16 +591,11 @@ fn ensure_debouncer(app: &AppHandle, state: &WatchState) {
             );
         }
     });
+    sender
 }
 
 pub fn sync_watches(app: &AppHandle, state: &WatchState, paths: Vec<String>) -> AppResult<()> {
-    ensure_debouncer(app, state);
-    let attach = state
-        .attach
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone()
-        .ok_or_else(|| crate::error::AppError::msg("Could not watch folder"))?;
+    let attach = state.attach.get_or_init(|| start_debouncer(app, state));
 
     let wanted: HashSet<String> = paths
         .into_iter()
@@ -627,11 +646,122 @@ pub fn sync_watches(app: &AppHandle, state: &WatchState, paths: Vec<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::{ignored, IgnoreRules};
+    use notify::event::{CreateKind, ModifyKind, RenameMode};
+    use notify::{Event, EventKind};
     use std::fs;
     use std::path::Path;
+    use std::sync::{mpsc, Arc, Mutex};
+
+    #[test]
+    fn event_filter_keeps_worktree_lockfiles_and_refs_named_like_build_folders() {
+        for root in ["repo", "Build/repo", "work/target/repo"] {
+            let pending = Arc::new(Mutex::new(std::collections::HashMap::new()));
+            let (attach, _receiver) = mpsc::channel();
+            let rules = Arc::new(IgnoreRules {
+                root: root.into(),
+                ..IgnoreRules::fixed_only()
+            });
+            let handler = super::event_handler(root.into(), pending.clone(), attach, rules);
+            let keep = [
+                "Cargo.lock",
+                "src/yarn.lock",
+                ".git/refs/heads/target",
+                "src/lib.rs",
+            ];
+            let skip = [
+                ".git/index.lock",
+                ".git/objects/ab/cd",
+                "module/target/debug/app",
+            ];
+            let paths = keep
+                .into_iter()
+                .chain(skip)
+                .map(|name| Path::new(root).join(name));
+            let mut event = Event::new(EventKind::Modify(ModifyKind::Any));
+            event.paths.extend(paths);
+            handler(Ok(event));
+            let expected =
+                keep.map(|name| Path::new(root).join(name).to_string_lossy().into_owned());
+            assert_eq!(pending.lock().unwrap()[root].paths, expected);
+        }
+    }
+
+    #[test]
+    fn moving_directories_into_a_split_watch_attaches_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let source = dir.path().join("outside");
+        let target = root.join("module");
+        fs::create_dir_all(source.join("src")).unwrap();
+        fs::rename(&source, &target).unwrap();
+        fs::create_dir(&source).unwrap();
+        let (attach, receiver) = mpsc::channel();
+        let handler = super::event_handler(
+            root.to_string_lossy().into_owned(),
+            Arc::default(),
+            attach,
+            Arc::new(IgnoreRules {
+                root: root.clone(),
+                ..IgnoreRules::fixed_only()
+            }),
+        );
+        let rename = |mode| Event::new(EventKind::Modify(ModifyKind::Name(mode)));
+        for event in [
+            rename(RenameMode::To).add_path(target.clone()),
+            rename(RenameMode::Any).add_path(target.clone()),
+            rename(RenameMode::Both)
+                .add_path(source.clone())
+                .add_path(target.clone()),
+            Event::new(EventKind::Create(CreateKind::Folder)).add_path(target.clone()),
+        ] {
+            handler(Ok(event));
+            assert_eq!(receiver.try_recv().unwrap().path, target);
+            assert!(receiver.try_recv().is_err());
+        }
+        handler(Ok(rename(RenameMode::From).add_path(target.clone())));
+        handler(Ok(rename(RenameMode::To).add_path(source)));
+        for name in [".git/refs", "target/tmp", "a/b/c/d/e"] {
+            let directory = root.join(name);
+            fs::create_dir_all(&directory).unwrap();
+            handler(Ok(
+                Event::new(EventKind::Create(CreateKind::Folder)).add_path(directory)
+            ));
+        }
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+            handler(Ok(rename(RenameMode::To).add_path(link)));
+        }
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn repeated_changes_at_the_batch_limit_keep_their_paths() {
+        let rules = Arc::new(IgnoreRules::fixed_only());
+        let pending = Mutex::default();
+        let paths: Vec<_> = (0..super::IGNORE_BATCH)
+            .map(|index| Path::new("repo").join(format!("{index}.txt")))
+            .collect();
+        let add = |paths: &[_]| super::note_change(&pending, "repo", paths, &rules, false);
+        add(&paths);
+        add(&paths[..1]);
+        {
+            let map = pending.lock().unwrap();
+            assert!(!map["repo"].overflow);
+            assert_eq!(map["repo"].paths.len(), paths.len());
+        }
+        add(&["repo/extra.txt".into()]);
+        add(&paths[..1]);
+        let map = pending.lock().unwrap();
+        assert!(map["repo"].overflow);
+        assert!(map["repo"].paths.is_empty());
+    }
 
     #[test]
     fn skips_nested_build_output_and_git_objects() {
+        let ignored = |path: &Path| ignored(Path::new("repo"), path);
         assert!(ignored(Path::new(
             "repo/module/Intermediate/Build/cache.obj"
         )));
@@ -648,28 +778,89 @@ mod tests {
         );
     }
 
+    fn git(root: &Path, args: &[&str]) {
+        let mut command = crate::locate::command("git");
+        command.arg("-C").arg(root).args(args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        assert!(command.status().unwrap().success(), "{args:?}");
+    }
+
+    #[test]
+    #[ignore = "checks a warm batch of 256 filesystem events 100 times"]
+    fn bench_watch_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        let rules = IgnoreRules::open(root);
+        let paths: Vec<_> = (0..super::IGNORE_BATCH)
+            .map(|i| root.join(format!("src/modules/shared/item-{i}.txt")))
+            .collect();
+        assert_eq!(rules.visible_paths(paths.clone(), false), paths);
+        assert!(!rules.cache.lock().unwrap().is_empty());
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            assert_eq!(rules.visible_paths(paths.clone(), false), paths);
+        }
+        println!("100 warm watch batches: {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn cached_paths_follow_nested_ignore_files_and_index_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        let nested = root.join("src");
+        fs::create_dir(&nested).unwrap();
+        let paths = vec![nested.join("app.lock"), root.join("app.lock")];
+        for path in &paths {
+            fs::write(path, "tracked later").unwrap();
+        }
+        let rules = IgnoreRules::open(root);
+        let visible = || rules.visible_paths(paths.clone(), false);
+        assert_eq!(visible(), paths);
+        fs::write(nested.join(".gitignore"), "*.lock\n").unwrap();
+        assert_eq!(visible(), paths[1..]);
+        fs::write(root.join(".gitignore"), "*.lock\n").unwrap();
+        assert!(visible().is_empty());
+        git(root, &["add", "-f", "--", "src/app.lock"]);
+        assert_eq!(visible(), paths[..1]);
+        fs::remove_file(root.join(".gitignore")).unwrap();
+        assert_eq!(visible(), paths);
+    }
+
+    #[test]
+    fn watch_cache_stays_bounded_across_many_distinct_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        fs::write(root.join(".gitignore"), "*.generated\n").unwrap();
+        let rules = IgnoreRules::open(root);
+        let paths = (0..=super::MAX_IGNORE_CACHE)
+            .map(|i| root.join(format!("item-{i}.generated")))
+            .collect();
+        assert!(rules.visible_paths(paths, false).is_empty());
+        assert!(rules.cache.lock().unwrap().len() <= super::MAX_IGNORE_CACHE);
+        assert!(rules
+            .visible_paths(vec![root.join("item-0.generated")], false)
+            .is_empty());
+    }
+
     #[test]
     fn follows_the_repository_gitignore_except_for_tracked_files() {
-        let root = std::env::temp_dir().join(format!("rebaseraven-watch-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         fs::create_dir_all(root.join("out")).unwrap();
         fs::create_dir_all(root.join("src")).unwrap();
-        let git = |args: &[&str]| {
-            let mut command = crate::locate::command("git");
-            command.arg("-C").arg(&root).args(args);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x0800_0000);
-            }
-            assert!(command.status().unwrap().success(), "{args:?}");
-        };
-        git(&["init"]);
+        git(root, &["init", "-q"]);
         fs::write(root.join(".gitignore"), "out/\n*.log\n").unwrap();
         fs::write(root.join("kept.log"), "tracked anyway\n").unwrap();
-        git(&["add", "-f", "--", "kept.log"]);
+        git(root, &["add", "-f", "--", "kept.log"]);
 
-        let rules = IgnoreRules::open(&root);
+        let rules = IgnoreRules::open(root);
         assert_eq!(
             rules.visible_paths(vec![root.join("src"), root.join("out")], true),
             vec![root.join("src")]
@@ -682,6 +873,5 @@ mod tests {
         let mut candidates = visible.clone();
         candidates.extend([root.join("out/app.o"), root.join("debug.log")]);
         assert_eq!(rules.visible_paths(candidates, false), visible);
-        let _ = fs::remove_dir_all(&root);
     }
 }

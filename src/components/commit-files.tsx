@@ -1,23 +1,20 @@
 import { CommitMessage } from "@/components/commit-message";
 import { t, useTranslation } from "@/i18n";
-import { memo, useCallback } from "react";
-import { ArrowLeftRightIcon, FilePenIcon, FolderOpenIcon, XIcon } from "lucide-react";
+import { useCallback } from "react";
+import { ArrowLeftRightIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { AuthorAvatar } from "@/components/author-avatar";
-import { CommitFilesSkeleton } from "@/components/skeletons";
+import { CommitFilesSkeleton, FileRowsSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { HoverTip } from "@/components/ui/tooltip";
-import { ScrollArea } from "@/components/ui/scroll-area";
+import { CommitFileList } from "@/components/commit-file-list";
 import { formatAbsoluteTime } from "@/lib/format";
-import { fileKindClass, fileKindLabel } from "@/lib/file-kind";
-import { cn } from "@/lib/utils";
 import { useGitPick } from "@/state/git-context";
-import type { CommitFile } from "@/types/git";
 
 export function CommitFiles() {
   useTranslation();
   const {
+    historyDiffError,
     commitDetails,
     historySelection,
     selectCommitFile,
@@ -26,7 +23,10 @@ export function CommitFiles() {
     closeComparison,
     selectCompareFile,
     closeCommit,
+    openInEditor,
+    revealRepoFile,
   } = useGitPick([
+    "historyDiffError",
     "commitDetails",
     "historySelection",
     "selectCommitFile",
@@ -35,6 +35,8 @@ export function CommitFiles() {
     "closeComparison",
     "selectCompareFile",
     "closeCommit",
+    "openInEditor",
+    "revealRepoFile",
   ]);
   const selectedPath = comparison ? comparison.path : historySelection?.path;
   const onSelect = useCallback(
@@ -85,24 +87,13 @@ export function CommitFiles() {
           </HoverTip>
         </div>
         {comparison.files === null ? (
-          <CommitFilesSkeleton />
+          historyDiffError != null ? null : <FileRowsSkeleton className="border-t" />
         ) : comparison.files.length === 0 ? (
           <div className="flex min-h-0 flex-1 items-center justify-center border-t p-4 text-sm text-muted-foreground">
             {t("git-files.noDifferences")}
           </div>
         ) : (
-          <ScrollArea className="min-h-0 flex-1 border-t">
-            <ul className="px-1 py-1">
-              {comparison.files.map((file) => (
-                <CommitFileRow
-                  key={file.path}
-                  file={file}
-                  selected={selectedPath === file.path}
-                  onSelect={selectCompareFile}
-                />
-              ))}
-            </ul>
-          </ScrollArea>
+          <CommitFileList onOpenEditor={openInEditor} onReveal={revealRepoFile} className="border-t" files={comparison.files} selectedPath={selectedPath} onSelect={selectCompareFile} />
         )}
       </div>
     );
@@ -110,9 +101,7 @@ export function CommitFiles() {
   if (!commitDetails) {
     return (
       historySelection ? (
-        <div className="absolute inset-0 flex flex-col">
-          <CommitFilesSkeleton />
-        </div>
+        historyDiffError != null ? null : <CommitFilesSkeleton />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center p-4 text-sm text-muted-foreground">
           {t("git-files.selectCommitFiles")}
@@ -144,20 +133,20 @@ export function CommitFiles() {
           <HoverTip label={t("git-files.copyAuthor")}>
           <button
             type="button"
-            className="inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-muted hover:text-foreground"
+            className="inline-flex min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-muted hover:text-foreground"
             onClick={() => void copyText(commit.authorName, t("git-files.copiedAuthor"))}
           >
             <AuthorAvatar
               name={commit.authorName}
               email={commit.authorEmail}
             />
-            {commit.authorName}
+            <span className="truncate">{commit.authorName}</span>
           </button>
           </HoverTip>
           <HoverTip label={t("git-files.copyTime")}>
           <button
             type="button"
-            className="rounded-md px-1 py-0.5 tabular-nums hover:bg-muted hover:text-foreground"
+            className="truncate rounded-md px-1 py-0.5 tabular-nums hover:bg-muted hover:text-foreground"
             onClick={() => void copyText(formatAbsoluteTime(commit.timestamp), t("git-files.copiedTime"))}
           >
             {formatAbsoluteTime(commit.timestamp)}
@@ -174,65 +163,7 @@ export function CommitFiles() {
           </HoverTip>
         </div>
       } />
-      <ScrollArea className="min-h-0 flex-1 border-t">
-      <ul className="px-1 py-1">
-        {commitDetails.files.map((file) => (
-          <CommitFileRow
-            key={file.path}
-            file={file}
-            selected={selectedPath === file.path}
-            onSelect={onSelect}
-          />
-        ))}
-      </ul>
-      </ScrollArea>
+      <CommitFileList onOpenEditor={openInEditor} onReveal={revealRepoFile} className="border-t" files={commitDetails.files} selectedPath={selectedPath} onSelect={onSelect} />
     </div>
   );
 }
-
-const CommitFileRow = memo(function CommitFileRow({
-  file,
-  selected,
-  onSelect,
-}: {
-  file: CommitFile;
-  selected: boolean;
-  onSelect: (path: string) => void;
-}) {
-  useTranslation();
-  const { openInEditor, revealRepoFile } = useGitPick(["openInEditor", "revealRepoFile"]);
-  return (
-    <li>
-      <ContextMenu>
-        <ContextMenuTrigger asChild>
-          <button
-            type="button"
-            className={cn(
-              "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-muted/70",
-              selected && "bg-muted",
-            )}
-            onClick={() => onSelect(file.path)}
-            onDoubleClick={(event) => {
-              event.preventDefault();
-              void openInEditor(file.path);
-            }}
-          >
-            <span className={cn("w-3 shrink-0 font-mono text-[11px] font-medium", fileKindClass(file.kind))}>
-              {fileKindLabel(file.kind)}
-            </span>
-            <span className="min-w-0 flex-1 truncate font-mono">{file.path}</span>
-            {file.binary ? <span className="shrink-0 text-muted-foreground">{t("git-files.binary")}</span> : null}
-          </button>
-        </ContextMenuTrigger>
-        <ContextMenuContent className="min-w-48">
-          <ContextMenuItem onClick={() => void openInEditor(file.path)}>
-            <FilePenIcon />{t("git.ui.open_in_editor")}
-          </ContextMenuItem>
-          <ContextMenuItem onClick={() => void revealRepoFile(file.path)}>
-            <FolderOpenIcon />{t("git.ui.reveal_in_file_manager")}
-          </ContextMenuItem>
-        </ContextMenuContent>
-      </ContextMenu>
-    </li>
-  );
-});

@@ -1,101 +1,65 @@
-//! A bounded, stored ZIP containing only generated diagnostic entries.
-//! Format: https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT
+//! Write a bounded, uncompressed ZIP one validated log file at a time.
 
-use std::io;
+use std::io::{self, Seek, SeekFrom, Write};
+use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 use super::{FILE_BYTES, LOG_NAMES, MAX_LOG_BYTES};
 
 pub(super) const MAX_ARCHIVE_BYTES: usize = MAX_LOG_BYTES + 16 * 1024;
 
-pub(super) fn stored_zip(entries: &[(&str, Vec<u8>)]) -> io::Result<Vec<u8>> {
-    if entries.len() > LOG_NAMES.len() + 2 {
-        return Err(invalid_archive());
-    }
-    let mut output = Vec::new();
-    let mut central = Vec::new();
-    for (name, contents) in entries {
-        if (!matches!(*name, "manifest.json" | "README.txt") && !LOG_NAMES.contains(name))
-            || contents.len() > FILE_BYTES
-        {
-            return Err(invalid_archive());
-        }
-        let offset = output.len() as u32;
-        let size = contents.len() as u32;
-        let crc = crc32(contents);
-        word32(&mut output, 0x0403_4b50);
-        for value in [20, 0, 0, 0, 33] {
-            word16(&mut output, value);
-        }
-        for value in [crc, size, size] {
-            word32(&mut output, value);
-        }
-        word16(&mut output, name.len() as u16);
-        word16(&mut output, 0);
-        output.extend_from_slice(name.as_bytes());
-        output.extend_from_slice(contents);
+pub(super) struct Archive<W: Write + Seek>(ZipWriter<W>);
 
-        word32(&mut central, 0x0201_4b50);
-        for value in [20, 20, 0, 0, 0, 33] {
-            word16(&mut central, value);
-        }
-        for value in [crc, size, size] {
-            word32(&mut central, value);
-        }
-        word16(&mut central, name.len() as u16);
-        for _ in 0..4 {
-            word16(&mut central, 0);
-        }
-        word32(&mut central, 0);
-        word32(&mut central, offset);
-        central.extend_from_slice(name.as_bytes());
-        if output.len() + central.len() + 22 > MAX_ARCHIVE_BYTES {
+impl<W: Write + Seek> Archive<W> {
+    pub(super) fn new(writer: W) -> Self {
+        Self(ZipWriter::new(writer))
+    }
+
+    pub(super) fn add(&mut self, name: &str, contents: &[u8]) -> io::Result<()> {
+        let limit = match name {
+            "manifest.json" | "README.txt" => 4096,
+            _ if LOG_NAMES.contains(&name) => FILE_BYTES,
+            _ => return Err(invalid_archive()),
+        };
+        if contents.len() > limit {
             return Err(invalid_archive());
         }
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        self.0.start_file(name, options)?;
+        self.0.write_all(contents)
     }
-    let offset = output.len() as u32;
-    let central_size = central.len() as u32;
-    output.extend_from_slice(&central);
-    word32(&mut output, 0x0605_4b50);
-    word16(&mut output, 0);
-    word16(&mut output, 0);
-    word16(&mut output, entries.len() as u16);
-    word16(&mut output, entries.len() as u16);
-    word32(&mut output, central_size);
-    word32(&mut output, offset);
-    word16(&mut output, 0);
-    Ok(output)
+
+    pub(super) fn finish(self) -> io::Result<W> {
+        let mut writer = self.0.finish()?;
+        if writer.seek(SeekFrom::End(0))? > MAX_ARCHIVE_BYTES as u64 {
+            return Err(invalid_archive());
+        }
+        Ok(writer)
+    }
 }
 
 fn invalid_archive() -> io::Error {
     io::Error::other("Invalid diagnostic archive.")
 }
 
-fn word16(output: &mut Vec<u8>, value: u16) {
-    output.extend_from_slice(&value.to_le_bytes());
-}
-
-fn word32(output: &mut Vec<u8>, value: u32) {
-    output.extend_from_slice(&value.to_le_bytes());
-}
-
-fn crc32(contents: &[u8]) -> u32 {
-    let mut crc = !0_u32;
-    for byte in contents {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
-        }
-    }
-    !crc
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn stored_zip(entries: &[(&str, Vec<u8>)]) -> io::Result<Vec<u8>> {
+        let mut archive = Archive::new(io::Cursor::new(Vec::new()));
+        for (name, contents) in entries {
+            archive.add(name, contents)?;
+        }
+        Ok(archive.finish()?.into_inner())
+    }
+
     #[test]
     fn crc_matches_the_standard_check_value() {
-        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        let zip = stored_zip(&[("events.log", b"123456789".to_vec())]).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(zip[14..18].try_into().unwrap()),
+            0xcbf4_3926
+        );
     }
 
     #[test]
@@ -115,13 +79,14 @@ mod tests {
 
     #[test]
     fn accepts_every_full_log_segment_with_room_for_metadata() {
-        let mut entries: Vec<_> = LOG_NAMES
-            .into_iter()
-            .map(|name| (name, vec![0; FILE_BYTES]))
-            .collect();
-        entries.push(("manifest.json", b"{}".to_vec()));
-        entries.push(("README.txt", b"Local diagnostics".to_vec()));
-        let archive = stored_zip(&entries).unwrap();
+        let mut zip = Archive::new(io::Cursor::new(Vec::new()));
+        let segment = vec![0; FILE_BYTES];
+        for name in LOG_NAMES {
+            zip.add(name, &segment).unwrap();
+        }
+        zip.add("manifest.json", b"{}").unwrap();
+        zip.add("README.txt", b"Local diagnostics").unwrap();
+        let archive = zip.finish().unwrap().into_inner();
         assert!(archive.len() > MAX_LOG_BYTES);
         assert!(archive.len() <= MAX_ARCHIVE_BYTES);
     }

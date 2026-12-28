@@ -42,7 +42,7 @@ pub fn list_dir(
             detail: String::new(),
         });
     }
-    entries.sort_by_cached_key(|entry| (!entry.dir, entry.name.to_lowercase()));
+    sort_dir_entries(&mut entries);
     names(&entries);
     annotate_ignored(&env_for(connection), &mut entries);
     // Icons come from a later fstat so the names can paint without a server round trip.
@@ -177,107 +177,83 @@ pub fn list_depot(connection: &P4Connection, path: &str) -> AppResult<Vec<P4DirE
         ));
     }
     let spec = format!("{path}/*");
-    let env_files = env.clone();
-    let spec_files = spec.clone();
     let (dir_records, file_records) = std::thread::scope(|scope| {
         let dirs = scope.spawn(|| depot_listing(&env, &["-ztag", "dirs", &spec]));
-        let files = scope.spawn(|| depot_listing(&env_files, &["-ztag", "files", &spec_files]));
+        let files = scope.spawn(|| depot_listing(&env, &["-ztag", "files", &spec]));
         (dirs.join(), files.join())
     });
     let dir_records = dir_records.map_err(|_| AppError::msg("Could not list depot folders."))??;
     let file_records = file_records.map_err(|_| AppError::msg("Could not list depot files."))??;
-    let mut entries = Vec::new();
-    for record in dir_records {
-        let dir = field(&record, "dir");
-        if !valid_depot_path(&dir) {
-            continue;
-        }
-        entries.push(P4DirEntry {
-            ignored: false,
-            name: depot_base(&dir),
-            path: dir,
-            dir: true,
-            status: String::new(),
-            detail: String::new(),
-        });
-    }
-    for record in file_records {
-        let file = field(&record, "depotFile");
-        if !valid_depot_path(&file) {
-            continue;
-        }
-        entries.push(P4DirEntry {
-            ignored: false,
-            name: depot_base(&file),
-            path: file,
-            dir: false,
-            status: String::new(),
-            detail: String::new(),
-        });
-    }
-    sort_dir_entries(&mut entries);
-    Ok(entries)
+    Ok(depot_children(dir_records, file_records))
 }
 
-pub fn cancel_depot_search(connection: &P4Connection) {
-    cli::cancel_depot_search(&env_for(connection));
+fn depot_children(dirs: Vec<ZtagRecord>, files: Vec<ZtagRecord>) -> Vec<P4DirEntry> {
+    let mut entries = Vec::with_capacity(dirs.len() + files.len());
+    for (records, key, dir) in [(dirs, "dir", true), (files, "depotFile", false)] {
+        for mut record in records {
+            if let Some(path) = record.remove(key).filter(|path| valid_depot_path(path)) {
+                entries.push(depot_entry(path, dir));
+            }
+        }
+    }
+    sort_dir_entries(&mut entries);
+    entries
+}
+
+fn depot_entry(path: String, dir: bool) -> P4DirEntry {
+    P4DirEntry {
+        ignored: false,
+        name: depot_base(&path),
+        path,
+        dir,
+        status: String::new(),
+        detail: String::new(),
+    }
 }
 
 pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileSearch> {
     let env = env_for(connection);
-    let job = cli::depot_search_job(&env);
-    let generation = job.begin();
     let plan = depot_search_plan(connection, &env, query)?;
-    if plan.roots.is_empty() {
-        return Ok(P4FileSearch {
-            hits: Vec::new(),
-            truncated: false,
-            scope: plan.scope,
-        });
-    }
+    collect_depot_files(plan, |spec, limit| depot_files(&env, spec, limit))
+}
+
+fn collect_depot_files(
+    plan: DepotSearchPlan,
+    mut list: impl FnMut(&str, usize) -> AppResult<Vec<ZtagRecord>>,
+) -> AppResult<P4FileSearch> {
     // `//.../*name*` walks every depot, including engine depots that are not in
     // this stream. Scan the stream (or an explicit //depot prefix) instead, and
     // kill the previous scan when the query changes. Status comes from a later
     // fstat, which would add another round trip on top of the scan.
     let mut hits = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut truncated = false;
     for root in &plan.roots {
-        if hits.len() >= DEPOT_SEARCH_LIMIT {
-            truncated = true;
-            break;
-        }
-        let remaining = DEPOT_SEARCH_LIMIT - hits.len();
         let spec = format!("{root}/.../*{}*", plan.needle);
-        let Some(records) = tracked_depot_files(&job, &env, &spec, remaining, generation)? else {
-            return Ok(P4FileSearch {
-                hits: Vec::new(),
-                truncated: false,
-                scope: String::new(),
-            });
-        };
-        for record in records {
-            let file = field(&record, "depotFile");
+        // A parent mapping can repeat every match from a more specific
+        // mapping. Allow each root one bounded page plus a lookahead row.
+        crate::activity::check_cancelled()?;
+        let records = list(&spec, DEPOT_SEARCH_LIMIT + 1)?;
+        crate::activity::check_cancelled()?;
+        for mut record in records {
+            let Some(file) = record.remove("depotFile") else {
+                continue;
+            };
             if !valid_depot_path(&file) || !seen.insert(file.clone()) {
                 continue;
             }
-            hits.push(P4DirEntry {
-                ignored: false,
-                name: depot_base(&file),
-                path: file,
-                dir: false,
-                status: String::new(),
-                detail: String::new(),
-            });
-            if hits.len() >= DEPOT_SEARCH_LIMIT {
-                truncated = true;
-                break;
+            if hits.len() == DEPOT_SEARCH_LIMIT {
+                return Ok(P4FileSearch {
+                    hits,
+                    truncated: true,
+                    scope: plan.scope,
+                });
             }
+            hits.push(depot_entry(file, false));
         }
     }
     Ok(P4FileSearch {
         hits,
-        truncated,
+        truncated: false,
         scope: plan.scope,
     })
 }
@@ -394,23 +370,14 @@ fn plain_depot_name(name: &str) -> bool {
             .any(|ch| matches!(ch, ' ' | '\\' | '/' | '?' | '#' | '@' | '*' | '\n' | '\r'))
 }
 
-fn tracked_depot_files(
-    job: &cli::P4Job,
-    env: &P4Env,
-    spec: &str,
-    limit: usize,
-    generation: u64,
-) -> AppResult<Option<Vec<ZtagRecord>>> {
+fn depot_files(env: &P4Env, spec: &str, limit: usize) -> AppResult<Vec<ZtagRecord>> {
     let limit = limit.to_string();
-    match job.run(env, &["-ztag", "files", "-m", &limit, spec], generation) {
-        Ok(None) => Ok(None),
-        Ok(Some(stdout)) => Ok(Some(parse_ztag(&stdout))),
+    match run_ok(env, &["-ztag", "files", "-m", &limit, spec], None) {
+        Ok(stdout) => Ok(parse_ztag(&stdout)),
         Err(error) => {
             let message = error.to_string().to_lowercase();
             if message.contains("no such file") || message.contains("no file(s)") {
-                Ok(Some(Vec::new()))
-            } else if job.current() != generation {
-                Ok(None)
+                Ok(Vec::new())
             } else {
                 Err(error)
             }
@@ -496,12 +463,7 @@ fn depot_base(path: &str) -> String {
 }
 
 fn sort_dir_entries(entries: &mut [P4DirEntry]) {
-    entries.sort_by(|left, right| {
-        right
-            .dir
-            .cmp(&left.dir)
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-    });
+    entries.sort_by_cached_key(|entry| (!entry.dir, entry.name.to_lowercase()));
 }
 
 /// Have/head and open state for one directory. The file list itself does not wait on this.
@@ -560,7 +522,7 @@ fn statuses_from(env: &P4Env, paths: &[String], depot: bool) -> Vec<P4EntryStatu
             detail,
         });
     }
-    let same = unchanged_opened(env, &edits);
+    let same = unchanged_opened(env, edits, &mut |_, _| {});
     if !same.is_empty() {
         for (row, (depot_path, local)) in rows.iter_mut().zip(depots.into_iter().zip(locals)) {
             if row.status == "edit" && path_is_unchanged(&same, &depot_path, &local) {
@@ -571,17 +533,36 @@ fn statuses_from(env: &P4Env, paths: &[String], depot: bool) -> Vec<P4EntryStatu
     rows
 }
 
+// The edit comparison scope is known only after fstat. Count each phase
+// separately, leaving a single command without intermediate results unmetered.
+fn status_batches<'a>(
+    paths: &'a [String],
+    phase: &'static str,
+    progress: &'a mut impl FnMut(&str, Option<u8>),
+) -> impl Iterator<Item = &'a [String]> + 'a {
+    let batches = cli::file_batches(paths);
+    let multiple = batches.len() > 1;
+    let mut done = 0;
+    batches.inspect(move |batch| {
+        progress(phase, multiple.then(|| (done * 100 / paths.len()) as u8));
+        done += batch.len();
+    })
+}
+
 /// Opened files whose workspace copy matches the have revision.
 /// `p4 diff -sr` exits 1 when any compared file differs, and still prints the identical ones.
-fn unchanged_opened(env: &P4Env, paths: &[String]) -> BTreeSet<String> {
-    let mut wanted = paths.to_vec();
+fn unchanged_opened(
+    env: &P4Env,
+    mut wanted: Vec<String>,
+    progress: &mut impl FnMut(&str, Option<u8>),
+) -> BTreeSet<String> {
     wanted.sort();
     wanted.dedup();
     let mut same = BTreeSet::new();
     if wanted.is_empty() {
         return same;
     }
-    for chunk in cli::file_batches(&wanted) {
+    for chunk in status_batches(&wanted, "comparing", progress) {
         let Ok(output) = cli::run_p4_files(env, &["diff", "-sr"], chunk) else {
             continue;
         };
@@ -713,7 +694,7 @@ pub(super) fn annotate_paths(connection: &P4Connection, files: &mut [P4DirEntry]
         return;
     }
     let edits = edits_in(&known, &depot_of, files);
-    let same = unchanged_opened(&env, &edits);
+    let same = unchanged_opened(&env, edits, &mut |_, _| {});
     for file in files {
         let key = local_path_key(&file.path);
         let Some((status, detail)) = known.get(&key) else {
@@ -765,17 +746,26 @@ pub(super) fn local_path_key(path: &str) -> String {
     }
 }
 
-pub(in crate::p4) fn annotate_pending(connection: &P4Connection, changes: &mut [P4Changelist]) {
+pub(in crate::p4) fn annotate_pending(
+    connection: &P4Connection,
+    changes: &mut [P4Changelist],
+    progress: impl FnMut(&str, Option<u8>),
+) {
     annotate_open_files(
         connection,
         changes
             .iter_mut()
             .flat_map(|change| &mut change.files)
             .collect(),
+        progress,
     );
 }
 
-pub(super) fn annotate_open_files(connection: &P4Connection, mut files: Vec<&mut P4File>) {
+pub(super) fn annotate_open_files(
+    connection: &P4Connection,
+    mut files: Vec<&mut P4File>,
+    mut progress: impl FnMut(&str, Option<u8>),
+) {
     let env = env_for(connection);
     let mut paths: Vec<_> = files
         .iter()
@@ -785,7 +775,7 @@ pub(super) fn annotate_open_files(connection: &P4Connection, mut files: Vec<&mut
     paths.sort();
     paths.dedup();
     let mut known = HashMap::new();
-    for chunk in cli::file_batches(&paths) {
+    for chunk in status_batches(&paths, "checking", &mut progress) {
         for record in fstat_records(&env, chunk, connection.stream.as_deref()) {
             let depot = field(&record, "depotFile");
             if depot.is_empty() {
@@ -810,7 +800,7 @@ pub(super) fn annotate_open_files(connection: &P4Connection, mut files: Vec<&mut
             edits.push(file.depot_path.clone());
         }
     }
-    let same = unchanged_opened(&env, &edits);
+    let same = unchanged_opened(&env, edits, &mut progress);
     if same.is_empty() {
         return;
     }
@@ -988,11 +978,11 @@ fn other_opens(record: &ZtagRecord) -> Vec<OtherOpen> {
     let lock = split_user_client(&field(record, "otherLock"));
     let mut openers = Vec::new();
     for group in indexed_groups(record) {
-        let who = field(&group, "otherOpen");
+        let who = group.field("otherOpen");
         if who.is_empty() {
             continue;
         }
-        let (user, client) = split_user_client(&who);
+        let (user, client) = split_user_client(who);
         if user.is_empty() {
             continue;
         }
@@ -1001,7 +991,7 @@ fn other_opens(record: &ZtagRecord) -> Vec<OtherOpen> {
             && (lock.1.is_empty() || client.eq_ignore_ascii_case(&lock.1));
         openers.push(OtherOpen {
             label: person_label(&user, &client),
-            change: field(&group, "otherChange"),
+            change: group.field("otherChange").to_owned(),
             locked,
         });
     }
@@ -1083,6 +1073,21 @@ mod tests {
             .filter(|entry| entry.dir)
             .all(|entry| entry.ignored));
         assert!(!hits[0].ignored);
+    }
+
+    #[test]
+    fn status_progress_counts_files_not_batches_and_resets_for_single_commands() {
+        let paths = (0..513)
+            .map(|i| format!("//depot/file-{i}"))
+            .collect::<Vec<_>>();
+        let mut reported = Vec::new();
+        let mut report = |_: &str, value| reported.push(value);
+        assert_eq!(status_batches(&paths, "Status", &mut report).count(), 2);
+        assert_eq!(
+            status_batches(&paths[..1], "Comparison", &mut report).count(),
+            1
+        );
+        assert_eq!(reported, [Some(0), Some(99), None]);
     }
 
     #[test]
@@ -1390,6 +1395,109 @@ Revision 4"
         ]));
         assert_eq!(status, "other");
         assert_eq!(detail, "Opened by another user\nRevision 3");
+    }
+
+    #[test]
+    fn depot_children_sort_by_decoded_name_with_directories_first() {
+        let dirs = parse_ztag("... dir //project/zeta\n... dir //project/Alpha\n... dir invalid\n");
+        let files = parse_ztag(
+            "... depotFile //project/aZ.txt\n... depotFile //project/Az.txt\n... depotFile //project/a%23.txt\n",
+        );
+        let entries = depot_children(dirs, files);
+        let names: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.dir, entry.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (true, "Alpha"),
+                (true, "zeta"),
+                (false, "a#.txt"),
+                (false, "aZ.txt"),
+                (false, "Az.txt")
+            ]
+        );
+        assert_eq!(entries[2].path, "//project/a%23.txt");
+    }
+
+    fn overlapping_views() -> DepotSearchPlan {
+        DepotSearchPlan {
+            roots: vec!["//project/src".into(), "//project".into()],
+            needle: "file".into(),
+            scope: "In the client view".into(),
+        }
+    }
+
+    fn search_records(count: usize) -> Vec<ZtagRecord> {
+        (0..count)
+            .map(|i| record(&[("depotFile", &format!("//project/src/file-{i}.txt"))]))
+            .collect()
+    }
+
+    #[test]
+    fn depot_search_only_reports_truncation_for_an_extra_distinct_match() {
+        for total in [199, 200, 201] {
+            let result = collect_depot_files(overlapping_views(), |_, limit| {
+                assert!(limit <= DEPOT_SEARCH_LIMIT + 1);
+                Ok(search_records(total.min(limit)))
+            })
+            .unwrap();
+            assert_eq!(result.hits.len(), total.min(DEPOT_SEARCH_LIMIT));
+            assert_eq!(result.truncated, total > DEPOT_SEARCH_LIMIT);
+        }
+    }
+
+    #[test]
+    fn depot_search_keeps_new_matches_after_an_overlapping_view_prefix() {
+        let result = collect_depot_files(overlapping_views(), |spec, limit| {
+            let mut rows = search_records(150);
+            if spec == "//project/.../*file*" {
+                rows.push(record(&[("depotFile", "//project/tools/file-new.txt")]));
+            }
+            rows.truncate(limit);
+            Ok(rows)
+        })
+        .unwrap();
+        assert_eq!(result.hits.len(), 151);
+        assert_eq!(result.hits.last().unwrap().name, "file-new.txt");
+        assert!(!result.truncated);
+    }
+
+    #[test]
+    fn cancelling_depot_search_discards_earlier_roots() {
+        let id = "depot-search-multiple-roots";
+        let mut calls = 0;
+        let result = crate::activity::with_cancel(Some(id), || {
+            collect_depot_files(overlapping_views(), |_, _| {
+                calls += 1;
+                if calls == 2 {
+                    assert!(crate::activity::cancel_activity(id));
+                }
+                Ok(search_records(calls))
+            })
+        });
+        assert_eq!(calls, 2);
+        assert!(matches!(result, Err(AppError::Cancelled)));
+    }
+
+    #[test]
+    fn late_cancellation_cannot_interrupt_a_replacement_depot_search() {
+        let old = "depot-search-earlier";
+        let new = "depot-search-replacement";
+        let _reservation = crate::activity::Reservation::new(old.into()).unwrap();
+        let result = crate::activity::with_cancel(Some(new), || {
+            collect_depot_files(overlapping_views(), |_, _| {
+                assert!(crate::activity::cancel_activity(old));
+                Ok(search_records(2))
+            })
+        })
+        .unwrap();
+        assert_eq!(result.hits.len(), 2);
+        let cancelled = crate::activity::with_cancel(Some(old), || {
+            collect_depot_files(overlapping_views(), |_, _| panic!("cancelled scan started"))
+        });
+        assert!(matches!(cancelled, Err(AppError::Cancelled)));
     }
 
     #[test]

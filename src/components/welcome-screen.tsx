@@ -1,6 +1,6 @@
 import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { t, useTranslation } from "@/i18n";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowRightIcon, ClockIcon, DownloadIcon, FolderOpenIcon, GitCommitHorizontalIcon, HistoryIcon, PlusIcon, SearchIcon, SettingsIcon, XIcon } from "lucide-react";
 import { AppMark } from "@/components/app-mark";
 import { CloneRepositoryDialog, InitializeRepositoryDialog } from "@/components/lazy-dialogs";
@@ -9,20 +9,18 @@ import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { HoverTip } from "@/components/ui/tooltip";
 import { VcsIcon } from "@/components/vcs-icon";
-import { disambiguateRepoLabels, displayPath, formatRelativeTime } from "@/lib/format";
-import { formatCombo } from "@/lib/shortcuts";
+import { formatRelativeTime } from "@/lib/format";
+import { formatCombo, SHORTCUTS } from "@/lib/shortcuts";
 import { useWorkspacePick } from "@/state/workspace-context";
-import { asVcs } from "@/state/session";
-import { useShortcuts } from "@/state/use-shortcuts";
+import { recentRepositories } from "./recent-repositories";
 
 export function WelcomeScreen() {
   useTranslation();
-  const shortcuts = useShortcuts();
   const { openFolder, openPath } = useWorkspaceNavigation();
-  const { recents, forgetRecent, setOpenPanel } = useWorkspacePick(["recents", "forgetRecent", "setOpenPanel"]);
+  const { recents: saved, forgetRecent, setOpenPanel } = useWorkspacePick(["recents", "forgetRecent", "setOpenPanel"]);
   const [cloneOpen, setCloneOpen] = useState(false);
   const [initializeOpen, setInitializeOpen] = useState(false);
-  const labels = disambiguateRepoLabels(recents);
+  const recents = useMemo(() => recentRepositories(saved), [saved]);
 
   return (
     <ScrollArea className="h-full">
@@ -46,7 +44,7 @@ export function WelcomeScreen() {
                   <span>{t("desktop.appMenu.open_local_repository")}</span>
                   <span className="text-xs font-normal opacity-70">{t("desktop.welcomeScreen.choose_a_repository_or_workspace_folder")}</span>
                 </span>
-                {shortcuts.openRepository[0] ? <Kbd className="shrink-0 bg-primary-foreground/15 text-primary-foreground">{formatCombo(shortcuts.openRepository[0])}</Kbd> : null}
+                <Kbd className="shrink-0 bg-primary-foreground/15 text-primary-foreground">{formatCombo(SHORTCUTS.openRepository[0])}</Kbd>
               </Button>
               <Button variant="outline" className="h-auto w-full justify-start gap-3 px-4 py-3 text-left" onClick={() => setCloneOpen(true)}>
                 <DownloadIcon className="size-5 shrink-0" />
@@ -74,19 +72,19 @@ export function WelcomeScreen() {
               <ScrollArea className="rounded-lg border" viewportClassName="max-h-[380px]" gutter={false} scrollbars="vertical">
                 <ul className="divide-y divide-border">
                   {recents.map((repo) => (
-                    <li key={`${asVcs(repo.vcs)}:${repo.path}`} className="flex items-center pr-3 hover:bg-muted/60 has-focus-visible:bg-muted/60">
-                      <HoverTip label={displayPath(repo.path)}>
-                        <button type="button" className="flex min-w-0 flex-1 items-center gap-2.5 py-3 pr-2 pl-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onClick={() => void openPath(repo.path, repo.vcs ? asVcs(repo.vcs) : undefined)}>
-                          <VcsIcon vcs={asVcs(repo.vcs)} className="size-4 shrink-0 text-muted-foreground" />
+                    <li key={repo.id} className="flex items-center pr-3 hover:bg-muted/60 has-focus-visible:bg-muted/60">
+                      <HoverTip label={repo.displayPath}>
+                        <button type="button" className="flex min-w-0 flex-1 items-center gap-2.5 py-3 pr-2 pl-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onClick={() => void openPath(repo.path, repo.openAs)}>
+                          <VcsIcon vcs={repo.vcs} className="size-4 shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-medium">{asVcs(repo.vcs) === "perforce" ? repo.name : labels.get(repo.path) ?? repo.name}</span>
-                            <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">{displayPath(repo.path)}</span>
+                            <span className="block truncate text-sm font-medium">{repo.label}</span>
+                            <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">{repo.displayPath}</span>
                           </span>
                           <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{formatRelativeTime(repo.lastOpened)}</span>
                         </button>
                       </HoverTip>
                       <HoverTip label={t("desktop.welcomeScreen.remove_from_recents")}>
-                        <Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:bg-foreground/10 hover:text-foreground dark:hover:bg-foreground/10" onClick={() => void forgetRecent(repo.path)} aria-label={t("desktop.welcomeScreen.removeRecent", { name: repo.name })}>
+                        <Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:bg-foreground/10 hover:text-foreground dark:hover:bg-foreground/10" onClick={() => void forgetRecent(repo.path, repo.vcs)} aria-label={t("desktop.welcomeScreen.removeRecent", { name: repo.name })}>
                           <XIcon className="size-3.5" />
                         </Button>
                       </HoverTip>
@@ -103,7 +101,7 @@ export function WelcomeScreen() {
             )}
             <div className="mt-5 flex flex-wrap items-center gap-2">
               <Button variant="ghost" size="sm" onClick={() => setOpenPanel("settings")}><SettingsIcon />{t("desktop.welcomeScreen.set_up_tools")}</Button>
-              <Button variant="ghost" size="sm" onClick={() => setOpenPanel("palette")}><SearchIcon />{t("desktop.welcomeScreen.commands")}{shortcuts.palette[0] ? <Kbd>{formatCombo(shortcuts.palette[0])}</Kbd> : null}</Button>
+              <Button variant="ghost" size="sm" onClick={() => setOpenPanel("palette")}><SearchIcon />{t("desktop.welcomeScreen.commands")}<Kbd>{formatCombo(SHORTCUTS.palette[0])}</Kbd></Button>
             </div>
           </section>
         </div>

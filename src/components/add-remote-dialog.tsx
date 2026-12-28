@@ -12,76 +12,44 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { errorMessage, gitApi } from "@/lib/git";
-import { useGitSelect } from "@/state/git-context";
+import { RemoteProbeFeedback, useRemoteUrl } from "./remote-url";
 
 type AddRemoteProps = {
+  open: boolean;
+  repoPath: string;
   onOpenChange: (open: boolean) => void;
   existingNames: string[];
   onAdd: (name: string, url: string) => Promise<boolean>;
 };
 
-export function AddRemoteDialog({ open, ...props }: AddRemoteProps & { open: boolean }) {
+export function AddRemoteDialog({ open, ...props }: AddRemoteProps) {
   useTranslation();
   return (
     <Dialog open={open} onOpenChange={props.onOpenChange}>
       <DialogContent className="sm:max-w-md">
         {/* The form unmounts when the dialog closes, so every open starts fresh. */}
-        <AddRemoteForm {...props} />
+        <AddRemoteForm key={props.repoPath} open={open} {...props} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function AddRemoteForm({ onOpenChange, existingNames, onAdd }: AddRemoteProps) {
+function AddRemoteForm({ repoPath, open, onOpenChange, existingNames, onAdd }: AddRemoteProps) {
   useTranslation();
-  const repoPath = useGitSelect((state) => state.snapshot?.repo.path);
   const [name, setName] = useState(() =>
     existingNames.some((item) => item.toLowerCase() === "origin") ? "" : "origin",
   );
-  const [url, setUrl] = useState("");
-  const [testing, setTesting] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [probe, setProbe] = useState<{ ok: boolean; message: string } | null>(null);
-
+  const { url, setUrl, next: trimmedUrl, busy: saving, save, testing, test, probe } =
+    useRemoteUrl(repoPath, "", onOpenChange, open);
   const trimmedName = name.trim();
-  const trimmedUrl = url.trim();
   const taken = existingNames.some((item) => item.toLowerCase() === trimmedName.toLowerCase());
   const canSubmit = Boolean(repoPath && trimmedName && trimmedUrl && !taken && !saving && !testing);
-
-  async function testConnection() {
-    if (!repoPath || !trimmedUrl) return;
-    setTesting(true);
-    setProbe(null);
-    try {
-      const result = await gitApi.probeRemoteUrl(repoPath, trimmedUrl);
-      setProbe({
-        ok: true,
-        message: t("git.remote.reachable", { count: result.heads }),
-      });
-    } catch (error) {
-      setProbe({ ok: false, message: errorMessage(error) });
-    } finally {
-      setTesting(false);
-    }
-  }
-
-  async function submit() {
-    if (!canSubmit) return;
-    setSaving(true);
-    try {
-      const ok = await onAdd(trimmedName, trimmedUrl);
-      if (ok) onOpenChange(false);
-    } finally {
-      setSaving(false);
-    }
-  }
 
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        void submit();
+        if (canSubmit) save(() => onAdd(trimmedName, trimmedUrl));
       }}
     >
       <DialogHeader>
@@ -110,18 +78,11 @@ function AddRemoteForm({ onOpenChange, existingNames, onAdd }: AddRemoteProps) {
             className="font-mono"
             value={url}
             disabled={testing || saving}
-            onChange={(event) => {
-              setUrl(event.target.value);
-              setProbe(null);
-            }}
+            onChange={(event) => setUrl(event.target.value)}
             placeholder="https://github.com/org/repo.git"
           />
         </div>
-        {probe ? (
-          <p role={probe.ok ? "status" : "alert"} className={probe.ok ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
-            {probe.message}
-          </p>
-        ) : null}
+        <RemoteProbeFeedback probe={probe} />
       </div>
       <DialogFooter className="mt-4">
         <Button
@@ -129,7 +90,7 @@ function AddRemoteForm({ onOpenChange, existingNames, onAdd }: AddRemoteProps) {
           variant="outline"
           className="sm:mr-auto"
           disabled={!repoPath || !trimmedUrl || testing || saving}
-          onClick={() => void testConnection()}
+          onClick={() => void test()}
         >
           {testing ? <Loader2Icon className="animate-spin" /> : null}{t("git.ui.test_connection")}</Button>
         <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t("git.ui.cancel")}</Button>

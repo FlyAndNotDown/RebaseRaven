@@ -1,8 +1,23 @@
 import { diffArrays } from "diff";
+import { commonTextLength } from "./text-boundary";
+export { hasConflictMarkers } from "./conflict-text";
 
 interface Edit { start: number; end: number; lines: string[]; side: "ours" | "theirs" }
-const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 const normalize = (text: string) => text.replace(/\r\n/g, "\n");
+
+function lines(text: string): string[] {
+  if (!text.includes("\n")) return text ? [text] : [];
+  return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+}
+
+// The diff starts by matching equal lines. Skip that shared prefix before
+// allocating three arrays, keeping the entire first changed line in the diff.
+function sharedLineOffset(base: string, yours: string, theirs: string) {
+  if (!base.includes("\n")) return 0;
+  const local = commonTextLength(base, yours, "start", theirs.length);
+  const shared = commonTextLength(base, theirs, "start", local);
+  return shared ? base.lastIndexOf("\n", shared - 1) + 1 : 0;
+}
 
 function edits(base: string[], next: string[], side: Edit["side"]): Edit[] {
   const changes = diffArrays(base, next, { timeout: 250 });
@@ -54,16 +69,32 @@ export function threeWayText(baseText: string, yoursText: string, theirsText: st
   const base = normalize(baseText), yours = normalize(yoursText), theirs = normalize(theirsText);
   if (yours === theirs || theirs === base) return yours;
   if (yours === base) return theirs;
-  const original = lines(base);
-  const pending = [...edits(original, lines(yours), "ours"), ...edits(original, lines(theirs), "theirs")].sort((a, b) => a.start - b.start || a.end - b.end);
-  const result: string[] = [];
+  const offset = sharedLineOffset(base, yours, theirs);
+  const original = lines(base.slice(offset));
+  const pending = [...edits(original, lines(yours.slice(offset)), "ours"), ...edits(original, lines(theirs.slice(offset)), "theirs")]
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+  const result: string[] = [base.slice(0, offset)];
   let cursor = 0, index = 0;
   while (index < pending.length) {
-    const group = [pending[index++]];
-    while (index < pending.length && group.some((edit) => overlaps(edit, pending[index]))) group.push(pending[index++]);
-    const start = group.reduce((value, edit) => Math.min(value, edit.start), group[0].start), end = group.reduce((value, edit) => Math.max(value, edit.end), group[0].end);
+    const first = pending[index++];
+    const start = first.start;
     result.push(original.slice(cursor, start).join(""));
-    const ours = group.filter((edit) => edit.side === "ours"), incoming = group.filter((edit) => edit.side === "theirs");
+    if (index === pending.length || !overlaps(first, pending[index])) {
+      result.push(first.lines.join(""));
+      cursor = first.end;
+      continue;
+    }
+    const ours = first.side === "ours" ? [first] : [];
+    const incoming = first.side === "theirs" ? [first] : [];
+    let edge = first;
+    do {
+      const edit = pending[index++];
+      (edit.side === "ours" ? ours : incoming).push(edit);
+      // Starts are sorted. On a tie retain the later edit so an insertion
+      // at the right edge can connect the substitution that follows it.
+      if (edit.end >= edge.end) edge = edit;
+    } while (index < pending.length && overlaps(edge, pending[index]));
+    const end = edge.end;
     const a = apply(original, start, end, ours), b = apply(original, start, end, incoming), common = original.slice(start, end).join("");
     if (!ours.length || a === common) result.push(b);
     else if (!incoming.length || b === common || a === b) result.push(a);
@@ -75,8 +106,4 @@ export function threeWayText(baseText: string, yoursText: string, theirsText: st
   }
   result.push(original.slice(cursor).join(""));
   return result.join("");
-}
-
-export function hasConflictMarkers(text: string): boolean {
-  return /^(?:<{7}|\|{7}|>{7})/m.test(text);
 }

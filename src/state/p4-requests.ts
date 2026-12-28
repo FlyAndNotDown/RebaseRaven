@@ -1,7 +1,5 @@
 import { errorCode } from "@/lib/native-error";
 import { p4Api } from "@/lib/p4";
-import { defaultDiffOptions } from "@/lib/prefs";
-import type { DiffOptions } from "@/types/git";
 import type { P4Changelist, P4Connection } from "@/types/p4";
 
 export async function withP4Login<T>(request: () => Promise<T>, login: () => Promise<void>): Promise<T> {
@@ -14,10 +12,10 @@ export async function withP4Login<T>(request: () => Promise<T>, login: () => Pro
   }
 }
 
-export function pendingDiffRequest(connection: P4Connection, change: string, file: string, shelved: boolean, options: DiffOptions = defaultDiffOptions) {
+export function pendingDiffRequest(connection: P4Connection, change: string, file: string, shelved: boolean, ignoreWhitespace: boolean, signal: AbortSignal) {
   return () => shelved
-    ? p4Api.shelfDiff(connection, file, change, options)
-    : p4Api.openedDiff(connection, file, options);
+    ? p4Api.shelfDiff(connection, file, change, ignoreWhitespace, signal)
+    : p4Api.openedDiff(connection, file, ignoreWhitespace, signal);
 }
 
 /** Passive reads must never turn an expired ticket into a login prompt. */
@@ -34,6 +32,14 @@ export function pendingRefreshRequest(
   quiet: boolean,
   interactive: (request: () => Promise<P4Changelist[]>) => Promise<P4Changelist[]>,
   preview?: (partial: P4Changelist[]) => void,
+  activityId?: string,
+  fresh = false,
 ) {
-  return p4ReadRequest(() => p4Api.refreshPending(connection, preview), quiet, interactive);
+  return p4ReadRequest(() => p4Api.refreshPending(connection, preview, activityId, fresh), quiet, interactive);
+}
+
+export class LoginCancelled extends Error {
+  constructor() {
+    super("Login cancelled");
+  }
 }

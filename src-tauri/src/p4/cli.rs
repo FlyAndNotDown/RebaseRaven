@@ -5,20 +5,19 @@
 
 pub(in crate::p4) mod read_session;
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use crate::command_io::{read_record, CaptureLimits, OwnedChild, Record};
+use crate::locate::Tool::Perforce;
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::activity;
 use crate::diagnostics::{Code, CommandOutput, CommandTrace, Status};
 use crate::error::{AppError, AppResult, P4_PROBE_TIMEOUT as PROBE_TIMEOUT};
-use crate::git::{DiffOptions, DiffWhitespace};
 
 struct P4Bin {
     selected: String,
@@ -39,7 +38,7 @@ fn p4_bin() -> &'static Mutex<P4Bin> {
 
 pub fn set_p4_executable(selected: &str) {
     let mut selected = selected.trim().to_string();
-    if !selected.is_empty() && !is_p4_executable_name(Path::new(&selected)) {
+    if !selected.is_empty() && !Perforce.matches(Path::new(&selected)) {
         selected.clear();
     }
     let mut bin = p4_bin().lock().unwrap_or_else(|err| err.into_inner());
@@ -65,7 +64,7 @@ fn resolve_p4(selected: &str) -> Option<PathBuf> {
         return crate::locate::which("p4");
     }
     let path = PathBuf::from(selected);
-    if is_p4_executable_name(&path) && crate::locate::is_executable(&path) {
+    if Perforce.matches(&path) && crate::locate::is_executable(&path) {
         Some(path)
     } else {
         None
@@ -99,296 +98,12 @@ pub fn require_p4() -> AppResult<PathBuf> {
     find_p4().ok_or(AppError::P4Missing)
 }
 
-fn is_p4_executable_name(path: &Path) -> bool {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("p4"))
-}
-
-fn same_p4_path(left: &str, right: &str) -> bool {
-    fold_p4_path(left) == fold_p4_path(right)
-}
-
-fn fold_p4_path(path: &str) -> String {
-    let slash = if cfg!(windows) {
-        path.trim().replace('\\', "/")
-    } else {
-        path.trim().to_string()
-    };
-    let trimmed = slash.trim_end_matches('/');
-    if cfg!(windows) {
-        trimmed.to_ascii_lowercase()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-pub fn validate_p4_choice(path: &str) -> AppResult<()> {
-    let path = path.trim();
-    if path.is_empty() {
-        return Ok(());
-    }
-    let file = Path::new(path);
-    if !is_p4_executable_name(file) {
-        return Err(AppError::msg("Choose a file named p4."));
-    }
-    if !crate::locate::is_executable(file) {
-        return Err(AppError::P4Missing);
-    }
-    Ok(())
-}
-
-pub fn normalize_extra_p4_paths(paths: Vec<String>) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::new();
-    for raw in paths {
-        let path = raw.trim();
-        if path.is_empty() || !is_p4_executable_name(Path::new(path)) {
-            continue;
-        }
-        if kept.iter().any(|existing| same_p4_path(existing, path)) {
-            continue;
-        }
-        kept.push(path.to_string());
-    }
-    kept
-}
-
-pub fn prepare_p4_prefs(p4_path: &str, extras: Vec<String>) -> AppResult<(String, Vec<String>)> {
-    let mut p4_path = p4_path.trim().to_string();
-    let on_path = p4_on_path();
-    if !p4_path.is_empty() {
-        if let Some(found) = &on_path {
-            if same_p4_path(&p4_path, found) {
-                p4_path.clear();
-            }
-        }
-    }
-    validate_p4_choice(&p4_path)?;
-    let mut extras = normalize_extra_p4_paths(extras);
-    if let Some(found) = &on_path {
-        extras.retain(|path| !same_p4_path(path, found));
-    }
-    if !p4_path.is_empty() && !extras.iter().any(|path| same_p4_path(path, &p4_path)) {
-        extras.insert(0, p4_path.clone());
-    }
-    Ok((p4_path, extras))
+pub fn prepare_p4_prefs(path: &str, extras: Vec<String>) -> AppResult<(String, Vec<String>)> {
+    Perforce.prepare(path, extras, p4_on_path())
 }
 
 pub fn check_p4_executable(path: &str) -> AppResult<()> {
-    validate_p4_choice(path)?;
-    let path = path.trim();
-    if path.is_empty() {
-        return Err(AppError::P4Missing);
-    }
-    let output = p4_version_output(path)?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined = format!("{stdout}{stderr}").to_ascii_lowercase();
-    if output.status.success() && (combined.contains("perforce") || combined.contains("rev. p4")) {
-        Ok(())
-    } else {
-        Err(AppError::msg("That file is not a p4 executable."))
-    }
-}
-
-fn p4_version_output(path: &str) -> AppResult<std::process::Output> {
-    let mut command = p4_command(path);
-    command.arg("-V");
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut trace = CommandTrace::new(Code::PerforceInfo, &command);
-    let child = command
-        .spawn()
-        .map_err(|_| trace.failed(AppError::msg("That file is not a p4 executable.")))?;
-    let pid = child.id();
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = sender.send(child.wait_with_output());
-    });
-    let result = match receiver.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(output)) => Ok(output),
-        _ => {
-            kill_pid(pid);
-            Err(AppError::msg("That file is not a p4 executable."))
-        }
-    };
-    trace.output(&result);
-    result
-}
-
-pub(crate) fn kill_pid(pid: u32) {
-    crate::platform::kill_process_tree(pid);
-}
-
-/// One `p4` invocation that a newer call can cancel.
-///
-/// Depot filename search scans a large `db.rev` range. Typing again has to
-/// kill the previous child or several full scans pile up on the server.
-pub struct P4Job {
-    generation: AtomicU64,
-    pid: Mutex<Option<u32>>,
-}
-
-impl P4Job {
-    pub const fn new() -> Self {
-        Self {
-            generation: AtomicU64::new(0),
-            pid: Mutex::new(None),
-        }
-    }
-
-    pub fn cancel(&self) {
-        self.advance();
-    }
-
-    pub fn begin(&self) -> u64 {
-        self.advance()
-    }
-
-    pub fn current(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
-    }
-
-    pub fn run(&self, env: &P4Env, args: &[&str], generation: u64) -> AppResult<Option<String>> {
-        if self.current() != generation {
-            return Ok(None);
-        }
-        let Some(output) = self.spawn_wait(env, args, generation)? else {
-            return Ok(None);
-        };
-        if self.current() != generation {
-            return Ok(None);
-        }
-        match finish(output) {
-            Ok(text) if self.current() == generation => Ok(Some(text)),
-            Ok(_) => Ok(None),
-            Err(_) if self.current() != generation => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn advance(&self) -> u64 {
-        let mut current = self.pid.lock().unwrap_or_else(|err| err.into_inner());
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let previous = current.take();
-        drop(current);
-        if let Some(pid) = previous {
-            kill_pid(pid);
-        }
-        generation
-    }
-
-    fn clear_pid(&self, pid: u32) {
-        let mut current = self.pid.lock().unwrap_or_else(|err| err.into_inner());
-        if *current == Some(pid) {
-            *current = None;
-        }
-    }
-
-    fn spawn_wait(
-        &self,
-        env: &P4Env,
-        args: &[&str],
-        generation: u64,
-    ) -> AppResult<Option<std::process::Output>> {
-        if self.current() != generation {
-            return Ok(None);
-        }
-        let program = require_p4()?;
-        let mut command = prepared(program, env, args);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut trace = CommandTrace::new(diagnostic_code(args), &command);
-        let mut child = command
-            .spawn()
-            .map_err(|err| trace.failed(p4_start_error(command.get_program(), err)))?;
-        let pid = child.id();
-        let mut current = self.pid.lock().unwrap_or_else(|err| err.into_inner());
-        if self.current() != generation {
-            drop(current);
-            kill_pid(pid);
-            let _ = child.wait();
-            return Ok(None);
-        }
-        *current = Some(pid);
-        drop(current);
-        match child.wait_with_output() {
-            Ok(output) => {
-                trace.finish(
-                    if self.current() != generation {
-                        Status::Cancelled
-                    } else if output.status.success() {
-                        Status::Success
-                    } else {
-                        Status::Failure
-                    },
-                    (&output).into(),
-                    None,
-                );
-                self.clear_pid(pid);
-                if self.current() != generation {
-                    Ok(None)
-                } else {
-                    Ok(Some(output))
-                }
-            }
-            Err(err) => {
-                self.clear_pid(pid);
-                if self.current() != generation {
-                    Ok(None)
-                } else {
-                    Err(AppError::msg(err.to_string()))
-                }
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct P4Jobs {
-    jobs: Mutex<HashMap<P4Env, Weak<P4Job>>>,
-}
-
-impl P4Jobs {
-    fn get(&self, env: &P4Env) -> Arc<P4Job> {
-        let mut jobs = self.jobs.lock().unwrap_or_else(|err| err.into_inner());
-        jobs.retain(|_, job| job.strong_count() != 0);
-        if let Some(job) = jobs.get(env).and_then(Weak::upgrade) {
-            return job;
-        }
-        let job = Arc::new(P4Job::new());
-        jobs.insert(env.clone(), Arc::downgrade(&job));
-        job
-    }
-
-    fn cancel(&self, env: &P4Env) {
-        let job = self
-            .jobs
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .get(env)
-            .and_then(Weak::upgrade);
-        if let Some(job) = job {
-            job.cancel();
-        }
-    }
-}
-
-fn depot_search_jobs() -> &'static P4Jobs {
-    static JOBS: OnceLock<P4Jobs> = OnceLock::new();
-    JOBS.get_or_init(P4Jobs::default)
-}
-
-pub fn depot_search_job(env: &P4Env) -> Arc<P4Job> {
-    depot_search_jobs().get(env)
-}
-
-pub fn cancel_depot_search(env: &P4Env) {
-    depot_search_jobs().cancel(env);
+    Perforce.check_version(path)
 }
 
 fn p4_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -409,6 +124,10 @@ pub fn run_p4(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std:
 }
 
 fn diagnostic_code(args: &[&str]) -> Code {
+    let args = match args {
+        ["-b", _, "-x", _, rest @ ..] => rest,
+        _ => args,
+    };
     let verb = args.iter().copied().find(|arg| !arg.starts_with('-'));
     match verb {
         Some("info") => Code::PerforceInfo,
@@ -436,17 +155,61 @@ pub fn run_p4_ok(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<S
 
 const DIRECT_FILE_BATCH: usize = 40;
 
+fn list_safe(path: &str, utf8: bool) -> bool {
+    (utf8 || path.is_ascii())
+        && !path.is_empty()
+        && path.trim() == path
+        && !path.contains(['\r', '\n', '\0'])
+}
+
 pub(super) fn file_batches(paths: &[String]) -> std::slice::Chunks<'_, String> {
-    // Older clients decode argument files in the host code page. Keep native
-    // argument passing for Unicode and any whitespace significant to the path.
-    let argument_file = paths.iter().all(|path| {
-        path.is_ascii() && !path.contains(['\r', '\n']) && !path.ends_with(char::is_whitespace)
-    });
-    paths.chunks(if argument_file {
+    // Older clients decode argument files in the host code page. Bound both
+    // the count and the combined native argument length for these reads.
+    let size = if paths.iter().all(|path| list_safe(path, false)) {
         512
     } else {
-        DIRECT_FILE_BATCH
-    })
+        let longest = paths.iter().map(|path| path.len() + 3).max().unwrap_or(1);
+        (24_000 / longest).clamp(1, DIRECT_FILE_BATCH)
+    };
+    paths.chunks(size)
+}
+
+fn with_file_args<T>(
+    args: &[&str],
+    paths: &[String],
+    utf8: bool,
+    run: impl FnOnce(&[&str]) -> AppResult<T>,
+) -> AppResult<T> {
+    let small = paths.len() <= DIRECT_FILE_BATCH
+        && paths.iter().map(|path| path.len() + 3).sum::<usize>() <= 24_000;
+    if small || !paths.iter().all(|path| list_safe(path, utf8)) {
+        let argv: Vec<_> = args
+            .iter()
+            .copied()
+            .chain(paths.iter().map(String::as_str))
+            .collect();
+        return run(&argv);
+    }
+    let mut list = tempfile::NamedTempFile::new()?;
+    {
+        let mut writer = BufWriter::new(list.as_file_mut());
+        for path in paths {
+            writeln!(writer, "{path}")?;
+        }
+        writer.flush()?;
+    }
+    let file = list
+        .path()
+        .to_str()
+        .ok_or_else(|| AppError::msg("Could not read the Perforce file list."))?;
+    // Keep both halves of moves and all selected files in one invocation.
+    // Without -b, p4 can issue a separate write for every 128 arguments.
+    let count = paths.len().to_string();
+    let argv: Vec<_> = ["-b", count.as_str(), "-x", file]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    run(&argv)
 }
 
 pub(super) fn run_p4_files(
@@ -454,27 +217,18 @@ pub(super) fn run_p4_files(
     args: &[&str],
     paths: &[String],
 ) -> AppResult<std::process::Output> {
-    if paths.len() <= DIRECT_FILE_BATCH {
-        let argv: Vec<_> = args
-            .iter()
-            .copied()
-            .chain(paths.iter().map(String::as_str))
-            .collect();
-        return run_p4(env, &argv, None);
-    }
-    let mut list = tempfile::NamedTempFile::new()?;
-    for path in paths {
-        writeln!(list, "{path}")?;
-    }
-    let file = list
-        .path()
-        .to_str()
-        .ok_or_else(|| AppError::msg("Could not read the Perforce file list."))?;
-    let argv: Vec<_> = ["-x", file]
-        .into_iter()
-        .chain(args.iter().copied())
-        .collect();
-    run_p4(env, &argv, None)
+    with_file_args(
+        args,
+        paths,
+        env.charset.eq_ignore_ascii_case("utf8"),
+        |argv| run_p4(env, argv, None),
+    )
+}
+
+pub(super) fn run_file_action(env: &P4Env, args: &[String], file_count: usize) -> AppResult<()> {
+    let (flags, files) = args.split_at(args.len() - file_count);
+    let flags: Vec<_> = flags.iter().map(String::as_str).collect();
+    run_p4_ok_files(env, &flags, files).map(drop)
 }
 
 pub(super) fn run_p4_ok_files(env: &P4Env, args: &[&str], paths: &[String]) -> AppResult<String> {
@@ -496,124 +250,13 @@ pub(super) fn run_p4_probe(env: &P4Env, args: &[&str], deadline: Instant) -> App
     output.and_then(finish)
 }
 
-/// Own the child until its result is collected, so a stop never targets a
-/// recycled PID after an exited parent leaves its helpers holding the pipes.
-struct OwnedChild {
-    child: Child,
-    tree: crate::platform::ProbeProcessTreeGuard,
-    reaped: bool,
-}
-
-impl Drop for OwnedChild {
-    fn drop(&mut self) {
-        if !self.reaped {
-            self.tree.terminate(self.child.id());
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-}
-
 fn probe_output(command: &mut Command, deadline: Instant) -> AppResult<std::process::Output> {
-    if Instant::now() >= deadline {
-        return Err(AppError::msg(PROBE_TIMEOUT));
+    CaptureLimits {
+        bytes: PROBE_OUTPUT_LIMIT,
+        timeout: PROBE_TIMEOUT,
+        overflow: "Perforce workspace discovery output is too large.",
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let (child, tree) = crate::platform::spawn_probe_command(command)
-        .map_err(|err| p4_start_error(command.get_program(), err))?;
-    probe_child(child, tree, deadline)
-}
-
-fn probe_child(
-    child: Child,
-    tree: crate::platform::ProbeProcessTreeGuard,
-    deadline: Instant,
-) -> AppResult<std::process::Output> {
-    capture_child(
-        child,
-        tree,
-        deadline,
-        CaptureLimits {
-            bytes: PROBE_OUTPUT_LIMIT,
-            timeout: PROBE_TIMEOUT,
-            overflow: "Perforce workspace discovery output is too large.",
-        },
-    )
-}
-
-#[derive(Clone, Copy)]
-struct CaptureLimits {
-    bytes: usize,
-    timeout: &'static str,
-    overflow: &'static str,
-}
-
-fn capture_child(
-    child: Child,
-    tree: crate::platform::ProbeProcessTreeGuard,
-    deadline: Instant,
-    limits: CaptureLimits,
-) -> AppResult<std::process::Output> {
-    let mut process = OwnedChild {
-        child,
-        tree,
-        reaped: false,
-    };
-    let (sender, receiver) = mpsc::channel();
-    for (stdout, pipe) in [
-        (
-            true,
-            Box::new(process.child.stdout.take().expect("piped stdout")) as Box<dyn Read + Send>,
-        ),
-        (
-            false,
-            Box::new(process.child.stderr.take().expect("piped stderr")) as Box<dyn Read + Send>,
-        ),
-    ] {
-        let sender = sender.clone();
-        thread::spawn(move || {
-            let mut bytes = Vec::with_capacity(limits.bytes + 1);
-            let result = pipe.take((limits.bytes + 1) as u64).read_to_end(&mut bytes);
-            let _ = sender.send((stdout, result.map(|_| bytes)));
-        });
-    }
-    drop(sender);
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    for _ in 0..2 {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let (is_stdout, bytes) = receiver
-            .recv_timeout(remaining)
-            .map_err(|_| AppError::msg(limits.timeout))?;
-        let bytes = bytes?;
-        if bytes.len() > limits.bytes {
-            return Err(AppError::msg(limits.overflow));
-        }
-        if is_stdout {
-            stdout = bytes;
-        } else {
-            stderr = bytes;
-        }
-    }
-    let status = loop {
-        if let Some(status) = process.child.try_wait()? {
-            process.reaped = true;
-            break status;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(AppError::msg(limits.timeout));
-        }
-        thread::sleep(remaining.min(Duration::from_millis(5)));
-    };
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
+    .run(command, deadline, p4_start_error)
 }
 
 /// Label previews have no server-side result limit. Stop oversized or stalled
@@ -625,50 +268,27 @@ pub(super) fn run_label_preview(env: &P4Env, args: &[&str]) -> AppResult<String>
     let started = Instant::now();
     let program = require_p4()?;
     let mut command = prepared(program, env, args);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     let mut trace = CommandTrace::new(Code::PerforceOperation, &command);
-    let result = crate::platform::spawn_probe_command(&mut command)
-        .map_err(|err| p4_start_error(command.get_program(), err))
-        .and_then(|(child, tree)| {
-            capture_child(
-                child,
-                tree,
-                started + Duration::from_secs(30),
-                CaptureLimits {
-                    bytes: 524_288,
-                    timeout: "Label preview timed out. Choose a narrower path and retry.",
-                    overflow: "Too many label changes. Choose a narrower path.",
-                },
-            )
-        });
+    let result = CaptureLimits {
+        bytes: 524_288,
+        timeout: "Label preview timed out. Choose a narrower path and retry.",
+        overflow: "Too many label changes. Choose a narrower path.",
+    }
+    .run(
+        &mut command,
+        started + Duration::from_secs(30),
+        p4_start_error,
+    );
     trace.output(&result);
     result.and_then(finish)
 }
 
-pub(super) fn unified_diff(options: DiffOptions) -> String {
-    let context = if options.full_context {
-        crate::git::FULL_CONTEXT_LINES
+pub(super) fn unified_diff(ignore_whitespace: bool) -> &'static str {
+    if ignore_whitespace {
+        "-duw"
     } else {
-        ""
-    };
-    match options.whitespace {
-        DiffWhitespace::None => format!("-du{context}"),
-        DiffWhitespace::Eol => format!("-du{context}l"),
-        DiffWhitespace::All => format!("-du{context}w"),
+        "-du"
     }
-}
-
-/// `p4 diff` can exit non-zero when the files differ. A diff body is still a result.
-pub fn run_p4_diff(env: &P4Env, args: &[&str]) -> AppResult<String> {
-    let output = run_once(env, args, None)?;
-    finish_diff(
-        output.status.success(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
 }
 
 /// File previews are bounded independently of normal command and progress output.
@@ -680,25 +300,17 @@ pub(super) fn preview_diff(
     env: &P4Env,
     args: &[&str],
     path: &str,
-    limits: crate::git::DiffLimits,
 ) -> AppResult<crate::diff::FileDiff> {
-    if activity::current_cancel().is_some() {
-        return Ok(super::parse::parse_single_diff_limited(
-            &run_p4_diff(env, args)?,
-            path,
-            limits.lines,
-        ));
-    }
-    let (mut bytes, truncated) =
-        read_p4_prefix(env, args, limits.bytes, Some(limits.lines * 2 + 16))?;
+    let (mut bytes, truncated) = read_p4_prefix(
+        env,
+        args,
+        2_000_000,
+        Some(super::parse::MAX_DIFF_LINES * 2 + 16),
+    )?;
     if truncated && !bytes.ends_with(b"\n") {
         bytes.truncate(bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1));
     }
-    let mut diff = super::parse::parse_single_diff_limited(
-        &String::from_utf8_lossy(&bytes),
-        path,
-        limits.lines,
-    );
+    let mut diff = super::parse::parse_single_diff(&String::from_utf8_lossy(&bytes), path);
     diff.truncated |= truncated;
     Ok(diff)
 }
@@ -750,67 +362,114 @@ fn read_p4_prefix(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut trace = CommandTrace::new(diagnostic_code(args), &command);
-    let mut child = command
-        .spawn()
-        .map_err(|err| trace.failed(p4_start_error(command.get_program(), err)))?;
-    let stderr = child.stderr.take();
-    let errors = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = stderr {
-            let _ = pipe.by_ref().take(65_536).read_to_end(&mut bytes);
-            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-        }
-        bytes
-    });
-    let read = read_prefix(
-        BufReader::new(child.stdout.take().expect("piped stdout")),
-        limit,
-        line_limit,
-    );
-    let truncated = matches!(&read, Ok((_, true)));
-    if truncated || read.is_err() {
-        kill_pid(child.id());
-    }
-    let status = child.wait();
-    let stderr = errors.join().unwrap_or_default();
-    let native_status = status.as_ref().ok().copied();
-    let (bytes, _) = read?;
-    let status = status?;
+    let (output, truncated) =
+        collect_preview(&mut command, limit, line_limit).map_err(|error| trace.failed(error))?;
+    let std::process::Output {
+        stdout: bytes,
+        status,
+        stderr,
+    } = output;
     let is_diff = line_limit.is_some();
-    let valid_patch = is_diff && looks_like_diff(&String::from_utf8_lossy(&bytes));
-    let success = status.success() || valid_patch || truncated && !is_diff;
+    let result = if status.success() || truncated && !is_diff {
+        Ok(())
+    } else {
+        check_failed_preview(is_diff, &bytes, &stderr)
+    };
     trace.finish(
-        if success {
-            Status::Success
-        } else {
-            Status::Failure
-        },
+        Status::of(&result),
         CommandOutput {
-            status: native_status,
+            status: Some(status),
             stdout: &bytes,
             stderr: &stderr,
         },
         None,
     );
-    if !success {
-        finish_parts(
-            false,
-            if is_diff {
-                decode_p4_text(&bytes).into_owned()
-            } else {
-                String::new()
-            },
-            decode_p4_text(&stderr).into_owned(),
-        )?;
-    }
+    result?;
     Ok((bytes, truncated))
 }
 
-fn finish_diff(ok: bool, stdout: String, stderr: String) -> AppResult<String> {
-    if ok || looks_like_diff(&stdout) {
-        return Ok(stdout);
+// Keep cancellation responsive while either pipe is silent. The same byte and
+// line caps apply to normal and cancellable reads, including p4 print.
+fn collect_preview(
+    command: &mut Command,
+    limit: usize,
+    line_limit: Option<usize>,
+) -> AppResult<(std::process::Output, bool)> {
+    activity::check_cancelled()?;
+    let (child, tree) = crate::platform::spawn_probe_command(command)
+        .map_err(|err| p4_start_error(command.get_program(), err))?;
+    let mut process = OwnedChild::new(child, Some(tree));
+    let (sender, receiver) = mpsc::channel();
+    for (stdout, mut pipe) in process.pipes() {
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let result = if stdout {
+                read_prefix(BufReader::new(pipe), limit, line_limit)
+            } else {
+                let mut bytes = Vec::new();
+                let _ = pipe.by_ref().take(65_536).read_to_end(&mut bytes);
+                let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                Ok((bytes, false))
+            };
+            let _ = sender.send((stdout, result));
+        });
     }
-    finish_parts(false, stdout, stderr)
+    drop(sender);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut truncated = false;
+    let mut streams = 2;
+    while streams > 0 {
+        activity::check_cancelled()?;
+        match receiver.recv_timeout(Duration::from_millis(25)) {
+            Ok((is_stdout, result)) => {
+                let (bytes, clipped) = result?;
+                if is_stdout {
+                    stdout = bytes;
+                    if clipped {
+                        truncated = true;
+                        process.terminate();
+                    }
+                } else {
+                    stderr = bytes;
+                }
+                streams -= 1;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(AppError::msg("Could not read Perforce preview."))
+            }
+        }
+    }
+    let status = loop {
+        activity::check_cancelled()?;
+        if let Some(status) = process.try_wait()? {
+            break status;
+        }
+        thread::sleep(Duration::from_millis(2));
+    };
+    process.disarm()?;
+    Ok((
+        std::process::Output {
+            status,
+            stdout,
+            stderr,
+        },
+        truncated,
+    ))
+}
+
+fn check_failed_preview(is_diff: bool, bytes: &[u8], stderr: &[u8]) -> AppResult<()> {
+    // A failed print can still contain file data. Only consider stdout for diffs.
+    let stdout = if is_diff {
+        decode_p4_text(bytes)
+    } else {
+        "".into()
+    };
+    if looks_like_diff(&stdout) {
+        return Ok(());
+    }
+    Err(command_failure(&stdout, &decode_p4_text(stderr)))
 }
 
 pub fn run_p4_stream(
@@ -857,61 +516,50 @@ pub fn run_p4_stream(
 }
 
 fn finish(output: std::process::Output) -> AppResult<String> {
-    let stdout = decode_p4_text(&output.stdout).into_owned();
-    let stderr = decode_p4_text(&output.stderr).into_owned();
-    finish_parts(output.status.success(), stdout, stderr)
+    if !output.status.success() {
+        return Err(command_failure(
+            &decode_p4_text(&output.stdout),
+            &decode_p4_text(&output.stderr),
+        ));
+    }
+    Ok(String::from_utf8(output.stdout)
+        .unwrap_or_else(|invalid| decode_p4_text(invalid.as_bytes()).into_owned()))
 }
 
-fn finish_parts(ok: bool, stdout: String, stderr: String) -> AppResult<String> {
-    let message = combine(&stderr, &stdout);
-    if !ok {
-        reject_untrusted_server(&message)?;
+fn command_failure(stdout: &str, stderr: &str) -> AppError {
+    let message = combine(stderr, stdout);
+    if let Err(error) = reject_untrusted_server(&message) {
+        return error;
     }
-    if !ok && needs_login(&message) {
-        return Err(AppError::P4Login);
+    if needs_login(&message) {
+        return AppError::P4Login;
     }
-    if !ok {
-        return Err(AppError::msg(if message.is_empty() {
-            "p4 command failed".to_string()
-        } else {
-            message
-        }));
-    }
-    Ok(stdout)
+    AppError::msg(if message.is_empty() {
+        "p4 command failed".to_string()
+    } else {
+        message
+    })
 }
 
 fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::process::Output> {
     let program = require_p4()?;
     let mut command = prepared(program, env, args);
-    command.stdin(if input.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut trace = CommandTrace::new(diagnostic_code(args), &command);
-    // Sync estimates, revision lookups and auto-resolve run inside the same
-    // scope as the transfer. They have no input and must stop with it.
-    if input.is_none() && activity::current_cancel().is_some() {
-        let result = collect_activity_output(&mut command, None);
-        trace.output(&result);
-        return result;
-    }
-    let result = (|| {
-        let mut child = command
-            .spawn()
-            .map_err(|err| p4_start_error(command.get_program(), err))?;
-        if let Some(text) = input {
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(text.as_bytes())
-                    .map_err(|err| AppError::msg(err.to_string()))?;
-            }
-        }
-        child
-            .wait_with_output()
-            .map_err(|err| AppError::msg(err.to_string()))
-    })();
+    let result = if let Some(input) = input {
+        crate::command_io::output_with_input(&mut command, input.as_bytes(), p4_start_error)
+    } else if activity::current_cancel().is_some() {
+        // Sync estimates, revision lookups and auto-resolve run inside the
+        // transfer scope and must stop with it.
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        collect_activity_output(&mut command, None)
+    } else {
+        command
+            .output()
+            .map_err(|err| p4_start_error(command.get_program(), err))
+    };
     trace.output(&result);
     result
 }
@@ -951,23 +599,10 @@ fn collect_activity_output(
     activity::check_cancelled()?;
     let (child, tree) = crate::platform::spawn_probe_command(command)
         .map_err(|err| p4_start_error(command.get_program(), err))?;
-    let mut process = OwnedChild {
-        child,
-        tree,
-        reaped: false,
-    };
+    let mut process = OwnedChild::new(child, Some(tree));
     let (sender, receiver) = mpsc::sync_channel(32);
     // Read both pipes without blocking the loop that checks cancellation.
-    for (stdout, pipe) in [
-        (
-            true,
-            Box::new(process.child.stdout.take().expect("piped stdout")) as Box<dyn Read + Send>,
-        ),
-        (
-            false,
-            Box::new(process.child.stderr.take().expect("piped stderr")) as Box<dyn Read + Send>,
-        ),
-    ] {
+    for (stdout, pipe) in process.pipes() {
         let sender = sender.clone();
         let lines = on_line.is_some();
         thread::spawn(move || {
@@ -976,7 +611,7 @@ fn collect_activity_output(
                 loop {
                     let bytes = if lines {
                         let mut line = Vec::new();
-                        reader.read_until(b'\n', &mut line)?;
+                        read_record(&mut reader, &mut line, Record::Line, 1024 * 1024)?;
                         line
                     } else {
                         let chunk = reader.fill_buf()?.to_vec();
@@ -1035,14 +670,13 @@ fn collect_activity_output(
     }
     // Keep the launcher unreaped while a helper can still own either pipe.
     let status = loop {
-        if let Some(status) = process.child.try_wait()? {
-            process.reaped = true;
+        if let Some(status) = process.try_wait()? {
             break status;
         }
         activity::check_cancelled()?;
         thread::sleep(poll);
     };
-    process.tree.disarm()?;
+    process.disarm()?;
     if on_line.is_some() {
         stdout = stdout_excerpt.take();
         stderr = stderr_excerpt.take();
@@ -1197,6 +831,43 @@ fn looks_like_diff(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn bulk_writes_preserve_flags_and_files_in_one_ephemeral_list() {
+        let files: Vec<_> = (0..4096).map(|i| format!("//depot/file {i}.txt")).collect();
+        let flags = ["shelve", "-f", "-c", "42"];
+        let file = super::with_file_args(&flags, &files, false, |argv| {
+            assert_eq!(&argv[..3], ["-b", "4096", "-x"]);
+            assert_eq!(&argv[4..], flags);
+            let text = std::fs::read_to_string(argv[3]).unwrap();
+            assert!(text.lines().eq(files.iter().map(String::as_str)));
+            Ok(std::path::PathBuf::from(argv[3]))
+        })
+        .unwrap();
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn file_lists_keep_ambiguous_paths_native_and_limit_long_arguments() {
+        let flags = ["revert", "-a"];
+        for path in ["//depot/line\nbreak", "//depot/trailing ", "//depot/é.txt"] {
+            let files = vec![path.to_string(); 128];
+            super::with_file_args(&flags, &files, false, |argv| {
+                assert_eq!(&argv[..2], flags);
+                assert_eq!(&argv[2..], files);
+                Ok(())
+            })
+            .unwrap();
+        }
+        let files = vec!["a".repeat(1500); 20];
+        super::with_file_args(&flags, &files, false, |argv| {
+            assert_eq!(&argv[..3], ["-b", "20", "-x"]);
+            Ok(())
+        })
+        .unwrap();
+        let unicode = vec!["é".repeat(500); 40];
+        assert!(super::file_batches(&unicode).all(|chunk| chunk.len() < 40));
+    }
+
+    #[test]
     fn preview_prefix_distinguishes_an_exact_end_from_omitted_content() {
         use super::read_prefix;
         let bytes = b"one\r\ntwo\nthree";
@@ -1219,16 +890,12 @@ mod tests {
     }
     #[cfg(unix)]
     use super::collect_activity_output;
-    use super::{
-        is_p4_executable_name, normalize_extra_p4_paths, prepared, validate_p4_choice, P4Env,
-        P4Jobs,
-    };
+    use super::{prepared, P4Env, Perforce};
     #[cfg(unix)]
     use crate::activity;
     use std::path::Path;
     #[cfg(unix)]
     use std::process::Stdio;
-    use std::sync::Arc;
     #[cfg(unix)]
     use std::thread;
     #[cfg(unix)]
@@ -1317,36 +984,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn discovery_deadline_cancels_children_and_helpers_holding_output_pipes() {
-        use std::process::Stdio;
-        use std::time::{Duration, Instant};
-
-        let temporary = tempfile::tempdir().unwrap();
-        let marker = temporary.path().join("helper-survived");
+    fn oversized_sync_output_never_delivers_a_partial_file_record() {
         let mut command = crate::platform::background_command("/bin/sh");
         command
-            .args([
-                "-c",
-                "(sleep 0.2; printf orphan > \"$1\") & exit 0",
-                "probe-fixture",
-            ])
-            .arg(&marker)
+            .args(["-c", "printf '%1100000s' file"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let (child, tree) = crate::platform::spawn_probe_command(&mut command).unwrap();
-        let pid = child.id();
-        let started = Instant::now();
-        let error =
-            super::probe_child(child, tree, started + Duration::from_millis(75)).unwrap_err();
-        assert_eq!(error.to_string(), super::PROBE_TIMEOUT);
-        assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_err());
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(
-            !marker.exists(),
-            "the probe left its pipe-holding helper running"
-        );
+        let mut lines = Vec::new();
+        let result =
+            collect_activity_output(&mut command, Some(&mut |line| lines.push(line.len())));
+        assert!(result.is_err());
+        assert!(lines.is_empty());
     }
 
     #[cfg(unix)]
@@ -1385,6 +1034,41 @@ mod tests {
         assert!(!activity::cancel_activity(id));
         std::thread::sleep(Duration::from_millis(1100));
         assert!(!survived.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_can_cancel_before_output_and_stop_at_the_byte_limit() {
+        let command = |script: &str| {
+            let mut command = crate::platform::background_command("/bin/sh");
+            command
+                .args(["-c", script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            command
+        };
+        let id = "test-cancel-preview";
+        let started = Instant::now();
+        let cancelled = activity::with_cancel(Some(id), || {
+            let cancel = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                activity::cancel_activity(id);
+            });
+            let result = super::collect_preview(&mut command("sleep 6"), 32, None);
+            cancel.join().unwrap();
+            result
+        });
+        assert!(cancelled.unwrap_err().is_cancelled());
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "silent preview was not cancelled"
+        );
+        let (output, truncated) =
+            super::collect_preview(&mut command("yes abcdef"), 3, None).unwrap();
+        assert!(truncated);
+        assert_eq!(output.stdout, b"abc");
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[cfg(unix)]
@@ -1510,106 +1194,91 @@ mod tests {
     }
 
     #[test]
-    fn depot_search_replacements_and_cancellation_stay_in_their_workspace() {
-        let jobs = P4Jobs::default();
-        let first = P4Env {
-            cwd: Path::new("/work/client").to_path_buf(),
-            port: "ssl:perforce.example.com:1666".into(),
-            user: "alice".into(),
-            client: "dev-pc".into(),
-            charset: "utf8".into(),
-        };
-        let first_job = jobs.get(&first);
-        let first_generation = first_job.begin();
-
-        let mut second = first.clone();
-        second.client = "build-pc".into();
-        let second_job = jobs.get(&second);
-        let second_generation = second_job.begin();
-        assert!(!Arc::ptr_eq(&first_job, &second_job));
-        assert_eq!(first_job.current(), first_generation);
-
-        let replacement = jobs.get(&first);
-        assert!(Arc::ptr_eq(&first_job, &replacement));
-        assert_ne!(replacement.begin(), first_generation);
-        assert_eq!(second_job.current(), second_generation);
-
-        jobs.cancel(&first);
-        assert_eq!(second_job.current(), second_generation);
-        jobs.cancel(&second);
-        assert_ne!(second_job.current(), second_generation);
-
-        for index in 0..4 {
-            let mut different = first.clone();
-            match index {
-                0 => different.cwd = Path::new("/work/other").to_path_buf(),
-                1 => different.port = "ssl:other.example.com:1666".into(),
-                2 => different.user = "bob".into(),
-                _ => different.charset.clear(),
-            }
-            assert!(!Arc::ptr_eq(&first_job, &jobs.get(&different)));
-        }
-    }
-
-    #[test]
     fn accepts_only_a_file_named_p4() {
-        assert!(is_p4_executable_name(Path::new("p4")));
-        assert!(is_p4_executable_name(Path::new("p4.exe")));
-        assert!(is_p4_executable_name(Path::new("P4.CMD")));
-        assert!(!is_p4_executable_name(Path::new("p4v.exe")));
-        assert!(!is_p4_executable_name(Path::new("p4d.exe")));
-        assert!(validate_p4_choice("").is_ok());
-        assert!(validate_p4_choice("p4v.exe").is_err());
+        assert!(Perforce.matches(Path::new("p4")));
+        assert!(Perforce.matches(Path::new("p4.exe")));
+        assert!(Perforce.matches(Path::new("P4.CMD")));
+        assert!(!Perforce.matches(Path::new("p4v.exe")));
+        assert!(!Perforce.matches(Path::new("p4d.exe")));
+        assert!(Perforce.validate("").is_ok());
+        assert!(Perforce.validate("p4v.exe").is_err());
     }
 
     #[test]
     fn extra_paths_drop_duplicates_and_other_tools() {
-        let extras = normalize_extra_p4_paths(vec![
-            "/opt/perforce/p4".into(),
-            "/opt/perforce/p4".into(),
-            "/opt/perforce/p4v".into(),
-        ]);
+        let extras = Perforce
+            .prepare(
+                "",
+                vec![
+                    "/opt/perforce/p4".into(),
+                    "/opt/perforce/p4".into(),
+                    "/opt/perforce/p4v".into(),
+                ],
+                None,
+            )
+            .unwrap()
+            .1;
         assert_eq!(extras, vec!["/opt/perforce/p4".to_string()]);
     }
 
     #[test]
     fn does_not_accept_unverified_tls_fingerprints() {
-        let message = super::finish_parts(
-            false,
-            String::new(),
-            "Run p4 trust to verify authenticity of the server.".into(),
-        )
-        .unwrap_err()
-        .to_string();
+        let message =
+            super::command_failure("", "Run p4 trust to verify authenticity of the server.")
+                .to_string();
         assert!(message.contains("Verify the server fingerprint"));
         assert!(!message.contains("trust -y"));
-        assert!(super::finish_parts(true, "normal result".into(), String::new()).is_ok());
+    }
+
+    #[test]
+    fn successful_commands_keep_the_exact_stdout_even_with_diagnostics() {
+        let text = "... depotFile //depot/caf\u{e9} #1.txt \r\nplease login\n";
+        let output = std::process::Output {
+            status: std::process::ExitStatus::default(),
+            stdout: text.as_bytes().to_vec(),
+            stderr: b"Run p4 trust to verify authenticity of the server.\n".to_vec(),
+        };
+        assert_eq!(super::finish(output).unwrap(), text);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn non_utf8_output_keeps_the_valid_parts_of_the_line() {
+        let output = std::process::Output {
+            status: std::process::ExitStatus::default(),
+            stdout: b"prefix\xfftail\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(super::finish(output).unwrap(), "prefix\u{fffd}tail\n");
+    }
+
+    #[test]
+    fn failed_commands_show_diagnostics_before_output_or_a_fallback() {
+        assert_eq!(
+            super::command_failure("a path\n", "operation failed\r\n").to_string(),
+            "operation failed\na path"
+        );
+        assert_eq!(
+            super::command_failure(" ", "\r\n").to_string(),
+            "p4 command failed"
+        );
     }
 
     #[test]
     fn file_content_cannot_trigger_credential_or_trust_prompts() {
-        let content = "@@ -1 +1 @@\n-session has expired\n+please login and run p4 trust\n";
+        let content = b"@@ -1 +1 @@\n-session has expired\n+please login and run p4 trust\n";
+        super::check_failed_preview(true, content, b"").unwrap();
         assert_eq!(
-            super::finish_diff(false, content.into(), String::new()).unwrap(),
-            content
+            super::check_failed_preview(false, content, b"read failed")
+                .unwrap_err()
+                .to_string(),
+            "read failed"
         );
         assert_eq!(
-            super::finish_parts(true, "please login".into(), String::new()).unwrap(),
-            "please login"
-        );
-        assert_eq!(
-            super::finish_diff(false, String::new(), "Your session has expired.".into())
+            super::check_failed_preview(true, b"", b"Your session has expired.")
                 .unwrap_err()
                 .to_string(),
             crate::error::P4_LOGIN
-        );
-    }
-
-    #[test]
-    fn keeps_unix_executable_paths_distinct_by_case() {
-        assert_eq!(
-            super::same_p4_path("/work/P4/p4", "/work/p4/p4"),
-            cfg!(windows)
         );
     }
 
@@ -1632,7 +1301,8 @@ mod tests {
         std::fs::write(&path, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
-            validate_p4_choice(&path.to_string_lossy())
+            Perforce
+                .validate(&path.to_string_lossy())
                 .unwrap_err()
                 .to_string(),
             crate::error::P4_MISSING

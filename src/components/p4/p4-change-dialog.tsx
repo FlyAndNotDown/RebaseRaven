@@ -1,7 +1,8 @@
-import { useId, useRef, useState, type ComponentProps } from "react";
+import { useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Loader2Icon } from "lucide-react";
 import { ChangeBadge } from "@/components/p4/change-badge";
-import { SubmitFilesPreview, type SubmitFile } from "@/components/p4/submit-files-preview";
+import { P4FilePicker } from "@/components/p4/p4-file-picker";
+import type { P4File, P4SubmitSelection } from "@/types/p4";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -11,100 +12,129 @@ export type ChangeDialogRequest = { id: string; description: string; mode: "edit
 
 export function P4ChangeDialog({
   request,
-  openedCount,
-  openedStream = false,
-  shelved = false,
-  conflict = false,
   onManageShelf,
-  available,
   busy,
   onConfirm,
   onClose,
   onCloseAutoFocus,
-  files,
-  filesError,
+  renderPreview,
+  ...change
 }: {
   request: ChangeDialogRequest;
-  /** What a submit sends, listed with their differences; null while it is being read, omitted for no preview. */
-  files?: SubmitFile[] | null;
-  filesError?: string | null;
   openedCount: number;
+  renderPreview?: (path: string) => ReactNode;
+  source?: { files: P4File[]; stream: boolean } | null;
+  loadFailure?: ReactNode;
   openedStream?: boolean;
   shelved?: boolean;
   conflict?: boolean;
   onManageShelf?: () => void;
   available: boolean;
   busy: boolean;
-  onConfirm: (description: string) => Promise<boolean>;
+  onConfirm: (description: string, selection?: P4SubmitSelection) => Promise<boolean>;
   onClose: () => void;
   onCloseAutoFocus?: ComponentProps<typeof DialogContent>["onCloseAutoFocus"];
 }) {
   const { t } = useTranslation();
   const descriptionId = useId();
   const [description, setDescription] = useState(request.description);
-  const [working, setWorking] = useState(false);
+  // A pending refresh can remove the submitted change before the request finishes.
+  const [inFlight, setInFlight] = useState<typeof change | null>(null);
+  const working = inFlight !== null;
+  const { openedCount, openedStream, shelved, conflict, available, source, loadFailure } = inFlight ?? change;
   const [failed, setFailed] = useState(false);
   const running = useRef(false);
   const submitting = request.mode !== "edit";
   const submittingShelf = request.mode === "submitShelf";
   const blocked = busy || working;
-  const canConfirm = available && (submittingShelf ? shelved && openedCount === 0 && !openedStream : !submitting || (openedCount > 0 || openedStream) && !shelved) && !!description.trim();
+  // Freeze the reviewed files when the list first loads. Refreshes must never add files to a submit.
+  const [review, setReview] = useState(source);
+  const [previewPath, setPreviewPath] = useState<string>();
+  const [picked, setPicked] = useState(() => new Set(source?.files.map(file => file.depotPath)));
+  if (!review && source) {
+    setReview(source);
+    setPicked(new Set(source.files.map(file => file.depotPath)));
+  }
+  const partialShelf = submittingShelf && review && picked.size > 0 && picked.size < review.files.length;
+  const ready = review === undefined || (review && (picked.size > 0 || (!review.files.length && review.stream)));
+  const hasOpened = openedCount > 0 || openedStream;
+  const compatible = submittingShelf ? shelved && !hasOpened : hasOpened && !shelved;
+  const canConfirm = available && ready && (!submitting || compatible) && !!description.trim();
 
   async function confirm() {
     if (blocked || running.current || !canConfirm) return;
     running.current = true;
-    setWorking(true);
+    setInFlight(change);
     setFailed(false);
     try {
-      if (await onConfirm(description)) onClose();
+      const accepted = review
+        ? await onConfirm(description, {
+          files: review.files.filter(file => picked.has(file.depotPath))
+            .map(({ depotPath, action, rev, digest, fileSize }) => ({ depotPath, action, rev, digest, fileSize })),
+          total: review.files.length, stream: review.stream,
+        })
+        : await onConfirm(description);
+      if (accepted) onClose();
       else setFailed(true);
     } finally {
       running.current = false;
-      setWorking(false);
+      setInFlight(null);
     }
   }
 
-  const body = (
-    <>
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <ChangeBadge id={request.id} opened={openedCount > 0 || openedStream} shelved={shelved} conflict={conflict} />
-        <span>{t("p4.changeDialog.openedFiles", { count: openedCount })}{openedStream ? ` · ${t("p4.streamWork.title")}` : ""}</span>
-      </div>
-      <div className="grid gap-2">
-        <label htmlFor={descriptionId} className="text-sm font-medium">{t("p4.description")}</label>
-        <Textarea
-          id={descriptionId}
-          autoFocus
-          className="min-h-32 max-h-64"
-          value={description}
-          disabled={blocked}
-          onChange={(event) => { setDescription(event.target.value); setFailed(false); }}
-        />
-      </div>
-      {submitting && !submittingShelf && shelved ? <div className="grid gap-2"><p role="alert" className="text-xs text-muted-foreground">{t("p4.changeDialog.shelvedSubmit")}</p>{onManageShelf ? <Button variant="outline" size="sm" className="justify-self-start" disabled={blocked} onClick={onManageShelf}>{t("p4.deleteShelf")}</Button> : null}</div> : null}
-      {submittingShelf && (openedCount > 0 || openedStream) ? <p role="alert" className="text-xs text-muted-foreground">{t("p4.changeDialog.submitShelfOpened")}</p> : null}
-      {!available ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.unavailable")}</p> : null}
-      {failed ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.failed")}</p> : null}
-    </>
-  );
-  // Submits show what is about to go out; editing the description stays a small dialog.
-  const preview = submitting && files !== undefined;
+  const badge = <ChangeBadge id={request.id} opened={hasOpened} shelved={shelved} conflict={conflict} />;
+  function descriptionHint() {
+    if (!submitting) return request.id === "default" ? "p4.changeDialog.defaultDescription" : "p4.changeDialog.editDescription";
+    if (!submittingShelf) return openedStream ? "p4.streamWork.submitHint" : "p4.changeDialog.submitDescription";
+    if (partialShelf) return "p4.changeDialog.partialShelf";
+    return review?.stream ? "p4.changeDialog.shelfStream" : "p4.changeDialog.submitShelfDescription";
+  }
+
+  const previewFile = renderPreview && review?.files.length
+    ? previewPath ?? review.files[0].depotPath
+    : undefined;
 
   return (
     <Dialog open onOpenChange={(open) => !open && !running.current && onClose()}>
-      <DialogContent className={preview ? "flex h-[80vh] max-h-[44rem] flex-col sm:max-w-5xl" : "sm:max-w-lg"} showCloseButton={!working} onCloseAutoFocus={onCloseAutoFocus}>
-        <form className={preview ? "flex min-h-0 flex-1 flex-col gap-4" : "grid gap-4"} onSubmit={(event) => { event.preventDefault(); void confirm(); }}>
+      <DialogContent className={previewFile ? "max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-5xl" : "max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-lg"} showCloseButton={!working} onCloseAutoFocus={onCloseAutoFocus}>
+        <form className="grid min-w-0 grid-cols-1 gap-4" onSubmit={(event) => { event.preventDefault(); void confirm(); }}>
           <DialogHeader>
-            <DialogTitle>{t(submittingShelf ? "p4.submitShelf" : submitting ? "p4.changeDialog.submitTitle" : "p4.changeDialog.editTitle")}</DialogTitle>
-            <DialogDescription>
-              {t(submittingShelf ? "p4.changeDialog.submitShelfDescription" : submitting ? openedStream ? "p4.streamWork.submitHint" : "p4.changeDialog.submitDescription" : request.id === "default" ? "p4.changeDialog.defaultDescription" : "p4.changeDialog.editDescription")}
-            </DialogDescription>
+            <DialogTitle className="flex items-center gap-2 pr-7">
+              {t(submittingShelf ? "p4.submitShelf" : submitting ? "p4.changeDialog.submitTitle" : "p4.changeDialog.editTitle")}
+              {review !== undefined && badge}
+            </DialogTitle>
+            <DialogDescription aria-live="polite">{t(descriptionHint())}</DialogDescription>
           </DialogHeader>
-          {preview ? (
-            <SubmitFilesPreview files={files} filesError={filesError} changeId={request.id} shelved={submittingShelf}>
-              {body}
-            </SubmitFilesPreview>
-          ) : body}
+          {review === undefined && <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            {badge}
+            <span>{t("p4.changeDialog.openedFiles", { count: openedCount })}{openedStream ? ` · ${t("p4.streamWork.title")}` : ""}</span>
+          </div>}
+          <div className="grid gap-2">
+            <label htmlFor={descriptionId} className="text-sm font-medium">{t("p4.description")}</label>
+            <Textarea
+              id={descriptionId}
+              autoFocus
+              className={review !== undefined ? "min-h-24 max-h-48" : "min-h-32 max-h-64"}
+              value={description}
+              disabled={blocked}
+              onChange={(event) => { setDescription(event.target.value); setFailed(false); }}
+            />
+          </div>
+          {review === null && available && (loadFailure ?? <p role="status" className="text-sm text-muted-foreground">{t("p4.loading")}</p>)}
+          {review && review.files.length > 0 && (
+            <div className={previewFile ? "grid min-w-0 gap-3 sm:grid-cols-[18rem_minmax(0,1fr)]" : undefined}>
+              <P4FilePicker files={review.files} picked={picked} disabled={blocked}
+                previewPath={previewFile} onPreview={renderPreview ? setPreviewPath : undefined}
+                onChange={paths => { setPicked(paths); setFailed(false); }} />
+              {previewFile && <div className="relative h-[40vh] min-w-0 overflow-hidden rounded-md border">
+                {renderPreview?.(previewFile)}
+              </div>}
+            </div>
+          )}
+          {submitting && !submittingShelf && shelved ? <div className="grid gap-2"><p role="alert" className="text-xs text-muted-foreground">{t("p4.changeDialog.shelvedSubmit")}</p>{onManageShelf ? <Button variant="outline" size="sm" className="justify-self-start" disabled={blocked} onClick={onManageShelf}>{t("p4.deleteShelf")}</Button> : null}</div> : null}
+          {submittingShelf && hasOpened ? <p role="alert" className="text-xs text-muted-foreground">{t("p4.changeDialog.submitShelfOpened")}</p> : null}
+          {!available ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.unavailable")}</p> : null}
+          {failed && available ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.failed")}</p> : null}
           <DialogFooter>
             <Button variant="outline" disabled={working} onClick={onClose}>{t("p4.cancel")}</Button>
             <Button type="submit" disabled={blocked || !canConfirm}>

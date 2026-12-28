@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { useFolderPicker } from "@/state/use-path-picker";
 import { ArrowRightLeftIcon, ChevronDownIcon, GitBranchIcon, InfoIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { HoverTip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/git";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
-import { useP4 } from "@/state/p4-context";
+import { useP4Pick } from "@/state/p4-context";
 import { P4MappingsEditor } from "@/components/p4/p4-mappings-editor";
 import { PathLabel } from "@/components/path-label";
 import type { P4WorkspaceEdit, P4WorkspaceSettings } from "@/types/p4";
@@ -22,8 +22,9 @@ function draft(value: P4WorkspaceEdit): P4WorkspaceEdit {
 
 export function P4WorkspaceDialog() {
   const { t } = useTranslation();
-  const p4 = useP4();
+  const p4 = useP4Pick(["workspaceSettings", "saveWorkspace", "busy", "setWorkspaceOpen", "connection", "switchStream"]);
   const { workspaceSettings, saveWorkspace } = p4;
+  const { pickFolder, picking, isPicking } = useFolderPicker();
   const [loaded, setLoaded] = useState<P4WorkspaceSettings | null>(null);
   const [edit, setEdit] = useState<P4WorkspaceEdit | null>(null);
   const [tab, setTab] = useState<"general" | "mapping">("general");
@@ -39,15 +40,16 @@ export function P4WorkspaceDialog() {
     void workspaceSettings().then((value) => { if (active) { setLoaded(value); setEdit(draft(value)); setStale(false); setError(null); } }).catch((caught: unknown) => { if (active) setError(p4DisplayError(caught)); });
     return () => { active = false; };
   }, [workspaceSettings, attempt]);
-  const blocked = saving || p4.busy;
+  const blocked = saving || p4.busy || picking;
   const dirty = loaded && edit && JSON.stringify(edit) !== JSON.stringify(draft(loaded));
   function change<K extends keyof P4WorkspaceEdit>(key: K, value: P4WorkspaceEdit[K]) { setEdit((current) => current ? {...current, [key]:value} : current); if (!stale) setError(null); }
   async function browse() {
-    const picked = await open({directory:true,multiple:false,title:t("p4.workspaceFolder"),defaultPath:edit?.root || undefined});
-    if (typeof picked === "string") change("root", picked);
+    if (running.current) return;
+    const picked = await pickFolder({ title: t("p4.workspaceFolder"), defaultPath: edit?.root || undefined });
+    if (picked) change("root", picked);
   }
   async function save() {
-    if (!edit || !loaded || blocked || stale || running.current) return;
+    if (!edit || !loaded || blocked || stale || isPicking() || running.current) return;
     running.current = true; setSaving(true); setError(null);
     const clean = (lines: string[]) => lines.filter(line => line.trim());
     try {

@@ -3,6 +3,7 @@
 use super::*;
 use crate::p4::parse::ZtagRecord;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::time::SystemTime;
 
 const CAPACITY: usize = 4;
@@ -15,25 +16,6 @@ pub(in crate::p4) struct PendingRows {
     pub shelved: Vec<ZtagRecord>,
     pub opened: Vec<ZtagRecord>,
     pub description: String,
-}
-
-/// Pending summaries also come from tagged CLI output. Interpret continuation
-/// lines identically so a refresh cannot change a draft's saved description.
-fn change_row(mut row: ZtagRecord) -> Option<ZtagRecord> {
-    if let Some(desc) = row.get_mut("desc") {
-        let text = desc.trim_end_matches(['\r', '\n']);
-        if text.contains('\n') {
-            let mut parsed = crate::p4::parse::parse_ztag(&format!("... desc {text}"));
-            let [record] = parsed.as_mut_slice() else {
-                return None;
-            };
-            if record.len() != 1 {
-                return None;
-            }
-            *desc = record.remove("desc")?;
-        }
-    }
-    Some(row)
 }
 
 #[derive(Serialize)]
@@ -87,11 +69,7 @@ impl Session {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let (child, tree) = crate::platform::spawn_probe_command(&mut command).ok()?;
-        let mut process = OwnedChild {
-            child,
-            tree,
-            reaped: false,
-        };
+        let mut process = OwnedChild::new(child, Some(tree));
         let input = process.child.stdin.take()?;
         let stdout = process.child.stdout.take()?;
         let (send, rows) = mpsc::sync_channel(32);
@@ -99,12 +77,7 @@ impl Session {
             let mut reader = BufReader::new(stdout);
             let mut line = Vec::new();
             loop {
-                line.clear();
-                if reader
-                    .by_ref()
-                    .take(2 * 1024 * 1024)
-                    .read_until(b'\n', &mut line)
-                    .is_err()
+                if read_record(&mut reader, &mut line, Record::Line, 2 * 1024 * 1024).is_err()
                     || !line.ends_with(b"\n")
                 {
                     break;
@@ -310,10 +283,7 @@ pub(in crate::p4) fn pending(
             }
             _ => return false,
         };
-        let Some(record) = change_row(raw) else {
-            return false;
-        };
-        changes.push(record);
+        changes.push(raw);
         true
     });
     if read.is_some() {
@@ -359,20 +329,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pending_and_shelved_lists_read_full_descriptions() {
-        // `changes -L` cuts descriptions at 250 characters; submit and save write the text back.
-        let script = include_str!("read_session.lua");
-        let reads: Vec<&str> = script
-            .lines()
-            .filter(|line| line.contains("\"changes\""))
-            .collect();
-        assert_eq!(reads.len(), 2);
-        assert!(reads
-            .iter()
-            .all(|line| line.contains("\"-l\"") && !line.contains("\"-L\"")));
-    }
-
-    #[test]
     fn a_single_slow_read_does_not_pin_the_parallel_path() {
         let now = Instant::now();
         let fast = Duration::from_millis(3);
@@ -392,11 +348,13 @@ mod tests {
     }
 
     #[test]
-    fn multiline_change_descriptions_match_cli_continuations() {
-        let desc = "First line\n\n  Next line\r\n";
-        let raw = ZtagRecord::from([("desc".into(), desc.into())]);
-        let row = change_row(raw).unwrap();
-        assert_eq!(row["desc"], "First line\nNext line");
+    fn pending_reads_request_unabridged_descriptions() {
+        let script = include_str!("read_session.lua");
+        for status in ["pending", "shelved"] {
+            assert!(script.contains(&format!(
+                r#""changes", "-s", "{status}", "-c", p.client, "-l""#
+            )));
+        }
     }
 
     #[cfg(unix)]

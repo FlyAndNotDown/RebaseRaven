@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -16,7 +17,9 @@ const close = vi.fn(), busy = vi.fn(); let root: Root, container: HTMLDivElement
 async function render(path = "/work/first") { await act(async () => root.render(<TooltipProvider><RepositorySettingsForm key={path} repoPath={path} onClose={close} onBusyChange={busy} /></TooltipProvider>)); }
 function button(text: string) { const found = [...document.querySelectorAll("button")].find(item => item.textContent?.trim() === text || item.getAttribute("aria-label") === text); expect(found, text).toBeDefined(); return found!; }
 async function click(text: string) { await act(async () => button(text).click()); }
-async function input(key: string, value: string) { await act(async () => { const field = document.getElementById("repo-config-" + key)!; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value); field.dispatchEvent(new Event("input", { bubbles: true })); }); }
+function input(key: string, value: string) {
+  return fillText(document.getElementById("repo-config-" + key)!, value);
+}
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); setLanguagePreference("en"); vi.resetAllMocks(); vi.spyOn(gitApi, "getRepositorySettings").mockResolvedValue(structuredClone(initial)); vi.spyOn(gitApi, "setRepositorySettings").mockResolvedValue(structuredClone(initial)); container = document.createElement("div"); document.body.append(container); root = createRoot(container); });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); });
 

@@ -7,7 +7,9 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { HoverTip } from "@/components/ui/tooltip";
 import { nestSearchNodes, type SearchNode } from "@/lib/file-search";
-import { fileTreeRows } from "@/lib/file-tree-rows";
+import { directoryListing, fileTreeRows } from "@/lib/file-tree-rows";
+import { fileName } from "@/lib/format";
+import { isComposingKey } from "@/lib/shortcuts";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 
@@ -127,13 +129,7 @@ function TreeRow({
       )}
       style={{ paddingLeft: 8 + depth * 12 }}
       onClick={() => (item.dir ? (onOpenDirectory ?? onToggle)(item.path) : onOpenFile(item.path))}
-      onDoubleClick={
-        !item.dir && onOpenFileExternal
-          ? () => onOpenFileExternal(item.path)
-          : selectableDirectory
-            ? () => onToggle(item.path)
-            : undefined
-      }
+      onDoubleClick={selectableDirectory ? () => onToggle(item.path) : !item.dir && onOpenFileExternal ? () => onOpenFileExternal(item.path) : undefined}
       onContextMenu={() => {
         if (!item.dir) onOpenFile(item.path);
         else onOpenDirectory?.(item.path);
@@ -205,7 +201,7 @@ export function FileTreeFilter({
           value={query}
           onChange={(event) => onQuery(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Escape") {
+            if (event.key === "Escape" && !isComposingKey(event.nativeEvent)) {
               event.preventDefault();
               onQuery("");
             }
@@ -224,7 +220,7 @@ function treeEntry(node: SearchNode, toPath: (relative: string) => string): File
   return {
     kind: node.kind,
     path: toPath(node.relative),
-    name: node.relative.split("/").pop() ?? node.relative,
+    name: fileName(node.relative),
     dir: node.dir,
     ignored: node.ignored,
   };
@@ -236,7 +232,7 @@ function buildFilteredTree(
   decorate?: (node: SearchNode, entry: FileTreeEntry) => FileTreeEntry,
 ) {
   const nested = nestSearchNodes(nodes);
-  const entries: Record<string, FileTreeEntry[]> = {};
+  const entries: Record<string, FileTreeEntry[]> = Object.create(null);
   for (const [parent, list] of Object.entries(nested.entries)) {
     entries[toPath(parent)] = list.map((node) => {
       const entry = treeEntry(node, toPath);
@@ -249,6 +245,37 @@ function buildFilteredTree(
   };
 }
 
+interface DirectoryListings {
+  entries: Record<string, FileTreeEntry[]>;
+  loadingDirs: ReadonlySet<string>;
+  loadDir: (path: string) => Promise<void>;
+}
+
+type LoadDirectory = (path: string) => Promise<FileTreeEntry[] | null>;
+
+/** A remote search can own its directory reads. Local searches use the
+ * workspace's watched listings instead of keeping a second copy. */
+function useSearchListings(load?: LoadDirectory): DirectoryListings {
+  const [entries, setEntries] = useState<Record<string, FileTreeEntry[]>>({});
+  const [loadingDirs, setLoadingDirs] = useState<ReadonlySet<string>>(() => new Set());
+  const inflight = useRef(new Set<string>());
+
+  async function loadDir(path: string) {
+    if (!load || inflight.current.has(path)) return;
+    inflight.current.add(path);
+    setLoadingDirs(new Set(inflight.current));
+    try {
+      const children = await load(path);
+      if (children) setEntries(current => ({ ...current, [path]: children }));
+    } finally {
+      inflight.current.delete(path);
+      setLoadingDirs(new Set(inflight.current));
+    }
+  }
+
+  return { entries, loadingDirs, loadDir };
+}
+
 export function FilteredFileTree({
   nodes,
   toPath,
@@ -257,6 +284,7 @@ export function FilteredFileTree({
   onOpenFileExternal,
   onOpenDirectory,
   onLoadDir,
+  directories,
   menu,
   decorate,
   depth = 0,
@@ -267,17 +295,19 @@ export function FilteredFileTree({
   onOpenFile: (path: string) => void;
   onOpenFileExternal?: (path: string) => void;
   onOpenDirectory?: (path: string) => void;
-  onLoadDir?: (path: string) => Promise<FileTreeEntry[] | null>;
   menu?: (entry: FileTreeEntry) => ReactNode;
   decorate?: (node: SearchNode, entry: FileTreeEntry) => FileTreeEntry;
   depth?: number;
-}) {
+} & (
+  | { directories: DirectoryListings; onLoadDir?: never }
+  | { directories?: never; onLoadDir: LoadDirectory }
+)) {
   useTranslation();
   const source = useMemo(() => buildFilteredTree(nodes, toPath, decorate), [nodes, toPath, decorate]);
   const [overrides, setOverrides] = useState(() => new Map<string, boolean>());
-  const [loaded, setLoaded] = useState<Record<string, FileTreeEntry[]>>({});
-  const [loading, setLoading] = useState<ReadonlySet<string>>(() => new Set());
-  const inflight = useRef(new Set<string>());
+  const [browsed, setBrowsed] = useState(() => new Set<string>());
+  const search = useSearchListings(onLoadDir);
+  const { entries: listings, loadingDirs, loadDir } = directories ?? search;
   const open = useMemo(() => {
     const result = new Set(source.open);
     for (const [path, expanded] of overrides) {
@@ -287,9 +317,17 @@ export function FilteredFileTree({
     return result;
   }, [source.open, overrides]);
   const entries = useMemo(() => {
-    const result = {...source.entries};
-    for (const [path, children] of Object.entries(loaded)) {
-      const matches = new Map(source.entries[path]?.map(entry => [entry.path, entry]));
+    if (!browsed.size) return source.entries;
+    const result: Record<string, FileTreeEntry[]> = Object.assign(Object.create(null), source.entries);
+    // Only a folder explicitly opened from this result can show non-matches.
+    for (const path of browsed) {
+      const children = directoryListing(listings, path);
+      if (!children) continue;
+      if (!source.entries[path]) {
+        result[path] = listings[path];
+        continue;
+      }
+      const matches = new Map(source.entries[path].map(entry => [entry.path, entry]));
       result[path] = children.map(entry => {
         const match = matches.get(entry.path);
         matches.delete(entry.path);
@@ -297,21 +335,14 @@ export function FilteredFileTree({
       }).concat([...matches.values()]);
     }
     return result;
-  }, [source.entries, loaded]);
+  }, [source.entries, listings, browsed]);
 
-  async function toggle(path: string) {
+  function toggle(path: string) {
     const expand = !open.has(path);
     setOverrides(current => new Map(current).set(path, expand));
-    if (!expand || entries[path] || !onLoadDir || inflight.current.has(path)) return;
-    inflight.current.add(path);
-    setLoading(new Set(inflight.current));
-    try {
-      const children = await onLoadDir(path);
-      if (children) setLoaded(current => ({ ...current, [path]: children }));
-    } finally {
-      inflight.current.delete(path);
-      setLoading(new Set(inflight.current));
-    }
+    if (!expand || directoryListing(entries, path)) return;
+    setBrowsed(current => new Set(current).add(path));
+    if (!directoryListing(listings, path)) void loadDir(path);
   }
 
   if (nodes.length === 0) {
@@ -325,12 +356,12 @@ export function FilteredFileTree({
       entries={entries}
       open={open}
       selected={selected}
-      onToggle={(path) => void toggle(path)}
+      onToggle={toggle}
       onOpenFile={onOpenFile}
       onOpenFileExternal={onOpenFileExternal}
       onOpenDirectory={onOpenDirectory}
       menu={menu}
-      loading={loading}
+      loading={loadingDirs}
     />
   );
 }

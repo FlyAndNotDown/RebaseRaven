@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, normalizePath } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { fontLicenses } from "../scripts/font-licenses.ts";
 import { prerender, productMetadata } from "./prerender.ts";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -11,7 +12,7 @@ const temporaryFiles = `${normalizePath(path.resolve(root, "../temp"))}/**`;
 export default defineConfig({
   root,
   base: "./",
-  plugins: [react(), tailwindcss(), productMetadata(), prerender(root)],
+  plugins: [react(), tailwindcss(), fontLicenses(), productMetadata(), prerender(root)],
   build: {
     rolldownOptions: {
       input: {

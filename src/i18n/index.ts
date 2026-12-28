@@ -50,12 +50,35 @@ export function currentLocale(): string {
   return i18n.resolvedLanguage ?? "en";
 }
 
+// Lists use the same small set of options for every row. Cache formatters,
+// never the values being formatted, and bound the number of retained variants.
+function cachedFormatter<O extends object, F>(Formatter: new (locale: string, options?: O) => F) {
+  const formats = new Map<string, F>();
+  return (options?: O) => {
+    const locale = currentLocale();
+    const key = options ? locale + JSON.stringify(options) : locale;
+    let formatter = formats.get(key);
+    if (!formatter) {
+      formatter = new Formatter(locale, options);
+      if (formats.size >= 16) formats.clear();
+      formats.set(key, formatter);
+    }
+    return formatter;
+  };
+}
+
+const numbers = cachedFormatter(Intl.NumberFormat);
+const dates = cachedFormatter(Intl.DateTimeFormat);
+
 export function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
-  return new Intl.NumberFormat(currentLocale(), options).format(value);
+  return numbers(options).format(value);
 }
 
 export function formatDate(value: Date | number, options?: Intl.DateTimeFormatOptions): string {
-  return new Intl.DateTimeFormat(currentLocale(), options).format(value);
+  // Intl captures the system time zone at construction. Only an explicit
+  // time zone is stable across changes to the device's date settings.
+  const formatter = options?.timeZone ? dates(options) : new Intl.DateTimeFormat(currentLocale(), options);
+  return formatter.format(value);
 }
 
 export function formatBytes(bytes: number): string {

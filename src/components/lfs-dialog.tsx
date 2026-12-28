@@ -1,3 +1,4 @@
+import { ActivityProgress } from "@/components/activity-progress";
 import { useEffect, useRef, useState } from "react";
 import { InfoIcon, LoaderCircleIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { formatBytes, useTranslation } from "@/i18n";
@@ -14,7 +15,8 @@ import { gitApi } from "@/lib/git";
 import { LfsLocksPane } from "@/components/lfs-locks";
 import { LfsRemoteField } from "@/components/lfs-remote";
 import { lfsError } from "@/lib/lfs";
-import { useActivities, useGitPick } from "@/state/git-context";
+import { useActivity, useActivitySelector } from "@/state/activity-context";
+import { useGitPick } from "@/state/git-context";
 import type { LfsAction, LfsLocks, LfsPattern, LfsState } from "@/types/lfs";
 
 export function LfsDialog({open, onOpenChange}: {open:boolean; onOpenChange:(open:boolean)=>void}) {
@@ -26,7 +28,6 @@ export function LfsDialog({open, onOpenChange}: {open:boolean; onOpenChange:(ope
 export function LfsSession({repoPath,onClose}: {repoPath:string;onClose:()=>void}) {
   const {t}=useTranslation();
   const {changeLfs,activeTabId,cancelActivity}=useGitPick(["changeLfs","activeTabId","cancelActivity"]);
-  const activities=useActivities();
   const [request]=useState(createLatestRequest), [mutation]=useState(createExclusiveAction);
   const [state,setState]=useState<LfsState|null>(null), [loading,setLoading]=useState(true), [busy,setBusy]=useState(false);
   const [activityId, setActivityId] = useState<string | null>(null);
@@ -46,8 +47,8 @@ export function LfsSession({repoPath,onClose}: {repoPath:string;onClose:()=>void
     cancelLoad.current=cancel;
     return ()=>{live.current=false;cancel();};
   },[repoPath,request,attempt]);
-  const ownerBusy=activities.some(activity=>activity.tabId===activeTabId);
-  const activity = activities.find(item => item.id === activityId && item.cancellable);
+  const ownerBusy = useActivitySelector(items => items.some(activity => activity.tabId === activeTabId));
+  const activity = useActivity(activityId, true);
   const blocked=loading || busy || ownerBusy;
   const available=Boolean(state?.version);
   function reload(){if(blocked || mutation.busy)return;setLoading(true);setLocks(null);setError("");setReport("");setAttempt(value=>value+1);}
@@ -93,6 +94,7 @@ export function LfsSession({repoPath,onClose}: {repoPath:string;onClose:()=>void
       {report ? <pre role="status" className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted/10 p-3 font-mono text-xs leading-relaxed">{report}</pre> : null}
       {error ? <p role="alert" className="whitespace-pre-wrap text-xs text-destructive">{error}</p> : null}
     </div>
+    {activity ? <ActivityProgress activity={activity} /> : null}
     <DialogFooter>
       {busy && activity ? <Button variant="outline" className="sm:mr-auto" disabled={activity.cancelling} onClick={() => void cancelActivity(activity.id)}>{t(activity.cancelling ? "desktop.activityMeter.stopping" : "git.sparse.cancel")}</Button>
         : !state && error ? <Button variant="ghost" className="sm:mr-auto" onClick={reload}>{t("common.retry")}</Button> : null}

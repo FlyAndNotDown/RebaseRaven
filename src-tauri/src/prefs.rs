@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
+use std::path::Path;
+use tauri::AppHandle;
 
 use crate::error::AppResult;
 
@@ -25,22 +24,6 @@ pub struct PanelLayouts {
     pub files: HashMap<String, f64>,
     #[serde(default)]
     pub file_history: HashMap<String, f64>,
-}
-
-/// One key binding, as the frontend records it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct KeyCombo {
-    pub key: String,
-    #[serde(default, rename = "mod", skip_serializing_if = "is_false")]
-    pub mod_key: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub shift: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub alt: bool,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,13 +57,6 @@ pub struct AppPrefs {
     pub diff_split: bool,
     #[serde(default)]
     pub diff_ignore_whitespace: bool,
-    #[serde(default)]
-    pub diff_ignore_line_endings: bool,
-    #[serde(default)]
-    pub diff_full_context: bool,
-    /// Key bindings the user changed, by command id. Commands not listed use their defaults.
-    #[serde(default)]
-    pub shortcut_overrides: HashMap<String, Vec<KeyCombo>>,
     /// Minutes between background fetches; 0 turns them off.
     #[serde(default = "default_auto_fetch_minutes")]
     pub auto_fetch_minutes: u32,
@@ -205,9 +181,6 @@ impl Default for AppPrefs {
             changes_tree: false,
             diff_split: false,
             diff_ignore_whitespace: false,
-            diff_ignore_line_endings: false,
-            diff_full_context: false,
-            shortcut_overrides: HashMap::new(),
             auto_fetch_minutes: default_auto_fetch_minutes(),
             fetch_prune: false,
             git_path: String::new(),
@@ -229,49 +202,30 @@ fn default_analytics_enabled() -> bool {
     true
 }
 
-fn prefs_path(app: &AppHandle) -> AppResult<PathBuf> {
-    let dir = app.path().app_data_dir().map_err(|err| {
-        crate::error::AppError::msg(format!("Could not resolve app data directory: {err}"))
-    })?;
-    fs::create_dir_all(&dir)?;
-    Ok(dir.join("prefs.json"))
-}
-
 pub fn load_prefs(app: &AppHandle) -> AppResult<AppPrefs> {
-    let path = prefs_path(app)?;
+    let path = crate::persistence::data_file(app, "prefs.json")?;
     load_prefs_file(&path)
 }
 
 fn load_prefs_file(path: &Path) -> AppResult<AppPrefs> {
-    let data = match fs::read_to_string(path) {
-        Ok(data) => data,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(AppPrefs::default())
-        }
-        Err(error) => return Err(error.into()),
-    };
-    Ok(serde_json::from_str(&data).unwrap_or_else(|_| AppPrefs {
+    crate::persistence::read_json(path, || AppPrefs {
         // Corrupt saved data cannot establish that an earlier opt-out is absent.
         analytics_enabled: false,
         ..AppPrefs::default()
-    }))
+    })
 }
 
 pub fn save_prefs(app: &AppHandle, mut prefs: AppPrefs) -> AppResult<AppPrefs> {
     prefs.http_proxy = crate::network::normalize_proxy(prefs.http_proxy)?;
-    let path = prefs_path(app)?;
-    crate::fsutil::write_atomic(
-        &path,
-        serde_json::to_string_pretty(&prefs)
-            .unwrap_or_else(|_| "{}".into())
-            .as_bytes(),
-    )?;
+    let path = crate::persistence::data_file(app, "prefs.json")?;
+    crate::persistence::write_json(&path, &prefs)?;
     Ok(prefs)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn sidebar_orders_are_saved_independently_and_missing_perforce_order_uses_defaults() {

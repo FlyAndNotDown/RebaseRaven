@@ -1,4 +1,6 @@
 use super::*;
+use crate::command_io::{read_bounded_bytes, read_record, CaptureLimits, OwnedChild, Record};
+use crate::locate::Tool::Git;
 
 use crate::activity::current_cancel;
 use crate::diagnostics::{self, Capture, Code, CommandOutput, CommandTrace, LoggedChild, Status};
@@ -6,7 +8,7 @@ use crate::error::GIT_BACKGROUND_TIMEOUT as BACKGROUND_TIMEOUT;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 const MAX_PROGRESS_LINES: usize = 8;
@@ -19,34 +21,18 @@ thread_local! {
 /// prompt, and no credential-manager window, so work nobody asked for fails
 /// quietly instead of interrupting.
 pub fn with_background<T>(background: bool, f: impl FnOnce() -> T) -> T {
-    if !background {
+    if !background || BACKGROUND.get() {
         return f();
     }
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            BACKGROUND.with(|flag| flag.set(false));
+            BACKGROUND.set(false);
         }
     }
-    BACKGROUND.with(|flag| flag.set(true));
+    BACKGROUND.set(true);
     let _reset = Reset;
     f()
-}
-
-/// `cmd\git.exe` on Windows is a launcher, so killing it alone would leave the
-/// real git and its remote helpers running with our pipes open. On Unix the
-/// same is true of `ssh` and `git-remote-https`, so the child is started in
-/// its own process group and the whole group is killed.
-fn kill_tree(child: &mut std::process::Child) {
-    if crate::platform::kill_process_tree(child.id()) {
-        return;
-    }
-    let _ = child.kill();
-}
-
-pub(super) fn stop_child(child: &mut std::process::Child) {
-    kill_tree(child);
-    let _ = child.wait();
 }
 
 /// Streams take ownership of stdout. Keep a separate handle so closing a view
@@ -75,21 +61,136 @@ impl ReadProcesses {
         Ok(child)
     }
 
+    pub(super) fn wait_checked(&self, child: &Mutex<LoggedChild>, failure: &str) -> AppResult<()> {
+        self.wait_until(child, |child| child.try_wait_checked(failure))
+    }
+
+    pub(super) fn wait_until(
+        &self,
+        child: &Mutex<LoggedChild>,
+        poll: impl Fn(&mut LoggedChild) -> AppResult<bool>,
+    ) -> AppResult<()> {
+        // EOF can precede exit. Release the handle between checks so close()
+        // can still interrupt the process even after the last byte arrived.
+        let mut delay = Duration::from_micros(50);
+        loop {
+            self.active()?;
+            let done = poll(&mut child.lock().unwrap_or_else(|err| err.into_inner()));
+            self.active()?;
+            if done? {
+                return Ok(());
+            }
+            thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_millis(10));
+        }
+    }
+
+    /// Read a complete result or return None once it exceeds the byte limit.
+    /// Keep stdout outside the child lock so a closed view can interrupt a read.
+    pub(super) fn read_bounded(
+        &self,
+        root: &Path,
+        args: &[&str],
+        limit: u64,
+        failure: &str,
+    ) -> AppResult<Option<Vec<u8>>> {
+        self.active()?;
+        self.read_result(spawn_git_stdout(root, args)?, limit, failure)
+    }
+
+    /// Feed stdin outside the process lock. Both pipes can fill, and closing a
+    /// reader must still interrupt a command blocked on either end.
+    pub(super) fn read_with_input(
+        &self,
+        root: &Path,
+        args: &[&str],
+        input: &[u8],
+        limit: u64,
+        failure: &str,
+    ) -> AppResult<Option<Vec<u8>>> {
+        use std::io::Write;
+
+        self.active()?;
+        let mut child = spawn_git_stream(root, args, &[], Stdio::piped())?;
+        let mut stdin = child.take_stdin().expect("piped Git input");
+        thread::scope(move |scope| {
+            let writer =
+                thread::Builder::new().spawn_scoped(scope, move || stdin.write_all(input))?;
+            // Drop or stop the child before joining the writer on early return.
+            let bytes = self.read_result(child, limit, failure)?;
+            let sent = writer
+                .join()
+                .map_err(|_| AppError::msg("Git input writer failed"))?;
+            if bytes.is_some() {
+                sent?;
+            }
+            Ok(bytes)
+        })
+    }
+
+    fn read_result(
+        &self,
+        mut child: LoggedChild,
+        limit: u64,
+        failure: &str,
+    ) -> AppResult<Option<Vec<u8>>> {
+        let reader = child.stdout.take().expect("piped Git output");
+        let child = self.track(child)?;
+        let bytes = read_bounded_bytes(reader, limit)?;
+        self.active()?;
+        if bytes.is_none() {
+            child
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .finish_preview();
+        } else {
+            self.wait_checked(&child, failure)?;
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::Release);
         let children =
             std::mem::take(&mut *self.children.lock().unwrap_or_else(|e| e.into_inner()));
         for child in children.into_iter().filter_map(|weak| weak.upgrade()) {
-            let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(child.try_wait(), Ok(None)) {
-                child.cancel();
-            }
+            child.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         }
     }
 }
 
+/// Keep the caller's error messages for tool-specific output formats. The
+/// logged child owns cleanup on early return, including read failures.
+pub(super) fn read_git_response(
+    mut child: LoggedChild,
+    limit: u64,
+    failure: &str,
+    overflow: &str,
+) -> AppResult<Vec<u8>> {
+    let stdout = child.stdout.take().expect("piped Git output");
+    let bytes = read_bounded_bytes(stdout, limit)?.ok_or_else(|| AppError::msg(overflow))?;
+    if !child.wait()?.success() {
+        return Err(AppError::msg(failure));
+    }
+    Ok(bytes)
+}
+
 pub(super) fn git_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     crate::platform::background_command(program)
+}
+
+fn git_subcommand<'a, 'b>(mut tail: &'a [&'b str]) -> &'a [&'b str] {
+    while let Some((arg, rest)) = tail.split_first() {
+        match *arg {
+            "-c" | "-C" => tail = rest.get(1..).unwrap_or_default(),
+            "--no-optional-locks"
+            | "--literal-pathspecs"
+            | "--no-literal-pathspecs"
+            | "--no-pager" => tail = rest,
+            _ => break,
+        }
+    }
+    tail
 }
 
 fn configure_git_args(command: &mut Command, root: Option<&Path>, args: &[&str]) -> AppResult<()> {
@@ -99,17 +200,7 @@ fn configure_git_args(command: &mut Command, root: Option<&Path>, args: &[&str])
         let force_helper = std::env::var_os("REBASERAVEN_GIT_SUBMODULE_TRANSPORT_TEST").is_some();
         #[cfg(not(test))]
         let force_helper = false;
-        let mut tail = args;
-        while let Some((arg, rest)) = tail.split_first() {
-            match *arg {
-                "-c" | "-C" => tail = rest.get(1..).unwrap_or_default(),
-                "--no-optional-locks"
-                | "--literal-pathspecs"
-                | "--no-literal-pathspecs"
-                | "--no-pager" => tail = rest,
-                _ => break,
-            }
-        }
+        let tail = git_subcommand(args);
         if (cfg!(windows) || force_helper) && tail.first() == Some(&"submodule") {
             // Prefer a public native builtin. Legacy Git uses a shell wrapper;
             // dispatch to that wrapper's native helper so MSYS cannot reinterpret
@@ -164,125 +255,53 @@ fn configure_git_args(command: &mut Command, root: Option<&Path>, args: &[&str])
     Ok(())
 }
 
-/// A killed git cannot release its lock files, and every later command would
-/// then fail on them. Only locks created after `since` are removed.
-fn git_path(root: &Path, flag: &str) -> Option<PathBuf> {
-    let absolute = ["rev-parse", "--path-format=absolute", flag];
-    let plain = ["rev-parse", flag];
-    for args in [absolute.as_slice(), plain.as_slice()] {
-        let Ok(output) = run_git(root, args) else {
-            return None;
-        };
-        if !output.status.success() {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if text.is_empty() {
-            continue;
-        }
-        let path = PathBuf::from(&text);
-        return Some(if path.is_absolute() {
-            path
-        } else {
-            root.join(path)
-        });
-    }
-    None
-}
-
-fn remove_stale_locks(root: &Path, since: SystemTime) {
-    let Some(git_dir) = git_path(root, "--git-dir") else {
-        return;
+fn diagnostic_code(subcommand: &[&str], background: bool) -> Code {
+    let Some((&verb, rest)) = subcommand.split_first() else {
+        return Code::GitMetadata;
     };
-    let common = git_path(root, "--git-common-dir").unwrap_or_else(|| git_dir.clone());
-    let mut candidates = vec![
-        git_dir.join("index.lock"),
-        git_dir.join("HEAD.lock"),
-        git_dir.join("ORIG_HEAD.lock"),
-        common.join("packed-refs.lock"),
-        common.join("config.lock"),
-        common.join("shallow.lock"),
-    ];
-    let mut dirs = vec![common.join("refs")];
-    while let Some(dir) = dirs.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "lock") {
-                candidates.push(path);
-            }
+    match verb {
+        "status" => Code::GitStatus,
+        "diff" => Code::GitDiff,
+        "log" | "show" => Code::GitHistory,
+        "fetch" if background => Code::GitBackgroundFetch,
+        "fetch" => Code::GitFetch,
+        "pull" => Code::GitPull,
+        "push" => Code::GitPush,
+        "clone" => Code::GitClone,
+        "commit" => Code::GitCommit,
+        "add" | "rm" | "apply" => Code::GitStage,
+        "branch" | "tag" if rest.contains(&"--") => Code::GitWorkspace,
+        "remote" if matches!(rest.first(), Some(&"add" | &"set-url" | &"remove")) => {
+            Code::GitWorkspace
         }
-    }
-    for lock in candidates {
-        let fresh = fs::metadata(&lock)
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|modified| modified >= since);
-        if fresh {
-            let _ = fs::remove_file(&lock);
+        "worktree" if matches!(rest.first(), Some(&"add" | &"remove" | &"prune")) => {
+            Code::GitWorkspace
         }
+        "checkout" | "switch" | "restore" | "reset" | "clean" | "merge" | "rebase" | "revert"
+        | "cherry-pick" | "mv" | "submodule" | "update-ref" => Code::GitWorkspace,
+        "stash" if !matches!(rest.first(), Some(&"list" | &"show")) => Code::GitStash,
+        _ => Code::GitMetadata,
     }
 }
 
-fn diagnostic_command<'a, 'b>(
-    mut args: &'a [&'b str],
-    background: bool,
-) -> Option<(Code, &'a [&'b str])> {
-    let original = args;
-    while let Some((arg, rest)) = args.split_first() {
-        match *arg {
-            "-c" | "-C" => args = rest.get(1..)?,
-            "--no-optional-locks"
-            | "--literal-pathspecs"
-            | "--no-literal-pathspecs"
-            | "--no-pager" => args = rest,
-            verb => {
-                let code = match verb {
-                    "status" => Code::GitStatus,
-                    "diff" => Code::GitDiff,
-                    "log" | "show" => Code::GitHistory,
-                    "fetch" if background => Code::GitBackgroundFetch,
-                    "fetch" => Code::GitFetch,
-                    "pull" => Code::GitPull,
-                    "push" => Code::GitPush,
-                    "clone" => Code::GitClone,
-                    "commit" => Code::GitCommit,
-                    "add" | "rm" | "apply" => Code::GitStage,
-                    "branch" | "tag" if rest.contains(&"--") => Code::GitWorkspace,
-                    "remote" if matches!(rest.first(), Some(&"add" | &"set-url" | &"remove")) => {
-                        Code::GitWorkspace
-                    }
-                    "worktree" if matches!(rest.first(), Some(&"add" | &"remove" | &"prune")) => {
-                        Code::GitWorkspace
-                    }
-                    "checkout" | "switch" | "restore" | "reset" | "clean" | "merge" | "rebase"
-                    | "revert" | "cherry-pick" | "mv" | "submodule" | "update-ref" => {
-                        Code::GitWorkspace
-                    }
-                    "stash" if !matches!(rest.first(), Some(&"list" | &"show")) => Code::GitStash,
-                    _ => Code::GitMetadata,
-                };
-                return Some((code, original));
-            }
-        }
+fn accepts_exit_one(subcommand: &[&str]) -> bool {
+    match subcommand {
+        ["check-ignore", ..] => true,
+        ["diff", args @ ..] => args
+            .iter()
+            .take_while(|arg| **arg != "--")
+            .any(|arg| matches!(*arg, "--no-index" | "--exit-code" | "--quiet")),
+        _ => false,
     }
-    None
 }
 
-fn record_output(args: &[&str], started: Instant, output: &AppResult<std::process::Output>) {
-    if let Some((code, args)) = diagnostic_command(args, BACKGROUND.with(|flag| flag.get())) {
-        diagnostics::record_cli_output(code, args, started, output, |output| {
-            output.status.success()
-                || (code == Code::GitDiff
-                    && args
-                        .iter()
-                        .any(|arg| matches!(*arg, "--no-index" | "--exit-code" | "--quiet"))
-                    && output.status.code() == Some(1))
-        });
+fn trace_command(command: &Command, args: &[&str], background: bool) -> CommandTrace {
+    let subcommand = git_subcommand(args);
+    let mut trace = CommandTrace::new(diagnostic_code(subcommand, background), command);
+    if accepts_exit_one(subcommand) {
+        trace.accept_exit_code(1);
     }
+    trace
 }
 
 pub(super) fn run_git(root: &Path, args: &[&str]) -> AppResult<std::process::Output> {
@@ -294,17 +313,36 @@ pub(super) fn run_git_env(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> AppResult<std::process::Output> {
+    git_output(root, args, env, None)
+}
+
+pub(super) fn run_git_probe(
+    root: &Path,
+    args: &[&str],
+    deadline: Instant,
+    limits: CaptureLimits,
+) -> AppResult<std::process::Output> {
+    git_output(root, args, &[], Some((deadline, limits)))
+}
+
+fn git_output(
+    root: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    bounded: Option<(Instant, CaptureLimits)>,
+) -> AppResult<std::process::Output> {
     let git = require_git()?;
     let mut command = git_command(git);
     configure_git_args(&mut command, Some(root), args)?;
     command.env("GIT_TERMINAL_PROMPT", "0");
     command.envs(env.iter().copied());
-    let code = diagnostic_command(args, BACKGROUND.with(|flag| flag.get()))
-        .map_or(Code::GitMetadata, |(code, _)| code);
-    let mut trace = CommandTrace::new(code, &command);
-    let output = command
-        .output()
-        .map_err(|err| git_start_error(command.get_program(), err));
+    let mut trace = trace_command(&command, args, BACKGROUND.get());
+    let output = match bounded {
+        Some((deadline, limits)) => limits.run(&mut command, deadline, git_start_error),
+        None => command
+            .output()
+            .map_err(|err| git_start_error(command.get_program(), err)),
+    };
     trace.output(&output);
     output
 }
@@ -316,41 +354,12 @@ pub(super) fn run_git_input_output(
     args: &[&str],
     input: &[u8],
 ) -> AppResult<std::process::Output> {
-    git_input_output(root, args, input)
-}
-
-fn git_input_output(root: &Path, args: &[&str], input: &[u8]) -> AppResult<std::process::Output> {
     let git = require_git()?;
     let mut command = git_command(git);
     configure_git_args(&mut command, Some(root), args)?;
     command.env("GIT_TERMINAL_PROMPT", "0");
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let code = diagnostic_command(args, false).map_or(Code::GitMetadata, |(code, _)| code);
-    let mut trace = CommandTrace::new(code, &command);
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(err) => {
-            let error = git_start_error(command.get_program(), err);
-            trace.finish(Status::Failure, CommandOutput::default(), Some(&error));
-            return Err(error);
-        }
-    };
-    let mut stdin = child.stdin.take();
-    let input = input.to_vec();
-    let writer = thread::spawn(move || {
-        if let Some(pipe) = stdin.as_mut() {
-            let _ = std::io::Write::write_all(pipe, &input);
-        }
-    });
-    let output = child
-        .wait_with_output()
-        .map_err(|err| AppError::msg(err.to_string()));
-    if output.is_ok() {
-        let _ = writer.join();
-    }
+    let mut trace = trace_command(&command, args, false);
+    let output = crate::command_io::output_with_input(&mut command, input, git_start_error);
     trace.output(&output);
     output
 }
@@ -434,27 +443,21 @@ fn run_git_progress_io(
     mut on_progress: impl FnMut(&str) + Send,
 ) -> AppResult<()> {
     let timer = Instant::now();
-    let git = match require_git() {
-        Ok(git) => git,
-        Err(error) => {
-            let failed = Err(error);
-            record_output(args, timer, &failed);
-            return failed.map(|_| ());
-        }
+    let background = BACKGROUND.get();
+    let start_error = |error: &AppError| {
+        let code = diagnostic_code(git_subcommand(args), background);
+        diagnostics::record_cli_start_error(code, args, timer, error);
     };
+    let git = require_git().inspect_err(start_error)?;
     let mut command = git_command(git);
-    if let Err(error) = configure_git_args(&mut command, root, args) {
-        let failed = Err(error);
-        record_output(args, timer, &failed);
-        return failed.map(|_| ());
-    }
+    configure_git_args(&mut command, root, args).inspect_err(start_error)?;
     command.env("GIT_TERMINAL_PROMPT", "0");
     command
         .stdin(input.map_or_else(Stdio::null, Stdio::from))
         .stdout(output.map_or_else(Stdio::piped, Stdio::from))
         .stderr(Stdio::piped());
     let scope = current_cancel();
-    if BACKGROUND.with(|flag| flag.get()) {
+    if background {
         command.env("GIT_ASKPASS", "");
         command.env("SSH_ASKPASS", "");
         command.env("SSH_ASKPASS_REQUIRE", "never");
@@ -464,16 +467,12 @@ fn run_git_progress_io(
             command.env(key, value);
         }
     }
-    let started = SystemTime::now();
-    let background = BACKGROUND.with(|flag| flag.get());
-    let diagnostic = diagnostic_command(args, background);
-    let mut trace = CommandTrace::new(
-        diagnostic.map_or(Code::GitMetadata, |(code, _)| code),
-        &command,
-    );
+    let mut trace = trace_command(&command, args, background);
     let mut capture = ProgressCapture::default();
+    let lfs_transfer = matches!(args, ["lfs", "fetch" | "pull" | "push" | "checkout", ..]);
     let result = run_progress_command(
         &mut command,
+        lfs_transfer,
         scope.map(|(_, token)| token),
         background.then_some(ProgressLimits::BACKGROUND),
         &mut on_progress,
@@ -488,11 +487,6 @@ fn run_git_progress_io(
         },
         result.as_ref().err(),
     );
-    if !background && result.as_ref().is_err_and(|error| error.is_cancelled()) {
-        if let Some(root) = root {
-            remove_stale_locks(root, started);
-        }
-    }
     result
 }
 
@@ -510,47 +504,8 @@ impl ProgressLimits {
 }
 
 const PROGRESS_POLL: Duration = Duration::from_millis(30);
+const CANCEL_GRACE: Duration = Duration::from_millis(100);
 const STOP_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
-
-struct ProgressProcess {
-    child: std::process::Child,
-    tree: Option<crate::platform::ProbeProcessTreeGuard>,
-    reaped: bool,
-}
-
-impl ProgressProcess {
-    fn terminate(&mut self) {
-        if !self
-            .tree
-            .as_ref()
-            .is_some_and(|tree| tree.terminate(self.child.id()))
-        {
-            kill_tree(&mut self.child);
-        }
-        let _ = self.child.kill();
-    }
-
-    fn reap_later(mut self) {
-        self.terminate();
-        // Retain the child handle and owned tree even if the OS cannot reap a
-        // terminated process promptly. The unattended request can still end.
-        thread::spawn(move || self.finish_reaping());
-    }
-
-    fn finish_reaping(mut self) {
-        let _ = self.child.wait();
-        self.reaped = true;
-    }
-}
-
-impl Drop for ProgressProcess {
-    fn drop(&mut self) {
-        if !self.reaped {
-            self.terminate();
-            let _ = self.child.wait();
-        }
-    }
-}
 
 struct ProgressReader<R> {
     pipe: R,
@@ -569,6 +524,7 @@ impl<R: Read> Read for ProgressReader<R> {
 
 enum ProgressEvent {
     Line(String),
+    LfsProgress(String),
     StderrDone,
     StdoutDone(Vec<u8>),
 }
@@ -582,13 +538,13 @@ enum ProgressStop {
 #[derive(Default)]
 struct ProgressCapture {
     status: Option<std::process::ExitStatus>,
-    stopped: bool,
     stdout: Vec<u8>,
     stderr: String,
 }
 
 fn run_progress_command(
     command: &mut Command,
+    lfs_transfer: bool,
     cancel: Option<Arc<AtomicBool>>,
     limits: Option<ProgressLimits>,
     on_progress: &mut (impl FnMut(&str) + Send),
@@ -600,6 +556,9 @@ fn run_progress_command(
     {
         return Err(AppError::cancelled());
     }
+    if lfs_transfer {
+        command.env("GIT_LFS_FORCE_PROGRESS", "1");
+    }
     let (child, tree) = if limits.is_some() {
         let (child, tree) = crate::platform::spawn_probe_command(command)
             .map_err(|err| git_start_error(command.get_program(), err))?;
@@ -610,11 +569,7 @@ fn run_progress_command(
             .map_err(|err| git_start_error(command.get_program(), err))?;
         (child, None)
     };
-    let mut process = ProgressProcess {
-        child,
-        tree,
-        reaped: false,
-    };
+    let mut process = OwnedChild::new(child, tree);
     let started = Instant::now();
     let activity = Arc::new(AtomicU64::new(0));
     let stdout = process.child.stdout.take();
@@ -644,7 +599,13 @@ fn run_progress_command(
         let tx = tx.clone();
         let activity = activity.clone();
         thread::spawn(move || {
-            let bytes = diagnostic_tail(&mut ProgressReader { pipe, activity }).unwrap_or_default();
+            let mut reader = ProgressReader { pipe, activity };
+            let bytes = if lfs_transfer {
+                lfs_stdout(&mut reader, &tx)
+            } else {
+                read_diagnostic(&mut reader, |_| {})
+            }
+            .unwrap_or_default();
             let _ = tx.send(ProgressEvent::StdoutDone(bytes));
         })
     });
@@ -657,6 +618,7 @@ fn run_progress_command(
     let mut last_activity = started;
     let mut stopped = None;
     let mut stopped_at = None;
+    let mut force_at = None;
     let status = loop {
         let now = Instant::now();
         let bytes = activity.load(Ordering::Relaxed);
@@ -679,19 +641,28 @@ fn run_progress_command(
                 None
             };
             if let Some(reason) = reason {
-                process.terminate();
+                // Git knows which locks belong to it. File timestamps cannot
+                // distinguish them from those of a concurrent writer.
+                if matches!(reason, ProgressStop::Cancelled)
+                    && crate::platform::request_process_tree_exit(process.child.id())
+                {
+                    force_at = Some(now + CANCEL_GRACE);
+                } else {
+                    process.terminate();
+                }
                 stopped = Some(reason);
                 stopped_at = Some(now);
             }
         }
-        // Keep the launcher unreaped while helpers can still own its pipes.
-        // The owned process tree can then stop them without a recycled PID.
-        if stdout_done && stderr_done {
-            match process.child.try_wait() {
-                Ok(Some(status)) => {
-                    process.reaped = true;
-                    break Some(status);
-                }
+        if force_at.is_some_and(|deadline| now >= deadline) {
+            process.terminate();
+            force_at = None;
+        }
+        // Keep the launcher unreaped until all signals have been sent and
+        // helpers have closed the pipes, so its PID cannot be recycled.
+        if force_at.is_none() && stdout_done && stderr_done {
+            match process.try_wait() {
+                Ok(Some(status)) => break Some(status),
                 Ok(None) => {}
                 Err(error) => {
                     if limits.is_some() {
@@ -709,6 +680,9 @@ fn run_progress_command(
                 diagnostic_stderr.append(line.as_bytes());
                 diagnostic_stderr.append(b"\n");
                 remember_progress(&mut logs, &line);
+                on_progress(&crate::error::redact_credentials(line.trim()));
+            }
+            Ok(ProgressEvent::LfsProgress(line)) => {
                 on_progress(&crate::error::redact_credentials(line.trim()));
             }
             Ok(ProgressEvent::StderrDone) => stderr_done = true,
@@ -735,12 +709,11 @@ fn run_progress_command(
     }
     if let Some(capture) = capture {
         capture.status = status;
-        capture.stopped = stopped.is_some();
         capture.stdout.clone_from(&stdout_bytes);
         capture.stderr = String::from_utf8_lossy(&diagnostic_stderr.take()).into_owned();
     }
     if let Some(reason) = stopped {
-        if limits.is_some() && !process.reaped {
+        if limits.is_some() {
             process.reap_later();
         }
         return Err(match reason {
@@ -748,11 +721,9 @@ fn run_progress_command(
             ProgressStop::TimedOut => AppError::msg(BACKGROUND_TIMEOUT),
         });
     }
-    if let Some(tree) = process.tree.as_ref() {
-        tree.disarm().map_err(|error| {
-            AppError::msg(format!("Could not release Git process helpers: {error}"))
-        })?;
-    }
+    process.disarm().map_err(|error| {
+        AppError::msg(format!("Could not release Git process helpers: {error}"))
+    })?;
     if status.is_some_and(|status| status.success()) {
         return Ok(());
     }
@@ -781,13 +752,42 @@ fn remember_progress(logs: &mut VecDeque<String>, line: &str) {
     logs.push_back(line.to_string());
 }
 
-fn diagnostic_tail(reader: &mut impl Read) -> std::io::Result<Vec<u8>> {
+// Git LFS writes its meter to stdout. Keep diagnostics bounded and never
+// forward arbitrary stdout (e.g. file names or lock data) to the activity.
+fn lfs_stdout(
+    reader: &mut impl Read,
+    tx: &mpsc::SyncSender<ProgressEvent>,
+) -> std::io::Result<Vec<u8>> {
+    let mut reader = BufReader::new(reader);
+    let mut capture = Capture::default();
+    let mut buf = Vec::new();
+    while read_progress_line(&mut reader, &mut buf)? > 0 {
+        capture.append(&buf);
+        capture.append(b"\n");
+        if buf.windows(3).any(|part| part == b"% (") {
+            let line = String::from_utf8_lossy(&buf).into_owned();
+            if tx.send(ProgressEvent::LfsProgress(line)).is_err() {
+                break;
+            }
+        }
+    }
+    Ok(capture.take())
+}
+
+/// Inspect the complete stream while retaining only a bounded diagnostic.
+pub(super) fn read_diagnostic(
+    reader: &mut impl Read,
+    mut inspect: impl FnMut(&[u8]),
+) -> std::io::Result<Vec<u8>> {
     let mut capture = Capture::default();
     let mut chunk = [0; 8192];
     loop {
         match reader.read(&mut chunk) {
             Ok(0) => return Ok(capture.take()),
-            Ok(count) => capture.append(&chunk[..count]),
+            Ok(count) => {
+                inspect(&chunk[..count]);
+                capture.append(&chunk[..count]);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         }
@@ -798,54 +798,16 @@ pub(super) fn read_progress_line(
     reader: &mut impl BufRead,
     buf: &mut Vec<u8>,
 ) -> std::io::Result<usize> {
-    buf.clear();
-    loop {
-        let consumed = {
-            let available = match reader.fill_buf() {
-                Ok(bytes) => bytes,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(err) => return Err(err),
-            };
-            if available.is_empty() {
-                return Ok(buf.len());
-            }
-            let mut take = 0;
-            for byte in available {
-                take += 1;
-                if *byte == b'\n' || *byte == b'\r' {
-                    break;
-                }
-                if buf.len() < MAX_DIAGNOSTIC_BYTES {
-                    buf.push(*byte);
-                }
-            }
-            take
-        };
-        reader.consume(consumed);
-        if buf.is_empty() {
-            continue;
-        }
-        return Ok(buf.len());
-    }
+    read_record(reader, buf, Record::Progress, MAX_DIAGNOSTIC_BYTES)
 }
 
 pub(super) fn run_git_stdout(root: &Path, args: &[&str]) -> AppResult<Vec<u8>> {
     let output = run_git(root, args)?;
     if output.status.success() {
-        return Ok(output.stdout);
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let message = [stderr.trim(), stdout.trim()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    Err(AppError::msg(if message.is_empty() {
-        "Git command failed".to_string()
+        Ok(output.stdout)
     } else {
-        message
-    }))
+        Err(git_output_error(output))
+    }
 }
 
 pub(super) fn require_git() -> AppResult<PathBuf> {
@@ -889,7 +851,7 @@ fn find_git() -> Option<PathBuf> {
 /// A missing chosen file does not fall back to PATH.
 pub fn set_git_executable(selected: &str) {
     let mut selected = selected.trim().to_string();
-    if !selected.is_empty() && !is_git_executable_name(Path::new(&selected)) {
+    if !selected.is_empty() && !Git.matches(Path::new(&selected)) {
         selected.clear();
     }
     let mut bin = git_bin().lock().unwrap_or_else(|err| err.into_inner());
@@ -915,7 +877,7 @@ fn resolve_git(selected: &str) -> Option<PathBuf> {
         return which("git");
     }
     let path = PathBuf::from(selected);
-    if is_git_executable_name(&path) && crate::locate::is_executable(&path) {
+    if Git.matches(&path) && crate::locate::is_executable(&path) {
         Some(path)
     } else {
         None
@@ -930,131 +892,12 @@ pub fn active_git() -> Option<String> {
     find_git().map(|path| path.to_string_lossy().into_owned())
 }
 
-/// The file name's stem must be `git`, so `git`, `git.exe`, and `git.cmd` pass.
-fn is_git_executable_name(path: &Path) -> bool {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("git"))
-}
-
-fn same_git_path(left: &str, right: &str) -> bool {
-    fold_git_path(left) == fold_git_path(right)
-}
-
-fn fold_git_path(path: &str) -> String {
-    let slash = if cfg!(windows) {
-        path.trim().replace('\\', "/")
-    } else {
-        path.trim().to_string()
-    };
-    let trimmed = slash.trim_end_matches('/');
-    if cfg!(windows) {
-        trimmed.to_ascii_lowercase()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-pub fn validate_git_choice(path: &str) -> AppResult<()> {
-    let path = path.trim();
-    if path.is_empty() {
-        return Ok(());
-    }
-    let file = Path::new(path);
-    if !is_git_executable_name(file) {
-        return Err(AppError::msg("Choose a file named git."));
-    }
-    if !crate::locate::is_executable(file) {
-        return Err(AppError::GitMissing);
-    }
-    Ok(())
-}
-
-pub fn normalize_extra_git_paths(paths: Vec<String>) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::new();
-    for raw in paths {
-        let path = raw.trim();
-        if path.is_empty() || !is_git_executable_name(Path::new(path)) {
-            continue;
-        }
-        if kept.iter().any(|existing| same_git_path(existing, path)) {
-            continue;
-        }
-        kept.push(path.to_string());
-    }
-    kept
-}
-
-/// Drops a custom path that is the PATH executable, and keeps the chosen file
-/// in the added list so Settings can show it.
-pub fn prepare_git_prefs(git_path: &str, extras: Vec<String>) -> AppResult<(String, Vec<String>)> {
-    let mut git_path = git_path.trim().to_string();
-    let on_path = git_on_path();
-    if !git_path.is_empty() {
-        if let Some(found) = &on_path {
-            if same_git_path(&git_path, found) {
-                git_path.clear();
-            }
-        }
-    }
-    validate_git_choice(&git_path)?;
-    let mut extras = normalize_extra_git_paths(extras);
-    if let Some(found) = &on_path {
-        extras.retain(|path| !same_git_path(path, found));
-    }
-    if !git_path.is_empty() && !extras.iter().any(|path| same_git_path(path, &git_path)) {
-        extras.insert(0, git_path.clone());
-    }
-    Ok((git_path, extras))
+pub fn prepare_git_prefs(path: &str, extras: Vec<String>) -> AppResult<(String, Vec<String>)> {
+    Git.prepare(path, extras, git_on_path())
 }
 
 pub fn check_git_executable(path: &str) -> AppResult<()> {
-    validate_git_choice(path)?;
-    let path = path.trim();
-    if path.is_empty() {
-        return Err(AppError::GitMissing);
-    }
-    let output = git_version_output(path)?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined = format!("{stdout}{stderr}").to_ascii_lowercase();
-    if output.status.success() && combined.contains("git version") {
-        Ok(())
-    } else {
-        Err(AppError::msg("That file is not a Git executable."))
-    }
-}
-
-fn git_version_output(path: &str) -> AppResult<std::process::Output> {
-    let mut command = git_command(path);
-    command.arg("--version");
-    command.env("GIT_TERMINAL_PROMPT", "0");
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut trace = CommandTrace::new(Code::GitMetadata, &command);
-    let child = command
-        .spawn()
-        .map_err(|_| trace.failed(AppError::msg("That file is not a Git executable.")))?;
-    let pid = child.id();
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = sender.send(child.wait_with_output());
-    });
-    let result = match receiver.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(output)) => Ok(output),
-        _ => {
-            kill_pid(pid);
-            Err(AppError::msg("That file is not a Git executable."))
-        }
-    };
-    trace.output(&result);
-    result
-}
-
-fn kill_pid(pid: u32) {
-    crate::platform::kill_process_tree(pid);
+    Git.check_version(path)
 }
 
 pub(super) fn which(name: &str) -> Option<PathBuf> {
@@ -1088,15 +931,16 @@ pub(super) fn spawn_git_stream(
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let code = diagnostic_command(args, false).map_or(Code::GitMetadata, |(code, _)| code);
     let program = command.get_program().to_owned();
-    CommandTrace::spawn(command, code).map_err(|error| match error {
-        AppError::Io(error) => git_start_error(&program, error),
-        other => other,
-    })
+    trace_command(&command, args, false)
+        .spawn(command)
+        .map_err(|error| match error {
+            AppError::Io(error) => git_start_error(&program, error),
+            other => other,
+        })
 }
 
-fn git_start_error(program: &std::ffi::OsStr, error: std::io::Error) -> AppError {
+pub(super) fn git_start_error(program: &std::ffi::OsStr, error: std::io::Error) -> AppError {
     if matches!(
         error.kind(),
         std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
@@ -1106,6 +950,19 @@ fn git_start_error(program: &std::ffi::OsStr, error: std::io::Error) -> AppError
     } else {
         AppError::msg(format!("Could not start Git: {error}"))
     }
+}
+
+/// Read one NUL-terminated field. Empty fields are valid, and EOF is only
+/// clean between fields. Paths can include tabs, newlines and non-UTF-8 bytes.
+pub(super) fn read_git_field(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> AppResult<bool> {
+    buf.clear();
+    if reader.read_until(0, buf)? == 0 {
+        return Ok(false);
+    }
+    if buf.pop() != Some(0) {
+        return Err(AppError::msg("Incomplete Git output field"));
+    }
+    Ok(true)
 }
 
 pub(super) fn read_git_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> AppResult<bool> {
@@ -1127,15 +984,19 @@ pub(super) fn read_git_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> App
 }
 
 pub(super) fn git_output_error(output: std::process::Output) -> AppError {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    git_diagnostic_error(&output.stderr, &output.stdout, "Git command failed")
+}
+
+pub(super) fn git_diagnostic_error(stderr: &[u8], stdout: &[u8], fallback: &str) -> AppError {
+    let stderr = String::from_utf8_lossy(stderr);
+    let stdout = String::from_utf8_lossy(stdout);
     let message = [stderr.trim(), stdout.trim()]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
     AppError::msg(if message.is_empty() {
-        "Git command failed".to_string()
+        fallback.to_string()
     } else {
         message
     })
@@ -1143,37 +1004,33 @@ pub(super) fn git_output_error(output: std::process::Output) -> AppError {
 
 #[cfg(test)]
 mod git_executable_tests {
-    use super::{
-        is_git_executable_name, normalize_extra_git_paths, same_git_path, validate_git_choice,
-    };
+    use super::Git;
     use std::path::Path;
 
     #[test]
     fn accepts_only_a_file_named_git() {
-        assert!(is_git_executable_name(Path::new("git")));
-        assert!(is_git_executable_name(Path::new("git.exe")));
-        assert!(is_git_executable_name(Path::new("GIT.EXE")));
-        assert!(is_git_executable_name(Path::new("git.cmd")));
-        assert!(is_git_executable_name(Path::new("/usr/bin/git")));
+        assert!(Git.matches(Path::new("git")));
+        assert!(Git.matches(Path::new("git.exe")));
+        assert!(Git.matches(Path::new("GIT.EXE")));
+        assert!(Git.matches(Path::new("git.cmd")));
+        assert!(Git.matches(Path::new("/usr/bin/git")));
         #[cfg(windows)]
-        assert!(is_git_executable_name(Path::new(
-            r"C:\Program Files\Git\cmd\git.exe"
-        )));
-        assert!(!is_git_executable_name(Path::new("git-lfs.exe")));
-        assert!(!is_git_executable_name(Path::new("gitk.exe")));
-        assert!(!is_git_executable_name(Path::new("git.exe.bak")));
+        assert!(Git.matches(Path::new(r"C:\Program Files\Git\cmd\git.exe")));
+        assert!(!Git.matches(Path::new("git-lfs.exe")));
+        assert!(!Git.matches(Path::new("gitk.exe")));
+        assert!(!Git.matches(Path::new("git.exe.bak")));
     }
 
     #[test]
     fn rejects_a_missing_or_misnamed_choice() {
-        assert!(validate_git_choice("").is_ok());
-        assert!(validate_git_choice("   ").is_ok());
+        assert!(Git.validate("").is_ok());
+        assert!(Git.validate("   ").is_ok());
         assert_eq!(
-            validate_git_choice("gitk.exe").unwrap_err().to_string(),
+            Git.validate("gitk.exe").unwrap_err().to_string(),
             "Choose a file named git."
         );
         assert_eq!(
-            validate_git_choice("rebaseraven-no-such-dir/git.exe")
+            Git.validate("rebaseraven-no-such-dir/git.exe")
                 .unwrap_err()
                 .to_string(),
             crate::error::GIT_MISSING
@@ -1182,40 +1039,24 @@ mod git_executable_tests {
 
     #[test]
     fn keeps_distinct_git_executables() {
-        let paths = normalize_extra_git_paths(vec![
-            "/opt/first/git".into(),
-            "/opt/first/git".into(),
-            "git-lfs.exe".into(),
-            "/usr/bin/git".into(),
-            "  ".into(),
-        ]);
+        let paths = Git
+            .prepare(
+                "",
+                vec![
+                    "/opt/first/git".into(),
+                    "/opt/first/git".into(),
+                    "git-lfs.exe".into(),
+                    "/usr/bin/git".into(),
+                    "  ".into(),
+                ],
+                None,
+            )
+            .unwrap()
+            .1;
         assert_eq!(
             paths,
             vec!["/opt/first/git".to_string(), "/usr/bin/git".to_string()]
         );
-    }
-
-    #[test]
-    fn preserves_unix_path_case() {
-        assert_eq!(
-            same_git_path("/work/Git/git", "/work/git/git"),
-            cfg!(windows)
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn normalizes_windows_executable_separators() {
-        assert!(same_git_path(r"C:\Git\cmd\git.exe", "c:/git/cmd/git.exe"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn preserves_backslashes_in_unix_executable_paths() {
-        assert!(!same_git_path(
-            "/work/with\\slash/git",
-            "/work/with/slash/git"
-        ));
     }
 
     #[cfg(windows)]
@@ -1277,7 +1118,7 @@ mod git_executable_tests {
         std::fs::write(&path, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
-            validate_git_choice(&path.to_string_lossy())
+            Git.validate(&path.to_string_lossy())
                 .unwrap_err()
                 .to_string(),
             crate::error::GIT_MISSING
@@ -1290,6 +1131,160 @@ mod git_executable_tests {
 mod stream_tests {
     use super::*;
     use std::io::Cursor;
+
+    #[cfg(unix)]
+    fn tracked_reader(
+        processes: &ReadProcesses,
+        script: &str,
+    ) -> (Arc<Mutex<LoggedChild>>, impl Read) {
+        let mut command = git_command("/bin/sh");
+        command
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = CommandTrace::new(Code::GitHistory, &command)
+            .spawn(command)
+            .unwrap();
+        let reader = child.stdout.take().unwrap();
+        (processes.track(child).unwrap(), reader)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_reader_interrupts_git_while_its_input_pipe_is_full() {
+        let dir = tempfile::tempdir().unwrap();
+        run_git_stdout(dir.path(), &["init", "-q"]).unwrap();
+        let processes = ReadProcesses::default();
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                processes.read_with_input(
+                    dir.path(),
+                    &["-c", "alias.slow=!touch ready && exec sleep 4", "slow"],
+                    &vec![b'x'; 2 * 1024 * 1024],
+                    256,
+                    "failed",
+                )
+            });
+            let start = Instant::now();
+            while !dir.path().join("ready").exists() {
+                assert!(!waiting.is_finished() && start.elapsed() < Duration::from_secs(3));
+                thread::sleep(Duration::from_millis(5));
+            }
+            let start = Instant::now();
+            processes.close();
+            assert!(waiting.join().unwrap().unwrap_err().is_cancelled());
+            assert!(start.elapsed() < Duration::from_secs(2));
+        });
+    }
+
+    #[test]
+    fn bounded_git_input_drains_both_pipes_and_stops_on_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        run_git_stdout(dir.path(), &["init", "-q"]).unwrap();
+        let processes = ReadProcesses::default();
+        let input = b"notes.txt\n".repeat(16384);
+        let read = |limit| {
+            processes
+                .read_with_input(
+                    dir.path(),
+                    &["check-attr", "--stdin", "reviewed"],
+                    &input,
+                    limit,
+                    "failed",
+                )
+                .unwrap()
+        };
+        assert!(read(128).is_none());
+        let bytes = read(1024 * 1024).unwrap();
+        let output = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(output.lines().count(), 16384);
+        assert!(output
+            .lines()
+            .all(|line| line.starts_with("notes.txt: reviewed: ")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_reader_interrupts_the_wait_after_stdout_closes() {
+        let processes = ReadProcesses::default();
+        let (child, mut reader) = tracked_reader(&processes, "exec 1>&-; exec sleep 3");
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+        let start = Instant::now();
+        let result = thread::scope(|scope| {
+            let waiting = scope.spawn(|| processes.wait_checked(&child, "failed"));
+            thread::sleep(Duration::from_millis(60));
+            processes.close();
+            waiting.join().unwrap()
+        });
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(result.unwrap_err().is_cancelled());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_reader_stops_helpers_still_holding_stdout() {
+        let processes = ReadProcesses::default();
+        let (_child, mut reader) = tracked_reader(&processes, "sleep 3 & printf ready; exit 0");
+        reader.read_exact(&mut [0; 5]).unwrap();
+        thread::sleep(Duration::from_millis(60));
+        let start = Instant::now();
+        processes.close();
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_read_preserves_a_diagnostic_written_after_stdout_closes() {
+        let processes = ReadProcesses::default();
+        let (child, mut reader) = tracked_reader(
+            &processes,
+            "exec 1>&-; printf 'unknown revision\\n' >&2; exit 1",
+        );
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+        let error = processes.wait_checked(&child, "failed").unwrap_err();
+        assert_eq!(error.to_string(), "unknown revision");
+        processes.close();
+    }
+
+    #[test]
+    fn diagnostics_distinguish_query_results_from_failed_commands_and_literal_paths() {
+        let args = [
+            "--literal-pathspecs",
+            "-C",
+            "submodule",
+            "-c",
+            "diff.noprefix=false",
+            "diff",
+            "--no-index",
+            "--",
+            "old",
+            "new",
+        ];
+        let command = git_subcommand(&args);
+        assert_eq!(diagnostic_code(command, false), Code::GitDiff);
+        assert!(accepts_exit_one(command));
+        assert!(accepts_exit_one(&["diff", "--cached", "--quiet"]));
+        assert!(accepts_exit_one(&["diff", "--exit-code"]));
+        assert!(accepts_exit_one(&["check-ignore", "--stdin", "-z"]));
+        assert!(!accepts_exit_one(&["diff", "--", "--no-index", "--quiet"]));
+        assert!(!accepts_exit_one(&["switch", "--quiet", "main"]));
+        assert!(git_subcommand(&["--no-pager", "-c"]).is_empty());
+    }
+
+    #[test]
+    fn nul_fields_keep_empty_values_and_reject_incomplete_output() {
+        let mut input = BufReader::with_capacity(2, &b"\0a\tb\n\xff\0"[..]);
+        let mut field = Vec::new();
+        assert!(read_git_field(&mut input, &mut field).unwrap());
+        assert!(field.is_empty());
+        assert!(read_git_field(&mut input, &mut field).unwrap());
+        assert_eq!(field, b"a\tb\n\xff");
+        assert!(!read_git_field(&mut input, &mut field).unwrap());
+        assert!(field.is_empty());
+        assert!(read_git_field(&mut &b"partial"[..], &mut field).is_err());
+    }
 
     #[test]
     fn skips_many_empty_records_without_recursing() {
@@ -1312,10 +1307,34 @@ mod stream_tests {
         assert_eq!(logs.front().map(String::as_str), Some("92"));
         let mut output = vec![b'x'; 256 * 1024 * 3];
         output.extend_from_slice(b"last error");
-        let tail = diagnostic_tail(&mut Cursor::new(output)).unwrap();
+        let tail = read_diagnostic(&mut Cursor::new(output), |_| {}).unwrap();
         assert!(tail.len() <= 256 * 1024);
         assert!(String::from_utf8_lossy(&tail).contains("output bytes omitted"));
         assert!(tail.ends_with(b"last error"));
+    }
+
+    #[test]
+    fn progress_lines_span_pipe_reads_and_stop_at_carriage_returns() {
+        let mut input =
+            BufReader::with_capacity(3, &b"Receiving objects:  42% (42/100)\r\ndone"[..]);
+        let mut line = Vec::new();
+        read_progress_line(&mut input, &mut line).unwrap();
+        assert_eq!(line, b"Receiving objects:  42% (42/100)");
+        read_progress_line(&mut input, &mut line).unwrap();
+        assert_eq!(line, b"done");
+    }
+
+    #[test]
+    fn lfs_stdout_forwards_only_meter_updates_and_keeps_diagnostics() {
+        let mut input =
+            &b"fetch: main\nDownloading LFS objects:  25% (1/4), 1 MB\rFetching failed"[..];
+        let (tx, rx) = mpsc::sync_channel(4);
+        let diagnostics = lfs_stdout(&mut input, &tx).unwrap();
+        assert!(
+            matches!(rx.try_recv(), Ok(ProgressEvent::LfsProgress(line)) if line.contains("25%"))
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(diagnostics.ends_with(b"Fetching failed\n"));
     }
 
     #[test]
@@ -1337,6 +1356,22 @@ mod stream_tests {
 mod progress_tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn nested_background_work_keeps_prompts_disabled_until_the_outer_scope_ends() {
+        assert!(!BACKGROUND.get());
+        with_background(true, || {
+            with_background(false, || assert!(BACKGROUND.get()));
+            with_background(true, || assert!(BACKGROUND.get()));
+            assert!(BACKGROUND.get());
+            let result = std::panic::catch_unwind(|| {
+                with_background(true, || panic!("worker failed"));
+            });
+            assert!(result.is_err());
+            assert!(BACKGROUND.get());
+        });
+        assert!(!BACKGROUND.get());
+    }
 
     const FIXTURE_ENV: &str = "REBASERAVEN_GIT_PROGRESS_FIXTURE";
     const FIXTURE_TEST: &str = "git::cli::progress_tests::progress_fixture";
@@ -1424,6 +1459,7 @@ mod progress_tests {
         let started = Instant::now();
         let error = run_progress_command(
             &mut fixture("silent"),
+            false,
             None,
             Some(short_limits()),
             &mut |_| {},
@@ -1439,9 +1475,15 @@ mod progress_tests {
         let mut command = fixture("silent");
         command.stdout(Stdio::null()).stderr(Stdio::null());
         let started = Instant::now();
-        let error =
-            run_progress_command(&mut command, None, Some(short_limits()), &mut |_| {}, None)
-                .unwrap_err();
+        let error = run_progress_command(
+            &mut command,
+            false,
+            None,
+            Some(short_limits()),
+            &mut |_| {},
+            None,
+        )
+        .unwrap_err();
         assert_eq!(error.to_string(), BACKGROUND_TIMEOUT);
         assert!(started.elapsed() < Duration::from_secs(3));
     }
@@ -1459,13 +1501,15 @@ mod progress_tests {
             let started = Instant::now();
             let result = run_progress_command(
                 fixture(mode).env("REBASERAVEN_GIT_PROGRESS_HELPER_PID", &helper_pid),
+                false,
                 None,
                 Some(active_limits()),
                 &mut |_| {},
                 None,
             );
             let unrelated_alive = independent.try_wait().unwrap().is_none();
-            stop_child(&mut independent);
+            let _ = independent.kill();
+            independent.wait().unwrap();
             assert_eq!(result.unwrap_err().to_string(), BACKGROUND_TIMEOUT);
             assert!(started.elapsed() < Duration::from_secs(3));
             assert!(unrelated_alive, "An unrelated process must not be stopped");
@@ -1481,6 +1525,7 @@ mod progress_tests {
         for mode in ["stdout", "stderr"] {
             run_progress_command(
                 &mut fixture(mode),
+                false,
                 None,
                 Some(active_limits()),
                 &mut |_| {},
@@ -1494,6 +1539,7 @@ mod progress_tests {
     fn background_fetch_has_a_total_limit_even_while_output_continues() {
         let error = run_progress_command(
             &mut fixture("stdout"),
+            false,
             None,
             Some(ProgressLimits {
                 idle: Duration::from_secs(2),
@@ -1508,7 +1554,34 @@ mod progress_tests {
 
     #[test]
     fn a_manual_operation_has_no_background_deadline() {
-        run_progress_command(&mut fixture("manual"), None, None, &mut |_| {}, None).unwrap();
+        run_progress_command(&mut fixture("manual"), false, None, None, &mut |_| {}, None).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_still_stops_a_helper_that_ignores_termination() {
+        let mut command = git_command("sh");
+        command
+            .args(["-c", "trap '' TERM; echo ready >&2; exec sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let result = run_progress_command(
+            &mut command,
+            false,
+            Some(cancel.clone()),
+            None,
+            &mut |line| {
+                if line == "ready" {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+            None,
+        );
+        assert!(result.unwrap_err().is_cancelled());
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]
@@ -1526,7 +1599,8 @@ mod progress_tests {
                 command.stdout(Stdio::null());
             }
             let started = Instant::now();
-            let result = run_progress_command(&mut command, Some(cancel), None, &mut |_| {}, None);
+            let result =
+                run_progress_command(&mut command, false, Some(cancel), None, &mut |_| {}, None);
             cancellation.join().unwrap();
             assert!(result.unwrap_err().is_cancelled());
             assert!(started.elapsed() < Duration::from_secs(3));
@@ -1540,6 +1614,7 @@ mod progress_tests {
         let mut received = 0;
         let result = run_progress_command(
             &mut fixture("flood"),
+            false,
             Some(cancel),
             Some(active_limits()),
             &mut |_| {

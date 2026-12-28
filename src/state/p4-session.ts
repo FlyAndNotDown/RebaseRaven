@@ -1,9 +1,12 @@
-import { defaultDiffOptions } from "@/lib/prefs";
-import type { DiffOptions, FileDiff } from "@/types/diff";
 import type { P4Changelist, P4Connection, P4File, P4OpenedDiff } from "@/types/p4";
 import { sameRepoPath } from "@/lib/format";
 
 export type P4View = "pending" | "submitted" | "workspace" | "shelves";
+
+export function canDeletePendingChange(change: P4Changelist | undefined) {
+  return !!change && change.id !== "default" && !change.shelved && !change.stream &&
+    !change.shelvedStream && change.files.length === 0;
+}
 
 export interface P4ResolveRequest {
   id: number;
@@ -20,6 +23,8 @@ export interface P4Session {
   tabId: string;
   connection: P4Connection;
   pending: P4Changelist[];
+  filesEpoch?: number;
+  changedFiles?: string[];
   pendingEnriching?: boolean;
   pendingRefreshedAt?: number;
   pendingShelves?: Record<string, PendingShelf>;
@@ -29,11 +34,13 @@ export interface P4Session {
   description: string;
   diff: P4OpenedDiff | null;
   diffFor: string;
+  diffError?: string;
   submitted: P4Changelist[];
   submittedHasMore: boolean;
   selectedSubmitted: string | null;
+  submittedError?: string | null;
   submittedDetail: P4Changelist | null;
-  submittedDiffs: FileDiff[];
+  submittedCursor: number | null;
   submittedUser: string;
   submittedClient: string;
   view: P4View;
@@ -54,7 +61,7 @@ export function showP4OperationResult(current: P4Session, target: string, change
     selectedShelved: shown.shelved,
     description: current.selectedChange === changeId ? current.description : change.description,
     diff: null,
-    diffFor: "",
+    diffFor: "", diffError: undefined,
     resolveRequest: file?.status === "conflict" ? { id: resolveId, change: changeId, path: file.depotPath } : null,
   };
 }
@@ -102,31 +109,67 @@ export function savePendingDescription(
   };
 }
 
+function pendingSortKey(file: P4File) {
+  const path = file.depotPath.toLowerCase();
+  return `${path.slice(path.lastIndexOf("/") + 1)}\0${path}`;
+}
+
+function sortedFiles(files: P4File[]) {
+  return files.map(file => ({ file, key: pendingSortKey(file) }))
+    .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
+// Native pending lists are sorted by lowercase file name, then depot path. Keep existing
+// rows first on ties, including shelves that share a path with an opened file.
+function mergePendingFiles(original: P4File[], paths: Set<string>, added: P4File[]) {
+  const updates = sortedFiles(added);
+  const files: P4File[] = [];
+  let index = 0;
+  let previous = "";
+  let sorted = true;
+  for (const file of original) {
+    if (!file.shelved && paths.has(file.depotPath)) {
+      if (file.action.startsWith("move/")) return null;
+      continue;
+    }
+    if (!sorted) continue;
+    const key = pendingSortKey(file);
+    if (key < previous) { sorted = false; continue; }
+    while (index < updates.length && updates[index].key < key) files.push(updates[index++].file);
+    files.push(file);
+    previous = key;
+  }
+  // Rust and JavaScript may order Unicode paths differently.
+  if (!sorted) {
+    const kept = original.filter(row => row.shelved || !paths.has(row.depotPath));
+    return sortedFiles(kept.concat(added)).map(entry => entry.file);
+  }
+  while (index < updates.length) files.push(updates[index++].file);
+  return files;
+}
+
 /** Apply authoritative rows for exact paths. Move pairs and new changelists need a full read. */
 export function mergeOpenedFiles(pending: P4Changelist[], paths: Set<string>, rows: { change: string; file: P4File }[]) {
   const replacements = new Map<string, P4File[]>();
   const ids = new Set(pending.map(change => change.id));
-  for (const {change, file} of rows) {
-    if (!ids.has(change) || !paths.has(file.depotPath) || file.action.startsWith("move/")) return null;
+  const seen = new Set<string>();
+  for (const { change, file } of rows) {
+    if (!ids.has(change) || !paths.has(file.depotPath) || file.shelved || file.action.startsWith("move/")) return null;
+    if (seen.has(file.depotPath)) return null;
+    seen.add(file.depotPath);
     const group = replacements.get(change) ?? [];
     group.push(file);
     replacements.set(change, group);
   }
   const result: P4Changelist[] = [];
   for (const change of pending) {
-    const removed = change.files.filter(file => !file.shelved && paths.has(file.depotPath));
-    if (removed.some(file => file.action.startsWith("move/"))) return null;
     const added = replacements.get(change.id);
-    if (!removed.length && !added) { result.push(change); continue; }
-    const files = change.files.filter(file => file.shelved || !paths.has(file.depotPath)).concat(added ?? []);
-    files.sort((a, b) => {
-      const left = a.depotPath.toLowerCase();
-      const right = b.depotPath.toLowerCase();
-      const leftName = left.split("/").pop() ?? left;
-      const rightName = right.split("/").pop() ?? right;
-      if (leftName !== rightName) return leftName < rightName ? -1 : 1;
-      return left < right ? -1 : left > right ? 1 : 0;
-    });
+    if (!added && !change.files.some(file => !file.shelved && paths.has(file.depotPath))) {
+      result.push(change);
+      continue;
+    }
+    const files = mergePendingFiles(change.files, paths, added ?? []);
+    if (!files) return null;
     result.push({ ...change, files });
   }
   return result;
@@ -181,6 +224,7 @@ export function refreshPendingSession(
     description: selected === current.selectedChange && edited ? current.description : change?.description ?? "",
     diff: sameSelection ? current.diff : null,
     diffFor: enriching && sameSelection ? current.diffFor : "",
+    diffError: enriching && sameSelection ? current.diffError : undefined,
   };
 }
 
@@ -193,12 +237,11 @@ export function finishPendingShelf(
   const opened = current.pending.find(change => change.id === changeId)?.files ?? [];
   const shown = shownFile([...opened, ...result.detail.files], { path: current.selectedFile, shelved: current.selectedShelved });
   if (shown.path === current.selectedFile && shown.shelved === current.selectedShelved) return next;
-  return { ...next, selectedFile: shown.path, selectedShelved: shown.shelved, diff: null, diffFor: "" };
+  return { ...next, selectedFile: shown.path, selectedShelved: shown.shelved, diff: null, diffFor: "", diffError: undefined };
 }
 
-export function fileKey(change: string, file: string | null, shelved: boolean, options: DiffOptions = defaultDiffOptions) {
-  const mode = [options.whitespace === "none" ? "" : options.whitespace, options.fullContext ? "full" : ""].filter(Boolean).join("+");
-  return `${change}\n${file ?? ""}\n${shelved ? "shelf" : "open"}${mode ? `\n${mode}` : ""}`;
+export function fileKey(change: string, file: string | null, shelved: boolean, ignoreWhitespace = false) {
+  return `${change}\n${file ?? ""}\n${shelved ? "shelf" : "open"}${ignoreWhitespace ? "\nignoreWhitespace" : ""}`;
 }
 
 export function shownFile(files: P4File[], preferred?: { path: string | null; shelved: boolean }) {

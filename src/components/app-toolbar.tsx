@@ -1,11 +1,11 @@
 import { t, useTranslation } from "@/i18n";
 import { useState, type ReactNode } from "react";
 import {
-  ArrowDownFromLineIcon,
   ArrowDownToLineIcon,
   ArrowUpFromLineIcon,
   CheckIcon,
   ChevronDownIcon,
+  CloudDownloadIcon,
   FileInputIcon,
   RefreshCwIcon,
   Settings2Icon,
@@ -28,9 +28,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SyncPopover } from "@/components/sync-popover";
-import { RepositoryActions, ToolbarButton } from "@/components/repository-toolbar";
+import { RepositoryActions, ToolbarAction } from "@/components/repository-toolbar";
 import { defaultFetchRemote, primaryRemote, useGitPick } from "@/state/git-context";
 
 type SyncAction = "fetch" | "pull" | "push" | null;
@@ -78,7 +77,7 @@ export function AppToolbar() {
     <>
       <RepositoryActions>
         <ToolbarAction label={t("common.refresh")} onClick={() => void refreshRepository()}>
-          <RefreshCwIcon className="size-4" />
+          <RefreshCwIcon />
         </ToolbarAction>
         <SyncPopover
           action="fetch"
@@ -86,7 +85,7 @@ export function AppToolbar() {
           onOpenAction={setSyncAction}
           label={t("desktop.appToolbar.fetch")}
           hint={fetchTarget ? t("desktop.appToolbar.fetchFrom", { remote: fetchTarget }) : t("desktop.appToolbar.fetch")}
-          icon={<ArrowDownFromLineIcon className="size-4" />}
+          icon={<CloudDownloadIcon />}
         >
           <FetchPanel
             remotes={remotes}
@@ -110,8 +109,8 @@ export function AppToolbar() {
                 : t("desktop.appToolbar.pullFrom", { remote: primary })
               : t("desktop.appToolbar.pull")
           }
-          badge={behind > 0 ? behind : undefined}
-          icon={<ArrowDownToLineIcon className="size-4" />}
+          badge={behind}
+          icon={<ArrowDownToLineIcon />}
         >
           <PullPanel
             remotes={remotes}
@@ -136,8 +135,8 @@ export function AppToolbar() {
                 : t("desktop.appToolbar.pushTo", { remote: primary })
               : t("desktop.appToolbar.push")
           }
-          badge={ahead > 0 ? ahead : undefined}
-          icon={<ArrowUpFromLineIcon className="size-4" />}
+          badge={ahead}
+          icon={<ArrowUpFromLineIcon />}
         >
           <PushPanel
             remotes={remotes}
@@ -150,11 +149,10 @@ export function AppToolbar() {
           />
         </SyncPopover>
         <ToolbarAction label={t("desktop.appToolbar.apply_patch")} onClick={() => void applyPatch()}>
-          <FileInputIcon className="size-4" />
+          <FileInputIcon />
         </ToolbarAction>
-        <span className="h-3.5 w-px self-center bg-foreground/20" />
         <ToolbarAction label={t("desktop.appToolbar.repository_settings")} onClick={() => setRepoSettingsOpen(true)}>
-          <Settings2Icon className="size-4" />
+          <Settings2Icon />
         </ToolbarAction>
       </RepositoryActions>
       <RepoSettingsDialog open={repoSettingsOpen} onOpenChange={setRepoSettingsOpen} />
@@ -370,32 +368,5 @@ function SelectField({
         </DropdownMenu>
       )}
     </div>
-  );
-}
-
-function ToolbarAction({
-  label,
-  hint,
-  badge,
-  onClick,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  badge?: number;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-
-  const tip = hint ?? label;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <ToolbarButton label={tip} badge={badge} onClick={onClick}>
-          {children}
-        </ToolbarButton>
-      </TooltipTrigger>
-      <TooltipContent>{tip}</TooltipContent>
-    </Tooltip>
   );
 }

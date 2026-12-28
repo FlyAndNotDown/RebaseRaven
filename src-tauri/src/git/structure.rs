@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeInfo {
     pub path: String,
@@ -21,75 +21,96 @@ pub struct WorktreeInfo {
     pub main: bool,
 }
 
-pub(super) fn parse_worktree_list(text: &str) -> Vec<WorktreeInfo> {
+pub(super) fn parse_worktree_list(bytes: &[u8]) -> AppResult<Vec<WorktreeInfo>> {
+    let invalid = || AppError::msg("Incomplete Git worktree list");
+    if !bytes.is_empty() && !bytes.ends_with(b"\0\0") {
+        return Err(invalid());
+    }
     let mut items = Vec::new();
-    for (index, record) in text
-        .split("\0\0")
-        .filter(|record| !record.is_empty())
-        .enumerate()
-    {
-        let mut item = WorktreeInfo {
-            path: String::new(),
-            head: None,
-            branch: None,
-            detached: false,
-            bare: false,
-            locked: false,
-            lock_reason: None,
-            prune_reason: None,
-            missing: false,
-            fingerprint: String::new(),
-            prunable: false,
-            current: false,
-            main: index == 0,
-        };
-        for line in record.split('\0') {
-            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
-            match key {
-                "worktree" => item.path = value.to_string(),
-                "HEAD" => item.head = Some(value.to_string()),
-                "branch" => item.branch = Some(value.trim_start_matches("refs/heads/").to_string()),
-                "detached" => item.detached = true,
-                "bare" => item.bare = true,
-                "locked" => {
-                    item.locked = true;
-                    item.lock_reason = (!value.is_empty()).then(|| value.to_string());
-                }
-                "prunable" => {
-                    item.prunable = true;
-                    item.prune_reason = (!value.is_empty()).then(|| value.to_string());
-                }
-                _ => {}
+    let mut current = None;
+    for field in bytes.split(|&byte| byte == 0) {
+        if field.is_empty() {
+            if let Some(item) = current.take() {
+                items.push(item);
             }
+            continue;
         }
-        if !item.path.is_empty() {
-            items.push(item);
+        if let Some(path) = field.strip_prefix(b"worktree ") {
+            if current.is_some() || path.is_empty() {
+                return Err(invalid());
+            }
+            // This value is sent back to Git for moves and removals. Lossy decoding
+            // could make two distinct folders share the same action target.
+            let path = std::str::from_utf8(path)
+                .map_err(|_| AppError::msg("A Git worktree path is not valid UTF-8."))?;
+            current = Some(WorktreeInfo {
+                path: path.to_owned(),
+                main: items.is_empty(),
+                ..Default::default()
+            });
+            continue;
+        }
+        let item = current.as_mut().ok_or_else(invalid)?;
+        let line = String::from_utf8_lossy(field);
+        let (key, value) = line.split_once(' ').unwrap_or((&line, ""));
+        match key {
+            "HEAD" => item.head = Some(value.to_owned()),
+            "branch" => {
+                item.branch = Some(
+                    value
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(value)
+                        .to_owned(),
+                )
+            }
+            "detached" => item.detached = true,
+            "bare" => item.bare = true,
+            "locked" => {
+                item.locked = true;
+                item.lock_reason = (!value.is_empty()).then(|| value.to_owned());
+            }
+            "prunable" => {
+                item.prunable = true;
+                item.prune_reason = (!value.is_empty()).then(|| value.to_owned());
+            }
+            _ => {}
         }
     }
-    items
+    Ok(items)
 }
 
-pub(super) fn same_folder(left: &str, right: &Path) -> bool {
-    let left = Path::new(left);
-    let left = strip_verbatim_path(left.canonicalize().unwrap_or_else(|_| left.to_path_buf()));
-    let right = strip_verbatim_path(right.canonicalize().unwrap_or_else(|_| right.to_path_buf()));
-    if cfg!(windows) {
-        left.to_string_lossy().replace('\\', "/").to_lowercase()
-            == right.to_string_lossy().replace('\\', "/").to_lowercase()
-    } else {
-        left == right
+pub(super) fn folder_key(path: &Path) -> impl Eq {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        match resolved.to_str() {
+            Some(path) => PathBuf::from(
+                strip_verbatim_prefix(path)
+                    .replace('\\', "/")
+                    .to_lowercase(),
+            ),
+            None => resolved,
+        }
     }
+    #[cfg(not(windows))]
+    resolved
+}
+
+pub(super) fn same_folder(left: impl AsRef<Path>, right: &Path) -> bool {
+    folder_key(left.as_ref()) == folder_key(right)
 }
 
 pub fn list_worktrees(repo: &Repository) -> AppResult<Vec<WorktreeInfo>> {
-    let root = workdir_owned(repo)?;
-    let stdout = run_git_stdout(&root, &["worktree", "list", "--porcelain", "-z"])?;
-    let mut items = parse_worktree_list(&String::from_utf8_lossy(&stdout));
+    let root = repo.workdir();
+    let stdout = run_git_stdout(root, &["worktree", "list", "--porcelain", "-z"])?;
+    let mut items = parse_worktree_list(&stdout)?;
     let fingerprint = super::worktrees::catalog_fingerprint(repo, &stdout, &items)?;
+    let current = folder_key(root);
     for item in &mut items {
-        item.missing = !Path::new(&item.path).is_dir();
+        let path = Path::new(&item.path);
+        item.missing = !path.is_dir();
         item.fingerprint = fingerprint.clone();
-        item.current = same_folder(&item.path, &root);
+        item.current = folder_key(path) == current;
     }
     Ok(items)
 }
@@ -125,20 +146,20 @@ pub fn add_worktree(
         }
         (None, None) => return Err(AppError::msg("Choose a branch or name a new one")),
     }
+    let created = workdir(repo)?.join(path);
+    check_git_destination(&created)?;
     run_git_stdout(workdir(repo)?, &args)?;
-    let created = PathBuf::from(path);
-    let created = if created.is_absolute() {
-        created
-    } else {
-        workdir(repo)?.join(created)
-    };
-    Ok(strip_verbatim_prefix(
-        &created.canonicalize().unwrap_or(created).to_string_lossy(),
-    ))
+    git_path_string(&created.canonicalize().unwrap_or(created))
 }
 
-pub fn remove_worktree(repo: &Repository, path: &str, force: bool) -> AppResult<()> {
+pub fn remove_worktree(
+    repo: &Repository,
+    path: &str,
+    force: bool,
+    fingerprint: &str,
+) -> AppResult<()> {
     let _lock = super::worktrees::WorktreeLock::acquire(repo)?;
+    super::worktrees::validate_removal(repo, path, fingerprint)?;
     let mut args = vec!["worktree", "remove"];
     if force {
         args.push("--force");
@@ -157,6 +178,20 @@ pub fn prune_worktrees(repo: &Repository) -> AppResult<()> {
 #[cfg(test)]
 mod structure_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_keys_resolve_aliases_without_collapsing_distinct_missing_paths() {
+        use std::os::unix::{ffi::OsStringExt, fs::symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Worktree");
+        let alias = temp.path().join("Alias");
+        fs::create_dir(&root).unwrap();
+        symlink(&root, &alias).unwrap();
+        assert!(folder_key(&root) == folder_key(&alias));
+        let missing = root.join(std::ffi::OsString::from_vec(b"file-\xff".to_vec()));
+        assert!(folder_key(&missing) != folder_key(&root.join("file-\u{fffd}")));
+    }
 
     #[cfg(windows)]
     #[test]
@@ -180,6 +215,18 @@ mod structure_tests {
         run_git_stdout(path, &["add", "file.txt"]).unwrap();
         run_git_stdout(path, &["-c", "core.hooksPath=", "commit", "-qm", "base"]).unwrap();
         open_at(path).unwrap()
+    }
+
+    #[test]
+    fn worktree_branch_names_keep_a_literal_refs_heads_prefix() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repository(&temp.path().join("main"));
+        let name = "refs/heads/topic";
+        let created = add_worktree(&repo, "linked", None, Some(name), None).unwrap();
+        let linked = open_at(Path::new(&created)).unwrap();
+        assert_eq!(symbolic_branch(&linked).as_deref(), Some(name));
+        let trees = list_worktrees(&repo).unwrap();
+        assert_eq!(trees[1].branch.as_deref(), Some(name));
     }
 
     #[test]
@@ -221,9 +268,10 @@ mod structure_tests {
             .any(|tree| tree.main && !tree.current && same_folder(&tree.path, repo.workdir())));
         drop(linked);
         fs::write(Path::new(&created).join("file.txt"), "dirty\n").unwrap();
-        assert!(remove_worktree(&repo, &created, false).is_err());
+        let tree = &trees[1];
+        assert!(remove_worktree(&repo, &tree.path, false, &tree.fingerprint).is_err());
         assert!(Path::new(&created).join("file.txt").is_file());
-        remove_worktree(&repo, &created, true).unwrap();
+        remove_worktree(&repo, &tree.path, true, &tree.fingerprint).unwrap();
         assert!(!Path::new(&created).exists());
         assert!(ref_exists(&repo, "refs/heads/side"));
         assert_eq!(list_worktrees(&repo).unwrap().len(), 1);
@@ -253,7 +301,7 @@ mod structure_tests {
             let linked = open_at(Path::new(&created)).unwrap();
             assert!(list_worktrees(&linked).unwrap()[1].current);
             drop(linked);
-            remove_worktree(&repo, &created, false).unwrap();
+            remove_worktree(&repo, &trees[1].path, false, &trees[1].fingerprint).unwrap();
             assert!(!path.exists());
         }
     }

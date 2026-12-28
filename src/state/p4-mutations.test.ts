@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acquireP4Mutation, invalidateP4Session } from "./p4-mutations";
+import { acquireP4Mutation, filePlacement, invalidateP4Session } from "./p4-mutations";
 
 describe("Perforce mutation ownership", () => {
   it("blocks duplicate work while other repositories can mutate independently", () => {
@@ -55,5 +55,35 @@ describe("Perforce mutation ownership", () => {
     expect(reconnects).toBe(0);
     invalidateP4Session(sessions, "second", active, () => { reconnects += 1; });
     expect(reconnects).toBe(1);
+  });
+});
+
+it("publishes independent busy snapshots without unlocking a newer lease", () => {
+  const owners = new Set<string>();
+  const snapshots: ReadonlySet<string>[] = [];
+  const acquire = () => acquireP4Mutation(owners, "tab", value => snapshots.push(value));
+  const release = acquire()!;
+  expect(acquire()).toBeNull();
+  release();
+  acquire();
+  release();
+  expect(snapshots.map(value => [...value])).toEqual([["tab"], [], ["tab"]]);
+});
+
+describe("pending file placement", () => {
+  const open = { change: "42", path: "//depot/app", shelved: false };
+  const shelved = { ...open, shelved: true };
+  it("rejects mixed selections, same-location moves and shelves on default", () => {
+    expect(filePlacement([open, shelved], "43", false)).toBeNull();
+    expect(filePlacement([open], "42", false)).toBeNull();
+    expect(filePlacement([shelved], "42", true)).toBeNull();
+    expect(filePlacement([open], "default", true)).toBeNull();
+  });
+  it("distinguishes moves across lists from transfers within a list", () => {
+    expect(filePlacement([open], "default", false)).toBe("move");
+    expect(filePlacement([open], "42", true)).toBe("shelve");
+    expect(filePlacement([shelved], "42", false)).toBe("restore");
+    expect(filePlacement([shelved], "43", true)).toBe("reshelve");
+    expect(filePlacement([open, {...open, change: "43"}], "42", false)).toBe("move");
   });
 });

@@ -43,6 +43,36 @@ describe("conflictHunks", () => {
     expect(segments[2]).toMatchObject({ text: "tail\n" });
     expect(conflictSegments("")).toEqual([{ kind: "text", start: 0, end: 0, text: "" }]);
   });
+
+  it("keeps headings, adjacent punctuation and shorter markers within their own side", () => {
+    const ours = "======= heading\n<<<<<<<literal\n|||||||literal\n";
+    const theirs = ">>>>>>>literal\ntext >>>>>>> sample\n";
+    const input = `<<<<<<< left\n${ours}=======\n${theirs}>>>>>>> right\n`;
+    expect(conflictHunks(input)).toMatchObject([{ ours, theirs, hasBase: false }]);
+    expect(applyConflictChoice(input, 0, "both")).toBe(ours + theirs);
+    const wider = `<<<<<<<<< HEAD\n${input}=========\nnext\n>>>>>>>>> side\n`;
+    expect(conflictHunks(wider)).toMatchObject([{ ours: input, theirs: "next\n" }]);
+  });
+
+  it("never spans nested or incomplete hunks when resolving a later conflict", () => {
+    for (const invalid of [
+      "<<<<<<< HEAD\nno divider\n>>>>>>> next\n",
+      "<<<<<<< HEAD\nnested\n",
+      "<<<<<<< HEAD\n=======\n=======\n>>>>>>> next\n",
+      "<<<<<<< HEAD\n=======\nother\n>>>>>>>> wrong size\n",
+    ]) {
+      const input = simple + invalid + diff3;
+      expect(conflictHunks(input)).toHaveLength(1);
+      expect(applyConflictChoice(input, 1, "ours")).toBe(input);
+    }
+  });
+
+  it("preserves empty sides and offsets across CRLF and an unterminated final marker", () => {
+    const input = "header\r\n<<<<<<< current\r\n||||||| base\r\nold\r\n=======\r\nnew\r\n>>>>>>> next";
+    const [hunk] = conflictHunks(input);
+    expect(hunk).toMatchObject({ ours: "", base: "old\r\n", theirs: "new\r\n", start: 8, end: input.length });
+    expect(applyConflictChoice(input, 0, "both")).toBe("header\r\nnew\r\n");
+  });
 });
 
 describe("applyConflictChoice", () => {
@@ -66,6 +96,11 @@ describe("applyConflictChoice", () => {
 });
 
 describe("setConflictSide", () => {
+  it.each(["a\n", "a\n\n", "\n", "a\nb\n"])("round trips visible trailing line breaks in %j", value => {
+    const next = setConflictSide(diff3, 0, "ours", value);
+    expect(visibleBody(conflictHunks(next)[0].ours)).toBe(value);
+  });
+
   it("rewrites one side and keeps a trailing newline", () => {
     const next = setConflictSide(diff3, 0, "ours", "edited");
     const [hunk] = conflictHunks(next);

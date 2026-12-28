@@ -1,20 +1,23 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CaseSensitiveIcon, ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { DiffNavScope } from "@/components/diff-nav";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HoverTip } from "@/components/ui/tooltip";
-import { findText, type TextMatch } from "@/lib/text-search";
+import { useTextSearch } from "@/lib/use-text-search";
+import type { FileDiff } from "@/types/diff";
+import { matchAt, type TextIndex, type TextMatch } from "@/lib/text-search";
 import { formatCombo, isComposingKey } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
+import { useDiffPreview } from "./use-diff-preview";
 
 interface SearchState {
+  preview: ReturnType<typeof useDiffPreview>;
   open: boolean;
   query: string;
   matchCase: boolean;
-  matches: TextMatch[];
-  byLine: Map<number, TextMatch[]>;
+  matches: TextIndex;
+  pending: boolean;
   active: TextMatch | undefined;
   navigationId: number;
   show: () => void;
@@ -32,7 +35,7 @@ function visibleSearchTarget(node: HTMLElement) {
 }
 
 export function DiffSearchScope({ lines, children, enabled = true, className, onOpen }: {
-  lines: string[];
+  lines: string[] | FileDiff | null;
   children: ReactNode;
   enabled?: boolean;
   className?: string;
@@ -44,17 +47,9 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
   const [matchCase, setMatchCase] = useState(false);
   const [position, setPosition] = useState(0);
   const [navigationId, requestNavigation] = useReducer((id: number) => id + 1, 0);
-  const matches = useMemo(() => enabled && open ? findText(lines, query, matchCase) : [], [enabled, lines, open, query, matchCase]);
-  const byLine = useMemo(() => {
-    const map = new Map<number, TextMatch[]>();
-    for (const match of matches) {
-      const row = map.get(match.line) ?? [];
-      row.push(match);
-      map.set(match.line, row);
-    }
-    return map;
-  }, [matches]);
-  const active = matches[Math.min(position, Math.max(0, matches.length - 1))];
+  const preview = useDiffPreview(enabled && !Array.isArray(lines) ? lines : null, navigationId);
+  const { matches, pending } = useTextSearch(enabled && open ? preview?.diff ?? lines : null, query, matchCase);
+  const active = matchAt(matches, Math.min(position, matches.length - 1));
   const show = () => {
     onOpen?.();
     requestNavigation();
@@ -77,19 +72,23 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
       const find = (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f";
       const next = open && event.key === "F3" && !event.ctrlKey && !event.metaKey;
       const dismiss = open && event.key === "Escape" && !event.ctrlKey && !event.metaKey;
-      if (!find && !next && !dismiss) return;
+      const navigate = preview && preview.starts.length > 1 && event.key === "F7" && !event.ctrlKey && !event.metaKey;
+      if (!find && !next && !dismiss && !navigate) return;
       const node = root.current;
       if (!node || !visibleSearchTarget(node)) return;
-      const pendingScope = event.target instanceof Element ? event.target.closest("[data-pane-search]") : null;
-      if (pendingScope) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[role="menu"]')) return;
+      if (navigate && target?.closest('input, textarea, [contenteditable="true"]')) return;
+      if (dismiss && target && !node.contains(target) && target.closest('input, textarea, [contenteditable="true"], [role="listbox"]')) return;
       const dialog = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(visibleSearchTarget).at(-1);
       if (dialog && !dialog.contains(node)) return;
       const scopes = Array.from((dialog ?? document).querySelectorAll<HTMLElement>("[data-diff-search]")).filter(visibleSearchTarget);
-      const focused = event.target instanceof Element ? event.target.closest("[data-diff-search]") : null;
+      const focused = target?.closest("[data-diff-search]");
       if ((focused ?? scopes.at(-1)) !== node) return;
       event.preventDefault();
       event.stopPropagation();
-      if (dismiss) close();
+      if (navigate) preview.move(event.shiftKey ? -1 : 1);
+      else if (dismiss) close();
       else if (find) show();
       else step(event.shiftKey ? -1 : 1);
     };
@@ -97,9 +96,9 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
     return () => window.removeEventListener("keydown", keydown, true);
   });
 
-  return <SearchContext.Provider value={{ open: enabled && open, query, matchCase, matches, byLine, active, navigationId, show, close,
+  return <SearchContext.Provider value={!enabled ? null : { preview, open, query, matchCase, matches, pending, active, navigationId, show, close,
     change: value => {setQuery(value); setPosition(0); requestNavigation();}, toggleCase: () => {setMatchCase(value => !value); setPosition(0); requestNavigation();}, step }}>
-    <div ref={root} tabIndex={-1} data-diff-search={enabled ? "" : undefined} className={cn("flex min-h-0 min-w-0 flex-col outline-none", className)}><DiffNavScope>{children}</DiffNavScope></div>
+    <div ref={root} tabIndex={-1} data-diff-search={enabled ? "" : undefined} className={cn("flex min-h-0 min-w-0 flex-col outline-none", "@container/diff", className)}>{children}</div>
   </SearchContext.Provider>;
 }
 
@@ -124,7 +123,7 @@ export function DiffSearchBar() {
       if (event.key === "Escape") {event.preventDefault(); event.stopPropagation(); search.close();}
       else if (event.key === "Enter") {event.preventDefault(); event.stopPropagation(); search.step(event.shiftKey ? -1 : 1);}
     }} />
-    <span role="status" aria-live="polite" className="shrink-0 px-2 text-[11px] text-muted-foreground tabular-nums">{search.query && !search.matches.length ? t("git-files.search.noMatches") : `${search.active ? search.active.id + 1 : 0} / ${search.matches.length}`}</span>
+    <span role="status" aria-live="polite" aria-busy={search.pending} className="shrink-0 px-2 text-[11px] text-muted-foreground tabular-nums">{search.pending ? "…" : search.query && !search.matches.length ? t("git-files.search.noMatches") : `${search.active ? search.active.id + 1 : 0} / ${search.matches.length}`}</span>
     <SearchAction label={t("git-files.search.matchCase")} pressed={search.matchCase} onClick={search.toggleCase}><CaseSensitiveIcon /></SearchAction>
     <SearchAction label={t("git-files.search.previous")} disabled={!search.matches.length} onClick={() => search.step(-1)}><ChevronUpIcon /></SearchAction>
     <SearchAction label={t("git-files.search.next")} disabled={!search.matches.length} onClick={() => search.step(1)}><ChevronDownIcon /></SearchAction>

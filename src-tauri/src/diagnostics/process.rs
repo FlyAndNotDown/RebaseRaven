@@ -1,11 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Read};
-use std::ops::{Deref, DerefMut};
-use std::process::{Child, ChildStdout, Command, ExitStatus, Output};
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc, Mutex,
-};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Output};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::{
@@ -81,6 +77,7 @@ impl Streams {
 
 pub(crate) struct CommandTrace {
     code: Code,
+    extra_success: Option<i32>,
     report: CommandReport,
     started: Instant,
     streams: Arc<Mutex<Streams>>,
@@ -88,22 +85,30 @@ pub(crate) struct CommandTrace {
 }
 impl CommandTrace {
     pub(crate) fn new(code: Code, command: &Command) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
         let trace = Self {
             code,
-            report: CommandReport::for_command(code.category(), command, id),
+            extra_success: None,
+            report: CommandReport::for_command(command),
             started: Instant::now(),
             streams: Arc::default(),
             finished: false,
         };
-        let report = trace.report.clone();
-        enqueue(code, Status::Started, None, || (None, Some(report)));
+        enqueue(code, Status::Started, None, || {
+            (None, Some(trace.report.clone()))
+        });
         trace
+    }
+    /// Some read-only queries use a nonzero exit code to report a result.
+    /// This affects diagnostics only. Callers still receive the raw status.
+    pub(crate) fn accept_exit_code(&mut self, code: i32) {
+        self.extra_success = Some(code);
+    }
+    fn completion_status(&self, code: Option<i32>) -> Status {
+        match code {
+            Some(0) => Status::Success,
+            Some(value) if self.extra_success == Some(value) => Status::Success,
+            _ => Status::Failure,
+        }
     }
     pub(crate) fn failed(&mut self, error: AppError) -> AppError {
         self.finish(Status::Failure, CommandOutput::default(), Some(&error));
@@ -112,11 +117,7 @@ impl CommandTrace {
     pub(crate) fn output(&mut self, result: &AppResult<Output>) {
         match result {
             Ok(output) => self.finish(
-                if output.status.success() {
-                    Status::Success
-                } else {
-                    Status::Failure
-                },
+                self.completion_status(output.status.code()),
                 output.into(),
                 None,
             ),
@@ -165,16 +166,15 @@ impl CommandTrace {
         self.finished = true;
         self.emit(status, output, error);
     }
-    pub(crate) fn spawn(mut command: Command, code: Code) -> AppResult<LoggedChild> {
-        let mut trace = Self::new(code, &command);
+    pub(crate) fn spawn(mut self, mut command: Command) -> AppResult<LoggedChild> {
         match command.spawn() {
             Ok(mut child) => {
                 let stdout = child.stdout.take().map(|reader| LoggedReader {
                     reader,
-                    streams: Arc::clone(&trace.streams),
+                    streams: Arc::clone(&self.streams),
                 });
                 let stderr = child.stderr.take();
-                let streams = Arc::clone(&trace.streams);
+                let streams = Arc::clone(&self.streams);
                 let (done, stderr_done) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     if let Some(mut pipe) = stderr {
@@ -195,14 +195,10 @@ impl CommandTrace {
                     child,
                     stderr_done,
                     stdout,
-                    trace,
+                    trace: self,
                 })
             }
-            Err(error) => {
-                let error = AppError::from(error);
-                trace.finish(Status::Failure, CommandOutput::default(), Some(&error));
-                Err(error)
-            }
+            Err(error) => Err(self.failed(error.into())),
         }
     }
 }
@@ -235,16 +231,20 @@ pub(crate) struct LoggedChild {
     trace: CommandTrace,
 }
 impl LoggedChild {
+    pub(crate) fn stdin(&mut self) -> Option<&mut ChildStdin> {
+        self.child.stdin.as_mut()
+    }
+
+    pub(crate) fn take_stdin(&mut self) -> Option<ChildStdin> {
+        self.child.stdin.take()
+    }
+
     pub(crate) fn checkpoint(&mut self) {
         self.trace.checkpoint();
     }
     fn completed(&mut self, status: ExitStatus) {
         self.trace.finish(
-            if status.success() {
-                Status::Success
-            } else {
-                Status::Failure
-            },
+            self.trace.completion_status(status.code()),
             CommandOutput {
                 status: Some(status),
                 ..Default::default()
@@ -260,7 +260,13 @@ impl LoggedChild {
         self.stop(Status::Cancelled);
     }
     fn stop(&mut self, outcome: Status) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+        if self.trace.finished {
+            return;
+        }
+        // Keep a Unix launcher unreaped until its group has been signalled.
+        // Helpers may still hold stdout after the launcher itself has exited.
+        // On Windows taskkill needs a running parent.
+        if cfg!(unix) || matches!(self.child.try_wait(), Ok(None)) {
             crate::platform::kill_process_tree(self.child.id());
             let _ = self.child.kill();
         }
@@ -279,8 +285,25 @@ impl LoggedChild {
         self.completed(status);
         Ok(status)
     }
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let status = self.child.try_wait()?;
+        if let Some(status) = status {
+            self.completed(status);
+        }
+        Ok(status)
+    }
     pub(crate) fn wait_checked(&mut self, fallback: &str) -> AppResult<()> {
         let status = self.child.wait()?;
+        self.check_status(status, fallback)
+    }
+    pub(crate) fn try_wait_checked(&mut self, fallback: &str) -> AppResult<bool> {
+        let Some(status) = self.child.try_wait()? else {
+            return Ok(false);
+        };
+        self.check_status(status, fallback)?;
+        Ok(true)
+    }
+    fn check_status(&mut self, status: ExitStatus, fallback: &str) -> AppResult<()> {
         if status.success() {
             self.completed(status);
             return Ok(());
@@ -305,24 +328,6 @@ impl LoggedChild {
             message.trim()
         }))
     }
-    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        let status = self.child.try_wait()?;
-        if let Some(status) = status {
-            self.completed(status);
-        }
-        Ok(status)
-    }
-}
-impl Deref for LoggedChild {
-    type Target = Child;
-    fn deref(&self) -> &Child {
-        &self.child
-    }
-}
-impl DerefMut for LoggedChild {
-    fn deref_mut(&mut self) -> &mut Child {
-        &mut self.child
-    }
 }
 impl Drop for LoggedChild {
     fn drop(&mut self) {
@@ -340,6 +345,18 @@ impl Drop for LoggedChild {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extra_success_codes_do_not_hide_errors_or_termination_by_signal() {
+        let mut trace = CommandTrace::new(Code::GitDiff, &Command::new("git"));
+        assert_eq!(trace.completion_status(Some(1)), Status::Failure);
+        assert_eq!(trace.completion_status(None), Status::Failure);
+        trace.accept_exit_code(1);
+        assert_eq!(trace.completion_status(Some(0)), Status::Success);
+        assert_eq!(trace.completion_status(Some(1)), Status::Success);
+        assert_eq!(trace.completion_status(Some(128)), Status::Failure);
+        assert_eq!(trace.completion_status(None), Status::Failure);
+    }
+
     #[test]
     fn logging_does_not_change_streamed_bytes_or_record_delimiters() {
         let bytes = b"commit\0author\x1fbody\n";

@@ -1,5 +1,4 @@
 use super::*;
-use std::io::Read;
 
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
@@ -19,7 +18,7 @@ pub enum ReadIssue {
 pub fn opened_diff(
     connection: &P4Connection,
     path: &str,
-    options: DiffOptions,
+    ignore_whitespace: bool,
 ) -> AppResult<P4OpenedDiff> {
     let env = env_for(connection);
     let spec = workspace_file_spec(&connection.root, path);
@@ -53,9 +52,8 @@ pub fn opened_diff(
     }
     let mut diff = cli::preview_diff(
         &env,
-        &["diff", &cli::unified_diff(options), &spec],
+        &["diff", cli::unified_diff(ignore_whitespace), &spec],
         path,
-        options.limits(),
     )?;
     diff.binary |= file_type_is_binary(&field(&record, "type"));
     Ok(P4OpenedDiff::File(diff))
@@ -104,12 +102,7 @@ fn added_file_diff(root: &Path, local: &Path, path: &str, file_type: &str) -> Ap
     if !fs::metadata(&local)?.is_file() {
         return Err(AppError::msg("Choose a regular workspace file."));
     }
-    let mut bytes = Vec::new();
-    fs::File::open(local)?
-        .take((MAX_PREVIEW_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    let truncated = bytes.len() > MAX_PREVIEW_BYTES;
-    bytes.truncate(MAX_PREVIEW_BYTES);
+    let (bytes, truncated) = crate::fsutil::read_regular_prefix(&local, MAX_PREVIEW_BYTES)?;
     Ok(content_file_diff(
         path,
         &bytes,

@@ -1,10 +1,9 @@
 {
-  "previousChange": "Previous change",
-  "nextChange": "Next change",
   "submodule": "Submodule",
   "files": "Files",
   "selectFile": "Select a file",
   "openEditor": "Open in editor",
+  "fileView": "File view",
   "file": "File",
   "history": "History",
   "close": "Close",
@@ -22,6 +21,7 @@
   "selectCommit": "Select a commit",
   "noTextDiff": "No textual diff",
   "selectStash": "Select a stash to see its diff",
+  "previewFailed": "Could not load the preview.",
   "loadingFiles": "Loading files",
   "emptyStash": "No changes in this stash",
   "selectDiff": "Select a file to see its diff",
@@ -35,11 +35,21 @@
   "discardHunk": "Discard hunk",
   "discardLines": "Discard lines",
   "clear": "Clear",
-  "truncated": "Diff truncated",
+  "historyFailed": "Couldn’t load commit history",
+  "searchFailed": "Couldn’t search files",
+  "truncated": "Diff truncated. Only part of the file is shown.",
+  "whitespaceHidden": "Whitespace changes are hidden",
+  "endings": "Line endings",
+  "hideEndings": "Ignore line endings",
+  "restoreEndings": "Show line endings",
+  "onlyEndings": "Only line endings differ",
+  "previousChange": "Previous change",
+  "nextChange": "Next change",
   "discardDescription": "The selected changes are removed from the working tree. This cannot be undone.",
   "cancel": "Cancel",
   "discard": "Discard",
   "loadingConflict": "Loading conflict…",
+  "conflictChanged": "The conflict changed. Copy your edits, then reopen the file.",
   "noMarkers": "This file has no text conflict markers.",
   "openMergeTool": "Open in merge tool",
   "previousConflict": "Previous conflict",
@@ -104,15 +114,6 @@
     "close": "Close search (Esc)",
     "noMatches": "No matches"
   },
-  "fileSearch": {
-    "find": "Find in files",
-    "placeholder": "Find a file by name…",
-    "matchCase": "Match case",
-    "previous": "Previous match (Shift+Enter)",
-    "next": "Next match (Enter)",
-    "close": "Close search (Esc)",
-    "noMatches": "No matches"
-  },
   "message": {
     "showMore": "Show full message",
     "showLess": "Collapse message"
@@ -120,12 +121,5 @@
   "beforeEdits": "Before edits",
   "mergedResult": "Merged result",
   "expandFolder": "Expand {{name}}",
-  "collapseFolder": "Collapse {{name}}",
-  "hideLineEndings": "Hide line-ending changes",
-  "lineEndingsHint": "Line-ending changes are hidden; line staging is off until they are shown",
-  "lineEndingsChanged": "Line endings changed from {{from}} to {{to}}",
-  "ignoreLineEndings": "Ignore line endings",
-  "lineEndingMixed": "mixed",
-  "showFullFile": "Show the whole file",
-  "fullFileHint": "Showing the whole file; click to show only changed lines"
+  "collapseFolder": "Collapse {{name}}"
 }

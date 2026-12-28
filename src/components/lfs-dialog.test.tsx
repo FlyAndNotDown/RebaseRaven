@@ -1,5 +1,7 @@
-import { activityApi } from "@/lib/activity";
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
+import { deferred } from "@/test/deferred";
+import { activityApi } from "@/lib/activity";
 import { chooseChoice } from "@/test/choose-choice";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -13,10 +15,13 @@ import type { LfsAction, LfsLocks, LfsState, LfsUpdate } from "@/types/lfs";
 import type { Activity } from "@/types/git";
 
 const model=vi.hoisted(()=>({change:vi.fn(),activities:[] as Activity[]}));
-vi.mock("@/state/git-context",()=>({useGitPick:()=>({changeLfs:model.change,activeTabId:"git:current",cancelActivity:(id:string)=>activityApi.cancel(id)}),useActivities:()=>model.activities}));
+vi.mock("@/state/git-context",()=>({useGitPick:()=>({changeLfs:model.change,activeTabId:"git:current",cancelActivity:(id:string)=>activityApi.cancel(id)})}));
+vi.mock("@/state/activity-context", () => ({
+  useActivity: (id: string) => model.activities.find(item => item.id === id && item.cancellable),
+  useActivitySelector: (select: (items: Activity[]) => boolean) => select(model.activities),
+}));
 let root:Root,container:HTMLDivElement;
 function state():LfsState{return {version:"git-lfs/3.6.0",filtersConfigured:true,remotes:["origin","upstream"],fingerprint:"current-lfs",files:[{name:"assets/model.bin",size:8192,oid:"a".repeat(64),checkout:false,downloaded:true,modified:false}],patterns:[{pattern:"*.bin",source:".gitattributes",tracked:true,lockable:false,editable:true},{pattern:"*.psd",source:"media/.gitattributes",tracked:true,lockable:true,editable:true},{pattern:"*.zip",source:"global attributes",tracked:true,lockable:false,editable:false}]};}
-function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done;});return {promise,resolve};}
 beforeEach(()=>{
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.restoreAllMocks();model.change.mockReset();model.activities=[];
   vi.spyOn(gitApi,"lfsState").mockResolvedValue(state());vi.spyOn(activityApi,"cancel").mockResolvedValue(true);model.change.mockResolvedValue({state:state(),report:"Completed"});
@@ -26,7 +31,9 @@ afterEach(async()=>{await act(async()=>root.unmount());container.remove();});
 async function show(path="/work/project"){await act(async()=>root.render(<TooltipProvider><Dialog open><LfsSession key={path} repoPath={path} onClose={()=>{}} /></Dialog></TooltipProvider>));}
 function button(text:string){const found=[...document.querySelectorAll("button")].find(button=>button.textContent?.trim()===text || button.getAttribute("aria-label")===text);if(!found)throw new Error(`Missing button: ${text}`);return found;}
 async function click(text:string){await act(async()=>button(text).click());}
-async function input(id:string,value:string){const element=document.getElementById(id) as HTMLInputElement;expect(element).not.toBeNull();await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(element,value);element.dispatchEvent(new Event("input",{bubbles:true}));});}
+function input(id: string, value: string) {
+  return fillText(document.getElementById(id)!, value);
+}
 async function check(text:string){const box=[...document.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]')].find(button=>button.closest("label")?.textContent?.includes(text));expect(box).toBeDefined();await act(async()=>box!.click());}
 
 it("shows missing Git LFS without exposing mutation actions",async()=>{
@@ -88,7 +95,9 @@ it("ignores an older state read after switching repositories",async()=>{
 
 function locks(remote="origin"):LfsLocks{return {remote,fingerprint:`verified:${remote}`,locks:[{id:"own-lock",path:"assets/model.bin",owner:{name:"Alice"},locked_at:"2026-01-01T00:00:00Z",ours:true},{id:"peer-lock",path:"media/shared.psd",owner:{name:"Bob"},locked_at:"2026-01-01T00:00:00Z",ours:false}]};}
 async function lockPanel(){model.change.mockImplementation((_repo:string,action:LfsAction)=>Promise.resolve({state:state(),report:"",locks:locks("remote" in action ? action.remote : "origin")}));await show();await click("Locks");}
-async function confirmation(value:string){const element=document.querySelector<HTMLInputElement>('[aria-label="Locked path confirmation"]')!;await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(element,value);element.dispatchEvent(new Event("input",{bubbles:true}));});}
+function confirmation(value: string) {
+  return fillText(document.querySelector<HTMLInputElement>('[aria-label="Locked path confirmation"]')!, value);
+}
 
 it("queries locks only on request and submits an exact file path to the selected remote",async()=>{
   await lockPanel();expect(model.change).not.toHaveBeenCalled();await click("Refresh locks");

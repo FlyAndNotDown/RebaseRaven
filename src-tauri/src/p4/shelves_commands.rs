@@ -1,4 +1,4 @@
-use crate::{blocking, diff, error::AppResult, git::DiffOptions, p4};
+use crate::{blocking, diff, error::AppResult, p4};
 
 #[tauri::command]
 pub(crate) async fn p4_list_shelves(
@@ -6,8 +6,15 @@ pub(crate) async fn p4_list_shelves(
     user: String,
     client: String,
     before: Option<u64>,
+    loaded: usize,
+    activity_id: String,
 ) -> AppResult<p4::P4ChangePage> {
-    blocking(move || p4::list_shelves(&connection, &user, &client, before)).await
+    blocking(move || {
+        crate::activity::with_cancel(Some(&activity_id), || {
+            p4::list_shelves(&connection, &user, &client, before, loaded)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -31,15 +38,18 @@ pub(crate) async fn p4_shelf_diff(
     connection: p4::P4Connection,
     depot_path: String,
     change_id: String,
-    options: Option<DiffOptions>,
+    ignore_whitespace: Option<bool>,
+    activity_id: String,
 ) -> AppResult<diff::FileDiff> {
     blocking(move || {
-        p4::shelf_diff(
-            &connection,
-            &depot_path,
-            &change_id,
-            options.unwrap_or_default(),
-        )
+        crate::activity::with_cancel(Some(&activity_id), || {
+            p4::shelf_diff(
+                &connection,
+                &depot_path,
+                &change_id,
+                ignore_whitespace.unwrap_or(false),
+            )
+        })
     })
     .await
 }
@@ -67,8 +77,9 @@ pub(crate) async fn p4_submit_shelf(
     connection: p4::P4Connection,
     change_id: String,
     description: String,
+    selection: p4::P4SubmitSelection,
 ) -> AppResult<()> {
-    blocking(move || p4::submit_shelf(&connection, &change_id, &description)).await
+    blocking(move || p4::submit_shelf(&connection, &change_id, &description, &selection)).await
 }
 
 #[tauri::command]

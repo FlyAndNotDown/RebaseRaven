@@ -1,5 +1,24 @@
 use super::*;
 
+#[test]
+fn submodule_configurations_are_optional_but_never_read_as_partial_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".gitmodules");
+    assert_eq!(optional_file(&path).unwrap(), None);
+    fs::write(&path, []).unwrap();
+    assert_eq!(optional_file(&path).unwrap(), Some(Vec::new()));
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(config_file::LIMIT).unwrap();
+    let bytes = optional_file(&path).unwrap().unwrap();
+    assert_eq!(bytes.len() as u64, config_file::LIMIT);
+    file.set_len(config_file::LIMIT + 1).unwrap();
+    assert_eq!(
+        optional_file(&path).unwrap_err().to_string(),
+        "Submodule configuration is too large to edit here"
+    );
+    assert!(optional_file(dir.path()).is_err());
+}
+
 fn isolated(name: &str) -> bool {
     const FLAG: &str = "REBASERAVEN_SUBMODULE_OPERATIONS_TEST";
     if std::env::var(FLAG).as_deref() == Ok(name) {
@@ -71,6 +90,91 @@ fn commit_parent(repo: &Repository) {
 }
 
 #[test]
+fn status_prefers_the_longest_literal_path_over_a_description_or_newline() {
+    let oid = "1".repeat(64);
+    let paths = ["lib", "lib (release)", "lib\nmodule", "lib 🐦"];
+    let text =
+        format!("+{oid} lib (release) (heads/main)\n-{oid} lib\nmodule\nU{oid} lib 🐦\n {oid} lib");
+    let parsed = parse_submodule_status(&text, paths);
+    let expected = [
+        ("modified", "lib (release)"),
+        ("uninitialized", "lib\nmodule"),
+        ("conflicted", "lib 🐦"),
+        ("clean", "lib"),
+    ];
+    assert_eq!(parsed.len(), expected.len());
+    for ((state, commit, path), (kind, literal)) in parsed.iter().zip(expected) {
+        assert_eq!(state, kind);
+        assert_eq!(commit, &oid);
+        assert_eq!(path, literal);
+    }
+}
+
+#[test]
+fn definitions_keep_dotted_names_and_multiline_values_separate() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repository(&temp.path().join("parent"));
+    fs::write(
+        repo.workdir().join(".gitmodules"),
+        "[submodule \"lib.path.part\"]\npath = \"lib\\npart\"\nurl = ../first\nurl = ../second\nbranch = feature/main\nignore = dirty\n",
+    ).unwrap();
+    let definitions = submodule_definitions(&repo).unwrap();
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0].name, "lib.path.part");
+    assert_eq!(definitions[0].path.as_deref(), Some("lib\npart"));
+    assert_eq!(definitions[0].url.as_deref(), Some("../second"));
+    assert_eq!(definitions[0].branch.as_deref(), Some("feature/main"));
+}
+
+#[test]
+#[ignore = "reads and matches a large synthetic submodule catalog"]
+fn bench_submodule_catalog() {
+    use std::fmt::Write;
+
+    let temp = tempfile::tempdir().unwrap();
+    let repo = repository(&temp.path().join("parent"));
+    let mut settings = String::new();
+    let mut status = String::new();
+    let mut index = String::new();
+    let oid = head_oid(&repo).unwrap();
+    for i in 0..1000 {
+        let path = format!("libs/component-{i:04}");
+        writeln!(
+            settings,
+            "[submodule \"unit.{i}\"]\npath = {path}\nurl = ../unit-{i}\nbranch = main"
+        )
+        .unwrap();
+        writeln!(status, "-{i:040x} {path}").unwrap();
+        writeln!(index, "160000 {oid}\t{path}").unwrap();
+    }
+    fs::write(repo.workdir().join(".gitmodules"), settings).unwrap();
+    run_git_input(
+        repo.workdir(),
+        &["update-index", "--index-info"],
+        index.as_bytes(),
+    )
+    .unwrap();
+    for _ in 0..5 {
+        let start = Instant::now();
+        let definitions = submodule_definitions(&repo).unwrap();
+        let read = start.elapsed();
+        assert_eq!(definitions.len(), 1000);
+        let paths = definitions
+            .iter()
+            .filter_map(|module| module.path.as_deref());
+        let start = Instant::now();
+        let parsed = parse_submodule_status(&status, paths);
+        let matched = start.elapsed();
+        assert_eq!(parsed.len(), 1000);
+        let start = Instant::now();
+        let catalog = submodule_catalog(&repo).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(catalog.modules.len(), 1000);
+        println!("1,000 submodules: config {read:?}, status {matched:?}, add catalog {elapsed:?}");
+    }
+}
+
+#[test]
 fn submodule_configuration_preserves_custom_names_fields_and_staging() {
     if isolated("submodule_configuration_preserves_custom_names_fields_and_staging") {
         return;
@@ -129,7 +233,9 @@ fn submodule_configuration_preserves_custom_names_fields_and_staging() {
     assert_eq!(updated.module.branch.as_deref(), Some("."));
     assert_eq!(updated.module.url.as_deref(), alternate.to_str());
     assert_eq!(
-        config_get_file(&file, "submodule.portable-core.ignore").as_deref(),
+        Config::File(&file)
+            .get("submodule.portable-core.ignore")
+            .as_deref(),
         Some("untracked")
     );
     assert!(fs::read_to_string(&file)
@@ -497,6 +603,63 @@ fn submodule_removal_previews_protect_files_and_retain_unpublished_history() {
         &run_git_stdout(repo.workdir(), &["diff", "--cached", "--name-only"]).unwrap()
     )
     .contains("staged.txt"));
+}
+
+#[test]
+fn submodule_addition_preserves_configurations_without_gitlinks() {
+    if isolated("submodule_addition_preserves_configurations_without_gitlinks") {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let source = repository(&temp.path().join("source"));
+    let mut repo = repository(&temp.path().join("parent"));
+    let settings = concat!(
+        "[submodule \"old.name\"]\npath = ./libs//existing/\nurl = ../previous\n",
+        "[submodule \"partial\"]\nurl = ../library\nbranch = stable\n",
+        "[submodule \"libs/default\"]\nshallow\n",
+    );
+    commit_file(
+        repo.workdir(),
+        ".gitmodules",
+        settings,
+        "Keep local definitions",
+    );
+    assert!(list_submodules(&repo).unwrap().is_empty());
+    let catalog = submodule_catalog(&repo).unwrap();
+    assert_eq!(
+        serde_json::to_value(&catalog).unwrap()["modules"],
+        serde_json::json!([
+            {"name": "libs/default", "path": null},
+            {"name": "partial", "path": null},
+            {"name": "old.name", "path": "libs/existing"},
+        ])
+    );
+    for (name, path) in [
+        (Some("new"), "libs/existing"),
+        (Some("old.name"), "libs/other"),
+        (Some("partial"), "libs/fresh"),
+        (None, "libs/default"),
+    ] {
+        let request = SubmoduleAdd {
+            url: source.workdir().to_string_lossy().into_owned(),
+            path: path.into(),
+            name: name.map(String::from),
+            branch: None,
+            depth: None,
+            force: false,
+        };
+        let error = add_submodule(&mut repo, &request, &catalog.fingerprint, |_| {}).unwrap_err();
+        assert!(error.to_string().contains("path or name already exists"));
+        assert!(!repo.workdir().join(path).exists());
+        assert_eq!(
+            fs::read_to_string(repo.workdir().join(".gitmodules")).unwrap(),
+            settings
+        );
+    }
+    assert_eq!(
+        submodule_catalog(&repo).unwrap().fingerprint,
+        catalog.fingerprint
+    );
 }
 
 #[test]

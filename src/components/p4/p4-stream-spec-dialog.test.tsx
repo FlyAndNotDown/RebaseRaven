@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { fillText } from "@/test/input";
+import { deferred } from "@/test/deferred";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -9,16 +11,11 @@ import { P4_STREAM_SPEC_STALE } from "@/lib/p4-operation-preview";
 import type { P4StreamSpec } from "@/types/p4-stream-specs";
 
 const actions = vi.hoisted(() => ({read: vi.fn(), template: vi.fn(), save: vi.fn(), remove: vi.fn()}));
-vi.mock("@/state/p4-context", () => ({useP4: () => ({streamSpecs: actions, busy: false})}));
+vi.mock("@/state/p4-context", () => ({useP4Pick: () => ({streamSpecs: actions, busy: false})}));
 let root: Root, container: HTMLDivElement;
 const changed = vi.fn(), closed = vi.fn();
 function spec(): P4StreamSpec {
   return {path:"//project/feature", name:"Feature", owner:"alice", kind:"development", parent:"//project/main", parentView:"noinherit", description:"Feature work", paths:["share src/...", "import lib/... //library/main/..."], remapped:["old/... new/..."], ignored:[".cache"], options:{locked:false, ownerSubmit:true, toParent:true, fromParent:true, mergeAny:false}, fingerprint:"reviewed-definition"};
-}
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => {resolve = done;});
-  return {promise, resolve};
 }
 beforeEach(() => {
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT:true});
@@ -39,10 +36,7 @@ async function click(text: string) {await act(async () => button(text).click());
 async function enter(id: string, value: string) {
   const input = document.getElementById(id) as HTMLInputElement;
   expect(input).not.toBeNull();
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-    input.dispatchEvent(new Event("input", {bubbles:true}));
-  });
+  await fillText(input, value);
 }
 
 it("loads server defaults without creating a stream, then creates with no existing fingerprint", async () => {

@@ -1,21 +1,17 @@
 use super::*;
 
-/// Reads the complete message rather than reconstructing it from a folded subject.
-pub fn commit_message(repo: &Repository, oid: &str) -> AppResult<String> {
-    if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+const LOG_ROW_FORMAT: &str = "--pretty=format:%H%x00%h%x00%s%x00%an%x00%ae%x00%at%x00%P";
+
+fn read_commit_text(
+    repo: &Repository,
+    oid: &str,
+    format: &str,
+    processes: &ReadProcesses,
+) -> AppResult<Option<Vec<u8>>> {
+    if !is_full_oid(oid) {
         return Err(AppError::msg("Choose one commit from history."));
     }
-    let resolved = run_git_stdout(
-        workdir(repo)?,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{oid}^{{commit}}"),
-        ],
-    )?;
-    let resolved = String::from_utf8_lossy(&resolved);
-    let text = run_git_stdout(
+    processes.read_bounded(
         workdir(repo)?,
         &[
             "-c",
@@ -25,17 +21,36 @@ pub fn commit_message(repo: &Repository, oid: &str) -> AppResult<String> {
             "show",
             "--no-patch",
             "--no-notes",
-            "--format=format:%B",
-            resolved.trim(),
+            format,
+            "--end-of-options",
+            &format!("{oid}^{{commit}}"),
             "--",
         ],
-    )?;
-    if text.len() as u64 > MAX_TEXT_BYTES {
-        return Err(AppError::msg(
-            "The commit message is too large to load into the editor.",
-        ));
-    }
-    Ok(String::from_utf8_lossy(&text).into_owned())
+        MAX_TEXT_BYTES,
+        "Could not read commit.",
+    )
+}
+
+/// Read the original message, including multiline subjects and trailing whitespace.
+pub fn commit_message(repo: &Repository, oid: &str) -> AppResult<String> {
+    let text = read_commit_text(repo, oid, "--format=format:%B", &ReadProcesses::default())?
+        .ok_or_else(|| AppError::msg("The commit message is too large to load into the editor."))?;
+    Ok(String::from_utf8(text)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+}
+
+/// Read the same columns as a history row without loading the full message
+/// or enumerating every changed file in a pinned revision.
+pub(super) fn pinned_commit(
+    repo: &Repository,
+    oid: &str,
+    processes: &ReadProcesses,
+) -> AppResult<CommitSummary> {
+    let bytes = read_commit_text(repo, oid, LOG_ROW_FORMAT, processes)?
+        .ok_or_else(|| AppError::msg("The commit summary is too large to display."))?;
+    parse_log_row(&bytes, None, &HashMap::new())
+        .filter(|row| row.id.eq_ignore_ascii_case(oid))
+        .ok_or_else(|| AppError::msg("Could not read the selected commit."))
 }
 
 pub(super) fn summarize_oid(repo: &Repository, oid: &str) -> AppResult<CommitSummary> {
@@ -99,64 +114,66 @@ pub fn read_commits(
     let query = query.map(str::trim).filter(|value| !value.is_empty());
     let root = workdir(repo)?;
     let selected = normalize_revs(revs);
-    let cached = history_stream_refs(reader, skip, &selected, query);
-    let catalog = match cached {
-        Some(catalog) => catalog,
-        None => Arc::new(refs::RefCatalog::read(repo, true)?),
+    let request = match history_stream_query(reader, root, skip, &selected, query) {
+        Some(request) => request,
+        None => Arc::new(prepare_history(
+            repo,
+            selected,
+            query,
+            skip == 0,
+            &mut preview,
+        )?),
     };
+    let mut items = log_page(reader, &request, skip, limit)?;
+    apply_ref_labels(&mut items, &request.labels);
+    if !request.in_log {
+        preview(HistoryPreview::Commits(&items));
+        mark_on_current_branch(&reader.processes, repo, &request.tips, &mut items)?;
+    }
+    Ok(items)
+}
+
+pub(super) fn prepare_history(
+    repo: &Repository,
+    selected: Vec<String>,
+    query: Option<&str>,
+    first_page: bool,
+    preview: &mut impl FnMut(HistoryPreview<'_>),
+) -> AppResult<LogQuery> {
+    let parsed = query.map(parse_search_query).unwrap_or_default();
+    if parsed.content.is_some() && parsed.regex.is_some() {
+        return Err(AppError::ConflictingHistoryFilters);
+    }
+    let catalog = refs::RefCatalog::read(repo, true)?;
     let tips = BranchTips::from_catalog(repo, &catalog);
     let (labels, revs) = history_labels(&catalog, tips.head.as_deref(), &selected);
-    if skip == 0 && query.is_none() {
+    if first_page && query.is_none() {
         let (current, detached) = catalog.current_branch(repo, tips.head.as_deref());
         preview(HistoryPreview::Branches(
             catalog.branch_list(current, detached),
         ));
     }
-    let (args, needle) = if let Some(query) = query {
-        let parsed = parse_search_query(query);
-        (
-            git_search_log_args(&revs, &parsed),
-            parsed.text.to_lowercase(),
-        )
-    } else {
-        (
-            git_log_args(
-                &revs,
-                &["-c", "log.showSignature=false", "log", "--date-order"],
-            ),
-            String::new(),
-        )
-    };
+    let args = git_log_args(&revs, tips.head.as_deref(), &parsed);
+    let needle = parsed.text.to_lowercase();
     // With all branch tips in the log, its existing child-before-parent walk
     // can carry both membership bits across pages without a second process.
     let in_log = query.is_none()
         && revs.is_empty()
-        && tips.head.iter().chain(&tips.upstream).all(|tip| {
+        && tips.upstream.iter().all(|tip| {
             labels
                 .get(tip)
                 .is_some_and(|refs| refs.iter().any(|r| r.kind == "branch"))
         });
-    let mut items = log_page(
-        reader,
-        LogQuery {
-            root,
-            args: &args,
-            selected,
-            query,
-            needle: &needle,
-            labels: &labels,
-            tips: in_log.then_some(&tips),
-            refs: catalog,
-        },
-        skip,
-        limit,
-    )?;
-    apply_ref_labels(&mut items, &labels);
-    if !in_log {
-        preview(HistoryPreview::Commits(&items));
-        mark_on_current_branch(&reader.processes, repo, &tips, &mut items)?;
-    }
-    Ok(items)
+    Ok(LogQuery {
+        root: repo.workdir().to_owned(),
+        selected,
+        query: query.map(str::to_owned),
+        args,
+        labels,
+        needle,
+        tips,
+        in_log,
+    })
 }
 
 pub(super) fn normalize_revs(revs: &[String]) -> Vec<String> {
@@ -165,27 +182,6 @@ pub(super) fn normalize_revs(revs: &[String]) -> Vec<String> {
         .filter(|value| !value.is_empty())
         .map(|value| value.to_string())
         .collect()
-}
-
-pub(super) fn push_all_branch_tips(args: &mut Vec<String>) {
-    if let Some(index) = args.iter().position(|arg| arg == "log") {
-        args.insert(index + 1, "--branches".to_string());
-        args.insert(index + 2, "--remotes".to_string());
-    } else {
-        args.push("--branches".to_string());
-        args.push("--remotes".to_string());
-    }
-}
-
-pub(super) fn git_log_args(revs: &[String], prefix: &[&str]) -> Vec<String> {
-    let mut args: Vec<String> = prefix.iter().map(|value| (*value).to_string()).collect();
-    if revs.is_empty() {
-        push_all_branch_tips(&mut args);
-    }
-    args.push("--pretty=format:%H%x00%h%x00%s%x00%an%x00%ae%x00%at%x00%P".to_string());
-    args.extend(revs.iter().cloned());
-    args.push("--".to_string());
-    args
 }
 
 /// A history search split into filters git applies and free text matched here.
@@ -252,7 +248,7 @@ pub(super) fn parse_search_query(query: &str) -> SearchQuery {
     parsed
 }
 
-pub(super) fn git_search_log_args(revs: &[String], query: &SearchQuery) -> Vec<String> {
+fn git_log_args(revs: &[String], head: Option<&str>, query: &SearchQuery) -> Vec<String> {
     let mut args = vec![
         "-c".to_string(),
         "log.showSignature=false".to_string(),
@@ -289,97 +285,94 @@ pub(super) fn git_search_log_args(revs: &[String], query: &SearchQuery) -> Vec<S
     if let Some(until) = &query.until {
         args.push(format!("--until={until}"));
     }
-    args.push("--pretty=format:%H%x00%h%x00%s%x00%an%x00%ae%x00%at%x00%P".to_string());
-    args.extend(revs.iter().cloned());
+    args.push(LOG_ROW_FORMAT.to_string());
+    args.push("--end-of-options".to_string());
+    if revs.is_empty() {
+        // A detached HEAD can be unreachable from every branch. Use the
+        // resolved tip so an unborn repository still has an empty history.
+        args.extend(head.map(str::to_owned));
+    } else {
+        args.extend(revs.iter().cloned());
+    }
     args.push("--".to_string());
     args.extend(query.paths.iter().cloned());
     args
 }
 
-pub(super) fn parse_search_record(bytes: &[u8]) -> Option<CommitSummary> {
-    let text = String::from_utf8_lossy(bytes);
-    let mut fields = text.split('\0');
-    let id = normalize_oid(fields.next()?)?;
-    let short_id = fields.next()?.trim().to_string();
-    let summary = fields.next()?.to_string();
-    let author_name = fields.next()?.trim().to_string();
-    let author_email = fields.next()?.trim().to_string();
-    let timestamp = fields.next()?.trim().parse().unwrap_or(0);
-    let parents = fields.next().unwrap_or("");
-    if short_id.is_empty() {
-        return None;
-    }
-    Some(CommitSummary {
-        id,
-        short_id,
-        summary,
-        body: String::new(),
-        author_name,
-        author_email,
-        timestamp,
-        parents: parents
-            .split_whitespace()
-            .filter_map(normalize_oid)
-            .collect(),
-        refs: Vec::new(),
-        on_current_branch: true,
-        on_tracking_branch: false,
-        path: None,
-    })
-}
-
 pub(super) fn normalize_oid(value: &str) -> Option<String> {
     let value = value.trim();
-    let len = value.len();
-    if (4..=40).contains(&len) && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        Some(value.to_string())
-    } else {
-        None
-    }
+    // Git permits abbreviated object names in either object format.
+    ((4..=64).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| value.to_owned())
 }
 
-pub(super) fn commit_matches(
-    commit: &CommitSummary,
-    needle: &str,
+/// Keep fields borrowed until a search matches. Ordinary history can use
+/// Git's formatted fields directly, without validating every object ID.
+pub(super) fn parse_log_row(
+    bytes: &[u8],
+    search: Option<&str>,
     labels: &HashMap<String, Vec<CommitRefLabel>>,
-) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    let hash = commit.id.to_lowercase();
-    if hash.starts_with(needle) || commit.short_id.to_lowercase().starts_with(needle) {
-        return true;
-    }
-    if commit.summary.to_lowercase().contains(needle)
-        || commit.body.to_lowercase().contains(needle)
-        || commit.author_name.to_lowercase().contains(needle)
-        || commit.author_email.to_lowercase().contains(needle)
-    {
-        return true;
-    }
-    labels.get(&commit.id).is_some_and(|refs| {
-        refs.iter()
-            .any(|label| label.name.to_lowercase().contains(needle))
-    })
-}
-
-pub(super) fn parse_log_row(bytes: &[u8]) -> Option<CommitSummary> {
+) -> Option<CommitSummary> {
     let text = String::from_utf8_lossy(bytes);
     let mut fields = text.split('\0');
+    let id = fields.next()?;
+    let mut short_id = fields.next()?;
+    let summary = fields.next()?;
+    let mut author_name = fields.next()?;
+    let mut author_email = fields.next()?;
+    let mut timestamp = fields.next()?;
+    let parents = fields.next().unwrap_or_default();
+
+    let (id, parents) = if let Some(needle) = search {
+        let id = id.trim();
+        short_id = short_id.trim();
+        author_name = author_name.trim();
+        author_email = author_email.trim();
+        timestamp = timestamp.trim();
+        if short_id.is_empty() {
+            return None;
+        }
+        let prefix = |value: &str| {
+            value
+                .get(..needle.len())
+                .is_some_and(|part| part.eq_ignore_ascii_case(needle))
+        };
+        let contains = |value: &str| value.to_lowercase().contains(needle);
+        let matches = needle.is_empty()
+            || prefix(id)
+            || prefix(short_id)
+            || contains(summary)
+            || contains(author_name)
+            || contains(author_email)
+            || labels
+                .get(id)
+                .is_some_and(|refs| refs.iter().any(|label| contains(&label.name)));
+        if !matches {
+            return None;
+        }
+        (
+            normalize_oid(id)?,
+            parents
+                .split_whitespace()
+                .filter_map(normalize_oid)
+                .collect(),
+        )
+    } else {
+        (
+            id.to_owned(),
+            parents.split_whitespace().map(str::to_owned).collect(),
+        )
+    };
+
     Some(CommitSummary {
-        id: fields.next()?.to_owned(),
-        short_id: fields.next()?.to_owned(),
-        summary: fields.next()?.to_owned(),
+        id,
+        short_id: short_id.to_owned(),
+        summary: summary.to_owned(),
         body: String::new(),
-        author_name: fields.next()?.to_owned(),
-        author_email: fields.next()?.to_owned(),
-        timestamp: fields.next()?.parse().unwrap_or(0),
-        parents: fields
-            .next()
-            .unwrap_or("")
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect(),
+        author_name: author_name.to_owned(),
+        author_email: author_email.to_owned(),
+        timestamp: timestamp.parse().unwrap_or(0),
+        parents,
         refs: Vec::new(),
         on_current_branch: true,
         on_tracking_branch: false,
@@ -480,11 +473,13 @@ pub(super) fn page_membership(
         }
     }
     processes.active()?;
-    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
     if wanted.is_empty() {
-        child.finish_preview();
+        child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .finish_preview();
     } else {
-        child.wait_checked("Could not read commit ancestry")?;
+        processes.wait_checked(&child, "Could not read commit ancestry")?;
     }
     Ok(result)
 }
@@ -534,7 +529,7 @@ fn history_labels(
         let kind = match namespace {
             "heads" => "branch",
             "tags" => "tag",
-            "remotes" if is_remote_branch_name(name, &catalog.remotes) => "branch",
+            "remotes" if catalog.is_remote_branch(name) => "branch",
             _ => continue,
         };
         let oid = if entry.peeled.is_empty() {
@@ -565,96 +560,4 @@ fn history_labels(
         .cloned()
         .collect();
     (labels, selected)
-}
-
-pub fn file_commits(
-    repo: &Repository,
-    path: &str,
-    limit: usize,
-    skip: usize,
-) -> AppResult<Vec<CommitSummary>> {
-    let rel = safe_repo_path(path)?;
-    if rel.is_empty() {
-        return Err(AppError::msg("A file is required"));
-    }
-    let root = workdir(repo)?;
-    // `--follow` switches to the old name only when it prints the rename, so a
-    // `--skip` past the rename would lose everything older. Read through instead.
-    let count = format!("-n{}", skip + limit.max(1));
-    let stdout = run_git_stdout(
-        root,
-        &[
-            "--literal-pathspecs",
-            "-c",
-            "log.showSignature=false",
-            "-c",
-            "core.quotePath=off",
-            "log",
-            "--follow",
-            "--name-status",
-            "-z",
-            "--format=%x1e%H%x00%h%x00%s%x00%an%x00%ae%x00%at%x00%P",
-            &count,
-            "HEAD",
-            "--",
-            &rel,
-        ],
-    )?;
-    Ok(parse_follow_log(&stdout, &rel)
-        .into_iter()
-        .skip(skip)
-        .collect())
-}
-
-/// Parses `git log --follow --name-status -z` records. Each commit carries the
-/// file's name at that commit so its diff can be shown after a rename.
-pub(super) fn parse_follow_log(bytes: &[u8], current: &str) -> Vec<CommitSummary> {
-    let text = String::from_utf8_lossy(bytes);
-    let mut items = Vec::new();
-    let mut fallback = current.to_string();
-    for record in text.split('\u{1e}') {
-        let fields: Vec<&str> = record.split('\0').collect();
-        if fields.len() < 7 {
-            continue;
-        }
-        let Some(id) = normalize_oid(fields[0]) else {
-            continue;
-        };
-        let status: Vec<&str> = fields[7..]
-            .iter()
-            .map(|field| field.trim_start_matches('\n'))
-            .filter(|field| !field.is_empty())
-            .collect();
-        let path = match status.as_slice() {
-            [kind, old, new, ..] if kind.starts_with('R') || kind.starts_with('C') => {
-                let path = (*new).to_string();
-                fallback = (*old).to_string();
-                path
-            }
-            [_, path, ..] => {
-                let path = (*path).to_string();
-                fallback = path.clone();
-                path
-            }
-            _ => fallback.clone(),
-        };
-        items.push(CommitSummary {
-            id,
-            short_id: fields[1].to_string(),
-            summary: fields[2].to_string(),
-            body: String::new(),
-            author_name: fields[3].to_string(),
-            author_email: fields[4].to_string(),
-            timestamp: fields[5].trim().parse().unwrap_or(0),
-            parents: fields[6]
-                .split_whitespace()
-                .filter_map(normalize_oid)
-                .collect(),
-            refs: Vec::new(),
-            on_current_branch: true,
-            on_tracking_branch: false,
-            path: Some(path),
-        });
-    }
-    items
 }

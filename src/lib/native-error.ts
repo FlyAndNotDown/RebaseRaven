@@ -1,3 +1,5 @@
+import { ownValue } from "./record";
+
 export const GIT_MISSING = "Git executable was not found. Choose one in Settings.";
 export const P4_MISSING = "p4 executable was not found. Choose one in Settings.";
 export const P4_LOGIN = "Perforce login is required.";
@@ -21,7 +23,7 @@ export function errorCode(error: unknown): string | undefined {
   if (error && typeof error === "object" && "code" in error && typeof error.code === "string") {
     return error.code;
   }
-  return legacyCodes[errorMessage(error)];
+  return ownValue(legacyCodes, errorMessage(error));
 }
 
 export function isCancelled(error: unknown) {

@@ -1,7 +1,11 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "@fontsource-variable/geist";
-@import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/noto-sans-sc";
+@import "@fontsource/maple-mono/400.css";
+@import "@fontsource/maple-mono/500.css";
+@import "@fontsource/maple-mono/600.css";
+@import "@mogeko/maple-mono-cn/dist/font/result.css";
 
 @custom-variant dark (&:is(.dark *));
 @custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
@@ -55,11 +59,11 @@
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
   --diff-add: oklch(0.45 0.12 150);
-  --diff-add-bg: oklch(0.9 0.09 150);
-  --diff-add-char: color-mix(in oklch, var(--diff-add) 38%, var(--diff-add-bg));
+  --diff-add-bg: oklch(0.94 0.05 150);
+  --diff-add-char: color-mix(in oklch, var(--diff-add) 22%, var(--diff-add-bg));
   --diff-del: oklch(0.5 0.16 25);
-  --diff-del-bg: oklch(0.9 0.08 25);
-  --diff-del-char: color-mix(in oklch, var(--diff-del) 38%, var(--diff-del-bg));
+  --diff-del-bg: oklch(0.95 0.04 25);
+  --diff-del-char: color-mix(in oklch, var(--diff-del) 22%, var(--diff-del-bg));
   --diff-hunk: oklch(0.48 0.09 250);
   --status-warning: oklch(0.48 0.12 70);
   --syntax-comment: #6a737d;
@@ -89,8 +93,8 @@
   --ref-branch-fg: #f4fffe;
   --ref-tag: #a82020;
   --ref-tag-fg: #fff7f7;
-  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Geist Variable", "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Maple Mono", "Maple Mono CN", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .dark {
@@ -126,11 +130,11 @@
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
   --diff-add: oklch(0.82 0.14 150);
-  --diff-add-bg: oklch(0.3 0.08 150);
-  --diff-add-char: color-mix(in oklch, var(--diff-add) 42%, var(--diff-add-bg));
+  --diff-add-bg: oklch(0.22 0.04 150);
+  --diff-add-char: color-mix(in oklch, var(--diff-add) 32%, var(--diff-add-bg));
   --diff-del: oklch(0.78 0.14 22);
-  --diff-del-bg: oklch(0.3 0.09 22);
-  --diff-del-char: color-mix(in oklch, var(--diff-del) 44%, var(--diff-del-bg));
+  --diff-del-bg: oklch(0.23 0.05 22);
+  --diff-del-char: color-mix(in oklch, var(--diff-del) 34%, var(--diff-del-bg));
   --diff-hunk: oklch(0.76 0.08 250);
   --status-warning: oklch(0.8 0.13 85);
   --syntax-comment: #8b949e;
@@ -230,6 +234,13 @@
     @apply bg-background text-foreground font-sans antialiased;
   }
 
+  /* Keep individual operators visible in diffs and aligned with editable text. */
+  .font-mono,
+  pre,
+  code {
+    font-variant-ligatures: none;
+  }
+
   button,
   [role="button"] {
     cursor: pointer;
@@ -276,6 +287,24 @@
   }
 }
 
+/* The website wraps disabled toolbar buttons in focusable tooltip triggers. */
+.repository-action-group > * {
+  @apply relative h-full;
+}
+
+.repository-action-group > :first-child {
+  border-radius: calc(var(--radius-lg) - 1px) 0 0 calc(var(--radius-lg) - 1px);
+}
+
+.repository-action-group > :last-child {
+  border-radius: 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0;
+}
+
+.repository-action-group > * + *::before {
+  content: "";
+  @apply absolute top-1/2 left-0 h-3 -translate-y-1/2 border-l border-foreground/12;
+}
+
 @keyframes activity-indeterminate {
   0% {
     transform: translateX(-100%);
@@ -292,9 +321,14 @@
   to { opacity: 1; }
 }
 
-.loading-placeholder,
+[data-slot="skeleton"],
 [data-loading-placeholder] {
   animation: loading-placeholder-in 120ms ease-out 160ms both;
+}
+
+/* Fade a group once, including any nested rows or panes. */
+[data-loading-placeholder] :is([data-slot="skeleton"], [data-loading-placeholder]) {
+  animation: none;
 }
 
 .activity-indeterminate {

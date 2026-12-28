@@ -1,7 +1,14 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { subscribeNativeEvent } from "./native-events";
 import { sameRepoPath } from "@/lib/format";
-import type { RepoChangedPayload } from "@/lib/repo-paths";
+
+type RepoChangedPayload = { path: string; paths?: string[]; overflow?: boolean };
+
+export function subscribeRepoChanges(onChange: (change: RepoChangedPayload) => void) {
+  return subscribeNativeEvent<RepoChangedPayload | string>("repo-changed", payload => {
+    onChange(typeof payload === "string" ? { path: payload, overflow: true } : payload);
+  });
+}
 
 /**
  * Calls `onChange` when the file watcher reports changes in `repoPath`. The
@@ -16,22 +23,9 @@ export function useRepoChanged(repoPath: string, onChange: (changed: string[] | 
 
   useEffect(() => {
     if (!repoPath) return;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen<RepoChangedPayload | string>("repo-changed", (event) => {
-      const payload =
-        typeof event.payload === "string"
-          ? { path: event.payload, paths: [], overflow: true }
-          : event.payload;
+    return subscribeRepoChanges((payload) => {
       if (!sameRepoPath(payload.path, repoPath)) return;
       callback.current(payload.overflow ? null : (payload.paths ?? []));
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
     });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
   }, [repoPath]);
 }

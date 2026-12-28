@@ -1,31 +1,13 @@
 export interface DiffLine {
   kind: "add" | "delete" | "context" | "hunk" | "meta" | string;
   content: string;
+  /** Undefined if the CLI did not provide a terminated change line. */
+  crlf?: boolean;
   oldLineno: number | null;
   newLineno: number | null;
 }
 
-/** Which whitespace differences a diff leaves out; mirrors `DiffWhitespace` in Rust. */
-export type DiffWhitespace = "none" | "eol" | "all";
-
-/** How a diff is computed; mirrors `DiffOptions` in Rust. */
-export interface DiffOptions {
-  whitespace: DiffWhitespace;
-  /** Show the whole file instead of a few lines around each change. */
-  fullContext: boolean;
-}
-
-export type LineEnding = "crlf" | "lf" | "mixed";
-
-/** Set when a diff is mostly the same text with different line endings. */
-export interface LineEndingChange {
-  from: LineEnding;
-  to: LineEnding;
-}
-
 export interface FileDiff {
-  /** Present when the changes are mostly a line-ending conversion. */
-  lineEndings?: LineEndingChange | null;
   /** Present only for an actionable Git worktree or index diff. */
   fingerprint?: string | null;
   path: string;

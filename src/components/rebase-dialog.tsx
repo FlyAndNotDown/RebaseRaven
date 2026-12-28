@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useGitPick } from "@/state/git-context";
+import { useHeadScope } from "@/state/use-head-scope";
 
 export function RebaseOntoDialog({
   target,
@@ -29,7 +30,8 @@ export function RebaseOntoDialog({
 
 function RebaseForm({ target, close }: { target: { onto: string; label: string }; close: () => void }) {
   const { t } = useTranslation();
-  const { snapshot, rebaseOnto } = useGitPick(["snapshot", "rebaseOnto"]);
+  const { activeTabId, snapshot, rebaseOnto } = useGitPick(["activeTabId", "snapshot", "rebaseOnto"]);
+  const scope = useHeadScope(activeTabId, snapshot);
   const [upstream, setUpstream] = useState("");
   const inputId = useId();
   const oldBase = upstream.trim();
@@ -60,7 +62,7 @@ function RebaseForm({ target, close }: { target: { onto: string; label: string }
           type="button"
           onClick={() => {
             close();
-            void rebaseOnto(target.onto, target.label, oldBase || undefined);
+            void rebaseOnto(target.onto, target.label, oldBase || undefined, scope);
           }}
         >{t("git.ui.rebase")}</Button>
       </DialogFooter>
@@ -76,7 +78,8 @@ export function MergeDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   useTranslation();
-  const { snapshot, mergeRef } = useGitPick(["snapshot", "mergeRef"]);
+  const { activeTabId, snapshot, mergeRef } = useGitPick(["activeTabId", "snapshot", "mergeRef"]);
+  const scope = useHeadScope(activeTabId, snapshot);
   const branch = snapshot?.repo.currentBranch;
 
   return (
@@ -96,7 +99,7 @@ export function MergeDialog({
               const next = target;
               if (!next) return;
               onOpenChange(false);
-              void mergeRef(next.onto, next.label);
+              void mergeRef(next.onto, next.label, scope);
             }}
           >{t("git.ui.merge")}</Button>
         </DialogFooter>

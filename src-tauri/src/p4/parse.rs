@@ -3,6 +3,14 @@
 //! These stay free of process calls so the workspace commands and the tests
 //! share one reading of Perforce's text formats.
 
+mod form;
+#[cfg(test)]
+use form::remove_spec_field;
+pub(super) use form::{
+    block, block_lines, normalize_description, read_description, set_description, set_spec_field,
+    spec_field, spec_field_text, stable_spec, update_form, FormEdit,
+};
+
 use std::collections::BTreeMap;
 #[cfg(test)]
 use std::path::Path;
@@ -12,77 +20,85 @@ use crate::diff::{DiffLine, FileDiff};
 use crate::fsutil::path_depth;
 pub(super) use crate::fsutil::path_is_within;
 
+pub(super) const MAX_DIFF_LINES: usize = 4000;
+
 pub type ZtagRecord = BTreeMap<String, String>;
 
 pub fn parse_ztag(text: &str) -> Vec<ZtagRecord> {
-    let mut records = Vec::new();
-    let mut current = ZtagRecord::new();
-    let mut last_key: Option<String> = None;
-    for raw in text.split('\n') {
-        let line = raw.trim_end_matches('\r');
-        let mut rest = line;
-        let mut tagged = false;
-        while let Some(next) = rest.strip_prefix("... ") {
-            tagged = true;
-            rest = next;
-        }
-        if tagged {
-            let (key, value) = rest
-                .split_once(' ')
-                .map(|(key, value)| (key, value.to_string()))
-                .unwrap_or((rest, String::new()));
-            if key.is_empty() {
-                continue;
-            }
-            if current.contains_key(key) {
-                records.push(std::mem::take(&mut current));
-            }
-            current.insert(key.to_string(), value);
-            last_key = Some(key.to_string());
-            continue;
-        }
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(key) = &last_key {
-            if let Some(existing) = current.get_mut(key) {
-                if !existing.is_empty() {
-                    existing.push('\n');
-                }
-                existing.push_str(line.trim());
-            }
-        }
-    }
-    if !current.is_empty() {
-        records.push(current);
-    }
-    records
+    ztag_records(text).collect()
 }
 
-/// Groups `depotFile0` / `action0` style keys into one map per index.
-pub fn indexed_groups(record: &ZtagRecord) -> Vec<ZtagRecord> {
-    let mut max_index = None;
-    for key in record.keys() {
-        if let Some((_, index)) = split_index(key) {
-            if index > 10_000 {
-                continue;
-            }
-            max_index = Some(max_index.map_or(index, |current: usize| current.max(index)));
-        }
+/// Split a tagged line without trimming field content or copying either part.
+pub(super) fn ztag_field(line: &str) -> Option<(&str, &str)> {
+    let mut field = line.strip_prefix("... ")?;
+    while let Some(next) = field.strip_prefix("... ") {
+        field = next;
     }
-    let Some(max_index) = max_index else {
-        return Vec::new();
-    };
-    let mut groups = vec![ZtagRecord::new(); max_index + 1];
+    Some(field.split_once(' ').unwrap_or((field, "")))
+}
+
+/// Read a single-line field such as a file path. Use ztag_records for multiline fields.
+pub(super) fn ztag_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
+    text.lines()
+        .filter_map(ztag_field)
+        .filter_map(move |(name, value)| (name == key).then_some(value))
+}
+
+/// Keep only the current record and the first field of the next one while
+/// consuming CLI output. Repeated keys start a record, even without blank lines.
+pub(super) fn ztag_records(text: &str) -> impl Iterator<Item = ZtagRecord> + '_ {
+    let mut lines = text.split('\n');
+    let mut current = ZtagRecord::new();
+    let mut last_key = None;
+    std::iter::from_fn(move || {
+        for raw in lines.by_ref() {
+            let line = raw.trim_end_matches('\r');
+            if let Some((key, value)) = ztag_field(line) {
+                if key.is_empty() {
+                    continue;
+                }
+                let completed = current
+                    .contains_key(key)
+                    .then(|| std::mem::take(&mut current));
+                current.insert(key.to_owned(), value.to_owned());
+                last_key = Some(key);
+                if completed.is_some() {
+                    return completed;
+                }
+            } else if !line.is_empty() {
+                if let Some(existing) = last_key.and_then(|key| current.get_mut(key)) {
+                    if !existing.is_empty() {
+                        existing.push('\n');
+                    }
+                    existing.push_str(line.trim());
+                }
+            }
+        }
+        (!current.is_empty()).then(|| std::mem::take(&mut current))
+    })
+}
+
+#[derive(Default)]
+pub(super) struct IndexedGroup<'a> {
+    fields: BTreeMap<&'a str, &'a str>,
+}
+
+impl IndexedGroup<'_> {
+    pub(super) fn field(&self, key: &str) -> &str {
+        self.fields.get(key).copied().unwrap_or_default()
+    }
+}
+
+/// Group fields like `depotFile0` and `action0` by numeric suffix. Only
+/// allocate for indices actually present, and borrow values from the record.
+pub(super) fn indexed_groups(record: &ZtagRecord) -> Vec<IndexedGroup<'_>> {
+    let mut groups = BTreeMap::<usize, IndexedGroup>::new();
     for (key, value) in record {
         if let Some((stem, index)) = split_index(key) {
-            if index > 10_000 {
-                continue;
-            }
-            groups[index].insert(stem.to_string(), value.clone());
+            groups.entry(index).or_default().fields.insert(stem, value);
         }
     }
-    groups
+    groups.into_values().collect()
 }
 
 fn split_index(key: &str) -> Option<(&str, usize)> {
@@ -94,23 +110,20 @@ fn split_index(key: &str) -> Option<(&str, usize)> {
     Some((stem, index))
 }
 
-pub fn parse_p4config(text: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for raw in text.split('\n') {
-        let line = raw.trim_end_matches('\r').trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.is_empty() {
-            continue;
-        }
-        map.insert(key.to_ascii_uppercase(), value.trim().to_string());
+pub(super) fn config_entry(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    let key = key.trim();
+    if key.is_empty() || key.starts_with('#') {
+        return None;
     }
-    map
+    Some((key, value.trim()))
+}
+
+pub fn parse_p4config(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(config_entry)
+        .map(|(key, value)| (key.to_ascii_uppercase(), value.to_string()))
+        .collect()
 }
 
 /// `p4 set` prints `P4PORT=ssl:perforce.example.com:1666 (set)`.
@@ -129,138 +142,6 @@ pub fn parse_p4_set(text: &str) -> BTreeMap<String, String> {
         map.insert(key.to_ascii_uppercase(), value.to_string());
     }
     map
-}
-
-pub fn read_description(spec: &str) -> String {
-    let mut lines = Vec::new();
-    let mut reading = false;
-    for raw in spec.split('\n') {
-        let line = raw.trim_end_matches('\r');
-        if reading {
-            if is_indented(line) {
-                lines.push(line);
-                continue;
-            }
-            if line.is_empty() {
-                continue;
-            }
-            break;
-        }
-        if is_field(line, "Description") {
-            reading = true;
-        }
-    }
-    normalize_description(lines.into_iter())
-}
-
-pub(super) fn normalize_description<'a>(lines: impl Iterator<Item = &'a str>) -> String {
-    let text = lines
-        .map(|line| line.trim_start_matches(['\t', ' ']))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let text = text.trim();
-    if text == "<enter description here>" {
-        String::new()
-    } else {
-        text.to_owned()
-    }
-}
-
-pub fn set_description(spec: &str, description: &str) -> String {
-    let mut out = String::new();
-    let mut skipping = false;
-    let mut wrote = false;
-    for raw in spec.split('\n') {
-        let line = raw.trim_end_matches('\r');
-        if skipping {
-            if is_indented(line) || line.is_empty() {
-                continue;
-            }
-            skipping = false;
-        }
-        if is_field(line, "Description") {
-            push_description(&mut out, description);
-            wrote = true;
-            skipping = true;
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    if !wrote {
-        if !out.ends_with('\n') && !out.is_empty() {
-            out.push('\n');
-        }
-        push_description(&mut out, description);
-    }
-    out
-}
-
-fn push_description(out: &mut String, description: &str) {
-    out.push_str("Description:\n");
-    let text = description.trim();
-    if text.is_empty() {
-        out.push_str("\t<enter description here>\n");
-        return;
-    }
-    for line in text.split('\n') {
-        out.push('\t');
-        out.push_str(line.trim_end());
-        out.push('\n');
-    }
-}
-
-pub fn spec_field(spec: &str, field: &str) -> String {
-    for raw in spec.split('\n') {
-        let line = raw.trim_end_matches('\r');
-        if !is_field(line, field) {
-            continue;
-        }
-        let Some((_, value)) = line.split_once(':') else {
-            continue;
-        };
-        return value.trim().to_string();
-    }
-    String::new()
-}
-
-#[cfg(test)]
-pub fn remove_spec_field(spec: &str, field: &str) -> String {
-    let mut out = String::new();
-    for raw in spec.split('\n') {
-        let line = raw.trim_end_matches('\r');
-        if is_field(line, field) {
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-
-pub fn set_spec_field(spec: &str, field: &str, value: &str) -> String {
-    let mut out = String::new();
-    let mut wrote = false;
-    for raw in spec.split('\n') {
-        let line = raw.trim_end_matches('\r');
-        if is_field(line, field) {
-            out.push_str(field);
-            out.push_str(":\t");
-            out.push_str(value);
-            out.push('\n');
-            wrote = true;
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    if !wrote {
-        out.push_str(field);
-        out.push_str(":\t");
-        out.push_str(value);
-        out.push('\n');
-    }
-    out
 }
 
 pub fn depot_view(path: &str) -> String {
@@ -375,28 +256,18 @@ pub fn parse_describe_diffs(text: &str) -> Vec<FileDiff> {
         .into_iter()
         .filter_map(|section| {
             let path = section.path?;
-            Some(diff_from_section(
-                &path,
-                section.binary,
-                &section.body,
-                crate::git::DiffLimits::default().lines,
-            ))
+            Some(diff_from_section(&path, section.binary, &section.body))
         })
         .collect()
 }
 
 pub fn parse_single_diff(text: &str, path: &str) -> FileDiff {
-    parse_single_diff_limited(text, path, crate::git::DiffLimits::default().lines)
-}
-
-/// Like `parse_single_diff`, keeping at most `max_lines` rows.
-pub fn parse_single_diff_limited(text: &str, path: &str, max_lines: usize) -> FileDiff {
     let sections = split_sections(text);
     if let Some(section) = sections.iter().find(|section| section.path.is_some()) {
         let file = section.path.clone().unwrap_or_else(|| path.to_string());
-        return diff_from_section(&file, section.binary, &section.body, max_lines);
+        return diff_from_section(&file, section.binary, &section.body);
     }
-    diff_from_section(path, false, text, max_lines)
+    diff_from_section(path, false, text)
 }
 
 struct DiffSection {
@@ -425,7 +296,6 @@ fn split_sections(text: &str) -> Vec<DiffSection> {
             };
             continue;
         }
-        // Keep the carriage return: diff_from_section needs it to see a line-ending change.
         current.body.push_str(raw);
         current.body.push('\n');
     }
@@ -453,7 +323,7 @@ fn header_path(line: &str) -> Option<(String, bool)> {
     Some((path.to_string(), binary))
 }
 
-fn diff_from_section(path: &str, binary: bool, body: &str, max_lines: usize) -> FileDiff {
+fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
     if binary || body_is_binary(body) {
         return FileDiff {
             path: path.to_string(),
@@ -461,24 +331,26 @@ fn diff_from_section(path: &str, binary: bool, body: &str, max_lines: usize) -> 
             binary: true,
             truncated: false,
             lines: Vec::new(),
-            line_endings: None,
         };
     }
     let mut lines = Vec::new();
-    let mut changed: Vec<(bool, &str)> = Vec::new();
     let mut truncated = false;
     let mut old_no = 0_u32;
     let mut new_no = 0_u32;
     let mut in_hunk = false;
+    let mut transport_crlf = false;
     for raw in body.split('\n') {
         let line = raw.trim_end_matches('\r');
         if let Some((old_start, new_start)) = parse_hunk_header(line) {
-            if lines.len() >= max_lines {
+            // The hunk header carries the CLI transport ending, not file data.
+            transport_crlf = raw.ends_with('\r');
+            if lines.len() >= MAX_DIFF_LINES {
                 truncated = true;
                 break;
             }
             lines.push(DiffLine {
                 kind: "hunk".to_string(),
+                crlf: None,
                 content: line.to_string(),
                 old_lineno: None,
                 new_lineno: None,
@@ -488,7 +360,13 @@ fn diff_from_section(path: &str, binary: bool, body: &str, max_lines: usize) -> 
             in_hunk = true;
             continue;
         }
-        if !in_hunk || line.starts_with('\\') {
+        if in_hunk && line.starts_with('\\') {
+            if let Some(last) = lines.last_mut() {
+                last.crlf = None;
+            }
+            continue;
+        }
+        if !in_hunk {
             continue;
         }
         let Some(origin) = line.chars().next() else {
@@ -497,14 +375,20 @@ fn diff_from_section(path: &str, binary: bool, body: &str, max_lines: usize) -> 
         if origin != '+' && origin != '-' && origin != ' ' {
             continue;
         }
-        if lines.len() >= max_lines {
+        if lines.len() >= MAX_DIFF_LINES {
             truncated = true;
             break;
         }
-        let content = line[origin.len_utf8()..].to_string();
-        if origin != ' ' {
-            changed.push((origin == '+', &raw[origin.len_utf8()..]));
-        }
+        let data = if transport_crlf {
+            raw.strip_suffix('\r').unwrap_or(raw)
+        } else {
+            raw
+        };
+        let crlf = (origin != ' ').then(|| data.ends_with('\r'));
+        let content = data[origin.len_utf8()..]
+            .strip_suffix('\r')
+            .unwrap_or(&data[origin.len_utf8()..])
+            .to_string();
         let (kind, old_lineno, new_lineno) = match origin {
             '+' => {
                 let lineno = lineno(new_no);
@@ -526,6 +410,7 @@ fn diff_from_section(path: &str, binary: bool, body: &str, max_lines: usize) -> 
         };
         lines.push(DiffLine {
             kind: kind.to_string(),
+            crlf,
             content,
             old_lineno,
             new_lineno,
@@ -537,7 +422,6 @@ fn diff_from_section(path: &str, binary: bool, body: &str, max_lines: usize) -> 
         binary: false,
         truncated,
         lines,
-        line_endings: crate::git::detect_line_ending_change(changed),
     }
 }
 
@@ -565,18 +449,15 @@ fn header_type_is_binary(header: &str) -> bool {
 }
 
 /// `p4 sync -N` prints `files added/updated/deleted=1/2/3`.
-#[cfg(any(not(windows), test))]
 pub fn sync_estimate_files(text: &str) -> Option<u64> {
-    let rest = text.split_once("files added/updated/deleted=")?.1;
-    let numbers = rest.split([',', ' ', '\r', '\n']).next()?.trim();
-    if numbers.is_empty() {
-        return None;
-    }
+    let (_, counts) = text.split_once("files added/updated/deleted")?;
+    let counts = counts.trim_start().strip_prefix('=')?.trim_start();
+    let mut parts = counts.split([',', ' ', '\r', '\n']).next()?.split('/');
     let mut total = 0_u64;
-    for part in numbers.split('/') {
-        total = total.checked_add(part.parse::<u64>().ok()?)?;
+    for _ in 0..3 {
+        total = total.checked_add(parts.next()?.parse::<u64>().ok()?)?;
     }
-    Some(total)
+    parts.next().is_none().then_some(total)
 }
 
 fn body_is_binary(body: &str) -> bool {
@@ -604,17 +485,6 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
 
 fn range_start(text: &str) -> u32 {
     text.split(',').next().unwrap_or("0").parse().unwrap_or(0)
-}
-
-fn is_field(line: &str, field: &str) -> bool {
-    let Some((name, _)) = line.split_once(':') else {
-        return false;
-    };
-    name.trim().eq_ignore_ascii_case(field)
-}
-
-fn is_indented(line: &str) -> bool {
-    line.starts_with('\t') || line.starts_with(' ')
 }
 
 pub fn classic_client_spec(client: &str, user: &str, root: &str, depot_path: &str) -> String {
@@ -672,6 +542,33 @@ and the rest
     }
 
     #[test]
+    fn ztag_iterator_preserves_the_next_field_and_final_unterminated_record() {
+        let text = "heading\r\n... change 42\r\n... desc\r\n  one\r\n\r\n  two  \r\n\
+                    ... ... change 41\r\n... desc second\n... change 40";
+        let mut records = ztag_records(text);
+        let first = records.next().unwrap();
+        assert_eq!(first["change"], "42");
+        assert_eq!(first["desc"], "one\ntwo");
+        let second = records.next().unwrap();
+        assert_eq!(second["change"], "41");
+        assert_eq!(second["desc"], "second");
+        assert_eq!(records.next().unwrap()["change"], "40");
+        assert!(records.next().is_none());
+        assert!(records.next().is_none());
+        assert!(ztag_records("\n... \nuntagged\n").next().is_none());
+    }
+
+    #[test]
+    fn single_line_fields_keep_whitespace_and_skip_non_field_lines() {
+        let text = "... clientFile //work/a b \r\n... action edit\r\n\
+                    ... ... clientFile //work/c\r\nmessage\n... clientFile0 ignore\n... clientFile";
+        assert_eq!(
+            ztag_values(text, "clientFile").collect::<Vec<_>>(),
+            ["//work/a b ", "//work/c", ""]
+        );
+    }
+
+    #[test]
     fn ztag_reads_a_repeated_tag_prefix_as_one_field() {
         let text = "\
 ... clientFile E:\\depot\\p4ignore.txt
@@ -694,11 +591,24 @@ and the rest
         record.insert("action1".into(), "add".into());
         let groups = indexed_groups(&record);
         assert_eq!(groups.len(), 2);
-        assert_eq!(
-            groups[1].get("depotFile").map(String::as_str),
-            Some("//depot/b")
-        );
-        assert_eq!(groups[1].get("action").map(String::as_str), Some("add"));
+        assert_eq!(groups[1].field("depotFile"), "//depot/b");
+        assert_eq!(groups[1].field("action"), "add");
+    }
+
+    #[test]
+    fn indexed_groups_preserve_large_and_sparse_records_in_numeric_order() {
+        let mut record = ZtagRecord::new();
+        for index in [10001, 2, 10, 0, 1_000_000_000] {
+            record.insert(format!("depotFile{index}"), format!("//depot/item-{index}"));
+            record.insert(format!("rev{index}"), index.to_string());
+        }
+        record.insert("desc".into(), "summary".into());
+        let groups = indexed_groups(&record);
+        assert_eq!(groups.len(), 5);
+        for (group, index) in groups.iter().zip([0, 2, 10, 10001, 1_000_000_000]) {
+            assert_eq!(group.field("rev"), index.to_string());
+            assert_eq!(group.field("depotFile"), format!("//depot/item-{index}"));
+        }
     }
 
     #[test]
@@ -711,23 +621,6 @@ and the rest
         );
         let set = parse_p4_set("P4USER=alice (set) (config 'noconfig')\n");
         assert_eq!(set.get("P4USER").map(String::as_str), Some("alice"));
-    }
-
-    #[test]
-    fn description_round_trip_keeps_the_files_section() {
-        let spec = "\
-Change:\tnew
-Description:
-\t<enter description here>
-
-Files:
-\t//depot/foo\t# edit
-";
-        let next = set_description(spec, "Fix the build\nMore");
-        assert_eq!(read_description(&next), "Fix the build\nMore");
-        assert!(next.contains("Files:"));
-        assert!(next.contains("//depot/foo"));
-        assert!(read_description(spec).is_empty());
     }
 
     #[test]
@@ -841,10 +734,40 @@ error: something failed for //depot/main/Other.ini#1
         assert!(diffs[1].binary);
         let typed = parse_describe_diffs("==== //depot/main/mesh.uasset#4 (binary+l) ====\n");
         assert!(typed[0].binary);
+    }
+
+    #[test]
+    fn network_estimates_require_all_three_file_counts() {
+        assert_eq!(
+            sync_estimate_files("files added/updated/deleted = 4/0/7, bytes added/updated=10/3"),
+            Some(11)
+        );
+        assert_eq!(sync_estimate_files("files added/updated/deleted=4/0"), None);
         assert_eq!(
             sync_estimate_files("files added/updated/deleted=1/2/3, bytes added/updated=4/5"),
             Some(6)
         );
+    }
+
+    #[test]
+    fn detects_file_endings_independently_of_transport_and_missing_newlines() {
+        for newline in ["\n", "\r\n"] {
+            let patch = [
+                "==== //depot/a#1 - a ====",
+                "@@ -1,2 +1,2 @@",
+                "-same\r",
+                "-old",
+                "+same",
+                "+new",
+                "\\ No newline at end of file",
+            ]
+            .join(newline);
+            let diff = parse_single_diff(&patch, "a");
+            assert_eq!(diff.lines[1].crlf, Some(true));
+            assert_eq!(diff.lines[1].content, "same");
+            assert_eq!(diff.lines[3].crlf, Some(false));
+            assert_eq!(diff.lines[4].crlf, None);
+        }
     }
 
     #[test]
@@ -881,149 +804,5 @@ error: something failed for //depot/main/Other.ini#1
         assert_eq!(diff.lines[2].new_lineno, Some(3));
         assert_eq!(diff.lines[3].old_lineno, Some(4));
         assert_eq!(diff.lines[3].new_lineno, Some(4));
-    }
-
-    #[test]
-    fn p4_diff_flags_a_line_ending_change_and_keeps_real_edits() {
-        let cr = "\r";
-        let mut text = String::from("--- a.cpp\n+++ a.cpp\n@@ -1,6 +1,7 @@\n");
-        for n in 0..6 {
-            text.push_str(&format!("-line {n}{cr}\n"));
-        }
-        for n in 0..6 {
-            text.push_str(&format!("+line {n}\n"));
-        }
-        text.push_str("+extra\n");
-        let diff = parse_single_diff(&text, "a.cpp");
-        assert_eq!(
-            diff.line_endings,
-            Some(crate::git::LineEndingChange {
-                from: crate::git::LineEnding::Crlf,
-                to: crate::git::LineEnding::Lf
-            })
-        );
-        let deleted = diff.lines.iter().filter(|line| line.kind == "delete");
-        assert_eq!(deleted.count(), 6);
-        assert!(diff.lines.iter().all(|line| !line.content.contains('\r')));
-    }
-
-    #[test]
-    fn p4_diff_with_matching_endings_has_no_line_ending_change() {
-        let text = "--- a.cpp\n+++ a.cpp\n@@ -1,1 +1,1 @@\n-old\n+new\n";
-        assert_eq!(parse_single_diff(text, "a.cpp").line_endings, None);
-    }
-
-    #[test]
-    fn p4_whitespace_modes_pick_the_diff_flag() {
-        use crate::git::{DiffOptions, DiffWhitespace};
-        let flag = |whitespace, full_context| {
-            crate::p4::cli::unified_diff(DiffOptions {
-                whitespace,
-                full_context,
-            })
-        };
-        assert_eq!(flag(DiffWhitespace::None, false), "-du");
-        assert_eq!(flag(DiffWhitespace::Eol, false), "-dul");
-        assert_eq!(flag(DiffWhitespace::All, false), "-duw");
-        assert_eq!(flag(DiffWhitespace::None, true), "-du1000000");
-        assert_eq!(flag(DiffWhitespace::Eol, true), "-du1000000l");
-        assert_eq!(flag(DiffWhitespace::All, true), "-du1000000w");
-    }
-
-    #[test]
-    fn a_whole_file_diff_keeps_changes_past_the_normal_line_limit() {
-        use crate::git::{DiffLimits, DiffOptions, DiffWhitespace};
-        let total = DiffLimits::default().lines + 1200;
-        let mut text = format!("--- a.h\n+++ a.h\n@@ -1,{total} +1,{total} @@\n");
-        for index in 0..total {
-            if index == 10 || index == total - 10 {
-                text.push_str(&format!("-line {index}\n+LINE {index}\n"));
-            } else {
-                text.push_str(&format!(" line {index}\n"));
-            }
-        }
-        let whole = DiffOptions {
-            whitespace: DiffWhitespace::All,
-            full_context: true,
-        };
-        let diff = parse_single_diff_limited(&text, "a.h", whole.limits().lines);
-        assert!(!diff.truncated);
-        let added: Vec<&str> = diff
-            .lines
-            .iter()
-            .filter(|line| line.kind == "add")
-            .map(|line| line.content.as_str())
-            .collect();
-        assert_eq!(
-            added,
-            ["LINE 10".to_string(), format!("LINE {}", total - 10)]
-        );
-        assert!(parse_single_diff(&text, "a.h").truncated);
-    }
-
-    #[test]
-    fn a_full_context_diff_has_no_gaps_between_changes() {
-        // Two edits 400 lines apart, with every unchanged line in between printed as context.
-        let mut text = String::from("--- a\n+++ a\n@@ -1,500 +1,500 @@\n-first\n+FIRST\n");
-        for n in 0..400 {
-            text.push_str(&format!(" line {n}\n"));
-        }
-        text.push_str("-last\n+LAST\n");
-        let diff = parse_single_diff(&text, "a");
-        let hunks = diff.lines.iter().filter(|line| line.kind == "hunk").count();
-        assert_eq!(hunks, 1);
-        let numbers: Vec<u32> = diff
-            .lines
-            .iter()
-            .filter_map(|line| line.new_lineno)
-            .collect();
-        assert!(numbers.windows(2).all(|pair| pair[1] == pair[0] + 1));
-        assert_eq!(numbers.len(), 402);
-    }
-
-    /// A CRLF depot file against an LF workspace file with a few real edits, as `p4 diff -du` prints it.
-    fn whole_file_conversion_diff(old_lines: usize) -> (String, usize, usize) {
-        let edited = [10, 70, 120];
-        let mut text =
-            String::from("--- //depot/a.cpp\t2026-12-02\n+++ C:\\ws\\a.cpp\t2026-12-02\n");
-        text.push_str(&format!(
-            "@@ -1,{old_lines} +1,{} @@\r\n",
-            old_lines + edited.len()
-        ));
-        for n in 0..old_lines {
-            text.push_str(&format!("-line {n}\r\n"));
-        }
-        let mut added = 0;
-        for n in 0..old_lines {
-            text.push_str(&format!("+line {n}\n"));
-            added += 1;
-            if edited.contains(&n) {
-                text.push_str(&format!("+inserted after {n}\n"));
-                added += 1;
-            }
-        }
-        (text, old_lines, added)
-    }
-
-    #[test]
-    fn a_whole_file_conversion_keeps_every_line_and_is_detected() {
-        let (text, removed, added) = whole_file_conversion_diff(147);
-        let diff = parse_single_diff(&text, "a.cpp");
-        let count = |kind: &str| diff.lines.iter().filter(|line| line.kind == kind).count();
-        assert_eq!((count("delete"), count("add")), (removed, added));
-        assert!(!diff.truncated);
-        assert_eq!(
-            diff.line_endings,
-            Some(crate::git::LineEndingChange {
-                from: crate::git::LineEnding::Crlf,
-                to: crate::git::LineEnding::Lf
-            })
-        );
-    }
-
-    #[test]
-    fn a_crlf_to_lf_conversion_of_a_single_line_is_detected() {
-        let text = "--- a\n+++ a\n@@ -1,1 +1,1 @@\n-only\r\n+only\n";
-        assert!(parse_single_diff(text, "a").line_endings.is_some());
     }
 }

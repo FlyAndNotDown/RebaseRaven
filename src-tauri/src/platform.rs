@@ -101,6 +101,22 @@ pub(crate) fn spawn_detached(mut command: Command) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Give a command started with `background_command` time to release its own
+/// resources. Keep its PID unreaped until the forced stop of any helpers.
+pub(crate) fn request_process_tree_exit(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use nix::sys::signal::{killpg, Signal};
+        use nix::unistd::Pid;
+        killpg(Pid::from_raw(pid as i32), Signal::SIGTERM).is_ok()
+    }
+    #[cfg(not(unix))]
+    false
+}
+
 /// Only use this for children created by `background_command`.
 pub(crate) fn kill_process_tree(pid: u32) -> bool {
     if pid == 0 || pid > i32::MAX as u32 {
@@ -221,6 +237,7 @@ mod tests {
             existing_absolute_path(&current.join("missing-rebaseraven-native-target")).is_err()
         );
         assert!(!kill_process_tree(0));
+        assert!(!request_process_tree_exit(0));
     }
 
     #[cfg(unix)]

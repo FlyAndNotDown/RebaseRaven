@@ -1,4 +1,3 @@
-import type { ShortcutOverrides } from "@/lib/shortcut-config";
 
 export type FileKind =
   | "added"
@@ -9,6 +8,11 @@ export type FileKind =
   | "conflicted"
   | "typechange"
   | "copied";
+
+export interface ReviewedHead {
+  branch: string;
+  headId: string;
+}
 
 export interface RepoInfo {
   path: string;
@@ -55,11 +59,10 @@ export interface RebaseStep {
   message: string;
 }
 
-export interface ConflictView {
+export type ConflictView = {
   path: string;
-  binary: boolean;
   text: string;
-}
+} & ({ binary: true; fingerprint: null } | { binary: false; fingerprint: string });
 
 export interface FileStatus {
   path: string;
@@ -71,6 +74,22 @@ export interface FileStatus {
 export interface StatusSnapshot {
   staged: FileStatus[];
   unstaged: FileStatus[];
+}
+
+export interface ReviewedFile {
+  unstaged: FileStatus;
+  staged: FileStatus | null;
+}
+
+export type ReplayAction = "cherry-pick" | "revert";
+
+export interface ReviewedCheckout {
+  branch: string | null;
+  headId: string | null;
+}
+
+export interface ReviewedChanges extends ReviewedCheckout {
+  files: ReviewedFile[];
 }
 
 export interface CommitRef {
@@ -94,6 +113,12 @@ export interface CommitSummary {
   path?: string;
 }
 
+export interface FileHistoryPage {
+  commits: CommitSummary[];
+  /** A blame selection outside the first page does not count towards the cursor. */
+  pinned: CommitSummary | null;
+}
+
 /** A changed line picked for staging: an addition by its new number, a removal by its old one. */
 export interface LineRef {
   old: number | null;
@@ -101,8 +126,6 @@ export interface LineRef {
 }
 
 export type LineAction = "stage" | "unstage" | "discard";
-
-export type { DiffLine, DiffWhitespace, DiffOptions, LineEnding, LineEndingChange, FileDiff } from "@/types/diff";
 
 /** Where the two sides of a file diff come from; mirrors `FileSource` in Rust. */
 export type FileSource =
@@ -143,6 +166,7 @@ export interface BranchInfo {
   isHead: boolean;
   isRemote: boolean;
   upstream: string | null;
+  upstreamRef?: string | null;
 }
 
 export interface TagInfo {
@@ -225,7 +249,15 @@ export interface FileSearchHit {
   dir: boolean;
 }
 
+export interface FileSearchResume {
+  count: number;
+  cursor: string;
+  refreshOnly: boolean;
+}
+
 export interface FileSearch {
+  cursor: string;
+  resumed: boolean;
   hits: FileSearchHit[];
   truncated: boolean;
 }
@@ -241,6 +273,8 @@ export interface BlameHunk {
   commitId: string;
   author: string;
   time: number;
+  /** Historical filename when the line predates a rename. */
+  path?: string;
 }
 
 export interface SubmoduleInfo {
@@ -253,7 +287,7 @@ export interface SubmoduleInfo {
 }
 
 export interface SubmoduleSettings { module: SubmoduleInfo; fingerprint: string }
-export interface SubmoduleCatalog { modules: SubmoduleInfo[]; fingerprint: string }
+export interface SubmoduleCatalog { modules: { name: string; path: string | null }[]; fingerprint: string }
 export interface SubmoduleAdd { url: string; path: string; name: string | null; branch: string | null; depth: number | null; force: boolean }
 export type SubmoduleRemovalKind = "deinit" | "remove";
 export interface SubmoduleRemovalPreview { module: SubmoduleInfo; files: number; bytes: number; dirty: boolean; fingerprint: string }
@@ -321,10 +355,6 @@ export interface AppPrefs {
   diffSplit: boolean;
   /** Hide whitespace-only changes in diffs; line staging is off while set. */
   diffIgnoreWhitespace: boolean;
-  diffIgnoreLineEndings: boolean;
-  diffFullContext: boolean;
-  /** Key bindings the user changed; the rest use the defaults. */
-  shortcutOverrides: ShortcutOverrides;
   /** Minutes between background fetches of the open repository; 0 turns them off. */
   autoFetchMinutes: number;
   /** Remove remote-tracking branches that are gone from the remote when fetching. */
@@ -384,7 +414,10 @@ export interface RemoteProbe {
 export interface StashInfo {
   index: number;
   message: string;
+  /** Commit used to read files. Several reflog entries can share it. */
   id: string;
+  /** Identifies the listed entry for selection, apply, pop and drop. */
+  entryId: string;
 }
 
 export interface StashDetails {
@@ -413,6 +446,8 @@ export interface Activity {
   cancellable?: boolean;
   cancelling?: boolean;
 }
+
+export type VcsKind = "git" | "perforce";
 
 export interface RecentRepo {
   path: string;

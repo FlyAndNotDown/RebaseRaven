@@ -1,5 +1,5 @@
-import { useId, useRef, useState, type MouseEvent, type RefObject } from "react";
-import { ArrowDownToLineIcon, ArrowUpRightIcon, LanguagesIcon, MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
+import { useRef, useState, type MouseEvent, type RefObject } from "react";
+import { ArrowDownToLineIcon, ArrowUpRightIcon, ArrowDownIcon, LanguagesIcon, MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { browserLocale, localeHref, SITE_LOCALES, type SiteLocale } from "./i18n";
 import { useSiteTheme } from "./theme";
@@ -9,10 +9,10 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuCheckboxItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { HoverTip } from "@/components/ui/tooltip";
-import { WorkspacePreview } from "./workspace-preview";
+import { WorkspacePreview, type PreviewHandle } from "./workspace-preview";
 import { FeatureStories } from "./feature-stories";
 import { PlatformMark } from "./platform-mark";
-import { useArtMotion } from "./use-art-motion";
+import { Flight } from "./flight";
 import { useSiteMotion } from "./motion";
 import { LATEST_RELEASE_URL, REPOSITORY_URL } from "./release-downloads";
 import { trackDemoStart, trackDownloadDialog, trackReleasePageOpen } from "./website-analytics";
@@ -24,9 +24,8 @@ export function Site({ rootPage = false }: { rootPage?: boolean }) {
   const otherLocales = SITE_LOCALES.filter(locale => locale !== i18n.language);
   const [downloadOpen, setDownloadOpen] = useState(false);
   const downloadTrigger = useRef<HTMLAnchorElement | null>(null);
+  const preview = useRef<PreviewHandle>(null);
   const demoStarted = useRef(false);
-  const atmosphere = useId();
-  const { ref: atmosphereRef, playing: atmospherePlaying } = useArtMotion();
   const mark = `${rootPage ? "./" : "../"}assets/raven.svg`;
 
   function startDemo() {
@@ -50,6 +49,11 @@ export function Site({ rootPage = false }: { rootPage?: boolean }) {
       <div className="site-wrap site-header-inner">
         <a className="site-brand" href={rootPage ? "./" : "../"} aria-label={t("nav.home")}><BrandMark src={mark} className="site-brand-mark" /></a>
         <nav className="site-navigation" aria-label={t("nav.main")}>
+          <div className="site-sections">
+            <a href="#features" onClick={() => preview.current?.open()}>{t("nav.workspace")}</a>
+            <a href="#workflows">{t("nav.features")}</a>
+            <a href="#source">{t("nav.open")}</a>
+          </div>
           <HoverTip label={t("nav.source")}><Button variant="ghost" size="icon-sm" asChild className="site-source"><a href={REPOSITORY} aria-label={t("nav.source")}><GitHubMark /></a></Button></HoverTip>
           <LanguageMenu rootPage={rootPage} />
           <ThemeMenu />
@@ -60,31 +64,30 @@ export function Site({ rootPage = false }: { rootPage?: boolean }) {
 
     <main id="main">
       <section className="site-hero" aria-labelledby="hero-title">
-        <div className="site-hero-atmosphere" ref={atmosphereRef} data-playing={atmospherePlaying} aria-hidden="true"><svg viewBox="0 0 1440 500" preserveAspectRatio="xMidYMid slice" fill="none"><defs><linearGradient id={`${atmosphere}-plane`} x1="640" y1="60" x2="1240" y2="460" gradientUnits="userSpaceOnUse"><stop stopColor="var(--hero-fold-light)" /><stop offset=".6" stopColor="var(--hero-fold-dark)" /><stop offset="1" stopColor="var(--background)" stopOpacity="0" /></linearGradient><linearGradient id={`${atmosphere}-edge`} x1="670" y1="0" x2="1240" y2="460" gradientUnits="userSpaceOnUse"><stop stopColor="var(--foreground)" stopOpacity="0" /><stop offset=".5" stopColor="var(--foreground)" stopOpacity=".12" /><stop offset="1" stopColor="var(--foreground)" stopOpacity="0" /></linearGradient></defs><path d="M624 0 1430 0 1012 464 452 464Z" fill={`url(#${atmosphere}-plane)`} /><path d="M954 0 1012 464 1430 0Z" className="hero-fold-face" /><path d="m954 0 58 464L624 0M452 464 954 0" stroke={`url(#${atmosphere}-edge)`} /><g className="hero-light-sweep"><path d="M850 -40 720 500" stroke={`url(#${atmosphere}-edge)`} strokeWidth="100" /></g></svg></div>
         <div className="site-wrap site-hero-layout">
           <div className="site-hero-heading">
+            <Flight mark={mark} />
             <div className="site-statement">
-              <div className="site-wordmark"><h1 id="hero-title" translate="no">RebaseRaven</h1></div>
+              <h1 id="hero-title" translate="no">RebaseRaven</h1>
               <p className="site-description">{t("concept.category")}</p>
-            </div>
-            <div className="site-download-group">
               <div className="site-actions">
-                <Button asChild size="lg"><a href={LATEST_RELEASE_URL} data-download-source="hero" onClick={openDownload}><ArrowDownToLineIcon />{t("nav.download")}</a></Button>
-                <Button asChild variant="outline" size="lg"><a href={REPOSITORY}><GitHubMark />GitHub<ArrowUpRightIcon aria-hidden="true" /></a></Button>
+                <Button asChild size="lg"><a href={LATEST_RELEASE_URL} data-download-source="hero" onClick={openDownload}><ArrowDownToLineIcon />{t("hero.download")}</a></Button>
+                <Button asChild size="lg" variant="outline"><a href="#features" onClick={() => preview.current?.open()}>{t("hero.explore")}<ArrowDownIcon /></a></Button>
               </div>
             </div>
           </div>
           <div id="features" className="site-canvas" role="region" data-nosnippet="" aria-label={t("preview.title")} onPointerDownCapture={startDemo} onKeyDownCapture={startDemo}>
             <noscript className="site-preview-caption">{t("preview.noscript")}</noscript>
-            <WorkspacePreview />
+            <WorkspacePreview ref={preview} />
           </div>
         </div>
       </section>
 
-      <FeatureStories />
+      <FeatureStories onPreview={repository => preview.current?.open(repository)} />
 
       <div className="site-wrap">
         <footer className="site-footer">
+          <a className="site-signature" href="#main"><BrandMark src={mark} className="site-brand-mark" />RebaseRaven</a>
           <nav aria-label={t("nav.footer")}>
             <a href={`${REPOSITORY}/issues`}>{t("nav.feedback")}</a>
             <a href={`${REPOSITORY}/blob/dev/CONTRIBUTING.md`}>{t("nav.contribute")}</a>
@@ -173,8 +176,8 @@ function DownloadDialog({ open, onOpenChange, returnFocusTo, onReleaseOpen }: {
         <DialogDescription className="sr-only">{t("download.dialog.body")}</DialogDescription>
       </DialogHeader>
       <ul className="site-download-platforms" aria-label={t("download.supported")}>
-        <li><span role="img" aria-label="macOS Apple Silicon" title="macOS Apple Silicon"><PlatformMark platform="macos" width="36" height="36" /></span></li>
-        <li><span role="img" aria-label="Windows x64" title="Windows x64"><PlatformMark platform="windows" width="32" height="32" /></span></li>
+        <li aria-label="macOS Apple Silicon"><span role="img" aria-hidden="true"><PlatformMark platform="macos" width="36" height="36" /></span><span>macOS<small>Apple Silicon</small></span></li>
+        <li aria-label="Windows x64"><span role="img" aria-hidden="true"><PlatformMark platform="windows" width="32" height="32" /></span><span>Windows<small>x64</small></span></li>
       </ul>
       <Button variant="outline" asChild className="site-release-link">
         <a href={LATEST_RELEASE_URL} onClick={onReleaseOpen}><GitHubMark className="size-5" /><span>GitHub Releases</span><ArrowUpRightIcon /></a>
