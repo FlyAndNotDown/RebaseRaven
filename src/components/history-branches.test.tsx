@@ -104,6 +104,7 @@ it.each(["Merge", "Rebase onto"])("closes %s if the checked-out tip advances", a
 it("keeps a typed rebase base on an unrelated refresh and submits the full ref", async () => {
   await render();
   await choose(refRow("Branch main"), "Rebase onto");
+  await act(async () => dialog().querySelector<HTMLButtonElement>('[role="checkbox"]')!.click());
   await fillText(dialog().querySelector("input")!, "  previous  ");
   data = { ...data, status: { unstaged: [], staged: [] } };
   await render();

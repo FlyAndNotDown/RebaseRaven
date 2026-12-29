@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { stubResizeObserver } from "@/test/resize-observer";
 import { fillText, pressKey } from "@/test/input";
-import { click, dialog } from "@/test/dialog";
+import { button as dialogButton, click, dialog } from "@/test/dialog";
 import { Resource } from "@tauri-apps/api/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -121,6 +121,37 @@ it.each(["Revert", "Cherry-pick"])("sends the reviewed checkout and selected com
   expect(actions.replayCommits).toHaveBeenCalledExactlyOnceWith(label.toLowerCase(), [commits[1]], {
     tabId: "project", repoPath: data.repo.path, branch: "main", headId: data.repo.headId,
   });
+});
+
+it("rebases onto the selected commit without asking for another revision", async () => {
+  commits[1].onCurrentBranch = false;
+  await render();
+  await chooseCommitAction("Rebase onto");
+  expect(dialog().textContent).toContain("Rebase onto abc2?");
+  expect(dialog().querySelector("input")).toBeNull();
+  expect(actions.rebaseOnto).not.toHaveBeenCalled();
+  await click("Rebase");
+  expect(actions.rebaseOnto).toHaveBeenCalledExactlyOnceWith(commits[1].id, "abc2", undefined, {
+    tabId: "project", repoPath: data.repo.path, branch: "main", headId: data.repo.headId,
+  });
+});
+
+it("requires an old base only for a custom range and discards it when unchecked", async () => {
+  commits[1].onCurrentBranch = false;
+  await render();
+  await chooseCommitAction("Rebase onto");
+  const toggle = dialog().querySelector<HTMLButtonElement>('[role="checkbox"]')!;
+  await act(async () => toggle.click());
+  const oldBase = dialog().querySelector("input")!;
+  await fillText(oldBase, "   ");
+  expect(dialogButton("Rebase").disabled).toBe(true);
+  await fillText(oldBase, "previous");
+  expect(dialog().textContent).toContain("previous..main");
+  await act(async () => toggle.click());
+  expect(dialog().querySelector("input")).toBeNull();
+  expect(dialog().textContent).not.toContain("previous");
+  await click("Rebase");
+  expect(actions.rebaseOnto).toHaveBeenCalledExactlyOnceWith(commits[1].id, "abc2", undefined, expect.anything());
 });
 
 it("does not offer a stale HEAD row as the target of a later Undo", async () => {

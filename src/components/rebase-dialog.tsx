@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t, useTranslation } from "@/i18n";
@@ -32,37 +33,50 @@ function RebaseForm({ target, close }: { target: { onto: string; label: string }
   const { t } = useTranslation();
   const { activeTabId, snapshot, rebaseOnto } = useGitPick(["activeTabId", "snapshot", "rebaseOnto"]);
   const scope = useHeadScope(activeTabId, snapshot);
-  const [upstream, setUpstream] = useState("");
+  const [upstream, setUpstream] = useState<string>();
   const inputId = useId();
-  const oldBase = upstream.trim();
+  const customRange = upstream !== undefined;
+  const oldBase = upstream?.trim();
   const branch = snapshot?.repo.currentBranch ?? t("git.dynamic.currentBranch");
+  const description = !customRange
+    ? t("git.dynamic.rebaseDescription", { branch, target: target.label })
+    : oldBase
+      ? t("git.dynamic.rebaseRangeDescription", { branch, target: target.label, oldBase })
+      : t("git.dynamic.rebaseRangeHint", { branch });
   return (
     <DialogContent>
       <DialogHeader>
         <DialogTitle>{t("git.dynamic.rebaseTitle", { target: target.label })}</DialogTitle>
-        <DialogDescription className="break-words">
-          {t(oldBase ? "git.dynamic.rebaseRangeDescription" : "git.dynamic.rebaseDescription", {
-            branch, target: target.label, oldBase,
-          })}
-        </DialogDescription>
+        <DialogDescription className="break-words">{description}</DialogDescription>
       </DialogHeader>
-      <div className="space-y-2">
-        <Label htmlFor={inputId}>{t("git.dynamic.rebaseOldBase")}</Label>
-        <Input
-          id={inputId}
-          className="font-mono"
-          value={upstream}
-          placeholder={t("git.dynamic.rebaseOldBasePlaceholder")}
-          onChange={(event) => setUpstream(event.target.value)}
+      <label className="flex w-fit items-center gap-2 text-sm">
+        <Checkbox
+          checked={customRange}
+          onCheckedChange={(checked) => setUpstream(checked === true ? "" : undefined)}
         />
-      </div>
+        {t("git.dynamic.rebaseCustomRange")}
+      </label>
+      {customRange && (
+        <div className="space-y-2">
+          <Label htmlFor={inputId}>{t("git.dynamic.rebaseOldBase")}</Label>
+          <Input
+            id={inputId}
+            className="font-mono"
+            value={upstream}
+            required
+            placeholder={t("git.dynamic.rebaseOldBasePlaceholder")}
+            onChange={(event) => setUpstream(event.target.value)}
+          />
+        </div>
+      )}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={close}>{t("git.ui.cancel")}</Button>
         <Button
           type="button"
+          disabled={oldBase === ""}
           onClick={() => {
             close();
-            void rebaseOnto(target.onto, target.label, oldBase || undefined, scope);
+            void rebaseOnto(target.onto, target.label, oldBase, scope);
           }}
         >{t("git.ui.rebase")}</Button>
       </DialogFooter>
