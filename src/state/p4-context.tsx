@@ -24,6 +24,7 @@ import type {
   P4FileApproval,
   P4CleanRequest,
   P4CleanPreview,
+  P4UnshelvePreview,
   P4UnshelveRequest,
   P4StreamRequest,
   P4StreamPreview,
@@ -100,8 +101,8 @@ export interface P4ContextValue {
   listShelves: (user: string, client: string, before: number | null, loaded: number, signal: AbortSignal) => Promise<P4ChangePage>;
   shelfDetail: (changeId: string) => Promise<P4Changelist>;
   shelfDiff: (path: string, changeId: string, signal: AbortSignal) => Promise<FileDiff>;
-  previewUnshelve: (request: P4UnshelveRequest) => Promise<P4OperationPreview>;
-  restoreShelf: (request: P4UnshelveRequest, preview?: P4OperationPreview) => Promise<void>;
+  previewUnshelve: (request: P4UnshelveRequest) => Promise<P4UnshelvePreview>;
+  restoreShelf: (request: P4UnshelveRequest, preview?: P4UnshelvePreview) => Promise<void>;
   setStreamOpen: (open: boolean) => void;
   previewStream: (request: P4StreamRequest) => Promise<P4StreamPreview>;
   applyStream: (request: P4StreamRequest, preview: P4StreamPreview) => Promise<void>;

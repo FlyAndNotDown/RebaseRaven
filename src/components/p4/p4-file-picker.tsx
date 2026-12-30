@@ -10,15 +10,17 @@ import { p4ActionStatus, sharedDepotDirectory } from "@/lib/p4";
 import { useFileWindow } from "@/lib/use-file-window";
 import type { P4File } from "@/types/p4";
 
-export function P4FilePicker({ files, picked, disabled, onChange }: {
+export function P4FilePicker({ files, picked, disabled, onChange, sourceRoot }: {
   files: P4File[];
   picked: ReadonlySet<string>;
   disabled: boolean;
   onChange: (paths: Set<string>) => void;
+  sourceRoot?: string | null;
 }) {
   const { t } = useTranslation();
   const { viewportRef, visible, padding } = useFileWindow(files, 32);
   const directory = useMemo(() => sharedDepotDirectory(files), [files]);
+  const folder = sourceRoot && directory.startsWith(sourceRoot + "/") ? directory.slice(sourceRoot.length + 1) : directory;
   const all = files.length > 0 && picked.size === files.length;
 
   function toggle(path: string, checked: boolean) {
@@ -36,7 +38,7 @@ export function P4FilePicker({ files, picked, disabled, onChange }: {
             onCheckedChange={checked => onChange(new Set(checked ? files.map(file => file.depotPath) : []))} />
           <span aria-live="polite">{t("p4.shelves.selected", { count: picked.size, total: files.length })}</span>
         </Label>
-        {directory && <PathLabel path={directory} className="ml-auto text-[11px] text-muted-foreground" />}
+        {folder && <PathLabel path={folder} title={directory} className="ml-auto text-[11px] text-muted-foreground" />}
       </div>
       <ScrollArea type="auto" scrollbars="vertical" gutter={false} viewportRef={viewportRef} viewportClassName="max-h-[30vh]">
         <div style={padding}>

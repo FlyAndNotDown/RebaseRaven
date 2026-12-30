@@ -9,6 +9,7 @@ import type {
   P4FileApproval,
   P4CleanRequest,
   P4CleanPreview,
+  P4UnshelvePreview,
   P4UnshelveRequest,
   P4StreamRequest,
   P4StreamPreview,
@@ -187,7 +188,7 @@ export const p4Api = {
   listShelves: (connection: P4Connection, user: string, client: string, before: number | null, loaded: number, activityId: string) =>
     call<P4ChangePage>("p4_list_shelves", { connection, user, client, before, loaded, activityId }),
   shelfDetail: (connection: P4Connection, changeId: string, pending = false) => call<P4Changelist>("p4_shelf_detail", { connection, changeId, pending }),
-  previewUnshelve: (connection: P4Connection, request: P4UnshelveRequest) => call<P4OperationPreview>("p4_preview_unshelve", { connection, request }),
+  previewUnshelve: (connection: P4Connection, request: P4UnshelveRequest) => call<P4UnshelvePreview>("p4_preview_unshelve", { connection, request }),
   restoreShelf: (connection: P4Connection, request: P4UnshelveRequest, fingerprint?: string) =>
     call<string[]>("p4_restore_shelf", { connection, request, fingerprint: fingerprint ?? null }),
   previewStream: (connection: P4Connection, request: P4StreamRequest) => call<P4StreamPreview>("p4_preview_stream", { connection, request }),

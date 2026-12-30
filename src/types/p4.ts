@@ -239,6 +239,10 @@ export interface P4UnshelveRequest {
   stream: string;
 }
 
+export interface P4UnshelvePreview extends P4OperationPreview {
+  needsResolve: boolean;
+}
+
 export interface P4HistoryCursor { depotPath: string; beforeRevision: number }
 export interface P4HistoryRequest { user: string; client: string; query: string; before: number | null; limit: number; scanLimit: number }
 export interface P4RevisionPage { revisions: P4Revision[]; next: P4HistoryCursor | null }

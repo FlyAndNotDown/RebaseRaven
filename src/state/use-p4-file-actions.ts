@@ -13,7 +13,7 @@ import {
 } from "@/state/p4-session";
 import { p4ReadRequest } from "@/state/p4-requests";
 import { filePlacement, type PendingDragFile } from "@/state/p4-mutations";
-import type { P4UnshelveRequest, P4Connection, P4OperationPreview, P4RevertFile } from "@/types/p4";
+import type { P4UnshelveRequest, P4Connection, P4UnshelvePreview, P4RevertFile } from "@/types/p4";
 
 type FileOptions = Pick<ReturnType<typeof useP4Workspace>,
   "sessionRef" | "guard" | "mutate" | "report" | "cache" | "updateSession" |
@@ -71,7 +71,7 @@ export function useP4FileActions({
     }
   }, [cache, guard, requestDiff, sessionRef, updateSession]);
 
-  const restoreShelf = useCallback(async (request: P4UnshelveRequest, preview?: P4OperationPreview) => {
+  const restoreShelf = useCallback(async (request: P4UnshelveRequest, preview?: P4UnshelvePreview) => {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
     return mutate(current, t("p4.unshelving"), request.changeId, async () => {
