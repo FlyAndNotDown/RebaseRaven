@@ -17,6 +17,7 @@ pub use integration::{
 mod operations;
 mod parse;
 mod review;
+pub(crate) mod saved_login;
 mod scan_review;
 pub use scan_review::FileApproval;
 mod shelves;

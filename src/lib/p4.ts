@@ -16,6 +16,7 @@ import type {
   P4ReconcilePreview,
   P4ManualResolve,
   P4Auth,
+  P4Account,
   P4WorkspaceEdit,
   P4SwitchRequest,
   P4WorkspaceSettings,
@@ -210,6 +211,11 @@ export const p4Api = {
     call<void>("p4_file_action", { connection, action, paths, changeId: changeId ?? null }),
   login: (connection: P4Connection, password: string) =>
     call<void>("p4_login", { connection, password }),
+  rememberLogin: (auth: P4Auth) => call<boolean>("p4_remember_login", { auth }),
+  trySavedLogin: ({ port, user, charset }: P4Account & { charset: string }) =>
+    call<boolean>("p4_try_saved_login", { account: { port, user }, charset }),
+  savedLogins: () => call<P4Account[]>("p4_saved_logins"),
+  forgetLogin: (account: P4Account) => call<void>("p4_forget_login", { account }),
   checkConnection: (auth: P4Auth) => call<P4CheckedConnection>("p4_check_connection", { auth }),
   listStreams: (auth: P4Auth) => call<P4StreamOption[]>("p4_list_streams", { auth }),
   listDepotDirs: (auth: P4Auth, path: string) =>

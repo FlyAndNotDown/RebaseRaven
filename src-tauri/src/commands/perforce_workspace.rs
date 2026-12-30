@@ -1,6 +1,7 @@
 use super::p4_progress_sink;
 use crate::error::AppResult;
 use crate::{activity, blocking, diagnostics, p4};
+use p4::saved_login::{Account, Logins};
 use tauri::AppHandle;
 
 #[tauri::command]
@@ -314,7 +315,36 @@ pub(crate) async fn p4_file_action(
 
 #[tauri::command]
 pub(crate) async fn p4_login(connection: p4::P4Connection, password: String) -> AppResult<()> {
+    let password = zeroize::Zeroizing::new(password);
     blocking(move || p4::login(&connection, &password)).await
+}
+
+#[tauri::command]
+pub(crate) async fn p4_remember_login(app: AppHandle, auth: p4::P4Auth) -> AppResult<bool> {
+    blocking(move || Logins::new(&app)?.remember(auth)).await
+}
+
+#[tauri::command]
+pub(crate) async fn p4_try_saved_login(
+    app: AppHandle,
+    account: Account,
+    charset: String,
+) -> AppResult<bool> {
+    blocking(move || match Logins::new(&app) {
+        Ok(logins) => logins.try_login(account, &charset),
+        Err(_) => Ok(false),
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn p4_saved_logins(app: AppHandle) -> AppResult<Vec<Account>> {
+    blocking(move || Logins::new(&app)?.list()).await
+}
+
+#[tauri::command]
+pub(crate) async fn p4_forget_login(app: AppHandle, account: Account) -> AppResult<()> {
+    blocking(move || Logins::new(&app)?.forget(&account)).await
 }
 
 #[tauri::command]

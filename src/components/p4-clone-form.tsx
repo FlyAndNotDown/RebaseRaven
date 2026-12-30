@@ -20,9 +20,11 @@ import { Label } from "@/components/ui/label";
 import { errorMessage } from "@/lib/git";
 import { createExclusiveAction, createLatestRequest } from "@/lib/async-scope";
 import { p4Api } from "@/lib/p4";
-import type { P4Auth, P4ClientOption, P4CreateRequest } from "@/types/p4";
+import type { P4ClientOption, P4CreateRequest } from "@/types/p4";
 import { PathLabel } from "@/components/path-label";
 import { useGitPick } from "@/state/git-context";
+import { P4RememberLogin } from "./p4/p4-remember-login";
+import { withConnectionLogin } from "@/state/p4-credentials";
 
 function connectionError(error: unknown) {
   return errorCode(error) === "p4LoginRequired"
@@ -42,17 +44,18 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
   const [port, setPort] = useState(prefs.p4Port);
   const [user, setUser] = useState(prefs.p4User);
   const [password, setPassword] = useState("");
+  const [remember, setRemember] = useState(false);
   const [client, setClient] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [createActivityId, setCreateActivityId] = useState<string | null>(null);
   const credentials = useMemo(() => ({ port: port.trim(), user: user.trim(), password, charset: prefs.p4Charset }), [port, user, password, prefs.p4Charset]);
   const [checkResult, setCheckResult] = useState<{
-    scope: P4Auth;
+    charset: string;
     status: "checking" | "success" | "error";
     clients: P4ClientOption[] | null;
     error: string | null;
   } | null>(null);
-  const currentCheck = checkResult?.scope === credentials ? checkResult : null;
+  const currentCheck = checkResult?.charset === credentials.charset ? checkResult : null;
   const checking = currentCheck?.status === "checking";
   const clients = currentCheck?.clients ?? null;
   const [connectionCheck] = useState(createLatestRequest);
@@ -71,18 +74,27 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
     setClient("");
   }
 
+  function resetLogin() {
+    setPassword("");
+    setRemember(false);
+    forgetCheck();
+  }
+
   const selected = clients?.find((item) => item.name === client) ?? null;
 
   function check() {
     if (!credentials.port || !credentials.user || checkingRequest.current) return;
     checkingRequest.current = true;
     setClient("");
-    setCheckResult({ scope: credentials, status: "checking", clients: null, error: null });
+    setCheckResult({ charset: credentials.charset, status: "checking", clients: null, error: null });
     cancelCheck.current = connectionCheck.run(
-      () => p4Api.checkConnection(credentials),
+      () => withConnectionLogin(credentials, remember, p4Api.checkConnection),
       (checked) => {
         checkingRequest.current = false;
-        setCheckResult({ scope: credentials, status: "success", clients: checked.clients, error: null });
+        // Reuse the ticket for opening and creating clients.
+        setPassword("");
+        setRemember(false);
+        setCheckResult({ charset: credentials.charset, status: "success", clients: checked.clients, error: null });
         void updatePrefs({ ...latestPrefs.current, p4Port: credentials.port, p4User: credentials.user })
           .catch((error: unknown) => toast.error(t("desktop.cloneRepositoryDialog.connection_preferences_not_saved", { message: errorMessage(error) })));
       },
@@ -90,7 +102,7 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
         checkingRequest.current = false;
         const detail = connectionError(error);
         setCheckResult({
-          scope: credentials,
+          charset: credentials.charset,
           status: "error",
           clients: null,
           error: detail,
@@ -159,7 +171,7 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
               value={port}
               onChange={(event) => {
                 setPort(event.target.value);
-                forgetCheck();
+                resetLogin();
               }}
               placeholder="ssl:perforce.example.com:1666"
             />
@@ -174,7 +186,7 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
                 value={user}
                 onChange={(event) => {
                   setUser(event.target.value);
-                  forgetCheck();
+                  resetLogin();
                 }}
               />
             </div>
@@ -183,10 +195,12 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
               <Input
                 id="p4-password"
                 type="password"
+                autoComplete="off"
                 disabled={cloning || checking}
                 value={password}
                 onChange={(event) => {
                   setPassword(event.target.value);
+                  if (!event.target.value) setRemember(false);
                   forgetCheck();
                 }}
                 placeholder={t("desktop.cloneRepositoryDialog.optional")}
@@ -208,6 +222,7 @@ export function P4CloneForm({ cloning, setCloning, onOpenChange }: CloneFormProp
               </span>
               {t("desktop.cloneRepositoryDialog.check_connection")}</Button>
           </div>
+          <P4RememberLogin account={credentials} checked={remember} onChange={setRemember} disabled={cloning || checking || !password} />
           <span role="status" className="sr-only">{checkStatus}</span>
           <div className="grid gap-2">
             <Label>{t("desktop.cloneRepositoryDialog.client")}</Label>

@@ -158,9 +158,12 @@ export interface P4OperationPreview {
   target: string;
 }
 
-export interface P4Auth {
+export interface P4Account {
   port: string;
   user: string;
+}
+
+export interface P4Auth extends P4Account {
   password: string;
   charset: string;
 }

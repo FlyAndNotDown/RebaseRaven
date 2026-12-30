@@ -272,6 +272,27 @@ describe("Perforce workspaces", () => {
     expect(button("Check the connection first").disabled).toBe(true);
   });
 
+  it("saves only on request and reuses the new ticket for client discovery", async () => {
+    const port = "ssl:server.example.com:1666";
+    const remember = vi.spyOn(p4Api, "rememberLogin").mockResolvedValue(true);
+    await input("p4-port", port);
+    await input("p4-password", "sample");
+    const box = dialog().querySelector<HTMLButtonElement>('[role="checkbox"]')!;
+    await act(async () => box.click());
+    await input("p4-user", "another");
+    expect(field("p4-password").value).toBe("");
+    expect(box.getAttribute("aria-checked")).toBe("false");
+    await input("p4-password", "new value");
+    await act(async () => box.click());
+    await chooseClient("project");
+    const next = { ...auth, port, user: "another" };
+    expect(remember).toHaveBeenCalledExactlyOnceWith({ ...next, password: "new value" });
+    expect(p4Api.checkConnection).toHaveBeenCalledExactlyOnceWith(next);
+    expect(field("p4-password").value).toBe("");
+    await click("Open");
+    expect(p4Api.prepareClient).toHaveBeenCalledExactlyOnceWith(next, "project");
+  });
+
   it("allows retrying a failed login and still opens when preferences cannot be saved", async () => {
     vi.mocked(p4Api.checkConnection).mockRejectedValueOnce({ code: "p4LoginRequired" });
     workspace.updatePrefs.mockRejectedValueOnce(new Error("Read only"));
@@ -283,7 +304,9 @@ describe("Perforce workspaces", () => {
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Read only"));
     expect(workspace.updatePrefs).toHaveBeenCalledExactlyOnceWith(workspace.prefs);
     await click("Open");
-    expect(p4Api.prepareClient).toHaveBeenCalledExactlyOnceWith({ ...auth, password: " sample " }, "project");
+    expect(p4Api.checkConnection).toHaveBeenLastCalledWith({ ...auth, password: " sample " });
+    expect(field("p4-password").value).toBe("");
+    expect(p4Api.prepareClient).toHaveBeenCalledExactlyOnceWith(auth, "project");
     expect(openPath).toHaveBeenCalledExactlyOnceWith("/sample/project", "perforce");
     expect(workspace.endActivity).toHaveBeenCalledExactlyOnceWith("opening");
     expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);

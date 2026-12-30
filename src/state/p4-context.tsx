@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { runAbortableActivity } from "@/lib/activity";
 import type { P4IntegrationInitial, P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";
 import { p4Api } from "@/lib/p4";
+import { withConnectionLogin } from "./p4-credentials";
 import { sameRepoPath } from "@/lib/format";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { sameP4Connection, shownFile, type PendingShelf, type P4ResolveRequest, type P4View } from "@/state/p4-session";
@@ -165,7 +166,7 @@ export interface P4ContextValue {
   reconnect: () => void;
   connectionOpen: boolean;
   setConnectionOpen: (open: boolean) => void;
-  saveConnection: (edit: P4Auth & { client: string }) => Promise<void>;
+  saveConnection: (edit: P4Auth & { client: string }, remember?: boolean) => Promise<void>;
   workspaceOpen: boolean;
   setWorkspaceOpen: (open: boolean) => void;
   switchStream: (target?: string) => void;
@@ -366,9 +367,10 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const saveWorkspace = useCallback((edit: P4WorkspaceEdit, fingerprint: string) =>
     saveClient(t("p4.savingWorkspace"), c => guard(c, () => p4Api.saveWorkspace(c, edit, fingerprint))), [guard, saveClient]);
 
-  const saveConnection = useCallback((edit: P4Auth & { client: string }) =>
+  const saveConnection = useCallback((edit: P4Auth & { client: string }, remember = false) =>
     saveClient(t("p4.savingConnection"), async () => ({
-      root: await p4Api.prepareClient(edit, edit.client), client: edit.client,
+      root: await withConnectionLogin(edit, remember, auth => p4Api.prepareClient(auth, edit.client)),
+      client: edit.client,
     }), edit.client), [saveClient]);
 
   const { read, queries, diffQueries } = useP4Queries(sessionRef, guard, ignoreWhitespace);

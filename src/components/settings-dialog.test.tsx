@@ -2,6 +2,7 @@
 import { stubResizeObserver } from "@/test/resize-observer";
 import { dispatchText } from "@/test/input";
 import { gitApi } from "@/lib/git";
+import { p4Api } from "@/lib/p4";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -27,9 +28,23 @@ beforeEach(() => {
   actions.load.mockReturnValue(new Promise(done => {resolve=done;}));
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
-afterEach(async () => {await act(async () => root.unmount());container.remove();vi.unstubAllGlobals();});
+afterEach(async () => {await act(async () => root.unmount());container.remove();vi.unstubAllGlobals();vi.restoreAllMocks();});
 async function render(section:"general"|"git"|"perforce"="general") {await act(async () => root.render(<TooltipProvider><SettingsDialog open initialSection={section} onOpenChange={() => {}} /></TooltipProvider>));}
 async function click(text:string) {await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent?.trim() === text)!.click());}
+
+it("forgets only the selected Perforce account and keeps failed removals visible", async () => {
+  const account = { user: "alice", port: "ssl:server.example.com:1666" };
+  vi.spyOn(p4Api, "savedLogins").mockResolvedValue([account, {...account, user: "bob"}]);
+  const forget = vi.spyOn(p4Api, "forgetLogin").mockRejectedValueOnce(new Error("locked")).mockResolvedValue(undefined);
+  await render("perforce");
+  await act(async () => resolve(data()));
+  await click("Forget");
+  expect(document.body.textContent).toContain("Could not manage saved passwords");
+  await click("Forget");
+  expect(forget.mock.calls).toEqual([[account], [account]]);
+  expect(document.body.textContent).not.toContain("alice @");
+  expect(document.body.textContent).toContain("bob @");
+});
 
 it("shows loading placeholders instead of temporary application and preference values", async () => {
   await render();

@@ -543,7 +543,14 @@ fn command_failure(stdout: &str, stderr: &str) -> AppError {
 
 fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::process::Output> {
     let program = require_p4()?;
-    let mut command = prepared(program, env, args);
+    run_command(prepared(program, env, args), args, input)
+}
+
+fn run_command(
+    mut command: Command,
+    args: &[&str],
+    input: Option<&str>,
+) -> AppResult<std::process::Output> {
     let mut trace = CommandTrace::new(diagnostic_code(args), &command);
     let result = if let Some(input) = input {
         crate::command_io::output_with_input(&mut command, input.as_bytes(), p4_start_error)
@@ -766,7 +773,8 @@ pub fn login(env: &P4Env, password: &str) -> AppResult<()> {
     }
     let mut bare = env.clone();
     bare.client.clear();
-    let output = run_p4(&bare, &["login"], Some(&format!("{password}\n")))?;
+    let input = zeroize::Zeroizing::new(format!("{password}\n"));
+    let output = run_p4(&bare, &["login"], Some(&input))?;
     if output.status.success() {
         return Ok(());
     }
@@ -780,6 +788,43 @@ pub fn login(env: &P4Env, password: &str) -> AppResult<()> {
     } else {
         message
     }))
+}
+
+/// Never let a workspace choose the trust store, ticket file, or SSO helper
+/// for a saved login. Keep the same executable for the check and login.
+pub(super) fn credential_command(
+    program: &Path,
+    env: &P4Env,
+    password: Option<&str>,
+) -> AppResult<()> {
+    let args: &[&str] = if password.is_some() {
+        &["login"]
+    } else {
+        &["-ztag", "login", "-s"]
+    };
+    let mut command = prepared(program.to_owned(), env, args);
+    command.env("P4CONFIG", "").env("P4LOGINSSO", "");
+    let input = password.map(|value| zeroize::Zeroizing::new(format!("{value}\n")));
+    let output = run_command(command, args, input.as_ref().map(|s| s.as_str()))?;
+    let message = output_message(&output);
+    reject_untrusted_server(&message)?;
+    if output.status.success() {
+        if password.is_none() {
+            // A server without authentication can return success with no ticket.
+            let ticket = super::parse::ztag_records(&message).any(|row| {
+                row.get("User") == Some(&env.user) && row.contains_key("TicketExpiration")
+            });
+            if !ticket {
+                return Err(AppError::msg("Could not confirm the Perforce ticket."));
+            }
+        }
+        return Ok(());
+    }
+    if needs_login(&message) || message.to_ascii_lowercase().contains("password incorrect") {
+        return Err(AppError::P4Login);
+    }
+    // Never forward arbitrary output from a process that received a secret.
+    Err(AppError::msg("Perforce login failed."))
 }
 
 fn output_message(output: &std::process::Output) -> String {
