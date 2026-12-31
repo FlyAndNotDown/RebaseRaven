@@ -34,6 +34,18 @@ pub enum HttpPolicy {
 }
 
 impl HttpPolicy {
+    pub fn client_builder(&self) -> ClientBuilder {
+        // Standalone requests can run before the updater installs its TLS provider.
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            #[expect(
+                deprecated,
+                reason = "Match the ring provider used by tauri-plugin-updater"
+            )]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
+        self.apply(Client::builder())
+    }
+
     pub fn apply(&self, builder: ClientBuilder) -> ClientBuilder {
         match self {
             Self::Direct => builder.no_proxy(),
@@ -92,12 +104,8 @@ pub fn policy_from_preferences(prefs: &AppPrefs) -> AppResult<HttpPolicy> {
 }
 
 pub fn client_from_preferences(prefs: &AppPrefs) -> AppResult<Client> {
-    // The updater selects this provider too, but avatars can be requested before a check.
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
     policy_from_preferences(prefs)?
-        .apply(Client::builder())
+        .client_builder()
         .user_agent(concat!("RebaseRaven/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))

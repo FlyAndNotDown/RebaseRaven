@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Node.js 22.13+ on the 22.x line, 24.x, or 26+, with npm.
+- Node.js 22.22.2+ (22.x), 24.15.0+ (24.x), or 26+, with npm.
 - Stable Rust, with `rustfmt` and `clippy`.
 - Git; the Perforce CLI (`p4`) is needed only for Perforce workspaces.
 - The [Tauri 2 platform prerequisites](https://v2.tauri.app/start/prerequisites/).

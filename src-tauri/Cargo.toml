@@ -25,11 +25,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 log = "0.4"
 log4rs = { version = "1.4", default-features = false, features = ["file_appender", "rolling_file_appender", "compound_policy", "fixed_window_roller"] }
 thiserror = "2"
-base64 = "0.22"
-notify = "6.1"
+base64 = "0.23"
+notify = "9.0.1"
 getrandom = "0.4"
 regex = "1"
-tauri-plugin-opener = "=2.5.3"
+tauri-plugin-opener = "=2.7.3"
 tempfile = "3"
 url = "2"
 zeroize = "1.9"
@@ -37,7 +37,7 @@ keyring-core = "1.1.1"
 zip = { version = "9", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.30", features = ["signal", "process"] }
+nix = { version = "0.32", features = ["signal", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }

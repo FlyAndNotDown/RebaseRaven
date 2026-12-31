@@ -56,7 +56,7 @@
 
 ## 从源码构建
 
-准备 Node.js 22.13+（22.x）、24.x 或 26+，稳定版 Rust，以及
+准备 Node.js 22.22.2+（22.x）、24.15.0+（24.x）或 26+，稳定版 Rust，以及
 [Tauri 平台依赖](https://v2.tauri.app/start/prerequisites/)。
 在 Linux 上构建时，还需要安装对应的 Linux 平台依赖。
 

@@ -40,13 +40,13 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
       - name: Preflight
         id: validate
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           RELEASE_TAG: ${{ inputs.version }}
         with:
@@ -79,7 +79,7 @@ jobs:
           persist-credentials: false
       - name: Create draft
         id: draft
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         with:
@@ -124,7 +124,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
@@ -136,10 +136,10 @@ jobs:
         run: |
           $staging = Join-Path $env:RUNNER_TEMP 'tauri-installer-tools'
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
-          # Pins follow the NSIS toolset bundled with Tauri CLI 2.12.4.
+          # Match tauri-bundler 2.11.1, shipped with Tauri CLI 2.13.1.
           $tools = @(
             @{ Repo = 'tauri-apps/binary-releases'; Tag = 'nsis-3.13'; File = 'nsis-3.13.zip'; Hash = 'BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8' },
-            @{ Repo = 'tauri-apps/nsis-tauri-utils'; Tag = 'nsis_tauri_utils-v0.5.3'; File = 'nsis_tauri_utils.dll'; Hash = '5BA143B5DB4A87D32D6E7802E033330AAE56CBCEABE0D1E3BA41948385AD4709' }
+            @{ Repo = 'tauri-apps/nsis-tauri-utils'; Tag = 'nsis_tauri_utils-v0.6.1'; File = 'nsis_tauri_utils.zip'; Hash = '83AEDE92017AC290A7F2BD606B01950CAB2C0E88093D5F2DC9D2AE83BD94DB96' }
           )
           foreach ($tool in $tools) {
             gh release download $tool.Tag --repo $tool.Repo --pattern $tool.File --dir $staging --clobber
@@ -150,13 +150,11 @@ jobs:
             }
           }
           Expand-Archive -LiteralPath (Join-Path $staging 'nsis-3.13.zip') -DestinationPath $staging -Force
-          $cache = Join-Path $env:LOCALAPPDATA 'tauri/NSIS'
-          New-Item -ItemType Directory -Force -Path (Split-Path $cache) | Out-Null
-          if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Recurse -Force }
-          Move-Item -LiteralPath (Join-Path $staging 'nsis-3.13') -Destination $cache
-          $plugins = Join-Path $cache 'Plugins/x86-unicode/additional'
-          New-Item -ItemType Directory -Force -Path $plugins | Out-Null
-          Copy-Item -LiteralPath (Join-Path $staging 'nsis_tauri_utils.dll') -Destination $plugins
+          # Prefer the verified compiler over any makensis already on the runner's PATH.
+          $nsis = Join-Path $staging 'nsis-3.13'
+          "NSIS_PATH=$nsis" >> $env:GITHUB_ENV
+          $plugins = Join-Path $env:LOCALAPPDATA 'tauri/NSIS-plugins/nsis_tauri_utils-0.6.1'
+          Expand-Archive -LiteralPath (Join-Path $staging 'nsis_tauri_utils.zip') -DestinationPath $plugins -Force
       - name: Rust
         run: |
           rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
@@ -171,7 +169,7 @@ jobs:
       - name: Version check
         run: npm run check:version
       - name: Build packages
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -207,7 +205,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Publish release
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
           RELEASE_ID: ${{ needs.draft.outputs.release_id }}
