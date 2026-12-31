@@ -6,13 +6,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLanguagePreference } from "@/i18n";
 import { gitApi } from "@/lib/git";
+import type { StatusSnapshot } from "@/types/git";
 import { defaultPrefs } from "@/lib/prefs";
 import { useRepoChanged } from "@/state/use-repo-changed";
 import { TooltipProvider } from "./ui/tooltip";
 import { FilesBrowser } from "./files-browser";
 
 const state = {
-  snapshot: { repo: { path: "/project" } },
+  snapshot: { repo: { path: "/project" }, status: { staged: [], unstaged: [] } as StatusSnapshot },
   prefs: { ...defaultPrefs, gitAvatarProvider: "builtin" },
   openInEditor: vi.fn(),
   fileFocus: null as { path: string; mode: "browse" | "history"; nonce: number } | null,
@@ -40,6 +41,7 @@ beforeEach(() => {
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   state.fileFocus = null;
+  state.snapshot.status = { staged: [], unstaged: [] };
   vi.spyOn(gitApi, "listDirectory").mockImplementation(async (_, path) => path
     ? [{ name: "note.txt", path: "src/note.txt", kind: "regular", dir: false, ignored: false }]
     : [{ name: "src", path: "src", kind: "regular", dir: true, ignored: false }]);
@@ -119,6 +121,41 @@ it("keeps cached non-matches out of automatically expanded search ancestors", as
   expect(host.textContent).toContain("note.txt");
   expect(gitApi.listDirectory).toHaveBeenCalledTimes(2);
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("shows the LFS mark on unchanged files and gives changes priority in both views", async () => {
+  const path = "scene.bin";
+  vi.mocked(gitApi.listDirectory).mockResolvedValue([{ path, name: path, kind: "lfs", dir: false, ignored: false }]);
+  vi.spyOn(gitApi, "openFilePreview").mockResolvedValue({ file: { binary: true, text: "" }, blame: null, close: () => undefined });
+  await render();
+  await click('[data-tree-path="scene.bin"]');
+  expect(host.querySelectorAll('[role="img"][aria-label="Git LFS"]')).toHaveLength(2);
+  state.snapshot.status = { staged: [], unstaged: [{ path, oldPath: null, staged: false, kind: "modified" }] };
+  await render();
+  expect(host.querySelectorAll('[role="img"][aria-label="Modified"]')).toHaveLength(2);
+  expect(host.querySelector('[role="img"][aria-label="Git LFS"]')).toBeNull();
+});
+
+it("uses working changes before staged ones in the tree, search and file header", async () => {
+  vi.useFakeTimers();
+  const path = "src/note.txt";
+  const staged = [{ path, oldPath: null, staged: true, kind: "added" }];
+  state.snapshot.status = { staged, unstaged: [{ path, oldPath: null, staged: false, kind: "modified" }] };
+  vi.spyOn(gitApi, "openFilePreview").mockResolvedValue({ file: { binary: true, text: "" }, blame: null, close: () => undefined });
+  vi.spyOn(gitApi, "openFileSearch").mockResolvedValue({
+    page: async () => ({ hits: [{ path, dir: false, kind: "regular" }], cursor: "", resumed: false, truncated: false }),
+    close: async () => {},
+  });
+  await render();
+  await click('[data-tree-path="src"]');
+  await click('[data-tree-path="src/note.txt"]');
+  expect(host.querySelectorAll('[role="img"][aria-label="Modified"]')).toHaveLength(2);
+  await search("note");
+  expect(host.querySelectorAll('[data-tree-path="src/note.txt"] [aria-label="Modified"]')).toHaveLength(2);
+  state.snapshot.status = { staged, unstaged: [] };
+  await render();
+  expect(host.querySelectorAll('[role="img"][aria-label="Added"]')).toHaveLength(3);
+  expect(gitApi.listDirectory).toHaveBeenCalledTimes(2);
 });
 
 it("opens a nested file, retries a failed preview and closes without collapsing its folder", async () => {

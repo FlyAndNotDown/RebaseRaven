@@ -98,6 +98,10 @@ export function P4Pending() {
 
   const selected = p4.pending.find(change => change.id === p4.selectedChange);
   const selectedShelf = p4.pendingShelves[p4.selectedChange];
+  const selectedFiles = p4.selectedShelved
+    ? selectedShelf?.status === "ready" ? selectedShelf.detail.files : undefined
+    : selected?.files;
+  const selectedFile = useMemo(() => selectedFiles?.find(file => file.depotPath === p4.selectedFile), [selectedFiles, p4.selectedFile]);
   const needsShelf = selected?.shelved && (!p4.selectedFile || p4.selectedShelved);
   const { loadPendingShelf } = p4;
   useEffect(() => {
@@ -424,6 +428,7 @@ export function P4Pending() {
             <DiffReadError message={p4.diffError} retry={p4.retryDiff} />
           ) : (
             <P4Diff
+              file={selectedFile}
               fileSource={p4.selectedFile ? p4.selectedShelved ? {kind:"shelf",path:p4.selectedFile,changeId:p4.selectedChange} : {kind:"opened",path:p4.selectedFile} : undefined}
               diff={p4.diff}
               loading={p4.diffLoading || Boolean(needsShelf && selectedShelf?.status !== "ready")}

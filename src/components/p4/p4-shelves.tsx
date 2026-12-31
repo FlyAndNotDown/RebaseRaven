@@ -13,12 +13,12 @@ import { ChangeBadge } from "@/components/p4/change-badge";
 import { P4Diff } from "@/components/p4/p4-diff";
 import { P4FilterMenu, withCurrent } from "@/components/p4/p4-filter-menu";
 import { P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
-import { FileStatusIcon } from "@/components/p4/file-status-icon";
+import { FileStatusIcon } from "@/components/file-status-icon";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { changeSummary, p4ActionStatus, sharedDepotDirectory } from "@/lib/p4";
+import { changeSummary, p4FileStatus, sharedDepotDirectory } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
@@ -59,6 +59,7 @@ function ShelfBrowser() {
   const detailId = detail?.id ?? "";
   const { viewportRef, visible, padding } = useFileWindow(detail?.files ?? [], 28);
   const directory = useMemo(() => sharedDepotDirectory(detail?.files ?? []), [detail?.files]);
+  const selectedFile = useMemo(() => detail?.files.find(entry => entry.depotPath === file), [detail, file]);
   const loadDiff = useMemo(() => detailId && file ? (signal: AbortSignal) => shelfDiff(file, detailId, signal) : null,
     [detailId, file, shelfDiff]);
   const { result, loading: diffLoading, retry } = useReadRequest(loadDiff);
@@ -200,7 +201,7 @@ function ShelfBrowser() {
                   </button> : null}
                   <div style={padding}>
                     {visible.map(entry => <button key={entry.depotPath} type="button" aria-label={entry.depotPath} onClick={() => setFile(entry.depotPath)} className={cn("flex h-7 w-full items-center gap-2 px-3 text-left text-xs hover:bg-muted/50", file === entry.depotPath && "bg-muted/60")}>
-                      <FileStatusIcon status={p4ActionStatus(entry.action)} />
+                      <FileStatusIcon status={p4FileStatus(entry)} withTip />
                       <ShelfFilePath path={entry.depotPath} directory={directory} />
                     </button>)}
                   </div>
@@ -213,6 +214,7 @@ function ShelfBrowser() {
                 <DiffReadError message={p4DisplayError(result.error)} retry={retry} />
               ) : (
                 <P4Diff fileSource={file ? {kind:"shelf",path:file,changeId:detail.id} : undefined}
+                  file={selectedFile}
                   diff={result?.value ?? null} loading={diffLoading} empty={t("p4.noTextDifferences")} />
               )}
             </ResizablePanel>

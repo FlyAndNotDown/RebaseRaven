@@ -1,12 +1,12 @@
 import { type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { PendingDragFile } from "@/state/p4-mutations";
 import type { P4File, P4RevertFile } from "@/types/p4";
-import { FileStatusIcon } from "@/components/p4/file-status-icon";
+import { FileStatusIcon, fileStatusLabel } from "@/components/file-status-icon";
 import { FileStatusTip, fileStatusText } from "@/components/p4/file-status-tip";
 import { LazyContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/i18n";
-import { depotBase, p4ActionStatus } from "@/lib/p4";
+import { depotBase, p4FileStatus } from "@/lib/p4";
 import { cn } from "@/lib/utils";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 
@@ -68,7 +68,7 @@ export function PendingFiles({
   onContextMenu?: (file: PendingDragFile) => void;
   menu?: (entry: PendingFile, file: PendingDragFile) => ReactNode;
 }) {
-  useTranslation();
+  const { t } = useTranslation();
   const windowed = useWindowedRows(files.length, FILE_ROW_HEIGHT, 12, 800, viewport);
   const virtual = viewport !== undefined;
   const visible = virtual ? files.slice(windowed.start, windowed.end) : files;
@@ -76,6 +76,7 @@ export function PendingFiles({
     {virtual && windowed.before > 0 ? <div aria-hidden style={{ height: windowed.before }} /> : null}
     {visible.map((file) => {
     const drag = { change: changeId, path: file.depotPath, shelved: file.shelved };
+    const status = p4FileStatus(file);
     const active =
       picked.size > 0
         ? picked.has(rowKey(drag))
@@ -92,11 +93,11 @@ export function PendingFiles({
         onPointerDown={(event) => onPointerDown(event, drag)}
         onContextMenu={() => onContextMenu?.(drag)}
       >
-        <FileStatusIcon status={file.status || p4ActionStatus(file.action)} className="mr-1" />
+        <FileStatusIcon status={status} />
         <span className="min-w-0 flex-1 truncate font-mono">{depotBase(file.depotPath)}</span>
       </button>
     );
-    const text = fileStatusText(file.depotPath, file.detail, file.action);
+    const text = fileStatusText(file.depotPath, file.detail, fileStatusLabel(status, t) || file.action);
     const tip = text ? <FileStatusTip text={text} /> : undefined;
     const key = `${file.depotPath}:${file.shelved ? "shelf" : "open"}`;
     if (menu) {

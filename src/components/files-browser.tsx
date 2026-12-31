@@ -14,7 +14,7 @@ import { FolderOpenIcon, SquarePenIcon, XIcon } from "lucide-react";
 import { HistoryMetadata } from "@/components/revision-meta";
 import { BuiltinAvatar } from "@/components/builtin-avatar";
 import { DiffLines } from "@/components/diff-viewer";
-import { FileTreeFilter, FilteredFileTree, VirtualFileTree, type FileTreeEntry } from "@/components/file-tree";
+import { FileTreeFilter, FilteredFileTree, TreeFileIcon, VirtualFileTree, type FileTreeEntry } from "@/components/file-tree";
 import { ImageDiff, isImagePath } from "@/components/image-diff";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DiffSkeleton, FileTreeSkeleton, HistorySkeleton } from "@/components/skeletons";
@@ -57,6 +57,15 @@ export function FilesBrowser() {
     () => new Set(fileFocus ? ancestorDirs(fileFocus.path) : []),
   );
   const [path, setPath] = useState<string | null>(fileFocus?.path ?? null);
+  const [selectedEntry, setSelectedEntry] = useState<FileTreeEntry>();
+  const status = useGitSelect(state => state.snapshot?.status);
+  const fileStatuses = useMemo(() => {
+    const byPath = new Map<string, string>();
+    // The browser shows the working copy when both sides have changes.
+    for (const file of status?.staged ?? []) byPath.set(file.path, file.kind);
+    for (const file of status?.unstaged ?? []) byPath.set(file.path, file.kind);
+    return byPath;
+  }, [status]);
   const [query, setQuery] = useState("");
   const fileQuery = useGitFileSearch(repoPath, query);
   const searchNodes = useMemo<SearchNode[]>(
@@ -116,6 +125,8 @@ export function FilesBrowser() {
                 entries={entries}
                 open={open}
                 selected={path}
+                onSelectedEntry={fileQuery.active ? undefined : setSelectedEntry}
+                fileStatuses={fileStatuses}
                 loading={loadingDirs}
                 menu={fileMenu}
                 onToggle={(dir) => {
@@ -146,6 +157,8 @@ export function FilesBrowser() {
                     nodes={searchNodes}
                     toPath={relativePath}
                     selected={path}
+                    onSelectedEntry={setSelectedEntry}
+                    fileStatuses={fileStatuses}
                     menu={fileMenu}
                     onOpenFile={(next) => {
                       setPath(next);
@@ -175,6 +188,7 @@ export function FilesBrowser() {
         ) : (
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <div className="flex h-10 shrink-0 items-center gap-2 border-b px-3">
+              <TreeFileIcon kind={selectedEntry?.path === path ? selectedEntry.kind : undefined} status={fileStatuses.get(path)} withTip />
               <PathLabel path={path} className="flex-1 text-xs" />
               <HoverTip label={t("git-files.openEditor")}>
                 <Button

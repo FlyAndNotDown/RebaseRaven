@@ -5,12 +5,12 @@ import { ChangeBadge } from "@/components/p4/change-badge";
 import { CommitMessage } from "@/components/commit-message";
 import { AuthorAvatar } from "@/components/author-avatar";
 import { CommitFilesSkeleton, FileRowsSkeleton } from "@/components/skeletons";
-import { FileStatusIcon } from "@/components/p4/file-status-icon";
+import { FileStatusIcon } from "@/components/file-status-icon";
 import { P4StreamName } from "./p4-path-labels";
 import { HoverTip } from "@/components/ui/tooltip";
 import { t, useTranslation } from "@/i18n";
 import { formatAbsoluteTime, formatExactTime } from "@/lib/format";
-import { depotBase, p4ActionStatus } from "@/lib/p4";
+import { depotBase, p4FileStatus } from "@/lib/p4";
 import { cn } from "@/lib/utils";
 import type { P4Changelist } from "@/types/p4";
 
@@ -97,7 +97,7 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
                 )}
                 onClick={() => onSelect(item.depotPath)}
               >
-                <FileStatusIcon status={item.status || p4ActionStatus(item.action)} />
+                <FileStatusIcon status={p4FileStatus(item)} withTip />
                 <span className="min-w-0 flex-1 truncate font-mono" title={item.depotPath}>{depotBase(item.depotPath)}</span>
                 {item.binary || binaryPath === item.depotPath ? (
                   <span className="shrink-0 text-muted-foreground">{t("p4.binary")}</span>

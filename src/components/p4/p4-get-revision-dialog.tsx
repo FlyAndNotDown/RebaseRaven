@@ -5,7 +5,8 @@ import { t, useTranslation } from "@/i18n";
 import { memo, type ReactNode, useCallback, useEffect, useId, useState } from "react";
 import { useDialogAction } from "@/components/use-dialog-action";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FileIcon, FolderIcon, Loader2Icon, PlusIcon, Trash2Icon } from "lucide-react";
+import { FolderIcon, Loader2Icon, PlusIcon, Trash2Icon } from "lucide-react";
+import { FileStatusIcon } from "@/components/file-status-icon";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -54,10 +55,9 @@ const RevisionTargets = memo(function RevisionTargets({ targets, root, disabled,
 }) {
   const { t } = useTranslation();
   function renderTarget(item: P4RevisionPath) {
-    const Icon = item.recursive ? FolderIcon : FileIcon;
     const label = relativeToRoot(root, item.path) || item.path;
     return <div key={`${item.path}:${item.recursive}`} className="flex h-9 items-center gap-2 px-2 text-xs">
-      <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+      {item.recursive ? <FolderIcon className="size-4 shrink-0 text-muted-foreground" /> : <FileStatusIcon />}
       <PathLabel path={item.recursive ? `${label}/...` : label} title={item.path} className="flex-1" />
       <HoverTip label={t("common.remove")}>
         <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label={t("common.remove")} onClick={() => onRemove(item)}>

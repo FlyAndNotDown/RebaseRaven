@@ -1,7 +1,8 @@
 import type { GitFileKind } from "@/types/git";
 import { t, useTranslation } from "@/i18n";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FileBoxIcon, FolderGit2Icon, ChevronRightIcon, FileIcon, FolderIcon, FolderOpenIcon, LoaderCircleIcon, SearchIcon } from "lucide-react";
+import { FolderGit2Icon, ChevronRightIcon, FolderIcon, FolderOpenIcon, LoaderCircleIcon, SearchIcon } from "lucide-react";
+import { FileStatusIcon, fileStatusLabel } from "@/components/file-status-icon";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -19,7 +20,7 @@ export interface FileTreeEntry {
   name: string;
   dir: boolean;
   ignored?: boolean;
-  icon?: ReactNode;
+  status?: string;
   iconTitle?: ReactNode;
 }
 
@@ -29,6 +30,8 @@ interface FileTreeProps {
   entries: Record<string, FileTreeEntry[]>;
   open: Set<string>;
   selected: string | null;
+  onSelectedEntry?: (entry: FileTreeEntry) => void;
+  fileStatuses?: ReadonlyMap<string, string>;
   onToggle: (dir: string) => void;
   onOpenFile: (path: string) => void;
   onOpenDirectory?: (path: string) => void;
@@ -65,8 +68,14 @@ export function FileTreeRoot({
 
 /** A scrolling tree that mounts one screen of rows, regardless of folder size. */
 export function VirtualFileTree(props: FileTreeProps) {
-  const { dir, depth, entries, open, selected } = props;
+  const { dir, depth, entries, open, selected, onSelectedEntry } = props;
   const rows = useMemo(() => fileTreeRows(entries, open, dir, depth), [entries, open, dir, depth]);
+  const index = useMemo(() => selected ? rows.findIndex(row => row.entry.path === selected) : -1, [rows, selected]);
+  const selectedEntry = rows[index]?.entry;
+  // The selected file may acquire a status after its directory names have loaded.
+  useLayoutEffect(() => {
+    if (selectedEntry && !selectedEntry.dir) onSelectedEntry?.(selectedEntry);
+  }, [onSelectedEntry, selectedEntry]);
   const windowed = useWindowedRows(rows.length, 28, 10, 640);
   const revealed = useRef<{path: string; key?: number} | null>(null);
   const viewportHeight = windowed.viewport?.clientHeight ?? 0;
@@ -77,7 +86,6 @@ export function VirtualFileTree(props: FileTreeProps) {
       return;
     }
     if (!viewport || viewportHeight === 0 || (selected === revealed.current?.path && props.revealKey === revealed.current.key)) return;
-    const index = rows.findIndex((row) => row.entry.path === selected);
     if (index < 0) return;
     revealed.current = {path: selected, key: props.revealKey};
     const top = index * 28;
@@ -85,7 +93,7 @@ export function VirtualFileTree(props: FileTreeProps) {
     else if (top + 28 > viewport.scrollTop + viewport.clientHeight) {
       viewport.scrollTo({ top: top + 28 - viewport.clientHeight });
     }
-  }, [rows, selected, props.revealKey, windowed.viewport, viewportHeight]);
+  }, [index, selected, props.revealKey, windowed.viewport, viewportHeight]);
   return (
     <ScrollArea className="min-h-0 flex-1" viewportRef={windowed.viewportRef} scrollbars="vertical">
       <div style={{ paddingTop: windowed.before, paddingBottom: windowed.after }}>
@@ -104,8 +112,8 @@ export function VirtualFileTree(props: FileTreeProps) {
 }
 
 function TreeRow({
-  item, depth, expanded, selected, onToggle, onOpenFile, onOpenDirectory, trailing, menu, loading,
-}: Pick<FileTreeProps, "depth" | "selected" | "onToggle" | "onOpenFile" | "onOpenDirectory" | "trailing" | "menu" | "loading"> & {
+  item, depth, expanded, selected, onToggle, onOpenFile, onOpenDirectory, trailing, menu, loading, fileStatuses,
+}: Pick<FileTreeProps, "depth" | "selected" | "onToggle" | "onOpenFile" | "onOpenDirectory" | "trailing" | "menu" | "loading" | "fileStatuses"> & {
   item: FileTreeEntry;
   expanded: boolean;
 }) {
@@ -113,7 +121,8 @@ function TreeRow({
   const busy = loading?.has(item.path) ?? false;
   const selectableDirectory = item.dir && !!onOpenDirectory;
   const kind = item.kind === "submodule" ? t("git-files.submodule") : item.kind === "lfs" ? t("git.lfs.title") : "";
-  const tip = item.iconTitle || [item.name, kind, item.ignored ? t("git-files.ignored") : ""].filter(Boolean).join(" · ");
+  const status = !item.dir ? fileStatuses?.get(item.path) ?? item.status : undefined;
+  const tip = item.iconTitle || [item.name, kind, fileStatusLabel(status, t), item.ignored ? t("git-files.ignored") : ""].filter(Boolean).join(" · ");
   const row = (
     <button
       type="button"
@@ -143,16 +152,10 @@ function TreeRow({
           ) : (
             <span className="size-3.5 shrink-0" />
           )}
-          {item.kind === "submodule" ? <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" aria-label={t("git-files.submodule")} /> : item.kind === "lfs" ? <FileBoxIcon className="size-3.5 shrink-0 text-muted-foreground" aria-label={t("git.lfs.title")} /> : item.dir ? (
-            expanded ? (
-              <FolderOpenIcon className="size-3.5 shrink-0" />
-            ) : (
-              <FolderIcon className="size-3.5 shrink-0" />
-            )
-          ) : item.icon ? (
-            <span className="inline-flex shrink-0">{item.icon}</span>
+          {item.dir && item.kind !== "submodule" ? (
+            expanded ? <FolderOpenIcon className="size-4 shrink-0" /> : <FolderIcon className="size-4 shrink-0" />
           ) : (
-            <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            <TreeFileIcon kind={item.kind} status={status} />
           )}
           <span className="min-w-0 truncate font-mono">{item.name}</span>
         </span>
@@ -175,6 +178,11 @@ function TreeRow({
       {menu(item)}
     </ContextMenu>
   ) : target;
+}
+
+export function TreeFileIcon({ kind, status, withTip }: { kind?: GitFileKind; status?: string; withTip?: boolean }) {
+  if (kind === "submodule") return <FolderGit2Icon className="size-4 shrink-0 text-muted-foreground" aria-label={t("git-files.submodule")} />;
+  return <FileStatusIcon status={status ?? (kind === "lfs" ? "lfs" : undefined)} withTip={withTip} />;
 }
 
 export function FileTreeFilter({
@@ -279,6 +287,8 @@ export function FilteredFileTree({
   nodes,
   toPath,
   selected,
+  onSelectedEntry,
+  fileStatuses,
   onOpenFile,
   onOpenDirectory,
   onLoadDir,
@@ -290,6 +300,8 @@ export function FilteredFileTree({
   nodes: SearchNode[];
   toPath: (relative: string) => string;
   selected: string | null;
+  onSelectedEntry?: (entry: FileTreeEntry) => void;
+  fileStatuses?: ReadonlyMap<string, string>;
   onOpenFile: (path: string) => void;
   onOpenDirectory?: (path: string) => void;
   menu?: (entry: FileTreeEntry) => ReactNode;
@@ -353,6 +365,8 @@ export function FilteredFileTree({
       entries={entries}
       open={open}
       selected={selected}
+      onSelectedEntry={onSelectedEntry}
+      fileStatuses={fileStatuses}
       onToggle={toggle}
       onOpenFile={onOpenFile}
       onOpenDirectory={onOpenDirectory}

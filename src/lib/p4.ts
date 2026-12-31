@@ -273,14 +273,19 @@ export function changeSummary(description: string): string {
     .find((line) => line.length > 0) ?? "";
 }
 
-export function p4ActionStatus(action: string): string {
-  const value = action.toLowerCase();
-  if (value.includes("delete")) return "delete";
-  if (value.includes("integrate") || value.includes("move") || value.includes("rename") || value.includes("branch")) {
-    return "integrate";
-  }
-  if (value.includes("add")) return "add";
-  if (value.includes("edit")) return "edit";
+export function p4FileStatus({ status, action, detail }: Partial<Pick<P4File, "status" | "action" | "detail">>): string {
+  // The listing uses one status for both shared checkouts and exclusive locks.
+  if (status === "other" && detail && /^Locked by (?!you$)/m.test(detail)) return "locked";
+  if (status === "stale" && detail && /^Not synced$/m.test(detail)) return "notSynced";
+  if (status) return status;
+  // Submitted and shelved files describe an operation, not a live checkout.
+  const value = action?.toLowerCase() ?? "";
+  if (value === "move/add" || value === "move/delete" || value === "branch") return value;
+  if (value.includes("delete")) return "deleted";
+  if (value.includes("add")) return "added";
+  if (value.includes("move") || value.includes("rename")) return "renamed";
+  if (value.includes("integrate")) return "integrated";
+  if (value.includes("edit")) return "modified";
   return "";
 }
 

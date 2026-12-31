@@ -204,6 +204,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
               <DiffReadError message={p4DisplayError(result.error)} retry={retry} />
             ) : (
               <P4Diff
+                file={fileItem}
                 fileSource={fileItem ? { kind: "revision", path: fileItem.depotPath, revision: fileItem.rev } : undefined}
                 diff={diff}
                 loading={diffLoading || describing}

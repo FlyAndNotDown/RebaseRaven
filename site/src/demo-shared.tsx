@@ -5,7 +5,7 @@ import { DiffCode } from "@/components/diff-code";
 import { DiffSearchBar, DiffSearchButton, DiffSearchScope } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
-import { FileStatusIcon } from "@/components/p4/file-status-icon";
+import { FileStatusIcon, fileStatusLabel } from "@/components/file-status-icon";
 import { cn } from "@/lib/utils";
 import type { LineAction, LineRef } from "@/types/git";
 import { fileChangeIds, projectDemoDiff } from "./demo-model";
@@ -15,14 +15,27 @@ export function PaneHeader({ children, className }: { children: ReactNode; class
   return <div className={cn("demo-pane-header", className)}>{children}</div>;
 }
 
+function demoFileStatus(file: DemoFile) {
+  return file.status === "A" ? "added" : "modified";
+}
+
+export function DemoFilePath({ file }: { file: DemoFile }) {
+  return <>
+    <FileStatusIcon status={demoFileStatus(file)} withTip />
+    <span className="demo-path" title={file.path}>{file.path}</span>
+  </>;
+}
+
 export function DemoFileRow({ file, active, onSelect, action, actionLabel, onAction, selectRef, directory = true, perforce = false }: {
   file: DemoFile; active?: boolean; onSelect: () => void; action?: "stage" | "unstage";
   actionLabel?: string; onAction?: () => void; selectRef?: Ref<HTMLButtonElement>;
   directory?: boolean; perforce?: boolean;
 }) {
+  const { t } = useTranslation();
+  const status = demoFileStatus(file);
   return <div className={cn("demo-file-row", active && "selected")}>
-    <HoverTip label={file.path}><button ref={selectRef} type="button" className="demo-file-select" onClick={onSelect} aria-pressed={active}>
-      {perforce ? <FileStatusIcon status={file.status === "A" ? "add" : "edit"} /> : <span className={file.status === "A" ? "demo-added" : "demo-modified"}>{file.status}</span>}
+    <HoverTip label={`${file.path} · ${fileStatusLabel(status, t)}`}><button ref={selectRef} type="button" className="demo-file-select" onClick={onSelect} aria-pressed={active}>
+      <FileStatusIcon status={status} />
       <span className="demo-file-name">{file.path.split("/").at(-1)}</span>
       {directory && !perforce ? <span className="demo-file-directory">{file.path.slice(0, file.path.lastIndexOf("/"))}</span> : null}
     </button></HoverTip>
@@ -47,7 +60,7 @@ export function DiffPane({ file, hunks = file.hunks, projection, onApply, staged
   } : undefined, [ignoreWhitespace, onApply, staged]);
   return <DiffSearchScope lines={diff.lines.map(line => line.kind === "hunk" ? "" : line.content)} className="demo-diff">
     <PaneHeader className="demo-diff-header">
-      <span className="demo-path" title={file.path}>{file.path}</span>
+      <DemoFilePath file={file} />
       <div className="demo-diff-actions" role="group" aria-label={t("demo.diffLayout")}>
         <span className="demo-diff-scope">{scopeLabel}</span>
         <DiffSearchButton />

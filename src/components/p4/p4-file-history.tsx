@@ -135,7 +135,7 @@ export function P4FileHistory({ path }: { path: string }) {
         <ResizablePanel id="p4-file-diff" defaultSize="66%" minSize="30%">
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <div className="relative flex min-h-0 flex-1 flex-col">
-              {result?.status === "error" ? <DiffReadError message={p4DisplayError(result.error)} retry={retry} /> : <P4Diff diff={diff} loading={diffLoading || loadingRevisions} empty={t("p4.noRevisionToShow")} fileSource={file ? {kind:"revision",path:file.depotPath,revision:file.rev} : undefined} />}
+              {result?.status === "error" ? <DiffReadError message={p4DisplayError(result.error)} retry={retry} /> : <P4Diff file={file} diff={diff} loading={diffLoading || loadingRevisions} empty={t("p4.noRevisionToShow")} fileSource={file ? {kind:"revision",path:file.depotPath,revision:file.rev} : undefined} />}
             </div>
           </div>
         </ResizablePanel>

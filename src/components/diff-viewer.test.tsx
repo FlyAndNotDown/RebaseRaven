@@ -112,6 +112,15 @@ it("keeps both rename paths and revisions when switching from a commit to a comp
   expect(host.textContent).toContain("No differences");
 });
 
+it("identifies a copy separately from a rename when comparing revisions", async () => {
+  const oldPath = "original.txt";
+  state.comparison = { ...comparison, files: [{ path: file, oldPath, kind: "copied", binary: false }] };
+  state.historyDiff = { ...diff, oldPath };
+  await render("history");
+  expect(host.querySelector('[role="img"][aria-label="Copied"]')).not.toBeNull();
+  expect(host.textContent).toContain("copied from original.txt");
+});
+
 it("binds hunk actions to the reviewed side and suppresses them for whitespace and conflict views", async () => {
   const changed = { staged: false, path: file, oldPath: null, kind: "modified" as const };
   state.changeSelection = { type: "change", path: file, staged: false };
@@ -119,6 +128,7 @@ it("binds hunk actions to the reviewed side and suppresses them for whitespace a
   state.changeDiff = diff;
   actions.applyLines.mockResolvedValue(true);
   await render("changes");
+  expect(host.querySelector('[role="img"][aria-label="Modified"]')).not.toBeNull();
   expect(button("Discard hunk")).toBeDefined();
   await click("Stage hunk");
   expect(actions.applyLines).toHaveBeenCalledWith(file, false, "stage", [{ old: null, new: 1 }], "reviewed");
@@ -129,5 +139,6 @@ it("binds hunk actions to the reviewed side and suppresses them for whitespace a
   state.changeDiffError = "Previous failure";
   await render("changes");
   expect(host.textContent).toContain("Resolve sample.txt");
+  expect(host.querySelector('[role="img"][aria-label="Merge conflict"]')).not.toBeNull();
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });

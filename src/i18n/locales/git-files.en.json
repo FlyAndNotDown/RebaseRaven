@@ -1,6 +1,16 @@
 {
   "submodule": "Submodule",
   "files": "Files",
+  "status": {
+    "added": "Added",
+    "deleted": "Deleted",
+    "modified": "Modified",
+    "typechange": "File type changed",
+    "renamed": "Renamed",
+    "copied": "Copied",
+    "conflicted": "Merge conflict",
+    "untracked": "Untracked"
+  },
   "selectFile": "Select a file",
   "openEditor": "Open in editor",
   "fileView": "File view",
@@ -92,6 +102,7 @@
   "incomingMarker": ">>>>>>> {{side}}",
   "diff": "Diff",
   "renamedFrom": "renamed from {{path}}",
+  "copiedFrom": "copied from {{path}}",
   "selectLine": "Select line {{number}}",
   "addedLine": "Added line",
   "deletedLine": "Deleted line",

@@ -2,7 +2,7 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 import type { FileTreeEntry } from "@/components/file-tree";
 import type { P4Connection } from "@/types/p4";
 
-export type P4TreeEntry = FileTreeEntry & { ruleIgnored: boolean; p4Status: string };
+export type P4TreeEntry = FileTreeEntry & { ruleIgnored: boolean; status: string };
 type Snapshot = { entries: Record<string, P4TreeEntry[]>; open: string[]; epoch: number | undefined };
 type Trees = Record<"workspace" | "depot", WeakMap<P4Connection, Snapshot>>;
 

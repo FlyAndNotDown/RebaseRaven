@@ -58,7 +58,7 @@ import {
   type ChangeRow,
   type ChangeSection,
 } from "@/lib/change-tree";
-import { fileKindClass, fileKindLabel } from "@/lib/file-kind";
+import { FileStatusIcon, gitFileLabel } from "@/components/file-status-icon";
 import { fileName, parentPath } from "@/lib/format";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
@@ -531,7 +531,7 @@ export function ChangesPane() {
                 <ChevronRightIcon
                   className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", row.open && "rotate-90")}
                 />
-                <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                {row.open ? <FolderOpenIcon className="size-4 shrink-0" /> : <FolderIcon className="size-4 shrink-0" />}
                 <span className="truncate">{row.dir.label}</span>
                 <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{row.dir.count}</span>
               </button>
@@ -566,22 +566,22 @@ export function ChangesPane() {
               if (!selected) selectOnly(section, file.path);
             }}
           >
-            <HoverTip label={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
-            <button
-              type="button"
-              data-change-file=""
-              tabIndex={-1}
-              className="flex min-w-0 flex-1 items-baseline gap-2 text-left"
-              onClick={(event) => clickFile(event, section, file.path)}
-            >
-              <span className={cn("w-3 shrink-0 font-mono text-[11px] font-medium", fileKindClass(file.kind))}>
-                {fileKindLabel(file.kind)}
-              </span>
-              <span className="shrink-0 truncate">{fileName(file.path)}</span>
-              {!tree && directory ? (
-                <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{directory}</span>
-              ) : null}
-            </button>
+            <HoverTip label={gitFileLabel(file, t)}>
+              <button
+                type="button"
+                data-change-file=""
+                tabIndex={-1}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                onClick={(event) => clickFile(event, section, file.path)}
+              >
+                <FileStatusIcon status={file.kind} />
+                <span className="flex min-w-0 items-baseline gap-2">
+                  <span className="max-w-full shrink-0 truncate">{fileName(file.path)}</span>
+                  {!tree && directory ? (
+                    <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{directory}</span>
+                  ) : null}
+                </span>
+              </button>
             </HoverTip>
             <Button
               type="button"
