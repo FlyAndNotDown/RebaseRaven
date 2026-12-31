@@ -138,5 +138,6 @@
   "expandDiff": "Expand diff",
   "restoreDiff": "Restore diff",
   "expandSplitHint": "Expand diff. For a single column, turn off Side by side.",
+  "blameToggle": "Line authors",
   "expand": "Expand"
 }

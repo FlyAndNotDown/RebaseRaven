@@ -15,7 +15,7 @@ import { textColumns } from "@/lib/diff-text";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4Revision } from "@/types/p4";
 
-export function P4Blame({ revision, openChange }: { revision: P4Revision; openChange: (change: string) => void }) {
+export function P4Blame({ revision, openChange, authors = true }: { authors?: boolean; revision: P4Revision; openChange: (change: string) => void }) {
   const { t } = useTranslation();
   const { annotate } = useP4Pick(["annotate"]);
   const { depotPath, rev } = revision;
@@ -41,15 +41,16 @@ export function P4Blame({ revision, openChange }: { revision: P4Revision; openCh
       <div className="relative min-h-0 flex-1"><DiffSkeleton fill label={t("p4.filePreview.loading")} /></div>
     ) : !lines.length ? (
       <p className="p-4 text-xs text-muted-foreground">{t("p4.filePreview.empty")}</p>
-    ) : <div ref={viewportRef} className="min-h-0 flex-1 overflow-auto">
-      <div style={{ minWidth: `calc(19rem + ${widest}ch)` }}>
+    ) : <div ref={viewportRef} className="@container/code min-h-0 flex-1 overflow-auto">
+      <div className={authors ? "[--author-width:6rem] @[34rem]/code:[--author-width:16rem]" : "[--author-width:0px]"}
+        style={{ minWidth: `calc(var(--author-width) + 4rem + ${widest}ch)` }}>
         <div aria-hidden style={{ height: before }} />
         {lines.slice(start, end).map((line, offset) => {
           const group = line.change !== lines[start + offset - 1]?.change || offset === 0;
           return <div key={line.line} className="flex h-6 items-center hover:bg-muted/40">
-            <div className="sticky left-0 flex h-full w-64 shrink-0 items-center gap-2 border-r bg-background px-2">
-              {group ? <><HoverTip label={`${line.user} · ${line.time}`}><button type="button" className="shrink-0 rounded hover:ring-1 hover:ring-ring" aria-label={t("p4.history.openChange") + ` #${line.change}`} onClick={() => openChange(line.change)}><ChangeBadge id={line.change} /></button></HoverTip><span className="min-w-0 truncate"><AuthorName vcs="perforce" name={line.user} /></span></> : null}
-            </div>
+            {authors && <div className="sticky left-0 flex h-full w-[var(--author-width)] shrink-0 items-center gap-2 border-r bg-background px-2">
+              {group ? <><HoverTip label={`${line.user} · ${line.time}`}><button type="button" className="shrink-0 rounded hover:ring-1 hover:ring-ring" aria-label={t("p4.history.openChange") + ` #${line.change}`} onClick={() => openChange(line.change)}><ChangeBadge id={line.change} /></button></HoverTip><span className="hidden min-w-0 truncate @[34rem]/code:block"><AuthorName vcs="perforce" name={line.user} /></span></> : null}
+            </div>}
             <span className="w-12 shrink-0 px-2 text-right font-mono text-[11px] text-muted-foreground tabular-nums">{line.line}</span><code className="whitespace-pre px-2 font-mono text-xs [tab-size:4]"><SyntaxLine text={line.content || " "} ranges={syntax?.at(start + offset)} /></code>
           </div>;
         })}

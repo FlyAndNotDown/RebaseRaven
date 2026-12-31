@@ -138,5 +138,6 @@
   "expandDiff": "放大差异",
   "restoreDiff": "还原差异",
   "expandSplitHint": "放大差异。也可关闭并排显示，改用单栏。",
+  "blameToggle": "逐行作者",
   "expand": "放大"
 }

@@ -1,6 +1,6 @@
 import { useHistoryPaging } from "@/lib/use-history-paging";
 import { HistoryFooter } from "@/components/history-footer";
-import { FileViewSwitch, type FileView } from "@/components/file-view-switch";
+import { AuthorToggle, FileViewSwitch, type FileView } from "@/components/file-view-switch";
 import { PathLabel } from "@/components/path-label";
 import { DiffReadError } from "@/components/diff-read-error";
 import { useReadRequest } from "@/state/use-read-request";
@@ -72,6 +72,7 @@ export function FilesBrowser() {
     () => (fileQuery.result?.hits ?? []).map((hit) => ({ relative: hit.path, dir: hit.dir, kind: hit.kind })),
     [fileQuery.result],
   );
+  const [authors, setAuthors] = useState(true);
   const [mode, setMode] = useState<FileView>(fileFocus?.mode ?? "browse");
   // A commit picked from blame, to select when the history opens.
   const [pin, setPin] = useState<BlameHunk | null>(null);
@@ -201,6 +202,7 @@ export function FilesBrowser() {
                   <SquarePenIcon />
                 </Button>
               </HoverTip>
+              {mode === "browse" && !isImagePath(path) && <AuthorToggle visible={authors} onChange={setAuthors} />}
               <FileViewSwitch value={mode} onChange={next => {
                 if (next === "history") setPin(null);
                 setMode(next);
@@ -221,7 +223,7 @@ export function FilesBrowser() {
               </HoverTip>
             </div>
             {mode === "browse" ? (
-              <FileBrowsePane key={path} repoPath={repoPath} path={path} onOpenCommit={openBlameCommit} />
+              <FileBrowsePane authors={authors} key={path} repoPath={repoPath} path={path} onOpenCommit={openBlameCommit} />
             ) : (
               <FileHistoryPane key={`${path}\0${pin?.commitId ?? ""}`} repoPath={repoPath} path={path} pin={pin} />
             )}
@@ -234,10 +236,12 @@ export function FilesBrowser() {
 
 /** One file's text and blame. Keyed by path, so it starts out loading. */
 function FileBrowsePane({
+  authors,
   repoPath,
   path,
   onOpenCommit,
 }: {
+  authors: boolean;
   repoPath: string;
   path: string;
   onOpenCommit: (hunk: BlameHunk) => void;
@@ -249,6 +253,7 @@ function FileBrowsePane({
   const ready = preview.status === "ready" ? preview : null;
   return (
     <FileBrowse
+      authors={authors}
       path={path}
       textLoading={!ready}
       blameLoading={ready?.blaming ?? false}
@@ -303,7 +308,7 @@ function FileHistoryPane({ repoPath, path, pin }: { repoPath: string; path: stri
 }
 
 const FILE_ROW_HEIGHT = 20;
-const BLAME_GUTTER = "14rem";
+const BLAME_GUTTER = "var(--author-width)";
 const BLAME_FILL = "color-mix(in oklch, var(--foreground) 5%, var(--background))";
 const BLAME_HOT = "color-mix(in oklch, var(--foreground) 16%, var(--background))";
 
@@ -337,15 +342,15 @@ function BlameMargin({
       {label && hunk ? (
         <>
           <BuiltinAvatar name={hunk.author} className="size-3.5" />
-          <span className={cn("min-w-0 flex-1 truncate text-[11px]", hot ? "text-foreground" : "text-foreground/80")}>
+          <span className={cn("hidden min-w-0 flex-1 truncate text-[11px] @[34rem]/code:block", hot ? "text-foreground" : "text-foreground/80")}>
             {hunk.author}
           </span>
-          <span className="w-[4.75rem] shrink-0 text-right font-mono text-[11px] tabular-nums whitespace-nowrap text-muted-foreground">
+          <span className="hidden w-[4.75rem] shrink-0 @[34rem]/code:block text-right font-mono text-[11px] tabular-nums whitespace-nowrap text-muted-foreground">
             {row.when}
           </span>
         </>
       ) : label && dirty ? (
-        <span className="truncate text-[11px] text-muted-foreground italic">{t("git-files.notCommitted")}</span>
+        <span className="hidden truncate text-[11px] text-muted-foreground italic @[34rem]/code:block">{t("git-files.notCommitted")}</span>
       ) : null}
     </>
   );
@@ -406,6 +411,7 @@ function blockFromEvent(event: { target: EventTarget | null }): number | null {
 const FILE_COLUMNS = `${BLAME_GUTTER} 2.75rem minmax(0,1fr)`;
 
 const FileLine = memo(function FileLine({
+  authors,
   index,
   hot,
   ranges,
@@ -413,6 +419,7 @@ const FileLine = memo(function FileLine({
   onOpenCommit,
   ...row
 }: BlameRow & {
+  authors: boolean;
   index: number;
   hot: boolean;
   ranges: TokenRange[] | undefined;
@@ -425,7 +432,7 @@ const FileLine = memo(function FileLine({
       className="grid h-5"
       style={{ gridTemplateColumns: FILE_COLUMNS, background: hot ? BLAME_HOT : undefined }}
     >
-      {blameLoading ? (
+      {!authors ? <span /> : blameLoading ? (
         <div
           className="sticky left-0 z-20 flex h-5 items-center border-r border-border pr-2 pl-2.5"
           style={{ background: BLAME_FILL }}
@@ -449,6 +456,7 @@ const FileLine = memo(function FileLine({
 });
 
 const FileBrowse = memo(function FileBrowse({
+  authors,
   path,
   textLoading,
   blameLoading,
@@ -458,6 +466,7 @@ const FileBrowse = memo(function FileBrowse({
   onOpenCommit,
 }: {
   path: string;
+  authors: boolean;
   textLoading: boolean;
   blameLoading: boolean;
   binary: boolean;
@@ -499,9 +508,10 @@ const FileBrowse = memo(function FileBrowse({
     return <div className="p-4 text-sm text-muted-foreground">{t("git-files.binaryFile")}</div>;
   }
   return (
-    <ScrollArea className="min-h-0 flex-1" viewportRef={visibleRows.viewportRef}>
+    <ScrollArea className="@container/code min-h-0 flex-1" viewportRef={visibleRows.viewportRef}>
       <div
-        className="font-mono text-[12px] leading-5 [tab-size:4]"
+        className={cn("font-mono text-[12px] leading-5 [tab-size:4]",
+          authors ? "[--author-width:2.125rem] @[34rem]/code:[--author-width:14rem]" : "[--author-width:0px]")}
         style={{ minWidth: `calc(${BLAME_GUTTER} + 3.75rem + ${widest}ch)` }}
         onMouseOver={(event) => {
           const next = blockFromEvent(event);
@@ -512,9 +522,10 @@ const FileBrowse = memo(function FileBrowse({
         <div style={{ height: visibleRows.before }} />
         {rows.map((row, offset) => {
           const index = start + offset;
-          const hot = activeBlock === row.block && (row.hunk != null || row.dirty);
+          const hot = authors && activeBlock === row.block && (row.hunk != null || row.dirty);
           return (
             <FileLine
+              authors={authors}
               key={index}
               {...row}
               index={index}

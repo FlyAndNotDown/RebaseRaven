@@ -1,4 +1,5 @@
-import { FileViewSwitch, type FileView } from "@/components/file-view-switch";
+import { isImagePath } from "@/components/image-diff";
+import { AuthorToggle, FileViewSwitch, type FileView } from "@/components/file-view-switch";
 import { PathLabel } from "@/components/path-label";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { ArrowRightLeftIcon, BrushCleaningIcon, DownloadIcon, FilePenIcon, FolderIcon, FolderOpenIcon, FolderSearchIcon, FolderTreeIcon, GitMergeIcon, HistoryIcon, ListChecksIcon, PlusIcon, Trash2Icon, Undo2Icon } from "lucide-react";
@@ -124,6 +125,7 @@ export function P4Files() {
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<FileTreeEntry>();
   const [selectedIsFile, setSelectedIsFile] = useState(false);
+  const [authors, setAuthors] = useState(true);
   const [fileView, setFileView] = useState<FileView>("browse");
   const revealId = useRef(0);
   const [reveal, setReveal] = useState<TreeReveal | null>(null);
@@ -366,11 +368,13 @@ export function P4Files() {
             ) : (
               <span className="truncate font-mono text-xs">{t("p4.selectAFileOrFolder")}</span>
             )}
+            {selected && selectedIsFile && fileView === "browse" && !isImagePath(selected) &&
+              <AuthorToggle visible={authors} onChange={setAuthors} />}
             {selected && selectedIsFile ? <FileViewSwitch value={fileView} onChange={setFileView} /> : null}
           </div>
           {selected ? (
             selectedIsFile ? fileView === "browse"
-              ? <P4FileView key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
+              ? <P4FileView authors={authors} key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
               : <P4FileHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
             : <P4DirectoryHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
           ) : (

@@ -207,6 +207,11 @@ it("opens the historical name from blame and keeps keyboard focus on the selecte
   await render();
   expect(host.textContent).toContain("Not committed");
   expect(host.querySelectorAll("[data-block] button")).toHaveLength(1);
+  await click('[aria-label="Line authors"]');
+  expect(host.querySelector("[data-block] button")).toBeNull();
+  expect(host.textContent).toContain("local");
+  await click('[aria-label="Line authors"]');
+  expect(gitApi.openFilePreview).toHaveBeenCalledOnce();
   await click("[data-block] button");
   expect(page).toHaveBeenCalledWith(80, 0, "older");
   expect(diff).toHaveBeenCalledWith("/project", "older", "old.txt", false, expect.any(AbortSignal));
