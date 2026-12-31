@@ -217,7 +217,7 @@ export function HistoryPane() {
   useHistoryPaging(rows.viewport, visible, visible.length > 0 && hasMore && !loading && !searchError && !readError, loadMore);
 
   return (
-    <div className="absolute inset-0 flex min-h-0 flex-col">
+    <div data-has-commits={visible.length ? "" : undefined} className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
         <HistoryFilter
           ref={filter}

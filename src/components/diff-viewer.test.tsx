@@ -11,7 +11,7 @@ import { DiffViewer, type DiffSource } from "./diff-viewer";
 import { TooltipProvider } from "./ui/tooltip";
 
 const actions = vi.hoisted(() => ({
-  retryRevision: vi.fn(), selectChange: vi.fn(), closeFile: vi.fn(), applyLines: vi.fn(), toolbar: vi.fn(),
+  setView: vi.fn(), retryRevision: vi.fn(), selectChange: vi.fn(), closeFile: vi.fn(), applyLines: vi.fn(), toolbar: vi.fn(),
 }));
 function session() {
   return { ...emptySession("/sample"), ...actions, snapshot: snapshot(), prefs: { diffIgnoreWhitespace: false } };
@@ -75,9 +75,19 @@ it.each(["changes", "history", "compare", "stash"] as const)("offers retry for a
   else expect(actions.retryRevision).toHaveBeenCalledExactlyOnceWith(source);
 });
 
+it("offers history on a clean worktree and waits for a commit before suggesting a file", async () => {
+  state.snapshot.repo.headId = "tip";
+  await render("changes");
+  expect(host.textContent).toContain("Working tree is clean");
+  await click("View history");
+  expect(actions.setView).toHaveBeenCalledWith("history");
+  await render("history");
+  expect(host.textContent).toBe("");
+});
+
 it("shows the current stash only after the matching details arrive", async () => {
   await render("stash");
-  expect(host.textContent).toContain("Select a stash");
+  expect(host.textContent).toBe("");
   state.stashSelection = stash;
   state.stashDetails = { id: "previous", files: [], message: "" };
   await render("stash");

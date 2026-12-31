@@ -1,3 +1,5 @@
+import { useGitSelect } from "@/state/git-context";
+import { useTranslation } from "@/i18n";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { DiffViewer } from "@/components/diff-viewer";
@@ -8,6 +10,8 @@ import { CommitFiles } from "@/components/commit-files";
 export function HistoryWorkspace() {
   const shell = usePanelGroupLayout("historyShell");
   const history = usePanelGroupLayout("history");
+  const { t } = useTranslation();
+  const selected = useGitSelect(state => !!state.historySelection || !!state.comparison);
   const details = usePanelGroupLayout("historyDetails");
 
   return (
@@ -23,7 +27,7 @@ export function HistoryWorkspace() {
         <HistoryBranches />
       </ResizablePanel>
       <ResizableHandle />
-      <ResizablePanel id="history-main" defaultSize="85%" minSize="50%">
+      <ResizablePanel id="history-main" className="group/history" defaultSize="85%" minSize="50%">
         <ResizablePanelGroup
           id="history"
           groupRef={history.groupRef}
@@ -37,22 +41,26 @@ export function HistoryWorkspace() {
           </ResizablePanel>
           <ResizableHandle withHandle />
           <ResizablePanel id="history-details" defaultSize="33%" minSize="18%">
-            <ResizablePanelGroup
-              id="history-details"
-              groupRef={details.groupRef}
-              orientation="horizontal"
-              className="min-h-0 min-w-0"
-              defaultLayout={details.defaultLayout}
-              onLayoutChanged={details.onLayoutChanged}
-            >
-              <ResizablePanel id="history-files" defaultSize="34%" minSize="20%" maxSize="55%">
-                <CommitFiles />
-              </ResizablePanel>
-              <ResizableHandle />
-              <ResizablePanel id="history-diff" defaultSize="66%" minSize="30%">
-                <DiffViewer source="history" />
-              </ResizablePanel>
-            </ResizablePanelGroup>
+            {!selected ? (
+              <div className="hidden group-has-[[data-has-commits]]/history:flex size-full items-center justify-center p-4 text-sm text-muted-foreground">{t("git-files.selectCommitFiles")}</div>
+            ) : (
+              <ResizablePanelGroup
+                id="history-details"
+                groupRef={details.groupRef}
+                orientation="horizontal"
+                className="min-h-0 min-w-0"
+                defaultLayout={details.defaultLayout}
+                onLayoutChanged={details.onLayoutChanged}
+              >
+                <ResizablePanel id="history-files" defaultSize="34%" minSize="20%" maxSize="55%">
+                  <CommitFiles />
+                </ResizablePanel>
+                <ResizableHandle />
+                <ResizablePanel id="history-diff" defaultSize="66%" minSize="30%">
+                  <DiffViewer source="history" />
+                </ResizablePanel>
+              </ResizablePanelGroup>
+            )}
           </ResizablePanel>
         </ResizablePanelGroup>
       </ResizablePanel>

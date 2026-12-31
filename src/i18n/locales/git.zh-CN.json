@@ -215,7 +215,7 @@
     "unstage_all": "全部取消暂存",
     "stage_all": "全部暂存",
     "no_staged_files": "没有已暂存的文件",
-    "working_tree_is_clean": "工作区没有更改",
+    "working_tree_is_clean": "工作区干净",
     "changed_files_layout": "更改文件布局",
     "show_as_list": "列表视图",
     "group_by_folder": "按文件夹分组",
@@ -390,6 +390,7 @@
     "untrackedDelete": "删除未跟踪文件",
     "includesStaged": "含已暂存更改",
     "noUnstaged": "没有未暂存的文件",
+    "viewHistory": "查看历史",
     "searchCommits": "搜索提交"
   },
   "dynamic": {
@@ -446,9 +447,9 @@
     "untrackedIncluded": "包含未跟踪文件。",
     "remoteExample": "origin",
     "resetHere": "将 {{branch}} 重置到此处",
-    "commitFiles_one": "提交 {{count}} 个文件",
     "commitFiles_other": "提交 {{count}} 个文件",
-    "partialCount": "部分暂存 {{count}} 个"
+    "partialCount": "部分暂存 {{count}} 个",
+    "commitFiles_one": "提交 {{count}} 个文件"
   },
   "worktree": {
     "lockTitle": "锁定工作树",
