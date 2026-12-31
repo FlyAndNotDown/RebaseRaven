@@ -385,7 +385,12 @@
     "fixup": "Fixup",
     "new_worktree_menu": "New worktree…",
     "remove_menu": "Remove…",
-    "tag_name": "Tag name"
+    "tag_name": "Tag name",
+    "expandMessage": "Expand commit message",
+    "collapseMessage": "Collapse commit message",
+    "untrackedDelete": "Delete untracked file",
+    "includesStaged": "Includes staged changes",
+    "noUnstaged": "No unstaged files"
   },
   "dynamic": {
     "fileCount_one": "{{count}} file",
@@ -440,7 +445,10 @@
     "tagExample": "v1.0.0",
     "untrackedIncluded": " Untracked files are included.",
     "remoteExample": "origin",
-    "resetHere": "Reset {{branch}} here"
+    "resetHere": "Reset {{branch}} here",
+    "commitFiles_one": "Commit {{count}} file",
+    "commitFiles_other": "Commit {{count}} files",
+    "partialCount": "{{count}} partially staged"
   },
   "worktree": {
     "lockTitle": "Lock worktree",

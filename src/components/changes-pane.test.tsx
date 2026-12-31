@@ -62,7 +62,7 @@ const list = () => host.querySelector('[role="listbox"]')!;
 it("leaves section, folder and action button key presses to the focused control", async () => {
   model.prefs.changesTree = true;
   await render();
-  for (const target of [control("Changes"), control("src"), control("Stage all"), control("Stage")]) {
+  for (const target of [control("Unstaged"), control("src"), control("Stage all"), control("Stage")]) {
     expect(await pressKey(target, "Enter")).toBe(false);
     expect(await pressKey(target, " ")).toBe(false);
     expect(await pressKey(target, "Delete")).toBe(false);
@@ -100,6 +100,20 @@ function submitTwice(container: Element) {
     for (let i = 0; i < 2; i++) form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   });
 }
+
+it("shows the staged scope and identifies risky paths before a discard", async () => {
+  model.snapshot.status.staged.push({ ...edited, staged: true });
+  await render();
+  expect(host.textContent).toContain("3 changed files · 1 partially staged");
+  expect(control("Commit 2 files").type).toBe("submit");
+  await act(async () => control("Expand commit message").click());
+  expect(control("Collapse commit message").getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(host.querySelector("textarea"));
+  await act(async () => control("Discard all").click());
+  expect(dialog().textContent).toContain("src/note.tsIncludes staged changes");
+  expect(dialog().textContent).toContain("src/new.tsDelete untracked file");
+  expect(model.discard).not.toHaveBeenCalled();
+});
 
 it.each(["commit", "operationContinue"] as const)("serializes %s even before disabled controls render", async action => {
   const pending = deferred<boolean>();

@@ -23,6 +23,7 @@ import {
   MinusIcon,
   PlusIcon,
   Trash2Icon,
+  Undo2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -59,6 +60,8 @@ import {
   type ChangeSection,
 } from "@/lib/change-tree";
 import { FileStatusIcon, gitFileLabel } from "@/components/file-status-icon";
+import { PathLabel } from "@/components/path-label";
+import { WindowedActionList } from "@/components/windowed-action-list";
 import { fileName, parentPath } from "@/lib/format";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
@@ -71,7 +74,7 @@ import { useDialogSave } from "./use-dialog-save";
 
 const ROW_HEIGHT = 28;
 const SECTIONS: ChangeSection[] = ["unstaged", "staged"];
-const SECTION_TITLE: Record<ChangeSection, string> = { unstaged: "git.ui.changes", staged: "git.ui.staged" };
+const SECTION_TITLE: Record<ChangeSection, string> = { unstaged: "git-files.unstaged", staged: "git.ui.staged" };
 
 type ListRow =
   | { kind: "section"; section: ChangeSection; count: number; open: boolean }
@@ -198,7 +201,7 @@ export function ChangesPane() {
       const open = sectionOpen[section];
       rows.push({ kind: "section", section, count: files[section].length, open });
       if (!open) continue;
-      if (files[section].length === 0) rows.push({ kind: "empty", section });
+      if (changedCount && files[section].length === 0) rows.push({ kind: "empty", section });
       for (const row of changeRows(section, sources[section], collapsed)) {
         rows.push(row);
         if (row.kind === "file") {
@@ -208,7 +211,7 @@ export function ChangesPane() {
       }
     }
     return { rows, order, combined };
-  }, [collapsed, files, sectionOpen, sources]);
+  }, [changedCount, collapsed, files, sectionOpen, sources]);
   const windowed = useWindowedRows(rows.length, ROW_HEIGHT);
 
   const activeSection: ChangeSection | null = changeSelection
@@ -495,6 +498,15 @@ export function ChangesPane() {
             <span className="text-xs font-medium">{t(SECTION_TITLE[row.section])}</span>
             <span className="tabular-nums text-xs text-muted-foreground">{count}</span>
           </button>
+          {count > 0 && row.section === "unstaged" && (
+            <HoverTip label={t("git.ui.discard_all")}>
+              <Button variant="ghost" size="icon-xs" className="text-muted-foreground hover:text-destructive"
+                aria-label={t("git.ui.discard_all")}
+                onClick={() => confirmFiles("discard", files.unstaged.map(file => file.path))}>
+                <Undo2Icon />
+              </Button>
+            </HoverTip>
+          )}
           {count > 0 ? (
             <Button
               variant="ghost"
@@ -510,7 +522,7 @@ export function ChangesPane() {
     if (row.kind === "empty") {
       return (
         <p className="flex h-7 items-center px-4 text-xs text-muted-foreground">
-          {row.section === "staged" ? t("git.ui.no_staged_files") : t("git.ui.working_tree_is_clean")}
+          {row.section === "staged" ? t("git.ui.no_staged_files") : t("git.ui.noUnstaged")}
         </p>
       );
     }
@@ -578,7 +590,7 @@ export function ChangesPane() {
                 <span className="flex min-w-0 items-baseline gap-2">
                   <span className="max-w-full shrink-0 truncate">{fileName(file.path)}</span>
                   {!tree && directory ? (
-                    <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{directory}</span>
+                    <PathLabel path={directory} className="text-[11px] text-muted-foreground" />
                   ) : null}
                 </span>
               </button>
@@ -601,15 +613,15 @@ export function ChangesPane() {
   }
 
   const totalSelected = selectedPaths.length;
+  const partial = byPath.staged.size + byPath.unstaged.size - changedCount;
+  const summary = totalSelected > 1
+    ? t("git.dynamic.selectedCount", { count: totalSelected })
+    : [plural(changedCount, "changed file"), partial > 0 && t("git.dynamic.partialCount", { count: partial })].filter(Boolean).join(" · ");
 
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b px-3">
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-          {totalSelected > 1
-            ? t("git.dynamic.selectedCount", { count: totalSelected })
-            : plural(changedCount, "changed file")}
-        </span>
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={summary}>{summary}</span>
         <SegmentedControl
           label={t("git.ui.changed_files_layout")}
           dense
@@ -641,7 +653,7 @@ export function ChangesPane() {
         </div>
       </ScrollArea>
 
-      <CommitForm onDiscardAll={() => confirmFiles("discard", files.unstaged.map(file => file.path))} />
+      <CommitForm />
 
       <Dialog open={!!discardTarget} onOpenChange={(open) => !open && setReview(null)}>
         <DialogContent>
@@ -653,6 +665,20 @@ export function ChangesPane() {
             </DialogTitle>
             <DialogDescription>{t("git.ui.this_restores_the_selected_files_to_head_and_deletes_untracked_files_this_cannot_be_undone")}</DialogDescription>
           </DialogHeader>
+          {discardTarget && <WindowedActionList
+            items={discardTarget.files}
+            rowHeight={28}
+            fallbackHeight={224}
+            className="max-h-56 overflow-auto rounded-md border p-1"
+            renderItem={({ unstaged, staged }) => (
+              <div key={unstaged.path} className="flex h-7 items-center gap-2 px-2 text-xs">
+                <FileStatusIcon status={unstaged.kind} />
+                <PathLabel path={unstaged.path} className="flex-1" />
+                {unstaged.kind === "untracked" && <span className="shrink-0 text-destructive">{t("git.ui.untrackedDelete")}</span>}
+                {staged && <span className="shrink-0 text-destructive">{t("git.ui.includesStaged")}</span>}
+              </div>
+            )}
+          />}
           <DialogFooter>
             <Button variant="outline" onClick={() => setReview(null)}>{t("git.ui.cancel")}</Button>
             <Button
