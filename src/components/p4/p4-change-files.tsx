@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useFileWindow } from "@/lib/use-file-window";
 import { GitBranchIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -6,11 +7,11 @@ import { CommitMessage } from "@/components/commit-message";
 import { AuthorAvatar } from "@/components/author-avatar";
 import { CommitFilesSkeleton, FileRowsSkeleton } from "@/components/skeletons";
 import { FileStatusIcon } from "@/components/file-status-icon";
-import { P4StreamName } from "./p4-path-labels";
+import { ChangeFilePath, fileParentHints, P4StreamName } from "./p4-path-labels";
 import { HoverTip } from "@/components/ui/tooltip";
 import { t, useTranslation } from "@/i18n";
 import { formatAbsoluteTime, formatExactTime } from "@/lib/format";
-import { depotBase, p4FileStatus } from "@/lib/p4";
+import { p4FileStatus } from "@/lib/p4";
 import { cn } from "@/lib/utils";
 import type { P4Changelist } from "@/types/p4";
 
@@ -37,6 +38,7 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
   onStream?: () => void;
 }) {
   useTranslation();
+  const hints = useMemo(() => fileParentHints(detail?.files ?? []), [detail?.files]);
   const { viewportRef, visible, padding } = useFileWindow(detail?.files ?? [], 24);
   const meta = detail ?? summary;
   if (loading && !meta) return <CommitFilesSkeleton />;
@@ -90,6 +92,7 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
             {visible.map((item) => (
               <button
                 key={item.depotPath}
+                title={item.depotPath}
                 type="button"
                 className={cn(
                   "flex h-6 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-muted/70",
@@ -98,7 +101,7 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
                 onClick={() => onSelect(item.depotPath)}
               >
                 <FileStatusIcon status={p4FileStatus(item)} withTip />
-                <span className="min-w-0 flex-1 truncate font-mono" title={item.depotPath}>{depotBase(item.depotPath)}</span>
+                <ChangeFilePath path={item.depotPath} hint={hints.get(item.depotPath)} />
                 {item.binary || binaryPath === item.depotPath ? (
                   <span className="shrink-0 text-muted-foreground">{t("p4.binary")}</span>
                 ) : null}

@@ -1,4 +1,5 @@
-import { type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { ChangeFilePath, fileParentHints } from "./p4-path-labels";
+import { useMemo, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { PendingDragFile } from "@/state/p4-mutations";
 import type { P4File, P4RevertFile } from "@/types/p4";
 import { FileStatusIcon, fileStatusLabel } from "@/components/file-status-icon";
@@ -6,7 +7,7 @@ import { FileStatusTip, fileStatusText } from "@/components/p4/file-status-tip";
 import { LazyContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/i18n";
-import { depotBase, p4FileStatus } from "@/lib/p4";
+import { p4FileStatus } from "@/lib/p4";
 import { cn } from "@/lib/utils";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 
@@ -69,6 +70,7 @@ export function PendingFiles({
   menu?: (entry: PendingFile, file: PendingDragFile) => ReactNode;
 }) {
   const { t } = useTranslation();
+  const hints = useMemo(() => fileParentHints(files), [files]);
   const windowed = useWindowedRows(files.length, FILE_ROW_HEIGHT, 12, 800, viewport);
   const virtual = viewport !== undefined;
   const visible = virtual ? files.slice(windowed.start, windowed.end) : files;
@@ -94,7 +96,7 @@ export function PendingFiles({
         onContextMenu={() => onContextMenu?.(drag)}
       >
         <FileStatusIcon status={status} />
-        <span className="min-w-0 flex-1 truncate font-mono">{depotBase(file.depotPath)}</span>
+        <ChangeFilePath path={file.depotPath} hint={hints.get(file.depotPath)} />
       </button>
     );
     const text = fileStatusText(file.depotPath, file.detail, fileStatusLabel(status, t) || file.action);
