@@ -243,7 +243,10 @@
       "inspect_files_and_stage_exactly_what_belongs_together": "检查文件，将相关更改添加到暂存区。",
       "commit_shelve_or_set_changes_aside_for_later": "提交、搁置或储藏更改，以便稍后处理。",
       "explore_branches_revisions_and_file_changes": "浏览分支、修订与文件更改。",
-      "removeRecent": "从最近列表中移除 {{name}}"
+      "removeRecent": "从最近列表中移除 {{name}}",
+      "openProject": "打开项目",
+      "filterRecent": "按名称或路径筛选",
+      "noRecentMatch": "没有匹配的项目"
     },
     "cloneRepositoryDialog": {
       "repository_kind": "仓库类型",

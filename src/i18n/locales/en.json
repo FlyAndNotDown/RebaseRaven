@@ -243,7 +243,10 @@
       "inspect_files_and_stage_exactly_what_belongs_together": "Inspect files and stage exactly what belongs together.",
       "commit_shelve_or_set_changes_aside_for_later": "Commit, shelve, or set changes aside for later.",
       "explore_branches_revisions_and_file_changes": "Explore branches, revisions, and file changes.",
-      "removeRecent": "Remove {{name}} from recents"
+      "removeRecent": "Remove {{name}} from recents",
+      "openProject": "Open a project",
+      "filterRecent": "Filter by name or path",
+      "noRecentMatch": "No matching projects"
     },
     "cloneRepositoryDialog": {
       "repository_kind": "Repository kind",
