@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type RefObject } from "react";
-import { CaseSensitiveIcon, ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react";
+import { Maximize2Icon, Minimize2Icon, CaseSensitiveIcon, ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,6 +27,8 @@ interface SearchState {
   step: (delta: number) => void;
 }
 
+const ExpandContext = createContext<{ expanded: boolean; toggle: () => void } | null>(null);
+export const useDiffExpanded = () => useContext(ExpandContext)?.expanded ?? false;
 const SearchContext = createContext<SearchState | null>(null);
 export const useDiffSearch = () => useContext(SearchContext);
 
@@ -42,6 +44,41 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
   onOpen?: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const savedPosition = useRef<{ viewport: HTMLElement; top: number; left: number } | null>(null);
+  function toggle() {
+    if (!expanded) {
+      const viewport = root.current?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+      if (viewport) savedPosition.current = { viewport, top: viewport.scrollTop, left: viewport.scrollLeft };
+    }
+    setExpanded(!expanded);
+  }
+  // Keep keyboard navigation out of the panes hidden under the expanded diff.
+  useLayoutEffect(() => {
+    if (!expanded || !root.current) return;
+    const hidden: HTMLElement[] = [];
+    let panel = root.current.closest('[data-slot="resizable-panel"]');
+    while (panel?.parentElement) {
+      for (const sibling of panel.parentElement.children) {
+        if (sibling !== panel && sibling instanceof HTMLElement && !sibling.inert) {
+          sibling.inert = true;
+          hidden.push(sibling);
+        }
+      }
+      panel = panel.parentElement.closest('[data-slot="resizable-panel"]');
+    }
+    return () => { for (const sibling of hidden) sibling.inert = false; };
+  }, [expanded]);
+  // Keep the existing viewer mounted. A larger viewport can clamp both scroll offsets.
+  useLayoutEffect(() => {
+    const saved = savedPosition.current;
+    if (expanded || !saved) return;
+    savedPosition.current = null;
+    if (root.current?.contains(saved.viewport)) {
+      saved.viewport.scrollTop = saved.top;
+      saved.viewport.scrollLeft = saved.left;
+    }
+  }, [expanded]);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [matchCase, setMatchCase] = useState(false);
@@ -66,12 +103,12 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
   };
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled && !expanded) return;
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isComposingKey(event) || event.altKey) return;
-      const find = (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f";
+      const find = enabled && (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f";
       const next = open && event.key === "F3" && !event.ctrlKey && !event.metaKey;
-      const dismiss = open && event.key === "Escape" && !event.ctrlKey && !event.metaKey;
+      const dismiss = (expanded || open) && event.key === "Escape" && !event.ctrlKey && !event.metaKey;
       const navigate = preview && preview.starts.length > 1 && event.key === "F7" && !event.ctrlKey && !event.metaKey;
       if (!find && !next && !dismiss && !navigate) return;
       const node = root.current;
@@ -82,6 +119,14 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
       if (dismiss && target && !node.contains(target) && target.closest('input, textarea, [contenteditable="true"], [role="listbox"]')) return;
       const dialog = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(visibleSearchTarget).at(-1);
       if (dialog && !dialog.contains(node)) return;
+      if (dismiss && expanded && !(enabled && open)) {
+        if (target?.closest('[role="search"]') && target.closest("[data-diff-search]") !== node) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setExpanded(false);
+        root.current?.querySelector<HTMLButtonElement>("[data-expand-diff]")?.focus({ preventScroll: true });
+        return;
+      }
       const scopes = Array.from((dialog ?? document).querySelectorAll<HTMLElement>("[data-diff-search]")).filter(visibleSearchTarget);
       const focused = target?.closest("[data-diff-search]");
       if ((focused ?? scopes.at(-1)) !== node) return;
@@ -98,8 +143,28 @@ export function DiffSearchScope({ lines, children, enabled = true, className, on
 
   return <SearchContext.Provider value={!enabled ? null : { preview, open, query, matchCase, matches, pending, active, navigationId, show, close,
     change: value => {setQuery(value); setPosition(0); requestNavigation();}, toggleCase: () => {setMatchCase(value => !value); setPosition(0); requestNavigation();}, step }}>
-    <div ref={root} tabIndex={-1} data-diff-search={enabled ? "" : undefined} className={cn("flex min-h-0 min-w-0 flex-col outline-none", "@container/diff", className)}>{children}</div>
+    <ExpandContext.Provider value={{ expanded, toggle }}>
+      <div ref={root} tabIndex={-1} data-diff-search={enabled ? "" : undefined}
+        data-expanded-diff={expanded ? "" : undefined}
+        className={cn("flex min-h-0 min-w-0 flex-col outline-none @container/diff", className,
+          expanded && "fixed inset-0 z-40 bg-background")}>{children}</div>
+    </ExpandContext.Provider>
   </SearchContext.Provider>;
+}
+
+export function DiffExpandButton({ split }: { split: boolean }) {
+  const { t } = useTranslation();
+  const frame = useContext(ExpandContext);
+  if (!frame) return null;
+  const label = t(frame.expanded ? "git-files.restoreDiff" : "git-files.expandDiff");
+  const Icon = frame.expanded ? Minimize2Icon : Maximize2Icon;
+  return <HoverTip label={frame.expanded ? label + " (Esc)" : split ? t("git-files.expandSplitHint") : label}>
+    <Button type="button" variant="ghost" size="icon-xs" data-expand-diff="" aria-label={label} onClick={frame.toggle}
+      className={split && !frame.expanded ? "@[28rem]/diff:@max-[40rem]/diff:w-auto @[28rem]/diff:@max-[40rem]/diff:bg-muted @[28rem]/diff:@max-[40rem]/diff:px-1.5" : undefined}>
+      <Icon />
+      {split && !frame.expanded && <span className="ml-1 hidden text-xs @[28rem]/diff:@max-[40rem]/diff:inline">{t("git-files.expand")}</span>}
+    </Button>
+  </HoverTip>;
 }
 
 export function DiffSearchButton() {

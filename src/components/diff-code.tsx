@@ -1,6 +1,6 @@
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
 import { formatNumber, useTranslation } from "@/i18n";
-import { useDiffSearch } from "@/components/diff-search";
+import { useDiffExpanded, useDiffSearch } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -9,7 +9,7 @@ import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, visible
 import { useVisibleText } from "@/lib/use-visible-text";
 import { lineMatches, searchSpans, type TextIndex, type TextMatch } from "@/lib/text-search";
 import { useSyntax } from "@/lib/use-file-syntax";
-import { useWindowedRows } from "@/lib/use-windowed-rows";
+import { useWindowedRows, type WindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import type { DiffLine, FileDiff } from "@/types/diff";
 import type { LineAction, LineRef } from "@/types/git";
@@ -48,6 +48,42 @@ function useDiffRows(count: number, estimates: number[] | null) {
   }, [viewport, start, end, estimates]);
 
   return rows;
+}
+
+function useSplitScrollAnchor(rows: WindowedRows, pairs: SplitRow[] | null, paneWidth: number, expanded: boolean) {
+  const splitAnchor = useRef<{ pairs: SplitRow[]; index: number; inset: number } | null>(null);
+  const lastLayout = useRef(expanded);
+  const alignRow = useRef(false);
+  // A split row may wrap differently in the expanded viewer. Keep the original
+  // line in view once the virtual list has measured the new column width.
+  useLayoutEffect(() => {
+    const node = rows.viewport;
+    if (!node || !pairs || expanded) return;
+    return () => {
+      const top = node.getBoundingClientRect().top;
+      const row = Array.from(node.querySelectorAll<HTMLElement>("[data-split-row]"))
+        .find(element => element.getBoundingClientRect().bottom > top);
+      splitAnchor.current = row ? { pairs, index: Number(row.dataset.splitRow), inset: top - row.getBoundingClientRect().top } : null;
+    };
+  }, [rows.viewport, pairs, expanded]);
+  useLayoutEffect(() => {
+    const node = rows.viewport;
+    if (!node || !pairs) return;
+    const anchor = splitAnchor.current;
+    if (!anchor || anchor.pairs !== pairs) return;
+    if (lastLayout.current !== expanded) {
+      if (paneWidth !== (node.querySelector("pre")?.clientWidth || node.clientWidth)) return;
+      lastLayout.current = expanded;
+      alignRow.current = true;
+      node.scrollTo({ top: rows.offsetAt(anchor.index) + anchor.inset });
+    } else if (alignRow.current) {
+      const row = node.querySelector<HTMLElement>(`[data-split-row="${anchor.index}"]`);
+      if (!row) return;
+      const inset = anchor.inset < row.offsetHeight ? anchor.inset : 0;
+      node.scrollBy({ top: row.getBoundingClientRect().top - node.getBoundingClientRect().top + inset });
+      alignRow.current = false;
+    }
+  });
 }
 
 function useSyntaxRanges(diff: FileDiff) {
@@ -110,6 +146,8 @@ export const DiffCode = memo(function DiffCode({
     });
   }, [charsPerSide, columns, pairs]);
   const rows = useDiffRows(diff.lines.length, estimatedHeights);
+  const expanded = useDiffExpanded();
+  useSplitScrollAnchor(rows, pairs, paneWidth, expanded);
   const { id: matchId, line: matchLine, start: matchStart, end: matchEnd } = search?.active ?? {};
   const pendingJump = useRef<"requested" | "waitingForRow" | null>(null);
   const viewport = rows.viewport;
@@ -188,7 +226,7 @@ export const DiffCode = memo(function DiffCode({
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [rows.viewport, split]);
+  }, [rows.viewport, split, expanded]);
 
   function setPicked(set: ReadonlySet<number>, nextAnchor: number | null) {
     setPicks({ scope, set, anchor: nextAnchor });
@@ -357,7 +395,7 @@ export const DiffCode = memo(function DiffCode({
   function splitRow(row: SplitRow, key: number) {
     if (row.kind === "hunk") {
       return (
-        <div key={key} className="flex h-5 items-center bg-muted/50 px-2 text-diff-hunk">
+        <div key={key} data-split-row={key} className="flex h-5 items-center bg-muted/50 px-2 text-diff-hunk">
           <span className="w-12 shrink-0" />
           <span className="min-w-0 flex-1 truncate">{hunkLabel(diff.lines[row.index].content)}</span>
           {hunkActions(row.index)}

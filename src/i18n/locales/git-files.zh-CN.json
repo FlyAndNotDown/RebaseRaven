@@ -134,5 +134,9 @@
   "beforeEdits": "编辑前",
   "mergedResult": "合并结果",
   "expandFolder": "展开 {{name}}",
-  "collapseFolder": "收起 {{name}}"
+  "collapseFolder": "收起 {{name}}",
+  "expandDiff": "放大差异",
+  "restoreDiff": "还原差异",
+  "expandSplitHint": "放大差异。也可关闭并排显示，改用单栏。",
+  "expand": "放大"
 }

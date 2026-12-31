@@ -134,5 +134,9 @@
   "beforeEdits": "Before edits",
   "mergedResult": "Merged result",
   "expandFolder": "Expand {{name}}",
-  "collapseFolder": "Collapse {{name}}"
+  "collapseFolder": "Collapse {{name}}",
+  "expandDiff": "Expand diff",
+  "restoreDiff": "Restore diff",
+  "expandSplitHint": "Expand diff. For a single column, turn off Side by side.",
+  "expand": "Expand"
 }

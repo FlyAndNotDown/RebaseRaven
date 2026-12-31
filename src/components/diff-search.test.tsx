@@ -4,7 +4,7 @@ import { fillText } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DiffSearchBar, DiffSearchButton, DiffSearchScope } from "@/components/diff-search";
+import { DiffExpandButton, DiffSearchBar, DiffSearchButton, DiffSearchScope } from "@/components/diff-search";
 import { DiffCode } from "@/components/diff-code";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -30,6 +30,28 @@ async function query(text: string) {
   await fillText(input, text);
   return input;
 }
+
+it("restores the original diff and scroll offsets after dismissing search first", async () => {
+  await act(async () => root.render(<TooltipProvider>
+    <DiffSearchScope lines={["example"]}>
+      <DiffExpandButton split /><DiffSearchBar /><div data-slot="scroll-area-viewport" />
+    </DiffSearchScope>
+  </TooltipProvider>));
+  const button = container.querySelector<HTMLButtonElement>("[data-expand-diff]")!;
+  const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  viewport.scrollTop = 460;
+  viewport.scrollLeft = 20;
+  await act(async () => button.click());
+  viewport.scrollTop = 0;
+  viewport.scrollLeft = 0;
+  await key(button, "f", { ctrlKey: true });
+  await key(container.querySelector("input")!, "Escape");
+  expect(container.querySelector("[data-expanded-diff]")).not.toBeNull();
+  await key(button, "Escape");
+  expect(container.querySelector("[data-expanded-diff]")).toBeNull();
+  expect(document.activeElement).toBe(button);
+  expect([viewport.scrollTop, viewport.scrollLeft]).toEqual([460, 20]);
+});
 
 it("opens with Ctrl+F and Cmd+F, navigates with Enter, and closes before a dialog", async () => {
   await act(async () => root.render(<TooltipProvider>{scope()}</TooltipProvider>));

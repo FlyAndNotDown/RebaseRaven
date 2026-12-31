@@ -1,6 +1,6 @@
 import { ChevronDownIcon, ChevronUpIcon, Columns2Icon, ExternalLinkIcon, PilcrowIcon, SquarePenIcon } from "lucide-react";
 import { toast } from "sonner";
-import { DiffSearchButton, useDiffSearch } from "@/components/diff-search";
+import { DiffExpandButton, DiffSearchButton, useDiffSearch } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { t, useTranslation } from "@/i18n";
@@ -44,5 +44,6 @@ export function DiffToolbar({ textual, source, line = null, split, allowExternal
     </> : null}
     {source && allowExternalDiff ? <HoverTip label={t("git-files.openDiffTool")}><Button type="button" size="icon-xs" variant="ghost" aria-label={t("git-files.openDiffTool")} onClick={() => report(openExternalDiff(source))}><ExternalLinkIcon /></Button></HoverTip> : null}
     {source ? <HoverTip label={t("git-files.openEditor")}><Button type="button" size="icon-xs" variant="ghost" aria-label={t("git-files.openEditor")} onClick={() => report(openDiffEditor(source, line))}><SquarePenIcon /></Button></HoverTip> : null}
+    <DiffExpandButton split={textual && sideBySide} />
   </div>;
 }

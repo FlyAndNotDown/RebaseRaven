@@ -40,7 +40,7 @@ export default function App() {
       <AppUpdateBanner />
       <div className="flex min-h-0 flex-1">
         <AppSidebar />
-        <div className="min-h-0 min-w-0 flex-1">
+        <div className="min-h-0 min-w-0 flex-1 has-[[data-expanded-diff]]:[contain:layout]">
           <Suspense fallback={<WorkspaceSkeleton />}>
           {loading ? <WorkspaceSkeleton /> : activeTabId === WELCOME_TAB_ID ? (
             <WelcomeScreen />
