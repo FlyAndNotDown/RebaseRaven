@@ -77,3 +77,14 @@ it("keeps pointer and keyboard navigation and ignores small movements", async ()
   await act(async () => row("shelves").dispatchEvent(new MouseEvent("click",{bubbles:true,detail:0})));expect(calls.setP4View).toHaveBeenLastCalledWith("shelves");
   calls.setP4View.mockClear();await act(async () => pointer(row("pending"),"pointerdown",20,2));expect(calls.setP4View).not.toHaveBeenCalled();
 });
+
+it.each(["git", "perforce"] as const)("opens the %s palette from the fixed button above settings", async mode => {
+  vcs = mode;
+  await render();
+  const actions = [...container.querySelectorAll<HTMLButtonElement>("nav button:not([data-sidebar-view])")];
+  expect(actions.map(action => action.getAttribute("aria-label"))).toEqual(["Command palette", "Settings"]);
+  expect(actions[0].getAttribute("aria-haspopup")).toBe("dialog");
+  await act(async () => actions[0].click());
+  expect(calls.setOpenPanel).toHaveBeenCalledExactlyOnceWith("palette");
+  expect(calls.updatePrefs).not.toHaveBeenCalled();
+});
