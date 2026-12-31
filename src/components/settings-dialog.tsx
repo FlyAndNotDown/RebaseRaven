@@ -382,62 +382,57 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
               <DialogHeader>
                 <DialogTitle>{t("desktop.settingsDialog.general")}</DialogTitle>
               </DialogHeader>
-              <div className="mt-6 grid gap-8">
-                <FieldGroup title={t("language.label")} hint={t("language.hint")}>
-                  <SelectField<LanguagePreference>
-                    id="language-choice"
-                    ready={loaded}
-                    label={t("language.label")}
-                    value={prefs.language}
-                    options={[
-                      { id: "system", label: t("language.system") },
-                      { id: "en", label: t("language.english") },
-                      { id: "zh-CN", label: t("language.chinese") },
-                    ]}
-                    onChange={(language) => { void persistPrefs({ language }); }}
-                  />
-                </FieldGroup>
-                <FieldGroup title={t("desktop.settingsDialog.appearance")}>
-                  <SelectField
-                    id="theme-choice"
-                    ready={loaded}
-                    label={t("desktop.settingsDialog.theme")}
-                    value={themeChoice}
-                    options={themeOptions}
-                    onChange={(value) => {
-                      setThemeChoice(value);
-                      setTheme(value);
-                    }}
-                  />
-                </FieldGroup>
-                <FieldGroup title={t("desktop.settingsDialog.external_editor")}>
-                  <AppPicker
-                    id="editor-app"
-                    ready={loaded}
-                    options={editors.filter((editor) => editor.available)}
-                    catalog={editors.filter((editor) => editor.id !== "system")}
-                    value={editorId}
-                    fallback={t("desktop.settingsDialog.system_default_app")}
-                    onChange={(value) => {
-                      setEditorId(value);
-                      void persistPrefs({ editorId: value });
-                    }}
-                  />
-                </FieldGroup>
-                <FieldGroup title={t("desktop.settingsDialog.terminal")}>
-                  <AppPicker
-                    id="terminal-app"
-                    ready={loaded}
-                    options={terminals.filter((terminal) => terminal.available)}
-                    catalog={terminals.filter((terminal) => terminal.id !== "auto")}
-                    value={terminalId}
-                    fallback={t("desktop.settingsDialog.system_default")}
-                    onChange={(value) => {
-                      setTerminalId(value);
-                      void persistPrefs({ terminalId: value });
-                    }}
-                  />
-                </FieldGroup>
+              <div className="@container/settings mt-4 divide-y [&>div]:items-center [&>div]:py-4 @[23rem]/settings:[&>div]:grid-cols-[8rem_minmax(0,1fr)]">
+                <SelectField<LanguagePreference>
+                  id="language-choice"
+                  hint={t("language.hint")}
+                  ready={loaded}
+                  label={t("language.label")}
+                  value={prefs.language}
+                  options={[
+                    { id: "system", label: t("language.system") },
+                    { id: "en", label: t("language.english") },
+                    { id: "zh-CN", label: t("language.chinese") },
+                  ]}
+                  onChange={(language) => { void persistPrefs({ language }); }}
+                />
+                <SelectField
+                  id="theme-choice"
+                  ready={loaded}
+                  label={t("desktop.settingsDialog.theme")}
+                  value={themeChoice}
+                  options={themeOptions}
+                  onChange={(value) => {
+                    setThemeChoice(value);
+                    setTheme(value);
+                  }}
+                />
+                <AppPicker
+                  id="editor-app"
+                  label={t("desktop.settingsDialog.external_editor")}
+                  ready={loaded}
+                  options={editors.filter((editor) => editor.available)}
+                  catalog={editors.filter((editor) => editor.id !== "system")}
+                  value={editorId}
+                  fallback={t("desktop.settingsDialog.system_default_app")}
+                  onChange={(value) => {
+                    setEditorId(value);
+                    void persistPrefs({ editorId: value });
+                  }}
+                />
+                <AppPicker
+                  id="terminal-app"
+                  label={t("desktop.settingsDialog.terminal")}
+                  ready={loaded}
+                  options={terminals.filter((terminal) => terminal.available)}
+                  catalog={terminals.filter((terminal) => terminal.id !== "auto")}
+                  value={terminalId}
+                  fallback={t("desktop.settingsDialog.system_default")}
+                  onChange={(value) => {
+                    setTerminalId(value);
+                    void persistPrefs({ terminalId: value });
+                  }}
+                />
               </div>
             </>
           )}

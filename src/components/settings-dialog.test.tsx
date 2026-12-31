@@ -50,7 +50,8 @@ it("shows loading placeholders instead of temporary application and preference v
   await render();
   expect(document.querySelector('#editor-app')).toBeNull();expect(document.querySelector('#terminal-app')).toBeNull();
   expect(document.querySelector('#language-choice')).toBeNull();expect(document.querySelector('#theme-choice')).toBeNull();
-  expect(document.querySelectorAll('[role="status"][aria-label="Loading Application"]')).toHaveLength(2);
+  expect(document.querySelector('[role="status"][aria-label="Loading External Editor"]')).not.toBeNull();
+  expect(document.querySelector('[role="status"][aria-label="Loading Terminal"]')).not.toBeNull();
   expect(document.body.textContent).not.toContain("System default app");
   await act(async () => resolve(data()));
   expect(document.querySelector('#editor-app')?.textContent).toContain("Visual Studio Code");

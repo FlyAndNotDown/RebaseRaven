@@ -21,6 +21,7 @@ import { t, useTranslation } from "@/i18n";
 export type GuiTool = { id: string; name: string; installed: boolean };
 export function AppPicker({
   id,
+  label,
   options,
   catalog,
   value,
@@ -29,6 +30,7 @@ export function AppPicker({
   ready,
 }: {
   id: string;
+  label: string;
   options: TerminalOption[];
   catalog: TerminalOption[];
   value: string;
@@ -37,10 +39,10 @@ export function AppPicker({
   ready: boolean;
 }) {
   useTranslation();
-  if (!ready) return <PickerSkeleton id={id} label={t("desktop.settingsDialog.application")} accessory />;
+  if (!ready) return <PickerSkeleton id={id} label={label} accessory />;
   return (
     <div className="grid gap-2">
-      <Label htmlFor={id}>{t("desktop.settingsDialog.application")}</Label>
+      <Label htmlFor={id}>{label}</Label>
       <div className="flex items-center gap-2">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -257,6 +259,7 @@ export function ToolPicker({
 
 export function SelectField<T extends string>({
   id,
+  hint,
   label,
   value,
   options,
@@ -265,6 +268,7 @@ export function SelectField<T extends string>({
 }: {
   id: string;
   label: string;
+  hint?: string;
   value: T;
   options: { id: T; label: string }[];
   onChange: (value: T) => void;
@@ -273,7 +277,14 @@ export function SelectField<T extends string>({
   if (!ready) return <PickerSkeleton id={id} label={label} />;
   return (
     <div className="grid gap-2">
-      <Label htmlFor={id}>{label}</Label>
+      <div className="flex items-center gap-1">
+        <Label htmlFor={id}>{label}</Label>
+        {hint && <HoverTip label={hint}>
+          <Button variant="ghost" size="icon-xs" aria-label={t("common.aboutNamed", { name: label })} className="text-muted-foreground">
+            <InfoIcon />
+          </Button>
+        </HoverTip>}
+      </div>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
