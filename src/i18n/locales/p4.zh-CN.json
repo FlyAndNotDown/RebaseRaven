@@ -722,5 +722,7 @@
   "autoResolveAfterSyncHint": "更新后尝试自动合并所有待提交变更列表中的文件。无法自动合并的冲突仍需手动解决。",
   "autoResolveSummary": "已自动解决 {{resolved}} 个文件 · {{remaining}} 个仍需解决",
   "selectAFileOrFolder": "选择文件或文件夹",
-  "openAFileOrFolderToSeeItsHistory": "选择文件查看内容，或选择文件夹查看历史。"
+  "openAFileOrFolderToSeeItsHistory": "选择文件查看内容，或选择文件夹查看历史。",
+  "submitSelected": "提交 {{change}}…",
+  "changeActions": "{{change}} 的更多操作"
 }
