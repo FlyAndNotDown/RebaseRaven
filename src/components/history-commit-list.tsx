@@ -1,3 +1,4 @@
+import { PathLabel } from "@/components/path-label";
 import { t, useTranslation } from "@/i18n";
 import { memo, useMemo } from "react";
 import {
@@ -296,14 +297,14 @@ function CommitRefs({ refs }: { refs: CommitRef[] }) {
         <span
           key={`${ref.kind}:${ref.name}`}
           className={cn(
-            "h-4 truncate rounded px-1.5 font-sans text-[10px] leading-4 font-medium",
+            "flex h-4 min-w-0 items-center gap-1 rounded bg-foreground/6 px-1.5 text-[10px] leading-4 font-medium",
             ref.kind === "head" && "bg-[var(--ref-head)] text-[var(--ref-head-fg)]",
-            ref.kind === "branch" && "bg-[var(--ref-branch)] text-[var(--ref-branch-fg)]",
-            ref.kind === "tag" && "bg-[var(--ref-tag)] text-[var(--ref-tag-fg)]",
-            ref.kind !== "head" && ref.kind !== "branch" && ref.kind !== "tag" && "bg-muted text-muted-foreground",
+            ref.kind === "remote" && "text-muted-foreground",
           )}
         >
-          {ref.name}
+          {ref.kind === "head" && <GitBranchIcon className="size-2.5 shrink-0" aria-hidden />}
+          {ref.kind === "tag" && <TagIcon className="size-2.5 shrink-0" aria-hidden />}
+          <PathLabel path={ref.name} className="font-sans" />
         </span>
       ))}
     </span>
