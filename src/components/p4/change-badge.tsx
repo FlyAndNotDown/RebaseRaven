@@ -33,11 +33,11 @@ export function ChangelistMarker({ opened = false, shelved = false, conflict = f
   const label = [conflict && t("p4.status.needsResolve"), shelved && t("p4.shelved")].filter(Boolean).join(" · ");
   const filled = opened && !conflict;
   const marker = (
-    <span className={cn("inline-flex size-4 shrink-0", className)} role={label ? "img" : undefined}
+    <span className={cn("inline-flex size-4 shrink-0 items-center justify-center", className)} role={label ? "img" : undefined}
       aria-label={label || undefined} aria-hidden={!label}>
-      <svg aria-hidden width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
         strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round"
-        className={cn("size-full", conflict ? "text-status-warning" : "text-muted-foreground")}>
+        className={cn("size-3.5 max-h-full max-w-full", conflict ? "text-status-warning" : "text-muted-foreground")}>
         <path d="M8 1.5 15 14.5H1Z" fill={filled && !shelved ? "currentColor" : "none"} />
         {shelved && <>
           {filled && <path d="m8 1.5 5 9.25H3Z" fill="currentColor" stroke="none" />}
