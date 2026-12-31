@@ -357,15 +357,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn uses_stdin_and_a_verified_ticket_and_stops_after_one_rejected_attempt() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{symlink, PermissionsExt};
         let dir = tempfile::tempdir().unwrap();
-        let (logins, entry) = fixture(dir.path());
+        // The shell can resolve a symlink in the working directory passed to p4.
+        let state = dir.path().join("state");
+        let alias = dir.path().join("linked-state");
+        fs::create_dir(&state).unwrap();
+        symlink(&state, &alias).unwrap();
+        let (logins, entry) = fixture(&alias);
         let who = account();
         let env = logins.environment(&who, "utf8").unwrap();
         let program = dir.path().join("p4");
         let script = r#"#!/bin/sh
 test -z "$P4CONFIG$P4LOGINSSO$P4PASSWD" || exit 2
-test "$1" = "-d" && test "$2" = "$PWD" || exit 2
+test "$1" = "-d" && test "$2" -ef . || exit 2
 shift 2
 case "$*" in
     "-p ssl:server.example.com:1666 -u alice -C utf8 -ztag login -s")
@@ -392,7 +397,7 @@ esac
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         let login = |password, store| logins.login_and_save(&who, &program, &env, password, store);
         let restore = || logins.restore(&mut logins.list().unwrap(), &who, &entry, &program, &env);
-        let flag = |name: &str| dir.path().join(name);
+        let flag = |name: &str| state.join(name);
         let attempts = || {
             fs::read_to_string(flag("attempts"))
                 .unwrap()
