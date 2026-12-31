@@ -86,7 +86,7 @@ pub(crate) async fn p4_submit_shelf(
 pub(crate) async fn p4_preview_unshelve(
     connection: p4::P4Connection,
     request: p4::P4UnshelveRequest,
-) -> AppResult<p4::P4OperationPreview> {
+) -> AppResult<p4::P4UnshelvePreview> {
     blocking(move || p4::preview_unshelve(&connection, &request)).await
 }
 

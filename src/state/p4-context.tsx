@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { runAbortableActivity } from "@/lib/activity";
 import type { P4IntegrationInitial, P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";
 import { p4Api } from "@/lib/p4";
+import { withConnectionLogin } from "./p4-credentials";
 import { sameRepoPath } from "@/lib/format";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { sameP4Connection, shownFile, type PendingShelf, type P4ResolveRequest, type P4View } from "@/state/p4-session";
@@ -24,6 +25,7 @@ import type {
   P4FileApproval,
   P4CleanRequest,
   P4CleanPreview,
+  P4UnshelvePreview,
   P4UnshelveRequest,
   P4StreamRequest,
   P4StreamPreview,
@@ -100,8 +102,8 @@ export interface P4ContextValue {
   listShelves: (user: string, client: string, before: number | null, loaded: number, signal: AbortSignal) => Promise<P4ChangePage>;
   shelfDetail: (changeId: string) => Promise<P4Changelist>;
   shelfDiff: (path: string, changeId: string, signal: AbortSignal) => Promise<FileDiff>;
-  previewUnshelve: (request: P4UnshelveRequest) => Promise<P4OperationPreview>;
-  restoreShelf: (request: P4UnshelveRequest, preview?: P4OperationPreview) => Promise<void>;
+  previewUnshelve: (request: P4UnshelveRequest) => Promise<P4UnshelvePreview>;
+  restoreShelf: (request: P4UnshelveRequest, preview?: P4UnshelvePreview) => Promise<void>;
   setStreamOpen: (open: boolean) => void;
   previewStream: (request: P4StreamRequest) => Promise<P4StreamPreview>;
   applyStream: (request: P4StreamRequest, preview: P4StreamPreview) => Promise<void>;
@@ -164,7 +166,7 @@ export interface P4ContextValue {
   reconnect: () => void;
   connectionOpen: boolean;
   setConnectionOpen: (open: boolean) => void;
-  saveConnection: (edit: P4Auth & { client: string }) => Promise<void>;
+  saveConnection: (edit: P4Auth & { client: string }, remember?: boolean) => Promise<void>;
   workspaceOpen: boolean;
   setWorkspaceOpen: (open: boolean) => void;
   switchStream: (target?: string) => void;
@@ -365,9 +367,10 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const saveWorkspace = useCallback((edit: P4WorkspaceEdit, fingerprint: string) =>
     saveClient(t("p4.savingWorkspace"), c => guard(c, () => p4Api.saveWorkspace(c, edit, fingerprint))), [guard, saveClient]);
 
-  const saveConnection = useCallback((edit: P4Auth & { client: string }) =>
+  const saveConnection = useCallback((edit: P4Auth & { client: string }, remember = false) =>
     saveClient(t("p4.savingConnection"), async () => ({
-      root: await p4Api.prepareClient(edit, edit.client), client: edit.client,
+      root: await withConnectionLogin(edit, remember, auth => p4Api.prepareClient(auth, edit.client)),
+      client: edit.client,
     }), edit.client), [saveClient]);
 
   const { read, queries, diffQueries } = useP4Queries(sessionRef, guard, ignoreWhitespace);

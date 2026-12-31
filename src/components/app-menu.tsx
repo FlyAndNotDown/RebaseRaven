@@ -1,6 +1,6 @@
 import { useWorkspaceNavigation } from "@/state/workspace-navigation";
 import { t, useTranslation } from "@/i18n";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ClockIcon, DownloadIcon, FolderOpenIcon, InfoIcon, LogOutIcon, MenuIcon, PlusIcon, SettingsIcon } from "lucide-react";
 import { CloneRepositoryDialog, InitializeRepositoryDialog } from "@/components/lazy-dialogs";
@@ -24,40 +24,15 @@ export function AppMenu() {
   useTranslation();
   const { openFolder, openPath } = useWorkspaceNavigation();
   const { recents: saved, setOpenPanel } = useWorkspacePick(["recents", "setOpenPanel"]);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [tooltipOpen, setTooltipOpen] = useState(false);
   const [cloneOpen, setCloneOpen] = useState(false);
   const [initializeOpen, setInitializeOpen] = useState(false);
-  const hovering = useRef(false);
-  const menuOpenRef = useRef(false);
   const recents = useMemo(() => recentRepositories(saved), [saved]);
 
   return (
     <div className="flex h-full shrink-0 items-center pl-1.5">
-      <DropdownMenu
-        open={menuOpen}
-        onOpenChange={(next) => {
-          menuOpenRef.current = next;
-          setMenuOpen(next);
-          if (next || !hovering.current) setTooltipOpen(false);
-        }}
-      >
-        <Tooltip
-          open={menuOpen ? false : tooltipOpen}
-          onOpenChange={(next) => {
-            if (next && (menuOpenRef.current || !hovering.current)) return;
-            setTooltipOpen(next);
-          }}
-        >
-          <TooltipTrigger
-            asChild
-            onPointerEnter={() => {
-              hovering.current = true;
-            }}
-            onPointerLeave={() => {
-              hovering.current = false;
-            }}
-          >
+      <DropdownMenu>
+        <Tooltip>
+          <TooltipTrigger asChild>
             <DropdownMenuTrigger asChild>
               <Button
                 type="button"

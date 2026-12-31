@@ -1,6 +1,6 @@
 [package]
 name = "rebaseraven"
-version = "0.1.32"
+version = "0.1.33"
 description = "A Rust-powered Git and Perforce desktop client"
 license = "MIT"
 edition = "2021"
@@ -25,20 +25,22 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 log = "0.4"
 log4rs = { version = "1.4", default-features = false, features = ["file_appender", "rolling_file_appender", "compound_policy", "fixed_window_roller"] }
 thiserror = "2"
-base64 = "0.22"
-notify = "6.1"
+base64 = "0.23"
+notify = "9.0.1"
 getrandom = "0.4"
 regex = "1"
-tauri-plugin-opener = "=2.5.3"
+tauri-plugin-opener = "=2.7.3"
 tempfile = "3"
 url = "2"
 zeroize = "1.9"
+keyring-core = "1.1.1"
 zip = { version = "9", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.30", features = ["signal", "process"] }
+nix = { version = "0.32", features = ["signal", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6"
@@ -46,9 +48,13 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSNotification", "NSObject", "NSOperation", "NSString", "block2"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
 webview2-com = "0.39.1"
 windows-core = "0.62.2"
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service-keyring-store = { version = "1.1.0", features = ["crypto-rust"] }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

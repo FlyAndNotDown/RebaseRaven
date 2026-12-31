@@ -41,12 +41,12 @@ it("trims connection fields, preserves the optional input verbatim and submits j
   await show();
   expect(document.activeElement).toBe(field("port"));
   expect(field("password").type).toBe("password");
-  await fillText(field("password"), "  sample  ");
   for (const name of ["user", "client", "port"]) {
     await fillText(field(name), "  ");
     expect(button("Save").disabled).toBe(true);
     await fillText(field(name), `  ${name}  `);
   }
+  await fillText(field("password"), "  sample  ");
   await act(async () => {
     button("Save").click();
     button("Save").click();
@@ -54,7 +54,7 @@ it("trims connection fields, preserves the optional input verbatim and submits j
   });
   expect(api.saveConnection).toHaveBeenCalledExactlyOnceWith({
     port: "port", user: "user", password: "  sample  ", client: "client", charset: "",
-  });
+  }, false);
   expect(api.setConnectionOpen).not.toHaveBeenCalled();
   expect(button("Cancel").disabled).toBe(true);
   await act(async () => pending.resolve());

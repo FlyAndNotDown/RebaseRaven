@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { stubResizeObserver } from "@/test/resize-observer";
+import { pressKey } from "@/test/input";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -55,6 +56,7 @@ it("opens the panel without its option tooltip and keeps focus and hover help av
   expect(document.activeElement).toBe(panel);
   await act(async () => vi.advanceTimersByTimeAsync(650));
   expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  await pressKey(panel, "Tab");
   await act(async () => checkbox.focus());
   expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("After updating");
   await act(async () => panel.focus());

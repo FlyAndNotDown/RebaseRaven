@@ -23,6 +23,7 @@ import { AboutSettings } from "@/components/about-settings";
 import { NetworkSettings } from "@/components/network-settings";
 import { DiagnosticsSettings } from "@/components/diagnostics-settings";
 import { AvatarSettings } from "@/components/avatar-settings";
+import { P4SavedLogins } from "@/components/p4/p4-saved-logins";
 import { GitLogo, PerforceMark } from "@/components/vcs-icon";
 import { errorMessage, gitApi } from "@/lib/git";
 import { p4Api } from "@/lib/p4";
@@ -296,6 +297,7 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                 <FieldGroup title={t("desktop.settingsDialog.executable")}>
                   <ExecutablePicker setting={p4Executable} />
                 </FieldGroup>
+                <P4SavedLogins />
                 <AvatarSettings ready={loaded} vcs="perforce" provider={prefs.p4AvatarProvider} onSave={async p4AvatarProvider => {
                   if (!await persistPrefs({p4AvatarProvider})) throw new Error("Could not save the avatar provider.");
                 }} />

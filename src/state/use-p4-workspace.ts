@@ -85,7 +85,7 @@ export function useP4Workspace() {
     sessionRef.current = usableP4Session(candidate, activePerforceId, loading, error?.message ?? null);
   }, [activePerforceId, activeTab, error, loading, session]);
 
-  const { login, askPassword, cancelLogin, guard } = useP4Login(sessionRef, cache);
+  const { login, signIn, cancelLogin, guard } = useP4Login(sessionRef, cache);
 
   const report = useCallback((caught: unknown) => {
     if (caught instanceof LoginCancelled) return;
@@ -190,15 +190,13 @@ export function useP4Workspace() {
         let opened = await p4Api.open(target.path, onPreview);
         if (generation.current !== current) return;
         if (opened.status === "login") {
-          const password = await askPassword(opened.connection);
+          const signedIn = await signIn(opened.connection, () => generation.current === current);
           if (generation.current !== current) return;
-          if (!password) {
+          if (!signedIn) {
             setError({message: P4_LOGIN, code: "p4LoginRequired"});
             setLoading(false);
             return;
           }
-          await p4Api.login(opened.connection, password);
-          if (generation.current !== current) return;
           opened = await p4Api.open(opened.connection.root || target.path, onPreview);
           if (generation.current !== current) return;
           if (opened.status !== "ready") throw new Error(t("p4.perforceRejectedThatPassword"));
@@ -270,7 +268,7 @@ export function useP4Workspace() {
       generation.current += 1;
       cancelLogin();
     };
-  }, [activePerforceId, attempt, askPassword, cancelLogin, invalidatePending, invalidateSubmitted, refresh, refreshRecents, remember, report, requestDiff, retargetRepoTab, setTabMeta]);
+  }, [activePerforceId, attempt, signIn, cancelLogin, invalidatePending, invalidateSubmitted, refresh, refreshRecents, remember, report, requestDiff, retargetRepoTab, setTabMeta]);
 
   useEffect(() => {
     const minutes = prefs.p4RefreshMinutes;

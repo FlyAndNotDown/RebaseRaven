@@ -23,7 +23,7 @@ vi.mock("@/components/ui/resizable", () => ({ResizablePanelGroup:({children}:{ch
 vi.mock("@/components/p4/p4-filter-menu", () => ({withCurrent:(options:string[],current:string) => [...new Set([...options,current])],P4FilterMenu:({label,value,onChange}:{label:string;value:string;onChange:(value:string)=>void}) => <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}><option value="">All</option><option value="alice">alice</option><option value="main">main</option></select>}));
 
 const shelf: P4Changelist = {status:"pending",shelved:true,id:"120",description:"Improve settings\n\nKeep configuration together.",user:"alice",client:"main",time:0,files:["//depot/app.ts","//depot/theme.ts"].map(depotPath => ({depotPath,localPath:"",action:"edit",rev:"1",digest:"abc",fileSize:"42",shelved:true,binary:false,status:"edit",detail:""}))};
-const preview = {fingerprint:"reviewed",output:"2 files to unshelve",target:"/workspace"};
+const preview = {fingerprint:"reviewed",output:"2 files to unshelve",target:"/workspace",needsResolve:false};
 function workspace() {
   const pending: P4Changelist[] = [{ ...shelf, id: "default", shelved: false, files: [] }, { ...shelf, files: [] }];
   return {
@@ -322,9 +322,45 @@ it("opens the pending shelf from its menu and restores only the selected files i
   await act(async () => root.render(<TooltipProvider><PendingRestoreShelfDialog id="120" initialTarget="default"
     initialFiles={["//project/main/app.ts"]} onClose={calls.closed} /></TooltipProvider>));
   expect(calls.shelfDetail).toHaveBeenCalledExactlyOnceWith("120");
+  expect(dialog().textContent).toContain("Automatic mapping by relative path");
+  expect(dialog().querySelector('[title="//project/main"]')).not.toBeNull();
   expect(document.body.textContent).toContain("//project/dev");
   await click("Restore 1 file");
   expect(calls.restoreShelf).toHaveBeenCalledWith({changeId:"120",target:"default",files:["//project/main/app.ts"],stream:""}, undefined);
+});
+
+it("shows nested stream roots and retains the selection when the override is cleared", async () => {
+  model.connection.stream = "//project/team/dev";
+  const files = shelf.files.map(file => ({...file, depotPath: file.depotPath.replace("//depot/", "//project/team/main/src/")}));
+  await act(async () => root.render(<TooltipProvider><RestoreShelfDialog detail={{...shelf, files}}
+    initialFiles={[files[0].depotPath]} onClose={calls.closed} /></TooltipProvider>));
+  expect(dialog().querySelector('[title="//project/team/main"]')).not.toBeNull();
+  expect(dialog().querySelector('[title="//project/team/main/src/"]')?.textContent).toBe("src/");
+  await field("#shelf-stream-mapping", "//project/team/dev");
+  expect(dialog().textContent).not.toContain("Automatic mapping");
+  expect(button("Restore 2 files").disabled).toBe(false);
+  await field("#shelf-stream-mapping", "");
+  const mapped = {...preview, needsResolve: true};
+  calls.previewUnshelve.mockResolvedValueOnce(mapped);
+  await click("Preview");
+  expect(dialog().querySelector('[role="status"]')?.textContent).toContain("1 file matched · Run Resolve before submitting");
+  const request = {changeId: shelf.id, target: "default", files: [files[0].depotPath], stream: ""};
+  expect(calls.previewUnshelve).toHaveBeenCalledExactlyOnceWith(request);
+  await click("Restore 1 file");
+  expect(calls.restoreShelf).toHaveBeenCalledExactlyOnceWith(request, mapped);
+});
+
+it("keeps an unmapped shelf open so the user can exclude the missing file", async () => {
+  const files = shelf.files.map(file => ({...file, depotPath: file.depotPath.replace("//depot/", "//project/main/")}));
+  calls.restoreShelf.mockRejectedValueOnce(new Error("No matching target file for //project/dev/theme.ts."));
+  await act(async () => root.render(<TooltipProvider><RestoreShelfDialog detail={{...shelf, files}} onClose={calls.closed} /></TooltipProvider>));
+  await click("Restore 2 files");
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain("//project/dev/theme.ts");
+  expect(calls.closed).not.toHaveBeenCalled();
+  await toggle(files[1].depotPath);
+  expect(dialog().querySelector('[role="alert"]')).toBeNull();
+  await click("Restore 1 file");
+  expect(calls.restoreShelf).toHaveBeenLastCalledWith({changeId: shelf.id, target: "default", files: [files[0].depotPath], stream: ""}, undefined);
 });
 
 it.each(["submit", "submitShelf"] as const)("reviews all files by default and sends only the checked paths for %s", async mode => {
@@ -383,8 +419,15 @@ it("looks beyond the first page without treating an incomplete scan as empty", a
     .mockResolvedValueOnce({changes:[{...shelf,id:"90"}],hasMore:true,scannedThrough:90})
     .mockResolvedValueOnce({changes:[{...shelf,id:"60",description:"Older fix"}],hasMore:false,scannedThrough:60});
   await render();
-  await field("form input", "older");
-  await vi.waitFor(() => expect(calls.listShelves).toHaveBeenCalledTimes(2));
+  vi.useFakeTimers();
+  try {
+    await field("form input", "older");
+    // Flush both the debounced scan and React's page update before clicking Load more.
+    await act(async () => vi.runOnlyPendingTimersAsync());
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(calls.listShelves).toHaveBeenCalledTimes(2);
   expect(container.textContent).toContain("No matches in loaded shelves");
   await click("Load more");
   expect(container.textContent).toContain("Older fix");

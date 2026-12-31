@@ -8,7 +8,7 @@ use super::workspace::{
     P4Connection,
 };
 use crate::error::{AppError, AppResult};
-pub use restore::{preview_unshelve, restore_shelf, P4UnshelveRequest};
+pub use restore::{preview_unshelve, restore_shelf, P4UnshelvePreview, P4UnshelveRequest};
 
 pub fn list_shelves(
     connection: &P4Connection,

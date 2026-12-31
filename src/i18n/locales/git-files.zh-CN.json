@@ -93,6 +93,8 @@
   "diff": "差异",
   "renamedFrom": "重命名前：{{path}}",
   "selectLine": "选择第 {{number}} 行",
+  "addedLine": "新增行",
+  "deletedLine": "删除行",
   "stageHunk": "暂存差异块",
   "unstageHunk": "取消暂存差异块",
   "stageLines": "暂存所选行",

@@ -16,6 +16,23 @@
   or existing behavior when the task requires it.
 - Write commit messages in English using Conventional Commits.
 
+## Choosing dependencies
+
+- Before adding a direct dependency, check whether the standard library or
+  an existing dependency already covers the use case. Prefer maintained
+  projects with a compatible license and support for the target platforms.
+- For a project with fewer than 100 stars or no verifiable star count, check
+  its upstream history, recent maintenance, package downloads, and adoption
+  by other projects. Account for split repositories and shared workspaces.
+  Use stars as a review signal, never as the sole reason to accept or reject a
+  dependency.
+- Avoid deprecated or abandoned packages when a maintained option exists.
+  Briefly explain the tradeoffs and alternatives in the change summary when
+  choosing a little-known or unmaintained dependency.
+- Review lockfile changes for new transitive dependencies, install scripts,
+  and native code. Give extra scrutiny to packages that handle credentials,
+  run commands, or participate in builds and updates.
+
 ## Security and privacy
 
 - Never commit or upload secrets such as API keys, private keys, or credentials.

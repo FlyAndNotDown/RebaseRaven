@@ -218,6 +218,56 @@ it("finishes the activity without showing a closed workspace's pending refresh e
   expect(toast.error).not.toHaveBeenCalled();
 });
 
+it("shares one automatic login and retries each expired read without opening a prompt", async () => {
+  const connection = state.connection!;
+  connection.port = "ssl:server.example.com:1666";
+  const list = vi.spyOn(p4Api, "listUsers")
+    .mockRejectedValueOnce(P4_LOGIN).mockRejectedValueOnce(P4_LOGIN).mockResolvedValue(["alice"]);
+  const saved = vi.spyOn(p4Api, "trySavedLogin").mockResolvedValue(true);
+  const manual = vi.spyOn(p4Api, "login");
+  await act(async () => {
+    expect(await Promise.all([state.listUsers(), state.listUsers()])).toEqual([["alice"], ["alice"]]);
+  });
+  expect(list).toHaveBeenCalledTimes(4);
+  expect(saved).toHaveBeenCalledExactlyOnceWith(connection);
+  expect(manual).not.toHaveBeenCalled();
+  expect(loginDialog.open).toBe(false);
+});
+
+it("falls back to an interactive login and only sends the selected credentials", async () => {
+  const connection = state.connection!;
+  connection.port = "ssl:server.example.com:1666";
+  vi.spyOn(p4Api, "listUsers").mockRejectedValueOnce(P4_LOGIN).mockResolvedValue(["alice"]);
+  const saved = vi.spyOn(p4Api, "trySavedLogin").mockResolvedValue(false);
+  const remember = vi.spyOn(p4Api, "rememberLogin").mockResolvedValue(false);
+  let read!: Promise<unknown>;
+  await act(async () => { read = state.listUsers(); });
+  expect(loginDialog.open).toBe(true);
+  await act(async () => {
+    loginDialog.finish(" sample ", true);
+    expect(await read).toEqual(["alice"]);
+  });
+  expect(saved).toHaveBeenCalledOnce();
+  expect(remember).toHaveBeenCalledExactlyOnceWith({
+    port: connection.port, user: "alice", password: " sample ", charset: "",
+  });
+  expect(toast.warning).toHaveBeenCalledOnce();
+});
+
+it("uses a saved login during workspace discovery and ignores a stale result after closing", async () => {
+  const connection = {...state.connection!, port: "ssl:server.example.com:1666"};
+  await closeWorkspace();
+  const open = vi.mocked(p4Api.open).mockResolvedValueOnce({status: "login", connection});
+  const attempt = deferred<boolean>();
+  const saved = vi.spyOn(p4Api, "trySavedLogin").mockReturnValueOnce(attempt.promise);
+  await activate(tab, [tab]);
+  expect(saved).toHaveBeenCalledOnce();
+  await closeWorkspace();
+  await act(async () => attempt.resolve(false));
+  expect(loginDialog.open).toBe(false);
+  expect(open).toHaveBeenCalledTimes(2);
+});
+
 it("shares an expired ticket prompt and in-flight login across concurrent workspace reads", async () => {
   const list = vi.spyOn(p4Api, "listUsers")
     .mockRejectedValueOnce(P4_LOGIN).mockRejectedValueOnce(P4_LOGIN).mockRejectedValueOnce(P4_LOGIN)

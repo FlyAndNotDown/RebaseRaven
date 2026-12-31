@@ -181,6 +181,8 @@ export function p4OperationErrorKey(error: unknown): string | null {
 /** Localize only exact application messages; native command diagnostics stay intact. */
 export function p4DisplayError(error: unknown, language?: string): string {
   const message = errorMessage(error);
+  const missingTarget = /^No matching target file for (\/\/.+)\.$/.exec(message)?.[1];
+  if (missingTarget) return t("p4-operations.errors.shelfTargetMissing", {path: missingTarget, lng: language});
   const copy = /^Check new changelist (\d+) before retrying\. The original shelf is intact\. ([\s\S]+)$/.exec(message);
   if (copy) return t("p4-operations.errors.submitCopy", {id: copy[1], message: copy[2], lng: language});
   const field = /^Enter a valid value for (.+)\.$/.exec(message)?.[1];

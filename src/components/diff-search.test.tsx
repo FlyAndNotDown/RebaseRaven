@@ -171,7 +171,7 @@ it("reuses measured columns and wraps the wider side of an offscreen pair after 
     disconnect() {}
   });
   const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-  const read = vi.fn(() => "\u6587".repeat(80));
+  const read = vi.fn(() => "\u6587".repeat(70));
   const lines = Array.from({ length: 200 }, (_, index) => ({
     kind: index === 110 ? "delete" : index === 111 ? "add" : "context",
     get content() { return index === 111 ? read() : index === 151 ? "destination" : "short"; },
@@ -192,8 +192,8 @@ it("reuses measured columns and wraps the wider side of an offscreen pair after 
   expect(read).not.toHaveBeenCalled();
   await key(document.body, "f", { ctrlKey: true });
   const input = await query("destination");
-  // The pair occupies one row with four wrapped lines at 45 columns per side.
-  expect(scrollTo).toHaveBeenLastCalledWith({ top: (149 + 4) * 20 - 80 });
+  // The 140-column line wraps to three rows at 47 columns per side.
+  expect(scrollTo).toHaveBeenLastCalledWith({ top: (149 + 3) * 20 - 80 });
   width = 1600;
   read.mockClear();
   await act(async () => listeners.forEach(resize => resize()));

@@ -47,6 +47,7 @@
     "shelfPartialMapping": "The stream mapping does not cover every selected file. Select mapped files and preview again.",
     "shelfMixedStreams": "Select files from one source stream at a time.",
     "shelfMappingEmpty": "No files can be restored into this workspace. Check the workspace view and stream mapping.",
+    "shelfTargetMissing": "No matching file in the current view at {{path}}. Deselect the file or check the stream mapping.",
     "mergeToolMissing": "Choose an installed external merge tool in Settings → Perforce.",
     "mergeToolExit": "The external merge tool exited without a successful result. Your workspace file has not been changed.",
     "shelfLimit": "Too many shelves. Filter by user or open a changelist by number.",

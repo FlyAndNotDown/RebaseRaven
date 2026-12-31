@@ -31,6 +31,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -44,9 +45,9 @@ function sample(content = "reviewed"): FileDiff {
   };
 }
 
-async function render(diff: FileDiff, controls: DiffLineActions | null = actions) {
+async function render(diff: FileDiff, controls: DiffLineActions | null = actions, split = false) {
   await act(async () => root.render(<TooltipProvider><DiffSearchScope lines={diff}>
-    <DiffLines diff={diff} lineActions={controls ?? undefined} />
+    <DiffLines diff={diff} lineActions={controls ?? undefined} split={split} />
   </DiffSearchScope></TooltipProvider>));
 }
 
@@ -59,6 +60,21 @@ function button(label: string) {
 const click = (label: string) => act(async () => button(label).click());
 const lines = () => [...host.querySelectorAll<HTMLElement>('[role="checkbox"]')];
 const checked = () => lines().map(line => line.getAttribute("aria-checked") === "true");
+
+it.each([false, true])("keeps only line numbers in the gutter and preserves source signs (split: %s)", async split => {
+  if (split) vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const diff = sample();
+  diff.lines = [
+    { kind: "delete", content: "-previous", oldLineno: 7, newLineno: null },
+    { kind: "add", content: "+current", oldLineno: null, newLineno: 9 },
+  ];
+  await render(diff, actions, split);
+  expect(lines().map(line => line.textContent)).toEqual(["7", "9"]);
+  expect(lines().map(line => line.title)).toEqual(["Deleted line", "Added line"]);
+  await render(diff, null, split);
+  expect(host.querySelector('[role="deletion"]')?.textContent).toBe("-previous");
+  expect(host.querySelector('[role="insertion"]')?.textContent).toBe("+current");
+});
 
 it("dismisses pending discard when the same file and line are replaced", async () => {
   await render(sample());

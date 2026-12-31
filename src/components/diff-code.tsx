@@ -15,7 +15,8 @@ import type { DiffLine, FileDiff } from "@/types/diff";
 import type { LineAction, LineRef } from "@/types/git";
 
 const DIFF_ROW_HEIGHT = 20;
-const DIFF_GUTTER = "5.25rem";
+const GUTTER_REM = 3;
+const ROW_PADDING_REM = 1; // px-2 on both edges
 const NO_PICKS: ReadonlySet<number> = new Set();
 
 // Only offscreen rows need estimates. Let the grid size each mounted pair
@@ -96,7 +97,7 @@ export const DiffCode = memo(function DiffCode({
   const charsPerSide = useMemo(() => {
     if (!split || paneWidth <= 0) return 0;
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const side = (paneWidth - 16) / 2 - 4.25 * rem;
+    const side = (paneWidth - ROW_PADDING_REM * rem) / 2 - GUTTER_REM * rem;
     return Math.max(1, Math.floor(side / ch) - 1);
   }, [ch, paneWidth, split]);
   const estimatedHeights = useMemo(() => {
@@ -264,13 +265,23 @@ export const DiffCode = memo(function DiffCode({
     };
   }
 
-  function gutterClass(index: number) {
-    const selectable = Boolean(lineActions) && isChange(diff.lines[index]);
-    return cn(
-      "select-none",
-      selectable && "cursor-pointer hover:bg-diff-hunk/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-      picked.has(index) && "bg-diff-hunk/25",
-      target !== undefined && index >= target && index < (search?.preview?.end ?? 0) && "shadow-[inset_2px_0_0_var(--diff-hunk)]",
+  const addedLine = t("git-files.addedLine");
+  const deletedLine = t("git-files.deletedLine");
+  function gutter(index: number, number: number | null) {
+    const line = diff.lines[index];
+    return (
+      <span
+        className={cn(
+          "select-none pr-2 text-right text-muted-foreground/70 tabular-nums",
+          lineActions && isChange(line) && "cursor-pointer hover:bg-diff-hunk/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          picked.has(index) && "bg-diff-hunk/25",
+          target !== undefined && index >= target && index < (search?.preview?.end ?? 0) && "shadow-[inset_2px_0_0_var(--diff-hunk)]",
+        )}
+        title={line.kind === "add" ? addedLine : line.kind === "delete" ? deletedLine : undefined}
+        {...gutterProps(index)}
+      >
+        {number}
+      </span>
     );
   }
 
@@ -305,17 +316,12 @@ export const DiffCode = memo(function DiffCode({
       <div
         key={index}
         className={cn(
-          "grid h-5 grid-cols-[3rem_1.25rem_minmax(0,1fr)] px-2",
+          "grid h-5 grid-cols-[3rem_minmax(0,1fr)] px-2",
           rowTone(line, highlighted),
           picked.has(index) && "shadow-[inset_3px_0_0_var(--diff-hunk)]",
         )}
       >
-        <span className={cn("col-span-2 grid grid-cols-[3rem_1.25rem]", gutterClass(index))} {...gutterProps(index)}>
-          <span className="pr-2 text-right text-muted-foreground/70 tabular-nums">
-            {line.kind === "hunk" ? "" : (line.newLineno ?? line.oldLineno ?? "")}
-          </span>
-          <span className={cn("text-center", markerTone(line))}>{marker(line)}</span>
-        </span>
+        {gutter(index, line.kind === "hunk" ? null : line.newLineno ?? line.oldLineno)}
         {line.kind === "hunk" ? (
           <span className="flex min-w-0 items-center">
             <span className="whitespace-pre">{hunkLabel(line.content)}</span>
@@ -336,21 +342,13 @@ export const DiffCode = memo(function DiffCode({
     return (
       <span
         className={cn(
-          "grid min-h-5 min-w-0 grid-cols-[3rem_1.25rem_minmax(0,1fr)] items-start",
+          "grid min-h-5 min-w-0 grid-cols-[3rem_minmax(0,1fr)] items-start",
           rowTone(line, highlighted),
           picked.has(index) && "shadow-[inset_3px_0_0_var(--diff-hunk)]",
           side === "right" && "border-l border-border",
         )}
       >
-        <span
-          className={cn("col-span-2 grid grid-cols-[3rem_1.25rem] self-start", gutterClass(index))}
-          {...gutterProps(index)}
-        >
-          <span className="pr-2 text-right text-muted-foreground/70 tabular-nums">
-            {(side === "left" ? line.oldLineno : line.newLineno) ?? ""}
-          </span>
-          <span className={cn("text-center", markerTone(line))}>{marker(line)}</span>
-        </span>
+        {gutter(index, side === "left" ? line.oldLineno : line.newLineno)}
         {lineText(index, true)}
       </span>
     );
@@ -360,7 +358,7 @@ export const DiffCode = memo(function DiffCode({
     if (row.kind === "hunk") {
       return (
         <div key={key} className="flex h-5 items-center bg-muted/50 px-2 text-diff-hunk">
-          <span className="w-[4.25rem] shrink-0" />
+          <span className="w-12 shrink-0" />
           <span className="min-w-0 flex-1 truncate">{hunkLabel(diff.lines[row.index].content)}</span>
           {hunkActions(row.index)}
         </div>
@@ -401,7 +399,7 @@ export const DiffCode = memo(function DiffCode({
       <ScrollArea className="min-h-0 flex-1" gutter={false} viewportRef={rows.viewportRef}>
         <pre
           className={cn("font-mono text-[12px] leading-5 [tab-size:4]", pairs && "w-full")}
-          style={pairs ? undefined : { minWidth: `calc(${DIFF_GUTTER} + ${widest}ch)` }}
+          style={pairs ? undefined : { minWidth: `calc(${GUTTER_REM + ROW_PADDING_REM}rem + ${widest}ch)` }}
         >
           <div className="transition-none" style={{ height: rows.before }} />
           {pairs
@@ -470,18 +468,6 @@ function rowTone(line: DiffLine, highlighted: boolean) {
   return undefined;
 }
 
-function markerTone(line: DiffLine) {
-  if (line.kind === "add") return "text-diff-add";
-  if (line.kind === "delete") return "text-diff-del";
-  return undefined;
-}
-
-function marker(line: DiffLine) {
-  if (line.kind === "add") return "+";
-  if (line.kind === "delete") return "-";
-  return line.kind === "hunk" ? "" : " ";
-}
-
 // Scrolling and gutter selection change the surrounding rows much more often
 // than their syntax or search decorations. Only the active row needs the cursor.
 const StyledLine = memo(function StyledLine({ line, index, wrap, text, ranges, viewport, matches, active }: {
@@ -537,7 +523,11 @@ function DiffLineText({ spans, kind, wrap, matches = [], active, textRef }: Line
     );
   });
   return (
-    <span ref={textRef} className={cn("min-w-0", wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre")}>
+    <span
+      ref={textRef}
+      role={kind === "add" ? "insertion" : kind === "delete" ? "deletion" : undefined}
+      className={cn("min-w-0", wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre")}
+    >
       {body.every((part) => part === null) ? " " : body}
     </span>
   );

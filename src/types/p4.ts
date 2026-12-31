@@ -158,9 +158,12 @@ export interface P4OperationPreview {
   target: string;
 }
 
-export interface P4Auth {
+export interface P4Account {
   port: string;
   user: string;
+}
+
+export interface P4Auth extends P4Account {
   password: string;
   charset: string;
 }
@@ -237,6 +240,10 @@ export interface P4UnshelveRequest {
   target: string;
   files: string[];
   stream: string;
+}
+
+export interface P4UnshelvePreview extends P4OperationPreview {
+  needsResolve: boolean;
 }
 
 export interface P4HistoryCursor { depotPath: string; beforeRevision: number }

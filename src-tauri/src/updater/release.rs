@@ -70,11 +70,8 @@ impl Release {
 }
 
 fn client(policy: &HttpPolicy) -> Result<Client, String> {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
     policy
-        .apply(Client::builder())
+        .client_builder()
         .user_agent(concat!("RebaseRaven/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(25))

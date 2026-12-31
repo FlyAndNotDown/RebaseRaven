@@ -23,6 +23,7 @@ import { PathLabel } from "@/components/path-label";
 import { useDialogSave } from "@/components/use-dialog-save";
 import { P4_CHARSETS } from "@/lib/prefs";
 import type { P4Auth, P4Connection } from "@/types/p4";
+import { P4RememberLogin } from "./p4-remember-login";
 
 const charsets = ["", ...P4_CHARSETS];
 type ConnectionEdit = P4Auth & { client: string };
@@ -32,10 +33,10 @@ export function P4ConnectionDialog({ connection }: { connection: P4Connection })
     useP4Pick(["connectionOpen", "setConnectionOpen", "saveConnection", "busy"]);
   const { busy: saving, save, dismiss } = useDialogSave(() => setConnectionOpen(false), connectionOpen ? connection : null);
 
-  function submit(edit: ConnectionEdit) {
+  function submit(edit: ConnectionEdit, remember: boolean) {
     if (busy) return;
     save(async () => {
-      await saveConnection(edit);
+      await saveConnection(edit, remember);
       return true;
     });
   }
@@ -75,16 +76,21 @@ function ConnectionForm({ connection, saving, busy, submit, dismiss }: {
   connection: P4Connection;
   saving: boolean;
   busy: boolean;
-  submit: (edit: ConnectionEdit) => void;
+  submit: (edit: ConnectionEdit, remember: boolean) => void;
   dismiss: () => void;
 }) {
   const { t } = useTranslation();
   const [port, setPort] = useState(connection.port);
   const [user, setUser] = useState(connection.user);
   const [password, setPassword] = useState("");
+  const [remember, setRemember] = useState(false);
   const [client, setClient] = useState(connection.client);
   const [charset, setCharset] = useState(connection.charset);
   const edit = { port: port.trim(), user: user.trim(), password, client: client.trim(), charset };
+  function resetLogin() {
+    setPassword("");
+    setRemember(false);
+  }
 
   return (
     <>
@@ -99,24 +105,29 @@ function ConnectionForm({ connection, saving, busy, submit, dismiss }: {
       <div className="grid gap-3">
         <div className="grid gap-2">
           <Label htmlFor="edit-p4-port">{t("p4.server")}</Label>
-          <Input id="edit-p4-port" className="font-mono" value={port} onChange={(event) => setPort(event.target.value)} />
+          <Input id="edit-p4-port" className="font-mono" value={port} onChange={(event) => { resetLogin(); setPort(event.target.value); }} />
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="grid gap-2">
             <Label htmlFor="edit-p4-user">{t("p4.user")}</Label>
-            <Input id="edit-p4-user" className="font-mono" value={user} onChange={(event) => setUser(event.target.value)} />
+            <Input id="edit-p4-user" className="font-mono" value={user} onChange={(event) => { resetLogin(); setUser(event.target.value); }} />
           </div>
           <div className="grid gap-2">
             <Label htmlFor="edit-p4-password">{t("p4.password")}</Label>
             <Input
               id="edit-p4-password"
               type="password"
+              autoComplete="off"
               value={password}
               placeholder={t("p4.optional")}
-              onChange={(event) => setPassword(event.target.value)}
+              onChange={(event) => {
+                setPassword(event.target.value);
+                if (!event.target.value) setRemember(false);
+              }}
             />
           </div>
         </div>
+        <P4RememberLogin account={edit} checked={remember} onChange={setRemember} disabled={saving || busy || !password} />
         <div className="grid gap-2">
           <Label htmlFor="edit-p4-client">{t("p4.client")}</Label>
           <Input id="edit-p4-client" className="font-mono" value={client} onChange={(event) => setClient(event.target.value)} />
@@ -143,7 +154,7 @@ function ConnectionForm({ connection, saving, busy, submit, dismiss }: {
       </div>
       <DialogFooter>
         <Button type="button" variant="outline" disabled={saving} onClick={dismiss}>{t("p4.cancel")}</Button>
-        <Button type="button" disabled={busy || saving || !edit.port || !edit.user || !edit.client} onClick={() => submit(edit)}>
+        <Button type="button" disabled={busy || saving || !edit.port || !edit.user || !edit.client} onClick={() => submit(edit, remember)}>
           {saving ? <Loader2Icon className="animate-spin" /> : null}{t("p4.save")}</Button>
       </DialogFooter>
     </>

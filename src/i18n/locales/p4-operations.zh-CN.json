@@ -47,6 +47,7 @@
     "shelfPartialMapping": "当前 Stream 映射未覆盖全部所选文件，请选择已映射的文件并重新预览。",
     "shelfMixedStreams": "请每次选择同一个源 Stream 的文件。",
     "shelfMappingEmpty": "没有文件可以恢复到当前工作区，请检查工作区视图和 Stream 映射。",
+    "shelfTargetMissing": "当前视图中找不到对应文件 {{path}}。请取消勾选该文件，或检查 Stream 映射。",
     "mergeToolMissing": "请在设置 → Perforce 中选择已安装的外部合并工具。",
     "mergeToolExit": "外部合并工具未成功返回，工作区文件尚未更改。",
     "shelfLimit": "搁置记录过多，请按用户筛选或直接输入变更列表编号。",
