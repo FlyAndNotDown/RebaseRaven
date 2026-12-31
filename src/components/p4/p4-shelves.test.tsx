@@ -419,8 +419,15 @@ it("looks beyond the first page without treating an incomplete scan as empty", a
     .mockResolvedValueOnce({changes:[{...shelf,id:"90"}],hasMore:true,scannedThrough:90})
     .mockResolvedValueOnce({changes:[{...shelf,id:"60",description:"Older fix"}],hasMore:false,scannedThrough:60});
   await render();
-  await field("form input", "older");
-  await vi.waitFor(() => expect(calls.listShelves).toHaveBeenCalledTimes(2));
+  vi.useFakeTimers();
+  try {
+    await field("form input", "older");
+    // Flush both the debounced scan and React's page update before clicking Load more.
+    await act(async () => vi.runOnlyPendingTimersAsync());
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(calls.listShelves).toHaveBeenCalledTimes(2);
   expect(container.textContent).toContain("No matches in loaded shelves");
   await click("Load more");
   expect(container.textContent).toContain("Older fix");
