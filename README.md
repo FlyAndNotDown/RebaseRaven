@@ -60,44 +60,6 @@ Use repository tabs, the command palette, keyboard shortcuts, and light or dark
 themes. The app follows your system language by default; English and Simplified
 Chinese are available in Settings.
 
-## Questions
-
-### How does RebaseRaven use Rust?
-
-Rust powers the desktop backend, with Tauri providing the application shell.
-The interface uses React and TypeScript. Repository operations run through your
-installed Git and `p4` executables.
-
-### Does RebaseRaven work with GitHub, GitLab, and self-hosted Git?
-
-RebaseRaven uses your installed Git to access local repositories and Git remotes
-over HTTPS or SSH. GitHub, GitLab, Gitea, and other Git servers use your existing
-credentials and configuration. Hosting tasks such as pull request reviews stay
-on your Git service.
-
-### Does RebaseRaven convert or sync Git and Perforce repositories?
-
-Git repositories and Perforce workspaces are separate workflows in RebaseRaven.
-It does not convert repository history or synchronize changes between Git and
-Perforce.
-
-### Is RebaseRaven free?
-
-Yes. RebaseRaven is free and open source under the MIT License. Source code and
-release installers are available on GitHub. Linux users can build from source
-with the Tauri platform prerequisites.
-
-### Where do repository data and diagnostics go?
-
-Repository files and Perforce workspace files stay on your device. Remote
-operations connect to the servers you configure. Diagnostics remain local and
-are shared only when you choose to export and send them.
-
-Usage analytics is enabled by default. Google Analytics receives a random
-installation ID, coarse app usage and foreground time, and basic device
-information. Repository content, paths, and credentials are excluded. Turn it
-off in **Settings → Diagnostics → Share usage analytics**.
-
 ## Build from source
 
 Install Node.js 22.13+ on the 22.x line, 24.x, or 26+, stable Rust, and the

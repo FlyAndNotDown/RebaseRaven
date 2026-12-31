@@ -54,38 +54,6 @@
 通过仓库标签页、命令面板和快捷键接续工作，支持浅色与深色主题。
 应用默认跟随系统语言，也可以在设置中选择英语或简体中文。
 
-## 常见问题
-
-### RebaseRaven 如何使用 Rust？
-
-Rust 用于桌面后端，Tauri 提供应用外壳，界面由 React 与 TypeScript 构建。
-Git 与 Perforce 的仓库操作通过你安装的 Git 和 `p4` 可执行文件执行。
-
-### 支持 GitHub、GitLab 和自托管 Git 服务吗？
-
-RebaseRaven 通过你安装的 Git 访问本地仓库，以及 HTTPS 或 SSH 远程仓库。
-连接 GitHub、GitLab、Gitea 等 Git 服务时，沿用现有凭据与配置。
-Pull Request 审阅等托管平台功能仍在对应 Git 服务中完成。
-
-### 会转换或同步 Git 与 Perforce 仓库吗？
-
-Git 仓库与 Perforce 工作区在 RebaseRaven 中是独立的工作流。
-应用不转换仓库历史，也不在 Git 与 Perforce 之间同步变更。
-
-### RebaseRaven 可以免费使用吗？
-
-可以。RebaseRaven 免费使用，采用 MIT 开源许可证，源码与安装包均发布在 GitHub。
-Linux 用户可以安装 Tauri 平台依赖后从源码构建。
-
-### 仓库数据和诊断信息保存在哪里？
-
-仓库文件与 Perforce 工作区文件保留在你的设备上，远程操作连接你配置的服务器。
-诊断日志保存在本地，只有你主动导出并发送时才会分享给别人。
-
-使用情况统计默认开启。Google Analytics 会接收随机安装标识、概括性的应用使用情况与前台使用时长，
-以及基本设备信息，不包含仓库内容、路径或凭据。
-你可以在 **设置 → 诊断 → 分享使用情况统计** 中关闭。
-
 ## 从源码构建
 
 准备 Node.js 22.13+（22.x）、24.x 或 26+，稳定版 Rust，以及
