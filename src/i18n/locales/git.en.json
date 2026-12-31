@@ -235,7 +235,6 @@
     "copied_commit_hash": "Copied commit hash",
     "copied_commit_hashes": "Copied commit hashes",
     "could_not_copy": "Could not copy",
-    "search_commits_author_path_content_since": "Search commits · author: path: content: since:",
     "reflog": "Reflog",
     "searching": "Searching",
     "loading_history": "Loading history",
@@ -390,7 +389,8 @@
     "collapseMessage": "Collapse commit message",
     "untrackedDelete": "Delete untracked file",
     "includesStaged": "Includes staged changes",
-    "noUnstaged": "No unstaged files"
+    "noUnstaged": "No unstaged files",
+    "searchCommits": "Search commits"
   },
   "dynamic": {
     "fileCount_one": "{{count}} file",

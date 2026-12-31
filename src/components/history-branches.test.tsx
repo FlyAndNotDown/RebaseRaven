@@ -129,15 +129,15 @@ it("opens the current branch folders and the most specific configured remote onl
   expect(actions.setHistoryExpanded).toHaveBeenLastCalledWith(["section:local"]);
 });
 
-it("applies the filter on Enter, reveals nested refs and clears it on Escape", async () => {
+it("filters nested refs as you type and restores the tree on deletion or Escape", async () => {
   await render();
   expect(refRow("Branch origin/HEAD")).toBeNull();
   expect(refRow("Branch team/core/topic/tools")).toBeNull();
   await fillText(input(), "  TOOLS ");
-  expect(refRow("Branch main")).toBeTruthy();
-  expect(await pressKey(input(), "Enter")).toBe(true);
   expect(refRow("Branch team/core/topic/tools")).toBeTruthy();
   expect(refRow("Branch main")).toBeNull();
+  await fillText(input(), "");
+  expect(refRow("Branch main")).toBeTruthy();
   await fillText(input(), "missing");
   await pressKey(input(), "Enter");
   expect(host.textContent).toContain("No matching branches");
@@ -151,7 +151,7 @@ it("leaves Enter and Escape to the input method while composing a filter", async
   await render();
   await fillText(input(), "stable");
   expect(await pressKey(input(), "Enter", { isComposing: true })).toBe(false);
-  expect(refRow("Branch main")).toBeTruthy();
+  expect(refRow("Branch stable")).toBeTruthy();
   expect(await pressKey(input(), "Escape", { keyCode: 229 })).toBe(false);
   expect(input().value).toBe("stable");
 });

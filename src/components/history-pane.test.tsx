@@ -230,6 +230,17 @@ it("only starts a read for confirmed text and clears both the draft and results"
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("releases an applied search immediately when its text is deleted", async () => {
+  vi.spyOn(gitApi, "getCommits").mockResolvedValue([commit(7)]);
+  await render();
+  await fillText(input(), "subject");
+  await pressKey(input(), "Enter");
+  expect(host.textContent).toContain("Change 7");
+  await fillText(input(), "");
+  expect(host.textContent).toContain("Change 1");
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it("retries the applied search without losing a later draft and closes the reader on Escape", async () => {
   const read = vi.spyOn(gitApi, "getCommits")
     .mockRejectedValueOnce(new Error("History unavailable")).mockResolvedValue([commit(7)]);

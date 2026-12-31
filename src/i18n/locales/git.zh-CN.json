@@ -235,7 +235,6 @@
     "copied_commit_hash": "已复制提交哈希",
     "copied_commit_hashes": "已复制提交哈希",
     "could_not_copy": "无法复制",
-    "search_commits_author_path_content_since": "搜索提交 · author: path: content: since:",
     "reflog": "引用日志",
     "searching": "正在搜索",
     "loading_history": "正在加载历史",
@@ -390,7 +389,8 @@
     "collapseMessage": "收起提交说明",
     "untrackedDelete": "删除未跟踪文件",
     "includesStaged": "含已暂存更改",
-    "noUnstaged": "没有未暂存的文件"
+    "noUnstaged": "没有未暂存的文件",
+    "searchCommits": "搜索提交"
   },
   "dynamic": {
     "fileCount_one": "{{count}} 个文件",
