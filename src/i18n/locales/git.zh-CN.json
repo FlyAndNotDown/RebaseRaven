@@ -389,8 +389,6 @@
     "tag_name": "标签名称",
     "expandMessage": "展开提交说明",
     "collapseMessage": "收起提交说明",
-    "untrackedDelete": "删除未跟踪文件",
-    "includesStaged": "含已暂存更改",
     "noUnstaged": "没有未暂存的文件",
     "viewHistory": "查看历史",
     "searchCommits": "搜索提交"

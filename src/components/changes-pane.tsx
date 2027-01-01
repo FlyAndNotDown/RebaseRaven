@@ -670,12 +670,10 @@ export function ChangesPane() {
             rowHeight={28}
             fallbackHeight={224}
             className="max-h-56 overflow-auto rounded-md border p-1"
-            renderItem={({ unstaged, staged }) => (
+            renderItem={({ unstaged }) => (
               <div key={unstaged.path} className="flex h-7 items-center gap-2 px-2 text-xs">
                 <FileStatusIcon status={unstaged.kind} />
                 <PathLabel path={unstaged.path} className="flex-1" />
-                {unstaged.kind === "untracked" && <span className="shrink-0 text-destructive">{t("git.ui.untrackedDelete")}</span>}
-                {staged && <span className="shrink-0 text-destructive">{t("git.ui.includesStaged")}</span>}
               </div>
             )}
           />}

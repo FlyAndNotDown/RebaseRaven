@@ -389,8 +389,6 @@
     "tag_name": "Tag name",
     "expandMessage": "Expand commit message",
     "collapseMessage": "Collapse commit message",
-    "untrackedDelete": "Delete untracked file",
-    "includesStaged": "Includes staged changes",
     "noUnstaged": "No unstaged files",
     "viewHistory": "View history",
     "searchCommits": "Search commits"

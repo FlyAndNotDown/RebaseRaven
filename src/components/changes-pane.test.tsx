@@ -101,7 +101,7 @@ function submitTwice(container: Element) {
   });
 }
 
-it("shows the staged scope and identifies risky paths before a discard", async () => {
+it("shows the staged scope and lists the affected paths before a discard", async () => {
   model.snapshot.status.staged.push({ ...edited, staged: true });
   await render();
   expect(host.textContent).toContain("3 changed files · 1 partially staged");
@@ -110,8 +110,8 @@ it("shows the staged scope and identifies risky paths before a discard", async (
   expect(control("Collapse commit message").getAttribute("aria-expanded")).toBe("true");
   expect(document.activeElement).toBe(host.querySelector("textarea"));
   await act(async () => control("Discard all").click());
-  expect(dialog().textContent).toContain("src/note.tsIncludes staged changes");
-  expect(dialog().textContent).toContain("src/new.tsDelete untracked file");
+  expect([...dialog().querySelectorAll("bdi")].map(path => path.textContent)).toEqual(["src/note.ts", "src/new.ts"]);
+  expect(dialog().textContent).not.toMatch(/Includes staged changes|Delete untracked file/);
   expect(model.discard).not.toHaveBeenCalled();
 });
 
