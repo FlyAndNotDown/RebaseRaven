@@ -8,14 +8,13 @@ import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-strea
 import { PendingShelfGroup, ShelfReadError } from "@/components/p4/p4-pending-shelf";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { memo, useEffect, useMemo, useState } from "react";
-import { EllipsisIcon, GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
+import { GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
 import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
 import { openedFile, PendingFiles, type PendingFile } from "@/components/p4/p4-pending-files";
 import { P4Diff } from "@/components/p4/p4-diff";
 import { P4Resolve } from "@/components/p4/p4-resolve";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import {
   LazyContextMenu,
@@ -179,58 +178,28 @@ export function P4Pending() {
     p4.selectFile(path, shelved, id);
   }
 
-  function changeActions(change: P4Changelist) {
-    const unavailable = p4.busy || !p4.connection;
-    const cannotSubmit = unavailable || (!change.files.length && !change.stream);
-    return {
-      submit: { disabled: cannotSubmit, onSelect: () => openChangeDialog(change, "submit") },
-      edit: { disabled: unavailable, onSelect: () => openChangeDialog(change, "edit") },
-      submitShelf: { disabled: unavailable || !change.shelved, onSelect: () => openChangeDialog(change, "submitShelf") },
-      shelve: {
-        disabled: cannotSubmit || change.id === "default",
-        onSelect: () => {
-          if (!p4.connection) return;
-          p4.selectChange(change.id);
-          void p4.shelveSelected(change.id, p4.connection);
-        },
-      },
-    };
-  }
-
-  function selectionActions(change: P4Changelist) {
-    const actions = changeActions(change);
-    const label = change.id === "default" ? t("p4.defaultChange") : `#${change.id}`;
-    return <>
-      {(change.files.length > 0 || change.stream) && (
-        <Button size="xs" className="min-w-0 shrink" disabled={actions.submit.disabled} onClick={actions.submit.onSelect}>
-          <SendIcon className="hidden @[18rem]:block" />
-          <span className="truncate">{t("p4.submitSelected", { change: label })}</span>
-        </Button>
-      )}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button size="icon-xs" variant="ghost" aria-label={t("p4.changeActions", { change: label })}><EllipsisIcon /></Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem {...actions.edit}><PencilIcon />{t("p4.editChangelist")}</DropdownMenuItem>
-          <DropdownMenuItem {...actions.shelve}><ArchiveIcon />{t("p4.shelve")}</DropdownMenuItem>
-          {change.shelved && <DropdownMenuItem {...actions.submitShelf}><SendIcon />{t("p4.submitShelf")}</DropdownMenuItem>}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </>;
-  }
-
   function changeMenu(change: P4Changelist) {
     const hasFiles = change.files.length > 0;
-    const actions = changeActions(change);
+    const hasWork = hasFiles || !!change.stream;
     return (
       <ContextMenuContent className="min-w-56">
-        <ContextMenuItem {...actions.submit}>
+        <ContextMenuItem
+          disabled={p4.busy || !hasWork}
+          onClick={() => openChangeDialog(change, "submit")}
+        >
           <SendIcon />{t("p4.submitChangelist")}
         </ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem {...actions.shelve}><ArchiveIcon />{t("p4.shelve")}</ContextMenuItem>
-        <ContextMenuItem {...actions.submitShelf}>
+        <ContextMenuItem
+          disabled={p4.busy || change.id === "default" || !hasWork}
+          onClick={() => {
+            if (!p4.connection) return;
+            p4.selectChange(change.id);
+            void p4.shelveSelected(change.id, p4.connection);
+          }}
+        >
+          <ArchiveIcon />{t("p4.shelve")}</ContextMenuItem>
+        <ContextMenuItem disabled={p4.busy || !change.shelved} onSelect={() => openChangeDialog(change, "submitShelf")}>
           <SendIcon />{t("p4.submitShelf")}
         </ContextMenuItem>
         <ContextMenuItem disabled={p4.busy || !change.shelved} onSelect={() => requestDeletion("shelf", change.id)}>
@@ -248,7 +217,7 @@ export function P4Pending() {
           <Undo2Icon />{t("p4.revert")}
         </ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem {...actions.edit}>
+        <ContextMenuItem disabled={p4.busy} onClick={() => openChangeDialog(change, "edit")}>
           <PencilIcon />{t("p4.editChangelist")}
         </ContextMenuItem>
 
@@ -331,12 +300,10 @@ export function P4Pending() {
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
         <ResizablePanel id="p4-pending-tree" defaultSize="42%" minSize="26%" maxSize="68%">
           <div className="absolute inset-0 flex min-h-0 flex-col">
-            <div className="@container flex h-10 shrink-0 items-center gap-1 border-b px-2">
-              <span className="mr-auto min-w-0 truncate pl-1 text-sm font-medium">{t("p4.pending")}</span>
-              <Button type="button" size="xs" variant="ghost" className="px-1.5" aria-label={t("p4.new")} title={t("p4.new")} disabled={p4.busy} onClick={() => setCreating(true)}>
-                <PlusIcon /><span className="hidden @[21rem]:inline">{t("p4.new")}</span>
-              </Button>
-              {selected && selectionActions(selected)}
+            <div className="flex h-10 shrink-0 items-center justify-between border-b px-3">
+              <span className="text-sm font-medium">{t("p4.pending")}</span>
+              <Button type="button" size="xs" variant="ghost" disabled={p4.busy} onClick={() => setCreating(true)}>
+                <PlusIcon />{t("p4.new")}</Button>
             </div>
             <div ref={setFileViewport} className={cn("min-h-0 flex-1 overflow-auto px-1 py-1", dragKind && "[&_*]:cursor-grabbing")}>
               <div>

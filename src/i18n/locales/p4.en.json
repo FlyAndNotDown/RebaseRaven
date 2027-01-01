@@ -722,7 +722,5 @@
   "autoResolveAfterSyncHint": "After updating, safely merge eligible files across all opened changelists. Conflicting files remain unresolved.",
   "autoResolveSummary": "Auto-resolved {{resolved}} files · {{remaining}} still need resolve",
   "selectAFileOrFolder": "Select a file or folder",
-  "openAFileOrFolderToSeeItsHistory": "Select a file to view its content, or a folder to view its history.",
-  "submitSelected": "Submit {{change}}…",
-  "changeActions": "Actions for {{change}}"
+  "openAFileOrFolderToSeeItsHistory": "Select a file to view its content, or a folder to view its history."
 }
