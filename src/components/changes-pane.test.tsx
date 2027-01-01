@@ -101,6 +101,13 @@ function submitTwice(container: Element) {
   });
 }
 
+it("uses contiguous paths for duplicate names across unstaged and staged lists", async () => {
+  model.snapshot.status.staged.push({ ...edited, path: "docs/note.ts", staged: true });
+  await render();
+  expect(control("src/note.ts").textContent).toBe("src/note.ts");
+  expect(control("docs/note.ts").textContent).toBe("docs/note.ts");
+});
+
 it("shows the staged scope and lists the affected paths before a discard", async () => {
   model.snapshot.status.staged.push({ ...edited, staged: true });
   await render();

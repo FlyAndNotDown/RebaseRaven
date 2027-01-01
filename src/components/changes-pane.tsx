@@ -62,7 +62,7 @@ import {
 import { FileStatusIcon, gitFileLabel } from "@/components/file-status-icon";
 import { PathLabel } from "@/components/path-label";
 import { WindowedActionList } from "@/components/windowed-action-list";
-import { fileName, parentPath } from "@/lib/format";
+import { duplicateFilePaths, fileName, parentPath } from "@/lib/format";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { filesStillMatch, reviewFiles, stagingPaths } from "@/state/change-selection";
@@ -170,6 +170,10 @@ export function ChangesPane() {
       changedCount,
     };
   }, [files]);
+
+  const duplicatePaths = useMemo(() => tree ? null : duplicateFilePaths(
+    [...byPath.unstaged.keys(), ...byPath.staged.keys()],
+  ), [byPath, tree]);
 
   function confirmFiles(action: FileReview["action"], paths: string[]) {
     const files = reviewFiles(paths, byPath);
@@ -564,6 +568,7 @@ export function ChangesPane() {
     }
     const { file, section } = row;
     const directory = parentPath(file.path);
+    const duplicate = duplicatePaths?.get(file.path);
     const selected = isSelected(section, file.path);
     return (
       <LazyContextMenu content={() => fileMenu(section, file)}>
@@ -587,12 +592,14 @@ export function ChangesPane() {
                 onClick={(event) => clickFile(event, section, file.path)}
               >
                 <FileStatusIcon status={file.kind} />
-                <span className="flex min-w-0 items-baseline gap-2">
-                  <span className="max-w-full shrink-0 truncate">{fileName(file.path)}</span>
-                  {!tree && directory ? (
-                    <PathLabel path={directory} className="text-[11px] text-muted-foreground" />
-                  ) : null}
-                </span>
+                {duplicate ? <PathLabel path={duplicate} title={file.path} className="font-sans" /> : (
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="max-w-full shrink-0 truncate">{fileName(file.path)}</span>
+                    {!tree && directory ? (
+                      <PathLabel path={directory} className="text-[11px] text-muted-foreground" />
+                    ) : null}
+                  </span>
+                )}
               </button>
             </HoverTip>
             <Button

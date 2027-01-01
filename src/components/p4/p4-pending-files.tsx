@@ -1,4 +1,4 @@
-import { ChangeFilePath, fileParentHints } from "./p4-path-labels";
+import { ChangeFilePath, changeFilePaths } from "./p4-path-labels";
 import { useMemo, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { PendingDragFile } from "@/state/p4-mutations";
 import type { P4File, P4RevertFile } from "@/types/p4";
@@ -70,7 +70,7 @@ export function PendingFiles({
   menu?: (entry: PendingFile, file: PendingDragFile) => ReactNode;
 }) {
   const { t } = useTranslation();
-  const hints = useMemo(() => fileParentHints(files), [files]);
+  const labels = useMemo(() => changeFilePaths(files), [files]);
   const windowed = useWindowedRows(files.length, FILE_ROW_HEIGHT, 12, 800, viewport);
   const virtual = viewport !== undefined;
   const visible = virtual ? files.slice(windowed.start, windowed.end) : files;
@@ -96,7 +96,7 @@ export function PendingFiles({
         onContextMenu={() => onContextMenu?.(drag)}
       >
         <FileStatusIcon status={status} />
-        <ChangeFilePath path={file.depotPath} hint={hints.get(file.depotPath)} />
+        <ChangeFilePath path={file.depotPath} label={labels.get(file.depotPath)} />
       </button>
     );
     const text = fileStatusText(file.depotPath, file.detail, fileStatusLabel(status, t) || file.action);

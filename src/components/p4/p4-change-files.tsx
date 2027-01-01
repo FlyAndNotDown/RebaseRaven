@@ -7,7 +7,7 @@ import { CommitMessage } from "@/components/commit-message";
 import { AuthorAvatar } from "@/components/author-avatar";
 import { CommitFilesSkeleton, FileRowsSkeleton } from "@/components/skeletons";
 import { FileStatusIcon } from "@/components/file-status-icon";
-import { ChangeFilePath, fileParentHints, P4StreamName } from "./p4-path-labels";
+import { ChangeFilePath, changeFilePaths, P4StreamName } from "./p4-path-labels";
 import { HoverTip } from "@/components/ui/tooltip";
 import { t, useTranslation } from "@/i18n";
 import { formatAbsoluteTime, formatExactTime } from "@/lib/format";
@@ -38,7 +38,7 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
   onStream?: () => void;
 }) {
   useTranslation();
-  const hints = useMemo(() => fileParentHints(detail?.files ?? []), [detail?.files]);
+  const labels = useMemo(() => changeFilePaths(detail?.files ?? []), [detail?.files]);
   const { viewportRef, visible, padding } = useFileWindow(detail?.files ?? [], 24);
   const meta = detail ?? summary;
   if (loading && !meta) return <CommitFilesSkeleton />;
@@ -101,7 +101,7 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
                 onClick={() => onSelect(item.depotPath)}
               >
                 <FileStatusIcon status={p4FileStatus(item)} withTip />
-                <ChangeFilePath path={item.depotPath} hint={hints.get(item.depotPath)} />
+                <ChangeFilePath path={item.depotPath} label={labels.get(item.depotPath)} />
                 {item.binary || binaryPath === item.depotPath ? (
                   <span className="shrink-0 text-muted-foreground">{t("p4.binary")}</span>
                 ) : null}

@@ -252,7 +252,7 @@ it("shows the shared shelf directory once and disambiguates matching filenames",
   for (const file of files) {
     const checkbox = document.querySelector(`[role="checkbox"][aria-label="${file.depotPath}"]`)!;
     const row = checkbox.closest("label")!;
-    expect(row.textContent).toBe("shader.txt" + file.depotPath.split("/").at(-2));
+    expect(row.textContent).toBe(file.depotPath.slice(directory.length));
     expect(row.querySelector(`[title="${file.depotPath}"]`)).not.toBeNull();
   }
 });
