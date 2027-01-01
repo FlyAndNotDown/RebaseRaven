@@ -1,6 +1,7 @@
 import { t, useTranslation } from "@/i18n";
 import { useId, useRef, useState } from "react";
-import { ChevronDownIcon, InfoIcon, LoaderCircleIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, LoaderCircleIcon, XIcon } from "lucide-react";
+import { SettingsRow } from "./settings-row";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -40,33 +41,27 @@ export function AvatarSettings(props: Props) {
   }
 
   return (
-    <>
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5">
-          <span id={labelId} className="text-sm">{t("desktop.avatarSettings.author_avatars")}</span>
-          <HoverTip label={t(vcs === "git" ? "desktop.avatarSettings.git_hint" : "desktop.avatarSettings.p4_hint")}>
-            <Button variant="ghost" size="icon-xs" aria-label={t("desktop.avatarSettings.about_author_avatar_providers")}><InfoIcon /></Button>
-          </HoverTip>
-        </div>
-        {!ready ? <Skeleton className="h-8 w-32" role="status" aria-label={t("common.loadingNamed", {name:t("desktop.avatarSettings.author_avatars")})} /> : <DropdownMenu>
-          <HoverTip label={errorText}>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="min-w-32 justify-between" aria-labelledby={`${labelId} ${labelId}-choice`} aria-describedby={error ? `${labelId}-error` : undefined} disabled={saving}>
-                <span id={`${labelId}-choice`}>{saving ? t("desktop.networkSettings.saving") : providers.find((item) => item.value === provider)?.label}</span>
-                {saving ? <LoaderCircleIcon className="motion-safe:animate-spin" aria-hidden="true" /> : error ? <XIcon className="text-destructive" aria-hidden="true" /> : <ChevronDownIcon aria-hidden="true" />}
-              </Button>
-            </DropdownMenuTrigger>
-          </HoverTip>
-          <DropdownMenuContent align="end">
-            <DropdownMenuRadioGroup value={provider} onValueChange={(value) => {
-              if (providers.some(item => item.value === value) && (value === "auto" || value === "builtin" || value === "github" || value === "gitlab")) void select(value);
-            }}>
-              {providers.map((item) => <DropdownMenuRadioItem key={item.value} value={item.value} disabled={saving}>{item.label}</DropdownMenuRadioItem>)}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>}
-      </div>
+    <SettingsRow label={t("desktop.avatarSettings.author_avatars")} labelId={labelId} htmlFor={`${labelId}-provider`}
+      hint={t(vcs === "git" ? "desktop.avatarSettings.git_hint" : "desktop.avatarSettings.p4_hint")}
+      hintLabel={t("desktop.avatarSettings.about_author_avatar_providers")}>
+      {!ready ? <Skeleton className="h-8 w-full" role="status" aria-label={t("common.loadingNamed", {name:t("desktop.avatarSettings.author_avatars")})} /> : <DropdownMenu>
+        <HoverTip label={errorText}>
+          <DropdownMenuTrigger asChild>
+            <Button id={`${labelId}-provider`} variant="outline" className="w-full justify-between font-normal" aria-labelledby={`${labelId} ${labelId}-choice`} aria-describedby={error ? `${labelId}-error` : undefined} disabled={saving}>
+              <span id={`${labelId}-choice`}>{saving ? t("desktop.networkSettings.saving") : providers.find((item) => item.value === provider)?.label}</span>
+              {saving ? <LoaderCircleIcon className="motion-safe:animate-spin" aria-hidden="true" /> : error ? <XIcon className="text-destructive" aria-hidden="true" /> : <ChevronDownIcon aria-hidden="true" />}
+            </Button>
+          </DropdownMenuTrigger>
+        </HoverTip>
+        <DropdownMenuContent align="start" className="w-(--radix-dropdown-menu-trigger-width)">
+          <DropdownMenuRadioGroup value={provider} onValueChange={(value) => {
+            if (providers.some(item => item.value === value) && (value === "auto" || value === "builtin" || value === "github" || value === "gitlab")) void select(value);
+          }}>
+            {providers.map((item) => <DropdownMenuRadioItem key={item.value} value={item.value} disabled={saving}>{item.label}</DropdownMenuRadioItem>)}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>}
       <p id={`${labelId}-error`} role="alert" className="sr-only">{errorText}</p>
-    </>
+    </SettingsRow>
   );
 }

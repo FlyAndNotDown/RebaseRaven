@@ -71,7 +71,7 @@ export function useExecutableSetting(
   return { tool, ready, busy, systemPath, selected, extras, load, onAdd, onRemove, onSelect: (path: string) => choose(path, extras) };
 }
 
-export function ExecutablePicker({ setting }: { setting: ReturnType<typeof useExecutableSetting> }) {
+export function ExecutablePicker({ setting, id }: { id: string; setting: ReturnType<typeof useExecutableSetting> }) {
   useTranslation();
   const { tool, ready, busy, systemPath, selected, extras, onAdd, onSelect, onRemove } = setting;
   const unusable = ready && !systemPath && selected === "";
@@ -87,6 +87,7 @@ export function ExecutablePicker({ setting }: { setting: ReturnType<typeof useEx
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
+            id={id}
             type="button"
             variant="outline"
             className="w-full justify-between font-normal"

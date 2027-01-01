@@ -1,7 +1,8 @@
 import { formatBytes, t, useTranslation } from "@/i18n";
 import { useEffect, useId, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { CheckIcon, DownloadIcon, ExternalLinkIcon, FolderOpenIcon, InfoIcon, LoaderCircleIcon, RefreshCwIcon, Trash2Icon, TriangleAlertIcon, XIcon, type LucideIcon } from "lucide-react";
+import { CheckIcon, DownloadIcon, ExternalLinkIcon, FolderOpenIcon, LoaderCircleIcon, RefreshCwIcon, Trash2Icon, TriangleAlertIcon, XIcon, type LucideIcon } from "lucide-react";
+import { SettingsRow } from "@/components/settings-row";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -146,86 +147,91 @@ export function DiagnosticsSettings() {
   }
 
   return (
-    <section aria-labelledby={titleId} className="grid min-w-0 gap-3">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5">
-          <h3 id={titleId} className="text-sm font-medium">{t("desktop.diagnosticsSettings.local_diagnostics")}</h3>
-          <HoverTip label={[
-            t("desktop.diagnosticsSettings.local_log_contents"),
-            summary ? t("desktop.diagnosticsSettings.retention", { days: summary.retentionDays, maximum: formatBytes(summary.maxBytes) }) : "",
-          ].filter(Boolean).join("\n")}>
-            <Button variant="ghost" size="icon-xs" aria-label={t("desktop.diagnosticsSettings.about_local_diagnostics")}><InfoIcon /></Button>
+    <section aria-labelledby={titleId} className="min-w-0 divide-y">
+      <SettingsRow
+        labelId={titleId}
+        label={t("desktop.diagnosticsSettings.local_diagnostics")}
+        hintLabel={t("desktop.diagnosticsSettings.about_local_diagnostics")}
+        hint={[
+          t("desktop.diagnosticsSettings.local_log_contents"),
+          summary ? t("desktop.diagnosticsSettings.retention", { days: summary.retentionDays, maximum: formatBytes(summary.maxBytes) }) : "",
+        ].filter(Boolean).join("\n")}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <p role="status" className="text-xs text-muted-foreground">
+            {summary ? t("desktop.diagnosticsSettings.storageUsage", { used: formatBytes(summary.totalBytes), maximum: formatBytes(summary.maxBytes), count: summary.fileCount })
+              : refreshing ? t("desktop.diagnosticsSettings.reading_diagnostic_storage") : t("desktop.diagnosticsSettings.storage_usage_unavailable")}
+          </p>
+          <HoverTip label={actionTip("refresh", t("desktop.diagnosticsSettings.refresh_diagnostic_storage_usage"))}>
+            <Button variant="outline" size="icon-sm" aria-label={t("desktop.diagnosticsSettings.refresh_diagnostic_storage_usage")} aria-describedby={`${titleId}-refresh-feedback`} aria-busy={refreshing} disabled={action !== null || refreshing} onClick={() => void run("refresh")}>
+              {actionIcon("refresh", RefreshCwIcon)}
+            </Button>
           </HoverTip>
         </div>
-        <HoverTip label={actionTip("refresh", t("desktop.diagnosticsSettings.refresh_diagnostic_storage_usage"))}>
-          <Button variant="outline" size="icon-sm" aria-label={t("desktop.diagnosticsSettings.refresh_diagnostic_storage_usage")} aria-describedby={`${titleId}-refresh-feedback`} aria-busy={refreshing} disabled={action !== null || refreshing} onClick={() => void run("refresh")}>
-            {actionIcon("refresh", RefreshCwIcon)}
-          </Button>
-        </HoverTip>
-      </div>
-      <p role="status" className="text-xs text-muted-foreground">
-        {summary ? t("desktop.diagnosticsSettings.storageUsage", { used: formatBytes(summary.totalBytes), maximum: formatBytes(summary.maxBytes), count: summary.fileCount })
-          : refreshing ? t("desktop.diagnosticsSettings.reading_diagnostic_storage") : t("desktop.diagnosticsSettings.storage_usage_unavailable")}
-      </p>
-      <Dialog open={exportOpen} onOpenChange={setExportOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("desktop.diagnosticsSettings.exportConfirmationTitle")}</DialogTitle>
-            <DialogDescription>{t("desktop.diagnosticsSettings.exportConfirmationDescription")}</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose asChild><Button variant="outline">{t("common.cancel")}</Button></DialogClose>
-            <Button onClick={() => {setExportOpen(false); void run("export");}}>{t("desktop.diagnosticsSettings.exportConfirm")}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <div className="flex flex-wrap gap-2">
-        <HoverTip label={actionTip("export", t("desktop.diagnosticsSettings.review_export_before_sharing"))}>
-          <Button size="sm" disabled={action !== null || refreshing} aria-busy={action === "export"} aria-describedby={`${titleId}-export-feedback`} onClick={() => setExportOpen(true)}>
-            {actionIcon("export", DownloadIcon)}{t("desktop.diagnosticsSettings.export_zip")}
-          </Button>
-        </HoverTip>
-        <HoverTip label={actionTip("directory", t("desktop.sshKeysSettings.open_folder"))}>
-          <Button variant="outline" size="sm" disabled={action !== null} aria-busy={action === "directory"} aria-describedby={`${titleId}-directory-feedback`} onClick={() => void run("directory")}>
-            {actionIcon("directory", FolderOpenIcon)}{t("desktop.sshKeysSettings.open_folder")}
-          </Button>
-        </HoverTip>
-        <HoverTip label={actionTip("issues", t("desktop.diagnosticsSettings.open_issues"))}>
-          <Button variant="outline" size="sm" disabled={action !== null} aria-busy={action === "issues"} aria-describedby={`${titleId}-issues-feedback`} onClick={() => void run("issues")}>
-            {actionIcon("issues", ExternalLinkIcon)}{t("desktop.diagnosticsSettings.open_issues")}
-          </Button>
-        </HoverTip>
-        <Dialog open={clearOpen} onOpenChange={(open) => {
-          if (busy.current) return;
-          if (open) setFeedback((previous) => ({ ...previous, clear: undefined }));
-          setClearOpen(open);
-        }}>
-          <HoverTip label={actionTip("clear", t("desktop.diagnosticsSettings.clear_logs"))}>
-            <DialogTrigger asChild>
-              <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" disabled={action !== null} aria-describedby={`${titleId}-clear-feedback`}>
-                {actionIcon("clear", Trash2Icon)}{t("desktop.diagnosticsSettings.clear_logs")}
-              </Button>
-            </DialogTrigger>
-          </HoverTip>
-          <DialogContent showCloseButton={false}>
+      </SettingsRow>
+      <SettingsRow label={t("desktop.diagnosticsSettings.logs")}>
+        <Dialog open={exportOpen} onOpenChange={setExportOpen}>
+          <DialogContent>
             <DialogHeader>
-              <DialogTitle>{t("desktop.diagnosticsSettings.clear_logs")}</DialogTitle>
-              <DialogDescription>{t("desktop.diagnosticsSettings.clear_logs_confirmation")}</DialogDescription>
+              <DialogTitle>{t("desktop.diagnosticsSettings.exportConfirmationTitle")}</DialogTitle>
+              <DialogDescription>{t("desktop.diagnosticsSettings.exportConfirmationDescription")}</DialogDescription>
             </DialogHeader>
-            {feedback.clear?.outcome === "error" ? <p role="alert" className="text-sm text-destructive">{feedback.clear.message}</p> : null}
             <DialogFooter>
-              <DialogClose asChild>
-                <Button variant="outline" disabled={action === "clear"}>{t("common.cancel")}</Button>
-              </DialogClose>
-              <Button variant="destructive" disabled={action !== null} aria-busy={action === "clear"} onClick={() => void run("clear")}>
-                {action === "clear" ? <LoaderCircleIcon className="motion-safe:animate-spin" aria-hidden="true" /> : null}
-                {t("desktop.diagnosticsSettings.clear_logs")}
-              </Button>
+              <DialogClose asChild><Button variant="outline">{t("common.cancel")}</Button></DialogClose>
+              <Button onClick={() => {setExportOpen(false); void run("export");}}>{t("desktop.diagnosticsSettings.exportConfirm")}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
-      </div>
-      {actions.map((next) => <span key={next} id={`${titleId}-${next}-feedback`} role="status" aria-atomic="true" className="sr-only">{announcement(next)}</span>)}
+        <div className="flex flex-wrap gap-2">
+          <HoverTip label={actionTip("export", t("desktop.diagnosticsSettings.review_export_before_sharing"))}>
+            <Button size="sm" disabled={action !== null || refreshing} aria-busy={action === "export"} aria-describedby={`${titleId}-export-feedback`} onClick={() => setExportOpen(true)}>
+              {actionIcon("export", DownloadIcon)}{t("desktop.diagnosticsSettings.export_zip")}
+            </Button>
+          </HoverTip>
+          <HoverTip label={actionTip("directory", t("desktop.sshKeysSettings.open_folder"))}>
+            <Button variant="outline" size="sm" disabled={action !== null} aria-busy={action === "directory"} aria-describedby={`${titleId}-directory-feedback`} onClick={() => void run("directory")}>
+              {actionIcon("directory", FolderOpenIcon)}{t("desktop.sshKeysSettings.open_folder")}
+            </Button>
+          </HoverTip>
+          <Dialog open={clearOpen} onOpenChange={(open) => {
+            if (busy.current) return;
+            if (open) setFeedback((previous) => ({ ...previous, clear: undefined }));
+            setClearOpen(open);
+          }}>
+            <HoverTip label={actionTip("clear", t("desktop.diagnosticsSettings.clear_logs"))}>
+              <DialogTrigger asChild>
+                <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" disabled={action !== null} aria-describedby={`${titleId}-clear-feedback`}>
+                  {actionIcon("clear", Trash2Icon)}{t("desktop.diagnosticsSettings.clear_logs")}
+                </Button>
+              </DialogTrigger>
+            </HoverTip>
+            <DialogContent showCloseButton={false}>
+              <DialogHeader>
+                <DialogTitle>{t("desktop.diagnosticsSettings.clear_logs")}</DialogTitle>
+                <DialogDescription>{t("desktop.diagnosticsSettings.clear_logs_confirmation")}</DialogDescription>
+              </DialogHeader>
+              {feedback.clear?.outcome === "error" ? <p role="alert" className="text-sm text-destructive">{feedback.clear.message}</p> : null}
+              <DialogFooter>
+                <DialogClose asChild>
+                  <Button variant="outline" disabled={action === "clear"}>{t("common.cancel")}</Button>
+                </DialogClose>
+                <Button variant="destructive" disabled={action !== null} aria-busy={action === "clear"} onClick={() => void run("clear")}>
+                  {action === "clear" ? <LoaderCircleIcon className="motion-safe:animate-spin" aria-hidden="true" /> : null}
+                  {t("desktop.diagnosticsSettings.clear_logs")}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </div>
+      </SettingsRow>
+      <SettingsRow label={t("desktop.diagnosticsSettings.feedback")}>
+        <HoverTip label={actionTip("issues", t("desktop.diagnosticsSettings.open_issues"))}>
+          <Button className="justify-self-start" variant="outline" size="sm" disabled={action !== null} aria-busy={action === "issues"} aria-describedby={`${titleId}-issues-feedback`} onClick={() => void run("issues")}>
+            {actionIcon("issues", ExternalLinkIcon)}{t("desktop.diagnosticsSettings.open_issues")}
+          </Button>
+        </HoverTip>
+        {actions.map((next) => <span key={next} id={`${titleId}-${next}-feedback`} role="status" aria-atomic="true" className="sr-only">{announcement(next)}</span>)}
+      </SettingsRow>
     </section>
   );
 }

@@ -1,6 +1,5 @@
 {
   "analytics": {
-    "title": "Usage analytics",
     "enabled": "Share usage analytics",
     "saving": "Saving…",
     "saveFailed": "Could not save your choice. Analytics remains off for this session."
@@ -72,7 +71,6 @@
       "git_executable": "Git executable",
       "p4_executable": "p4 executable",
       "general": "General",
-      "network": "Network",
       "diagnostics": "Diagnostics",
       "some_settings_could_not_be_loaded": "Some settings could not be loaded.",
       "identity": "Identity",
@@ -82,16 +80,15 @@
       "email": "Email",
       "identity_settings_are_unavailable_check_the_git_executable": "Identity settings are unavailable. Check the Git executable above, then retry.",
       "loading_git_identity": "Loading Git identity",
-      "fetching": "Fetching",
-      "fetch_in_the_background": "Fetch in the background",
+      "fetch_in_the_background": "Background fetch",
       "remove_tracking_references_for_branches_deleted_on_the": "Remove tracking references for branches deleted on the remote.",
-      "prune_when_fetching": "Prune when fetching",
+      "prune_when_fetching": "Prune on fetch",
       "diff_and_merge": "Diff and merge",
       "saved_to_your_global_git_configuration_uses_git": "Saved to your global Git configuration. Uses Git's configured diff and merge tools.",
       "choose_a_git_executable_above_to_configure_diff": "Choose a Git executable above to configure diff and merge tools.",
       "diff_tool": "Diff tool",
       "merge_tool": "Merge tool",
-      "refresh_in_the_background": "Refresh in the background",
+      "refresh_in_the_background": "Background refresh",
       "theme": "Theme",
       "external_editor": "External Editor",
       "system_default_app": "System default app",
@@ -160,7 +157,9 @@
       "passphrases_do_not_match": "Passphrases do not match.",
       "create_key": "Create key",
       "generating_a_key_needs_ssh_keygen_it_ships": "Generating a key needs ssh-keygen. It ships with Git for Windows and with the Windows OpenSSH Client.",
-      "generating_a_key_needs_ssh_keygen_install_openssh": "Generating a key needs ssh-keygen. Install OpenSSH to create keys."
+      "generating_a_key_needs_ssh_keygen_install_openssh": "Generating a key needs ssh-keygen. Install OpenSSH to create keys.",
+      "directory": "Key folder",
+      "savedKeys": "Saved keys"
     },
     "appHeader": {
       "detached": "detached",
@@ -390,7 +389,7 @@
       "storage_usage_unavailable": "Storage usage unavailable.",
       "exporting": "Exporting…",
       "export_zip": "Export ZIP",
-      "open_issues": "Open Issues",
+      "open_issues": "GitHub Issues",
       "zip_exported_unrecognized_diagnostic_entries_were_excluded": "ZIP exported. Unrecognized diagnostic entries were excluded.",
       "zip_exported_review_it_before_sharing_in_an": "ZIP exported. Review it before sharing in an issue.",
       "review_export_before_sharing": "Review the exported ZIP before sharing it in an issue.",
@@ -402,7 +401,9 @@
       "storageUsage_other": "{{used}} / {{maximum}} · {{count}} log files",
       "exportConfirmationTitle": "Export command logs?",
       "exportConfirmationDescription": "Logs may contain local paths, repository and server addresses, command arguments, file contents, and other project information. The ZIP is not encrypted. Export only if you are comfortable allowing its recipients, including developers, to read these records.",
-      "exportConfirm": "Continue export"
+      "exportConfirm": "Continue export",
+      "logs": "Log files",
+      "feedback": "Feedback"
     },
     "avatarSettings": {
       "built_in": "Built-in",

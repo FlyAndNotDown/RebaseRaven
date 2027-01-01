@@ -1,6 +1,5 @@
 {
   "analytics": {
-    "title": "使用情况统计",
     "enabled": "分享使用情况统计",
     "saving": "正在保存…",
     "saveFailed": "无法保存你的选择。本次运行期间，统计保持关闭。"
@@ -72,7 +71,6 @@
       "git_executable": "Git 可执行文件",
       "p4_executable": "p4 可执行文件",
       "general": "常规",
-      "network": "网络",
       "diagnostics": "诊断",
       "some_settings_could_not_be_loaded": "部分设置未能加载。",
       "identity": "身份",
@@ -82,10 +80,9 @@
       "email": "邮箱",
       "identity_settings_are_unavailable_check_the_git_executable": "身份设置不可用。请检查上方的 Git 可执行文件，然后重试。",
       "loading_git_identity": "正在加载 Git 身份",
-      "fetching": "获取",
       "fetch_in_the_background": "后台获取",
-      "remove_tracking_references_for_branches_deleted_on_the": "移除远端已删除分支的跟踪引用。",
-      "prune_when_fetching": "获取时清理远端引用",
+      "remove_tracking_references_for_branches_deleted_on_the": "获取时移除远端已删除分支的跟踪引用。",
+      "prune_when_fetching": "清理过期引用",
       "diff_and_merge": "差异与合并",
       "saved_to_your_global_git_configuration_uses_git": "保存到全局 Git 配置。使用 Git 配置的差异和合并工具。",
       "choose_a_git_executable_above_to_configure_diff": "请先在上方选择 Git 可执行文件，再配置差异和合并工具。",
@@ -160,7 +157,9 @@
       "passphrases_do_not_match": "两次口令不一致。",
       "create_key": "创建密钥",
       "generating_a_key_needs_ssh_keygen_it_ships": "生成密钥需要 ssh-keygen，Git for Windows 和 Windows OpenSSH 客户端均包含此工具。",
-      "generating_a_key_needs_ssh_keygen_install_openssh": "生成密钥需要 ssh-keygen，请安装 OpenSSH。"
+      "generating_a_key_needs_ssh_keygen_install_openssh": "生成密钥需要 ssh-keygen，请安装 OpenSSH。",
+      "directory": "密钥目录",
+      "savedKeys": "已有密钥"
     },
     "appHeader": {
       "detached": "分离头指针",
@@ -390,7 +389,7 @@
       "storage_usage_unavailable": "存储用量不可用。",
       "exporting": "正在导出…",
       "export_zip": "导出 ZIP",
-      "open_issues": "打开问题反馈",
+      "open_issues": "GitHub Issues",
       "zip_exported_unrecognized_diagnostic_entries_were_excluded": "已导出 ZIP，未识别的诊断条目已排除。",
       "zip_exported_review_it_before_sharing_in_an": "已导出 ZIP，请在问题反馈中分享前先检查内容。",
       "review_export_before_sharing": "在问题反馈中分享导出的 ZIP 前，请先检查内容。",
@@ -402,7 +401,9 @@
       "storageUsage_other": "{{used}} / {{maximum}} · {{count}} 个日志文件",
       "exportConfirmationTitle": "导出命令日志？",
       "exportConfirmationDescription": "日志可能包含本地路径、仓库与服务器地址、命令参数、文件内容及其它项目信息。ZIP 不加密。继续导出即表示你知晓，文件的接收者（包括开发者）可以查看这些记录。",
-      "exportConfirm": "继续导出"
+      "exportConfirm": "继续导出",
+      "logs": "日志文件",
+      "feedback": "问题反馈"
     },
     "avatarSettings": {
       "built_in": "内置",

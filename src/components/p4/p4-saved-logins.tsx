@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { KeyRoundIcon, Loader2Icon } from "lucide-react";
-import { FieldGroup } from "@/components/settings-fields";
+import { SettingsRow } from "@/components/settings-row";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/i18n";
 import { p4Api } from "@/lib/p4";
@@ -36,7 +36,7 @@ export function P4SavedLogins() {
 
   if (!accounts?.length && !error) return null;
   return (
-    <FieldGroup title={t("p4.credentials.saved")} hint={t("p4.credentials.forgetHint")}>
+    <SettingsRow label={t("p4.credentials.saved")} hint={t("p4.credentials.forgetHint")}>
       {!!accounts?.length && (
         <div className="min-w-0 divide-y rounded-md border">
           {accounts.map(account => {
@@ -56,6 +56,6 @@ export function P4SavedLogins() {
         </div>
       )}
       {error && <p role="alert" className="text-xs text-destructive">{t("p4.credentials.manageFailed")}</p>}
-    </FieldGroup>
+    </SettingsRow>
   );
 }
