@@ -1,15 +1,15 @@
 {
-  "version": "0.1.33",
-  "notes": "- Unshelve Perforce files across streams by matching their relative paths. Preview the destinations and any files that need resolving before restoring them.\n- Optionally save passwords for SSL Perforce connections in the system credential store and sign in again when a ticket expires. Remove saved passwords in Perforce settings.\n- Rebase onto a commit from Git history without entering another commit ID. Choose an old base only when rebasing a custom range.\n- Show line numbers without redundant change markers in unified and side-by-side diffs.\n- Dismiss stale tooltips when the pointer moves away or an interaction is interrupted.",
-  "pub_date": "2026-12-31T04:34:30.564Z",
+  "version": "0.1.34",
+  "notes": "- Open the command palette from the sidebar and choose an action before searching for a branch, commit, or repository.\n- See the same file status icons in Git and Perforce file lists, browsers, and diffs.\n- Tell files with the same name apart by the shortest path that distinguishes them.\n- Expand a diff and return to the same reading position when you restore the layout.\n- Show or hide line authors in Git and Perforce file previews.\n- Identify HEAD, local branches, remote branches, and tags in Git history with distinct icons. Hover over a count to see additional names.\n- Filter branches and tags as you type and restore the commit list immediately when you clear a search.\n- Keep commit controls visible while writing long messages and see how many files are partially staged.\n- Review the affected file paths in a simpler discard confirmation.\n- Filter recent projects by name or path on the welcome screen.\n- Find proxy settings in General and use a consistent layout across Git, Perforce, SSH, and diagnostics settings.",
+  "pub_date": "2027-01-01T04:06:15.417Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5REFBZ3NtaEhnclAweDIwdVNDKzhuWGdFdklBUk1sc2ZwZ3AzNEErYnl2TC9oMWNFQkhMZnRvYUhKU2xGS0lJQ2tncUc4MzloYkwvcVRLaW5aSk9WZWdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjkxMDMyCWZpbGU6UmViYXNlUmF2ZW5fMC4xLjMzX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMzMKSnZRSkN6UTR4bUdaTjlwd2RidlhzUG5kdzlWOWhRTDQ0bWQyUURoamFldFVnWU1RdU1uWTVIUjVBaTB1ek94cDhFdjF4YmdodTErRVgvYi9qeEVjQWc9PQo=",
-      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.33/RebaseRaven_v0.1.33_windows_x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5RER3TnF2aHhyRVJoYnVDempzSUtkS1FVMjRMYk1PVjE0OUY4dnhRTEpxQ3d3OXNwc1duL2lsb1NBN2hPcDNBS2lFQVN2ZzI5amVYZ1RvUUN2RENaRndrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Nzc2MzU1CWZpbGU6UmViYXNlUmF2ZW5fMC4xLjM0X3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMzQKMCttL2J2ZHdoMDFJcytaZTA3TXRFWjNKU0FoZTdLM1l0MmxGYUxsbXVRbTJLdXZHd0kxb3NNZlYxaHk2QzhzS294UHplZWovMnBpZVdwVVh6VW5iQ1E9PQo=",
+      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.34/RebaseRaven_v0.1.34_windows_x64.exe"
     },
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5RE9oMlVJTThZdXgxcVlJNDZ5NUJKY3hreWlGbGdQeTRIUVY0NkR4RHpMV0l1SmhpY0x4T0g2VnJxdzNGOEljcnFpRVZDQXI5TXJiVXRyUUxwdGhLV1FrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjkxNjM3CWZpbGU6UmViYXNlUmF2ZW4uYXBwLnRhci5negl2ZXJzaW9uOjAuMS4zMwpmWkdnOTFFbkZoUE85M1hNejFlakcvcU0vcXNENWM1MDQ3YXZpeXBZajhmQ2Q1ZVZrcGZJanRqUGJIeWZtYU5YODVwem93dUc5THg4cmxXREI2STZEdz09Cg==",
-      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.33/RebaseRaven_v0.1.33_macos_arm64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUK0hSbWZEbkU5RElaQlNCM1MwRlNLSSttbXhwNXl2UUhIMHFjMEozUWMxR3ZHVE9RY29oOWk1T0g0TVFIVXlSZ0ZLMUxtZURkSHlJR1RTTkxsNzh0RWg4T2NaUDNQS2djPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Nzc2MjE4CWZpbGU6UmViYXNlUmF2ZW4uYXBwLnRhci5negl2ZXJzaW9uOjAuMS4zNApISWRCYVNZNU5GZjlqYXptQUlERk0rQWxHV1FCaUFZNzFZWlcxbDJtK25OZnpCTW1sTER3UlR2UFNzTm1QNzk0RGVtRmJKaFNCckUvT3VCUWdVV1ZEdz09Cg==",
+      "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.1.34/RebaseRaven_v0.1.34_macos_arm64.app.tar.gz"
     }
   }
 }
