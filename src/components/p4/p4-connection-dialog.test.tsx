@@ -27,13 +27,35 @@ beforeEach(() => {
   api.busy = false;
   root = createRoot(document.createElement("div"));
 });
-afterEach(async () => { await act(async () => root.unmount()); });
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.useRealTimers();
+});
 
 async function show(current = connection) {
   await act(async () => root.render(<TooltipProvider><P4ConnectionDialog connection={current} /></TooltipProvider>));
 }
 const field = (name: string) => document.querySelector<HTMLInputElement>(`#edit-p4-${name}`)!;
 const button = (text: string) => [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === text)!;
+
+it.each(["close", "unmount"])("cancels pending caret corrections on %s", async (action) => {
+  vi.useFakeTimers();
+  await show();
+  const input = field("port");
+  input.select();
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(input.selectionStart).toBe(input.value.length);
+
+  if (action === "close") {
+    api.connectionOpen = false;
+    await show();
+  } else {
+    await act(async () => root.render(null));
+  }
+  // Let the dialog finish its focus restoration before the delayed correction would run.
+  await act(async () => vi.advanceTimersToNextFrame());
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it("trims connection fields, preserves the optional input verbatim and submits just once", async () => {
   const pending = deferred<void>();

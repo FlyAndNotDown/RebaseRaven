@@ -1,5 +1,5 @@
 import { useTranslation } from "@/i18n";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { CheckIcon, ChevronDownIcon, Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,6 +32,12 @@ export function P4ConnectionDialog({ connection }: { connection: P4Connection })
   const { connectionOpen, setConnectionOpen, saveConnection, busy } =
     useP4Pick(["connectionOpen", "setConnectionOpen", "saveConnection", "busy"]);
   const { busy: saving, save, dismiss } = useDialogSave(() => setConnectionOpen(false), connectionOpen ? connection : null);
+  const cancelCaret = useRef<(() => void) | null>(null);
+
+  useLayoutEffect(() => () => {
+    cancelCaret.current?.();
+    cancelCaret.current = null;
+  }, [connectionOpen]);
 
   function submit(edit: ConnectionEdit, remember: boolean) {
     if (busy) return;
@@ -47,11 +53,12 @@ export function P4ConnectionDialog({ connection }: { connection: P4Connection })
         className="sm:max-w-md"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
+          cancelCaret.current?.();
           const input = document.getElementById("edit-p4-port");
           if (!(input instanceof HTMLInputElement)) return;
           input.focus();
           const placeCaret = () => {
-            if (document.activeElement !== input) return;
+            if (input.ownerDocument.activeElement !== input) return;
             if (input.selectionStart === 0 && input.selectionEnd === input.value.length) {
               const end = input.value.length;
               input.setSelectionRange(end, end);
@@ -59,9 +66,14 @@ export function P4ConnectionDialog({ connection }: { connection: P4Connection })
           };
           // WebView2 selects the whole field when a dialog focuses it.
           placeCaret();
-          requestAnimationFrame(placeCaret);
-          window.setTimeout(placeCaret, 0);
-          window.setTimeout(placeCaret, 50);
+          const frame = requestAnimationFrame(placeCaret);
+          const immediate = window.setTimeout(placeCaret, 0);
+          const delayed = window.setTimeout(placeCaret, 50);
+          cancelCaret.current = () => {
+            cancelAnimationFrame(frame);
+            window.clearTimeout(immediate);
+            window.clearTimeout(delayed);
+          };
         }}
       >
         {connectionOpen && (
