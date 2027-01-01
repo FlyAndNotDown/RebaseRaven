@@ -160,7 +160,9 @@
     "deleteBranchesTitle_other": "删除 {{count}} 个分支？",
     "deleteRemoteDescription": "从当前仓库移除远端 {{name}} 及其远端跟踪分支。",
     "tagLabel": "标签 {{name}}",
-    "branchLabel": "分支 {{name}}"
+    "branchLabel": "分支 {{name}}",
+    "currentBranchLabel": "当前分支 {{name}}",
+    "remoteBranchLabel": "远端分支 {{name}}"
   },
   "rebasePlan": {
     "loadFailed": "无法加载变基计划。",

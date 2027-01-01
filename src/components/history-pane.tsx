@@ -276,6 +276,7 @@ export function HistoryPane() {
               end={rows.end}
               before={rows.before}
               after={rows.after}
+              currentBranch={snapshot?.repo.isDetached ? null : currentBranch}
               canResetBranch={canResetBranch}
               canRebase={canRebase}
               onSelect={selectRows}

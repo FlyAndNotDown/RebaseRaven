@@ -160,7 +160,9 @@
     "deleteBranchesTitle_other": "Delete {{count}} branches?",
     "deleteRemoteDescription": "This removes {{name}} and its remote-tracking branches from this repository.",
     "tagLabel": "Tag {{name}}",
-    "branchLabel": "Branch {{name}}"
+    "branchLabel": "Branch {{name}}",
+    "currentBranchLabel": "Current branch {{name}}",
+    "remoteBranchLabel": "Remote branch {{name}}"
   },
   "rebasePlan": {
     "loadFailed": "Could not load the rebase plan.",

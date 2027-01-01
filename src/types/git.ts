@@ -94,7 +94,7 @@ export interface ReviewedChanges extends ReviewedCheckout {
 
 export interface CommitRef {
   name: string;
-  kind: "head" | "branch" | "tag" | string;
+  kind: "head" | "branch" | "remote" | "tag" | string;
 }
 
 export interface CommitSummary {

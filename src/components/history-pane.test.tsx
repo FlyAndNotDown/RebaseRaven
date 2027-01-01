@@ -80,6 +80,42 @@ async function render() {
 const input = () => host.querySelector("input")!;
 const button = (text: string) => [...host.querySelectorAll("button")].find(node => node.textContent === text)!;
 
+it("shows HEAD separately from the current branch and preserves remote branches and tags", async () => {
+  commits[0].refs = [{ kind: "head", name: "HEAD" }, { kind: "branch", name: "main" }, { kind: "remote", name: "origin/main" }];
+  commits[1].refs = [
+    { kind: "tag", name: "v1" }, { kind: "tag", name: "v2" },
+    { kind: "tag", name: "v3" }, { kind: "tag", name: "v4" },
+  ];
+  await render();
+  const badges = () => [...host.querySelectorAll('button [role="img"][aria-label]')].map(node => node.getAttribute("aria-label"));
+  expect(badges()).toEqual(["HEAD", "Current branch main", "Remote branch origin/main", "Tag v1", "Tag v2", "Tag v3\nTag v4"]);
+  const row = host.querySelector('[title="Change 1"]')!.closest("button")!;
+  expect([...row.querySelectorAll('[role="img"]')].map(badge => badge.textContent)).toEqual(["HEAD", "main", "+1"]);
+  expect(host.textContent).toContain("+2");
+  commits = [{ ...commits[0], refs: [{ kind: "head", name: "HEAD" }] }];
+  await render();
+  expect(badges()).toEqual(["HEAD"]);
+});
+
+it("keeps a long current branch next to HEAD when multiple branches share a commit", async () => {
+  const name = "feature/viewport/rendering-optimizations";
+  data.repo.currentBranch = name;
+  commits[0].refs = [{ kind: "head", name: "HEAD" }, { kind: "branch", name: "dev" }, { kind: "branch", name }];
+  await render();
+  const row = host.querySelector('[title="Change 1"]')!.closest("button")!;
+  expect([...row.querySelectorAll('[role="img"]')].map(badge => badge.textContent)).toEqual(["HEAD", name, "+1"]);
+});
+
+it("keeps a long branch readable and exposes its remote name on the overflow badge", async () => {
+  const name = "feature/viewport/rendering-optimizations";
+  commits[0].refs = [{ kind: "branch", name }, { kind: "remote", name: `origin/${name}` }];
+  await render();
+  const row = host.querySelector('[title="Change 1"]')!.closest("button")!;
+  expect(row.textContent).toContain(name);
+  expect(row.querySelector('[aria-label^="Remote branch"]')?.textContent).toBe("+1");
+  expect(row.querySelector('[aria-label^="Remote branch"]')?.getAttribute("aria-label")).toBe(`Remote branch origin/${name}`);
+});
+
 async function chooseCommitAction(label: string) {
   const row = host.querySelector('[title="Change 2"]')!.closest("button")!;
   await act(async () => {

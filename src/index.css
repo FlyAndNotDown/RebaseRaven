@@ -87,8 +87,6 @@
   --graph-10: #9c36b5;
   --graph-11: #4263eb;
   --graph-12: #74b816;
-  --ref-head: #eee3ca;
-  --ref-head-fg: #3a2a12;
   --font-sans: "Geist Variable", "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Maple Mono", "Maple Mono CN", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -154,8 +152,6 @@
   --graph-10: #e599f7;
   --graph-11: #748ffc;
   --graph-12: #a9e34b;
-  --ref-head: #463f31;
-  --ref-head-fg: #f3dba6;
 }
 
 @theme inline {
