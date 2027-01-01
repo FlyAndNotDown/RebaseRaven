@@ -1,10 +1,10 @@
 import { t, useTranslation } from "@/i18n";
 import { useId, useRef, useState } from "react";
-import { CableIcon, CheckIcon, ChevronDownIcon, InfoIcon, LoaderCircleIcon, MonitorIcon, SaveIcon, SlidersHorizontalIcon, XIcon, type LucideIcon } from "lucide-react";
+import { CableIcon, CheckIcon, ChevronDownIcon, LoaderCircleIcon, MonitorIcon, SaveIcon, SlidersHorizontalIcon, XIcon, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { SettingsRow } from "./settings-row";
 import { HoverTip } from "@/components/ui/tooltip";
 import { normalizeHttpProxy, proxyValidationError, type HttpProxy } from "@/lib/network";
 import { acceptProxyDraft, createProxyDraft, editProxyDraft, proxyDraftChanged, reconcileProxyDraft } from "@/lib/proxy-draft";
@@ -64,25 +64,20 @@ export function NetworkSettings({ value, onSave }: { value: HttpProxy; onSave: (
 
   return (
     <section aria-labelledby={`${id}-mode-label`}>
-      <form className="grid gap-4" noValidate onSubmit={(event) => { event.preventDefault(); if (changed) void apply(); }}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5">
-            <Label id={`${id}-mode-label`} htmlFor={`${id}-mode`}>{t("desktop.networkSettings.proxy")}</Label>
-            <HoverTip label={[
-              t("desktop.networkSettings.uses_operating_system_proxy_settings_on_windows_and"),
-              t("desktop.networkSettings.applies_to_application_http_requests_git_and_perforce"),
-            ].join("\n")}>
-              <Button variant="ghost" size="icon-xs" aria-label={t("desktop.networkSettings.about_proxy")}><InfoIcon /></Button>
-            </HoverTip>
-          </div>
+      <form className="divide-y" noValidate onSubmit={(event) => { event.preventDefault(); if (changed) void apply(); }}>
+        <SettingsRow label={t("desktop.networkSettings.proxy")} labelId={`${id}-mode-label`} htmlFor={`${id}-mode`}
+          hintLabel={t("desktop.networkSettings.about_proxy")}
+          hint={[
+            t("desktop.networkSettings.uses_operating_system_proxy_settings_on_windows_and"),
+            t("desktop.networkSettings.applies_to_application_http_requests_git_and_perforce"),
+          ].join("\n")}>
           <div className="flex min-w-0 items-center gap-1.5">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
                   id={`${id}-mode`}
                   variant="outline"
-                  size="sm"
-                  className="w-36 min-w-0 justify-between font-normal"
+                  className="min-w-0 flex-1 justify-between font-normal"
                   aria-labelledby={`${id}-mode-label ${id}-mode-choice`}
                   disabled={saving}
                 >
@@ -107,7 +102,7 @@ export function NetworkSettings({ value, onSave }: { value: HttpProxy; onSave: (
             </DropdownMenu>
             <HoverTip label={feedback || t("desktop.networkSettings.apply_proxy")}>
               <span className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50" tabIndex={!changed && !!feedback ? 0 : undefined} role={!changed && !!feedback ? "group" : undefined} aria-label={!changed && !!feedback ? feedback : undefined}>
-                <Button type="submit" size="icon-sm" disabled={saving || !changed} aria-label={t("desktop.networkSettings.apply_proxy")} aria-busy={saving} aria-describedby={feedback ? `${id}-feedback` : undefined}>
+                <Button type="submit" variant={changed ? "default" : "outline"} size="icon" disabled={saving || !changed} aria-label={t("desktop.networkSettings.apply_proxy")} aria-busy={saving} aria-describedby={feedback ? `${id}-feedback` : undefined}>
                   {saving ? <LoaderCircleIcon className="motion-safe:animate-spin" aria-hidden="true" />
                     : error ? <XIcon aria-hidden="true" />
                     : saved ? <CheckIcon aria-hidden="true" /> : <SaveIcon aria-hidden="true" />}
@@ -115,20 +110,16 @@ export function NetworkSettings({ value, onSave }: { value: HttpProxy; onSave: (
               </span>
             </HoverTip>
           </div>
-        </div>
+        </SettingsRow>
         {draft.mode === "manual" ? (
-          <div className="grid gap-2">
-            <div className="flex items-center gap-1.5">
-              <Label htmlFor={`${id}-url`}>{t("desktop.networkSettings.proxy_url")}</Label>
-              <HoverTip label={t("desktop.networkSettings.http_https_socks5_or_socks5h_credentials_are_not")}>
-                <Button variant="ghost" size="icon-xs" aria-label={t("desktop.networkSettings.about_proxy_url")}><InfoIcon /></Button>
-              </HoverTip>
-            </div>
+          <SettingsRow label={t("desktop.networkSettings.proxy_url")} htmlFor={`${id}-url`}
+            hintLabel={t("desktop.networkSettings.about_proxy_url")}
+            hint={t("desktop.networkSettings.http_https_socks5_or_socks5h_credentials_are_not")}>
             <Input ref={urlInput} id={`${id}-url`} type="url" className="font-mono text-xs" autoComplete="off" autoCapitalize="off" spellCheck={false} placeholder="http://127.0.0.1:8080" value={draft.url} disabled={saving} onChange={(event) => edit({ url: event.target.value })} aria-invalid={!!error} aria-describedby={error ? `${id}-feedback` : undefined} />
-          </div>
+          </SettingsRow>
         ) : null}
-        <span id={`${id}-feedback`} role="status" aria-atomic="true" className="sr-only">{feedback}</span>
       </form>
+      <span id={`${id}-feedback`} role="status" aria-atomic="true" className="sr-only">{feedback}</span>
     </section>
   );
 }

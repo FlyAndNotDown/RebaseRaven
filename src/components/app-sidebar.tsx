@@ -1,9 +1,11 @@
 import { t, useTranslation } from "@/i18n";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArchiveRestoreIcon, ArchiveIcon, CircleDotIcon, FolderTreeIcon, HistoryIcon, SettingsIcon } from "lucide-react";
+import { ArchiveRestoreIcon, ArchiveIcon, CircleDotIcon, CommandIcon, FolderTreeIcon, HistoryIcon, SettingsIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import { SettingsDialog } from "@/components/lazy-dialogs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { formatCombo, SHORTCUTS } from "@/lib/shortcuts";
 import { normalizeP4SidebarOrder, normalizeSidebarOrder } from "@/lib/prefs";
 import { moveRelative } from "@/lib/reorder";
 import { useReorderDrag } from "@/lib/use-reorder-drag";
@@ -63,7 +65,29 @@ export function AppSidebar() {
         onSelect={setView}
         onReorder={next => { void updatePrefs({ ...prefs, sidebarOrder: next }); }}
       />}
-      <div className="mt-auto">
+      <div className="mt-auto flex flex-col gap-1">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={t("desktop.commandPalette.command_palette")}
+              aria-haspopup="dialog"
+              aria-expanded={openPanel === "palette"}
+              onClick={event => {
+                event.currentTarget.focus();
+                setOpenPanel("palette");
+              }}
+            >
+              <CommandIcon />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="right">
+            {t("desktop.commandPalette.command_palette")}
+            <Kbd>{formatCombo(SHORTCUTS.palette[0])}</Kbd>
+          </TooltipContent>
+        </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
             <Button

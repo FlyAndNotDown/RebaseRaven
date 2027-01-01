@@ -3,6 +3,7 @@ import { setLanguagePreference } from "@/i18n";
 import {
   disambiguateRepoLabels,
   displayPath,
+  duplicateFilePaths,
   fileName,
   foldRepoPath,
   formatAbsoluteTime,
@@ -21,6 +22,16 @@ beforeEach(() => { setLanguagePreference("en"); });
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("disambiguates distinct paths without expanding a file listed twice", () => {
+  const paths = ["src/notes.md", "src/notes.md", "index.ts", "a/ui/index.ts", "b/ui/index.ts", "src/renderer/index.ts"];
+  expect(duplicateFilePaths(paths)).toEqual(new Map([
+    ["index.ts", "index.ts"],
+    ["a/ui/index.ts", "a/ui/index.ts"],
+    ["b/ui/index.ts", "b/ui/index.ts"],
+    ["src/renderer/index.ts", "renderer/index.ts"],
+  ]));
 });
 
 describe("formatRelativeTime", () => {

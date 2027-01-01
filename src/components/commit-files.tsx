@@ -84,27 +84,13 @@ export function CommitFiles() {
         </div>
         {comparison.files === null ? (
           historyDiffError != null ? null : <FileRowsSkeleton className="border-t" />
-        ) : comparison.files.length === 0 ? (
-          <div className="flex min-h-0 flex-1 items-center justify-center border-t p-4 text-sm text-muted-foreground">
-            {t("git-files.noDifferences")}
-          </div>
         ) : (
           <CommitFileList className="border-t" files={comparison.files} selectedPath={selectedPath} onSelect={selectCompareFile} />
         )}
       </div>
     );
   }
-  if (!commitDetails) {
-    return (
-      historySelection ? (
-        historyDiffError != null ? null : <CommitFilesSkeleton />
-      ) : (
-        <div className="absolute inset-0 flex items-center justify-center p-4 text-sm text-muted-foreground">
-          {t("git-files.selectCommitFiles")}
-        </div>
-      )
-    );
-  }
+  if (!commitDetails) return historySelection && historyDiffError == null ? <CommitFilesSkeleton /> : null;
   const commit = commitDetails.commit;
 
   async function copyText(value: string, success: string) {

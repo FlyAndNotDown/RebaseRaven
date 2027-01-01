@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { ArrowUpFromLineIcon, ChevronDownIcon, FilePenLineIcon, Undo2Icon } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { ArrowUpFromLineIcon, ChevronDownIcon, FilePenLineIcon, Maximize2Icon, Minimize2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -31,7 +31,7 @@ function headCommitMessage(snapshot: WorkspaceSnapshot) {
 }
 
 // Subscribe to keystrokes here so editing a message leaves the file list alone.
-export function CommitForm({ onDiscardAll }: { onDiscardAll: () => void }) {
+export function CommitForm() {
   useTranslation();
   const {
     activeTabId, snapshot, commitDraft, commitEditor, setCommitEditor, commit, commitAndPush, operationContinue,
@@ -44,19 +44,22 @@ export function CommitForm({ onDiscardAll }: { onDiscardAll: () => void }) {
   const { text: message, amend, preparedMessage } = editor;
   const [submission] = useState(createExclusiveAction);
   const [committing, setCommitting] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const expandLabel = t(expanded ? "git.ui.collapseMessage" : "git.ui.expandMessage");
   const unstaged = snapshot?.status.unstaged;
   const conflicted = useMemo(() => unstaged?.some(file => file.kind === "conflicted"), [unstaged]);
   const canAmend = Boolean(snapshot?.headCommit) && !operation;
-  const hasStaged = Boolean(snapshot?.status.staged.length);
+  const stagedCount = snapshot?.status.staged.length ?? 0;
   const canCommit = !committing && (operation
     ? !conflicted
-    : message.trim().length > 0 && (amend ? canAmend : hasStaged));
+    : message.trim().length > 0 && (amend ? canAmend : stagedCount > 0));
   const canCommitAndPush = !operation && canCommit && Boolean(snapshot?.repo.currentBranch && snapshot.remotes.length);
   const primaryLabel = operation
     ? t(CONTINUE_LABEL[operation.kind] ?? "git.ui.continue")
     : amend
       ? t("git.ui.amend")
-      : t("git.ui.commit");
+      : stagedCount ? t("git.dynamic.commitFiles", { count: stagedCount }) : t("git.ui.commit");
 
   function submitCommit(push = false) {
     if (push ? !canCommitAndPush : !canCommit) return;
@@ -92,10 +95,14 @@ export function CommitForm({ onDiscardAll }: { onDiscardAll: () => void }) {
       }}
     >
       <Textarea
+        ref={field}
+        aria-label={t("git.ui.commit_message")}
         value={message}
         onChange={(event) => setCommitEditor(activeTabId, { ...editor, text: event.target.value })}
         placeholder={t("git.ui.commit_message")}
-        className="min-h-20 resize-none"
+        className={expanded
+          ? "h-[42vh] resize-none overflow-y-auto"
+          : "max-h-[calc(6lh+1.125rem)] min-h-20 resize-none overflow-y-auto"}
         onKeyDown={(event) => {
           if (isComposingKey(event.nativeEvent)) return;
           if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
@@ -105,15 +112,13 @@ export function CommitForm({ onDiscardAll }: { onDiscardAll: () => void }) {
         }}
       />
       <div className="mt-2 flex items-center justify-between gap-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={!unstaged?.length}
-          onClick={onDiscardAll}
-        >
-          <Undo2Icon data-icon="inline-start" />{t("git.ui.discard_all")}
-        </Button>
+        <HoverTip label={expandLabel}>
+          <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground"
+            aria-label={expandLabel} aria-expanded={expanded}
+            onClick={() => { setExpanded(!expanded); field.current?.focus({ preventScroll: true }); }}>
+            {expanded ? <Minimize2Icon /> : <Maximize2Icon />}
+          </Button>
+        </HoverTip>
         <div className="inline-flex overflow-hidden rounded-lg">
           <HoverTip label={operation && conflicted ? t("git.ui.resolve_every_conflict_first") : undefined}>
             <span className="inline-flex">

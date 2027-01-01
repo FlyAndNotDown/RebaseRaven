@@ -1,8 +1,9 @@
 import { useGitSetting } from "./use-git-setting";
-import { AppPicker, FieldGroup, ToolPicker, SelectField, type GuiTool } from "./settings-fields";
+import { AppPicker, PickerSkeleton, ToolPicker, SelectField, type GuiTool } from "./settings-fields";
+import { SettingsRow, SettingsRows } from "./settings-row";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ExecutablePicker, useExecutableSetting } from "./executable-picker";
-import { ActivityIcon, GlobeIcon, InfoIcon, KeyRoundIcon, Loader2Icon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { ActivityIcon, InfoIcon, KeyRoundIcon, Loader2Icon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -13,11 +14,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Label } from "@/components/ui/label";
 import { SshKeysSettings } from "@/components/ssh-keys-settings";
 import { AboutSettings } from "@/components/about-settings";
 import { NetworkSettings } from "@/components/network-settings";
@@ -37,7 +37,7 @@ import { setAnalyticsSessionAllowed } from "@/lib/analytics";
 import type { AppPrefs, TerminalOption, ToolConfig } from "@/types/git";
 import { t, type LanguagePreference , useTranslation} from "@/i18n";
 
-type SettingsSection = "git" | "perforce" | "ssh" | "general" | "network" | "diagnostics" | "about";
+type SettingsSection = "git" | "perforce" | "ssh" | "general" | "diagnostics" | "about";
 type ThemeChoice = "dark" | "light" | "system";
 
 const themeOptions: { id: ThemeChoice; label: string }[] = [
@@ -159,7 +159,6 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
 
   const sections: { id: SettingsSection; icon: ReactNode; label: string }[] = [
     { id: "general", icon: <SlidersHorizontalIcon />, label: t("desktop.settingsDialog.general") },
-    { id: "network", icon: <GlobeIcon />, label: t("desktop.settingsDialog.network") },
     { id: "git", icon: <GitLogo />, label: "Git" },
     { id: "perforce", icon: <PerforceMark />, label: "Perforce" },
     { id: "ssh", icon: <KeyRoundIcon />, label: "SSH" },
@@ -187,90 +186,81 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
               <DialogHeader>
                 <DialogTitle>Git</DialogTitle>
               </DialogHeader>
-              <div className="mt-6 grid gap-8">
-                <FieldGroup title={t("desktop.settingsDialog.executable")}>
-                  <ExecutablePicker setting={gitExecutable} />
-                </FieldGroup>
+              <SettingsRows>
+                <SettingsRow label={t("desktop.settingsDialog.executable")} htmlFor="git-executable">
+                  <ExecutablePicker id="git-executable" setting={gitExecutable} />
+                </SettingsRow>
                 <AvatarSettings ready={loaded} vcs="git" provider={prefs.gitAvatarProvider} onSave={async gitAvatarProvider => {
                   if (!await persistPrefs({gitAvatarProvider})) throw new Error("Could not save the avatar provider.");
                 }} />
-                <FieldGroup title={t("desktop.settingsDialog.identity")} hint={t("desktop.settingsDialog.saved_to_your_global_git_configuration_repository_settings")}>
-                  {identity.ready ? (
-                    <>
-                      <div className="grid gap-2">
-                        <Label htmlFor="git-name">{t("desktop.settingsDialog.user_name")}</Label>
-                        <Input
-                          id="git-name"
-                          value={identity.value.name}
-                          onChange={(event) => identity.change("name", event.target.value)}
-                          onBlur={identity.flush}
-                          placeholder={t("desktop.settingsDialog.your_name")}
-                        />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="git-email">{t("desktop.settingsDialog.email")}</Label>
-                        <Input
-                          id="git-email"
-                          type="email"
-                          value={identity.value.email}
-                          onChange={(event) => identity.change("email", event.target.value)}
-                          onBlur={identity.flush}
-                          placeholder="you@example.com"
-                        />
-                      </div>
-                    </>
-                  ) : loaded ? (
+                {identity.ready ? (
+                  <>
+                    <SettingsRow label={t("desktop.settingsDialog.user_name")} htmlFor="git-name"
+                      hint={t("desktop.settingsDialog.saved_to_your_global_git_configuration_repository_settings")}>
+                      <Input
+                        id="git-name"
+                        value={identity.value.name}
+                        onChange={(event) => identity.change("name", event.target.value)}
+                        onBlur={identity.flush}
+                        placeholder={t("desktop.settingsDialog.your_name")}
+                      />
+                    </SettingsRow>
+                    <SettingsRow label={t("desktop.settingsDialog.email")} htmlFor="git-email">
+                      <Input
+                        id="git-email"
+                        type="email"
+                        value={identity.value.email}
+                        onChange={(event) => identity.change("email", event.target.value)}
+                        onBlur={identity.flush}
+                        placeholder="you@example.com"
+                      />
+                    </SettingsRow>
+                  </>
+                ) : loaded ? (
+                  <SettingsRow label={t("desktop.settingsDialog.identity")}>
                     <p className="text-sm text-muted-foreground">{t("desktop.settingsDialog.identity_settings_are_unavailable_check_the_git_executable")}</p>
-                  ) : (
-                    <div role="status" aria-label={t("desktop.settingsDialog.loading_git_identity")} className="grid gap-4">
-                      <div className="grid gap-2">
-                        <Label>{t("desktop.settingsDialog.user_name")}</Label>
-                        <Skeleton className="h-8 w-full" />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label>{t("desktop.settingsDialog.email")}</Label>
-                        <Skeleton className="h-8 w-full" />
-                      </div>
-                    </div>
-                  )}
-                </FieldGroup>
-                <FieldGroup title={t("desktop.settingsDialog.fetching")}>
-                  <SelectField
-                    id="auto-fetch"
-                    ready={loaded}
-                    label={t("desktop.settingsDialog.fetch_in_the_background")}
-                    value={autoFetch}
-                    options={AUTO_FETCH_CHOICES.map((minutes) => ({
-                      id: String(minutes),
-                      label: minutes === 0 ? t("desktop.settingsDialog.never") : t("common.everyMinutes", { count: minutes }),
-                    }))}
-                    onChange={(value) => {
-                      setAutoFetch(value);
-                      void persistPrefs({ autoFetchMinutes: Number(value) });
+                  </SettingsRow>
+                ) : (
+                  <div role="status" aria-label={t("desktop.settingsDialog.loading_git_identity")} className="divide-y">
+                    <PickerSkeleton label={t("desktop.settingsDialog.user_name")} />
+                    <PickerSkeleton label={t("desktop.settingsDialog.email")} />
+                  </div>
+                )}
+                <SelectField
+                  id="auto-fetch"
+                  ready={loaded}
+                  label={t("desktop.settingsDialog.fetch_in_the_background")}
+                  value={autoFetch}
+                  options={AUTO_FETCH_CHOICES.map((minutes) => ({
+                    id: String(minutes),
+                    label: minutes === 0 ? t("desktop.settingsDialog.never") : t("common.everyMinutes", { count: minutes }),
+                  }))}
+                  onChange={(value) => {
+                    setAutoFetch(value);
+                    void persistPrefs({ autoFetchMinutes: Number(value) });
+                  }}
+                />
+                <SettingsRow label={t("desktop.settingsDialog.prune_when_fetching")} htmlFor="fetch-prune"
+                  hint={t("desktop.settingsDialog.remove_tracking_references_for_branches_deleted_on_the")}>
+                  {loaded ? <Switch
+                    id="fetch-prune"
+                    className="justify-self-end"
+                    checked={prune}
+                    onCheckedChange={(fetchPrune) => {
+                      setPrune(fetchPrune);
+                      void persistPrefs({ fetchPrune });
                     }}
-                  />
-                  <label className="flex items-start gap-2 text-sm">
-                    <HoverTip label={t("desktop.settingsDialog.remove_tracking_references_for_branches_deleted_on_the")}>
-                    {loaded ? <Checkbox
-                      className="mt-0.5"
-                      checked={prune}
-                      onCheckedChange={(checked) => {
-                        const fetchPrune = checked === true;
-                        setPrune(fetchPrune);
-                        void persistPrefs({ fetchPrune });
-                      }}
-                    /> : <Skeleton className="mt-0.5 size-4" />}
-                    </HoverTip>
-                    <span>{t("desktop.settingsDialog.prune_when_fetching")}</span>
-                  </label>
-                </FieldGroup>
-                <FieldGroup title={t("desktop.settingsDialog.diff_and_merge")} hint={t("desktop.settingsDialog.saved_to_your_global_git_configuration_uses_git")}>
-                  {loaded && !tools.ready ? (
+                  /> : <Skeleton className="h-5 w-9 justify-self-end rounded-full" />}
+                </SettingsRow>
+                {loaded && !tools.ready ? (
+                  <SettingsRow label={t("desktop.settingsDialog.diff_and_merge")}>
                     <p className="text-sm text-muted-foreground">{t("desktop.settingsDialog.choose_a_git_executable_above_to_configure_diff")}</p>
-                  ) : <>
+                  </SettingsRow>
+                ) : <>
                   <ToolPicker
                     id="diff-tool"
                     label={t("desktop.settingsDialog.diff_tool")}
+                    hint={t("desktop.settingsDialog.saved_to_your_global_git_configuration_uses_git")}
                     value={tools.value.diffTool}
                     tools={guiTools}
                     ready={guiToolsReady}
@@ -284,77 +274,55 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                     ready={guiToolsReady}
                     onChange={(mergeTool) => changeTool("mergeTool", mergeTool)}
                   />
-                  </>}
-                </FieldGroup>
-              </div>
+                </>}
+              </SettingsRows>
             </>
           ) : section === "perforce" ? (
             <>
               <DialogHeader>
                 <DialogTitle>Perforce</DialogTitle>
               </DialogHeader>
-              <div className="mt-6 grid gap-8">
-                <FieldGroup title={t("desktop.settingsDialog.executable")}>
-                  <ExecutablePicker setting={p4Executable} />
-                </FieldGroup>
-                <P4SavedLogins />
+              <SettingsRows>
+                <SettingsRow label={t("desktop.settingsDialog.executable")} htmlFor="p4-executable">
+                  <ExecutablePicker id="p4-executable" setting={p4Executable} />
+                </SettingsRow>
                 <AvatarSettings ready={loaded} vcs="perforce" provider={prefs.p4AvatarProvider} onSave={async p4AvatarProvider => {
                   if (!await persistPrefs({p4AvatarProvider})) throw new Error("Could not save the avatar provider.");
                 }} />
-                <FieldGroup title={t("p4.manual.externalSetting")} hint={t("p4.manual.externalHint")}>
-                  <ToolPicker emptyLabel={t("p4.manual.externalDefault")} id="p4-diff-tool" label={t("desktop.settingsDialog.diff_tool")} value={prefs.p4DiffTool} tools={guiTools} ready={guiToolsReady} onChange={(p4DiffTool) => { void persistPrefs({ p4DiffTool }); }} />
-                  <ToolPicker emptyLabel={t("p4.manual.externalDefault")} id="p4-merge-tool" label={t("desktop.settingsDialog.merge_tool")} value={prefs.p4MergeTool} tools={guiTools} ready={guiToolsReady} onChange={(p4MergeTool) => { void persistPrefs({ p4MergeTool }); }} />
-                </FieldGroup>
-                <FieldGroup title={t("common.refresh")}>
-                  <SelectField
-                    id="p4-refresh"
-                    ready={loaded}
-                    label={t("desktop.settingsDialog.refresh_in_the_background")}
-                    value={p4Refresh}
-                    options={AUTO_FETCH_CHOICES.map((minutes) => ({
-                      id: String(minutes),
-                      label: minutes === 0 ? t("desktop.settingsDialog.never") : t("common.everyMinutes", { count: minutes }),
-                    }))}
-                    onChange={(value) => {
-                      setP4Refresh(value);
-                      void persistPrefs({ p4RefreshMinutes: Number(value) });
-                    }}
-                  />
-                </FieldGroup>
-              </div>
+                <SelectField
+                  id="p4-refresh"
+                  ready={loaded}
+                  label={t("desktop.settingsDialog.refresh_in_the_background")}
+                  value={p4Refresh}
+                  options={AUTO_FETCH_CHOICES.map((minutes) => ({
+                    id: String(minutes),
+                    label: minutes === 0 ? t("desktop.settingsDialog.never") : t("common.everyMinutes", { count: minutes }),
+                  }))}
+                  onChange={(value) => {
+                    setP4Refresh(value);
+                    void persistPrefs({ p4RefreshMinutes: Number(value) });
+                  }}
+                />
+                <ToolPicker id="p4-diff-tool" label={t("desktop.settingsDialog.diff_tool")}
+                  hint={t("p4.manual.externalHint")} emptyLabel={t("p4.manual.externalDefault")}
+                  value={prefs.p4DiffTool} tools={guiTools} ready={guiToolsReady}
+                  onChange={(p4DiffTool) => { void persistPrefs({ p4DiffTool }); }} />
+                <ToolPicker id="p4-merge-tool" label={t("desktop.settingsDialog.merge_tool")}
+                  emptyLabel={t("p4.manual.externalDefault")}
+                  value={prefs.p4MergeTool} tools={guiTools} ready={guiToolsReady}
+                  onChange={(p4MergeTool) => { void persistPrefs({ p4MergeTool }); }} />
+                <P4SavedLogins />
+              </SettingsRows>
             </>
           ) : section === "ssh" ? (
             <SshKeysSettings email={identity.value.email} />
-          ) : section === "network" ? (
-            <>
-              <DialogHeader><DialogTitle>{t("desktop.settingsDialog.network")}</DialogTitle></DialogHeader>
-              <div className="mt-6">
-                {loaded ? (
-                  <NetworkSettings value={prefs.httpProxy} onSave={(httpProxy) => persistPrefs({ httpProxy })} />
-                ) : (
-                  <div role="status" aria-label={t("common.loadingNamed", { name: t("desktop.settingsDialog.network") })} className="flex items-center gap-1.5">
-                    <Label className="mr-auto">{t("desktop.networkSettings.proxy")}</Label>
-                    <Skeleton className="h-8 w-36" />
-                    <Skeleton className="size-8 shrink-0" />
-                  </div>
-                )}
-              </div>
-            </>
           ) : section === "diagnostics" ? (
             <>
               <DialogHeader><DialogTitle>{t("desktop.settingsDialog.diagnostics")}</DialogTitle></DialogHeader>
-              <div className="mt-6 grid gap-8">
+              <SettingsRows>
                 <DiagnosticsSettings />
-                <FieldGroup title={t("analytics.title")}>
-                  <div className="flex items-center gap-2">
-                    <label className="flex flex-1 items-center gap-2 text-sm">
-                      {loaded ? <Checkbox
-                        checked={prefs.analyticsEnabled && analytics.allowed}
-                        disabled={analytics.saving}
-                        onCheckedChange={(checked) => { void analytics.change(checked === true); }}
-                      /> : <Skeleton className="size-4" />}
-                      <span>{t("analytics.enabled")}</span>
-                    </label>
+                <SettingsRow label={t("analytics.enabled")} htmlFor="usage-analytics">
+                  <div className="flex items-center justify-end gap-2">
                     <HoverTip label={analytics.feedback ?? undefined}>
                       <span
                         className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -365,10 +333,16 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                         {analytics.saving ? <Loader2Icon className="size-3.5 motion-safe:animate-spin" /> : analytics.failed ? <XIcon className="size-3.5 text-destructive" /> : null}
                       </span>
                     </HoverTip>
+                    {loaded ? <Switch
+                      id="usage-analytics"
+                      checked={prefs.analyticsEnabled && analytics.allowed}
+                      disabled={analytics.saving}
+                      onCheckedChange={(checked) => { void analytics.change(checked); }}
+                    /> : <Skeleton className="h-5 w-9 rounded-full" />}
                   </div>
                   <span role="status" className="sr-only">{analytics.feedback}</span>
-                </FieldGroup>
-              </div>
+                </SettingsRow>
+              </SettingsRows>
             </>
           ) : section === "about" ? (
             <>
@@ -382,63 +356,61 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
               <DialogHeader>
                 <DialogTitle>{t("desktop.settingsDialog.general")}</DialogTitle>
               </DialogHeader>
-              <div className="mt-6 grid gap-8">
-                <FieldGroup title={t("language.label")} hint={t("language.hint")}>
-                  <SelectField<LanguagePreference>
-                    id="language-choice"
-                    ready={loaded}
-                    label={t("language.label")}
-                    value={prefs.language}
-                    options={[
-                      { id: "system", label: t("language.system") },
-                      { id: "en", label: t("language.english") },
-                      { id: "zh-CN", label: t("language.chinese") },
-                    ]}
-                    onChange={(language) => { void persistPrefs({ language }); }}
-                  />
-                </FieldGroup>
-                <FieldGroup title={t("desktop.settingsDialog.appearance")}>
-                  <SelectField
-                    id="theme-choice"
-                    ready={loaded}
-                    label={t("desktop.settingsDialog.theme")}
-                    value={themeChoice}
-                    options={themeOptions}
-                    onChange={(value) => {
-                      setThemeChoice(value);
-                      setTheme(value);
-                    }}
-                  />
-                </FieldGroup>
-                <FieldGroup title={t("desktop.settingsDialog.external_editor")}>
-                  <AppPicker
-                    id="editor-app"
-                    ready={loaded}
-                    options={editors.filter((editor) => editor.available)}
-                    catalog={editors.filter((editor) => editor.id !== "system")}
-                    value={editorId}
-                    fallback={t("desktop.settingsDialog.system_default_app")}
-                    onChange={(value) => {
-                      setEditorId(value);
-                      void persistPrefs({ editorId: value });
-                    }}
-                  />
-                </FieldGroup>
-                <FieldGroup title={t("desktop.settingsDialog.terminal")}>
-                  <AppPicker
-                    id="terminal-app"
-                    ready={loaded}
-                    options={terminals.filter((terminal) => terminal.available)}
-                    catalog={terminals.filter((terminal) => terminal.id !== "auto")}
-                    value={terminalId}
-                    fallback={t("desktop.settingsDialog.system_default")}
-                    onChange={(value) => {
-                      setTerminalId(value);
-                      void persistPrefs({ terminalId: value });
-                    }}
-                  />
-                </FieldGroup>
-              </div>
+              <SettingsRows>
+                <SelectField<LanguagePreference>
+                  id="language-choice"
+                  hint={t("language.hint")}
+                  ready={loaded}
+                  label={t("language.label")}
+                  value={prefs.language}
+                  options={[
+                    { id: "system", label: t("language.system") },
+                    { id: "en", label: t("language.english") },
+                    { id: "zh-CN", label: t("language.chinese") },
+                  ]}
+                  onChange={(language) => { void persistPrefs({ language }); }}
+                />
+                <SelectField
+                  id="theme-choice"
+                  ready={loaded}
+                  label={t("desktop.settingsDialog.theme")}
+                  value={themeChoice}
+                  options={themeOptions}
+                  onChange={(value) => {
+                    setThemeChoice(value);
+                    setTheme(value);
+                  }}
+                />
+                <AppPicker
+                  id="editor-app"
+                  label={t("desktop.settingsDialog.external_editor")}
+                  ready={loaded}
+                  options={editors.filter((editor) => editor.available)}
+                  catalog={editors.filter((editor) => editor.id !== "system")}
+                  value={editorId}
+                  fallback={t("desktop.settingsDialog.system_default_app")}
+                  onChange={(value) => {
+                    setEditorId(value);
+                    void persistPrefs({ editorId: value });
+                  }}
+                />
+                <AppPicker
+                  id="terminal-app"
+                  label={t("desktop.settingsDialog.terminal")}
+                  ready={loaded}
+                  options={terminals.filter((terminal) => terminal.available)}
+                  catalog={terminals.filter((terminal) => terminal.id !== "auto")}
+                  value={terminalId}
+                  fallback={t("desktop.settingsDialog.system_default")}
+                  onChange={(value) => {
+                    setTerminalId(value);
+                    void persistPrefs({ terminalId: value });
+                  }}
+                />
+                {loaded ? (
+                  <NetworkSettings value={prefs.httpProxy} onSave={(httpProxy) => persistPrefs({ httpProxy })} />
+                ) : <PickerSkeleton label={t("desktop.networkSettings.proxy")} accessory />}
+              </SettingsRows>
             </>
           )}
         </div>

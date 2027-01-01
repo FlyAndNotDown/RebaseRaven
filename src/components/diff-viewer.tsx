@@ -1,6 +1,6 @@
 import { t, useTranslation } from "@/i18n";
 import { memo, useMemo } from "react";
-import { CornerDownLeftIcon, InfoIcon, PilcrowIcon, XIcon } from "lucide-react";
+import { CornerDownLeftIcon, HistoryIcon, InfoIcon, PilcrowIcon, XIcon } from "lucide-react";
 import { DiffSearchBar, DiffSearchScope, useDiffSearch } from "@/components/diff-search";
 import { DiffCode, type DiffLineActions } from "@/components/diff-code";
 import { ConflictEditor } from "@/components/conflict-editor";
@@ -10,6 +10,8 @@ import { DiffSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { DiffToolbar } from "@/components/diff-toolbar";
+import { FileStatusIcon } from "@/components/file-status-icon";
+import { PathLabel } from "@/components/path-label";
 import { useWorkspaceSelect } from "@/state/workspace-context";
 import { useGitPick, useGitSelect } from "@/state/git-context";
 import type { FileDiff } from "@/types/diff";
@@ -29,8 +31,8 @@ const paneKeys = {
 
 export function DiffViewer({ source }: { source: DiffSource }) {
   useTranslation();
-  const { applyLines, retryRevision, selectChange, closeFile } =
-    useGitPick(["applyLines", "retryRevision", "selectChange", "closeFile"]);
+  const { applyLines, retryRevision, selectChange, closeFile, setView } =
+    useGitPick(["applyLines", "retryRevision", "selectChange", "closeFile", "setView"]);
   const {
     changeSelection, changeDiff, changeDiffError,
     historySelection, historyDiff, historyDiffError, commitDetails, comparison,
@@ -39,6 +41,10 @@ export function DiffViewer({ source }: { source: DiffSource }) {
   const ignoreWhitespace = useGitSelect(state => state.prefs.diffIgnoreWhitespace);
   const repoPath = useGitSelect(state => state.snapshot?.repo.path ?? "");
   const rebasing = useGitSelect(state => source === "changes" && state.snapshot?.repo.operation?.kind === "rebase");
+  const empty = useGitSelect(state => source === "changes" && !!state.snapshot &&
+    !state.snapshot.status.staged.length && !state.snapshot.status.unstaged.length);
+  const operation = useGitSelect(state => source === "changes" && !!state.snapshot?.repo.operation);
+  const hasHistory = useGitSelect(state => source === "changes" && !!state.snapshot?.repo.headId);
   const comparing = source === "history" && comparison != null;
   const selection = comparing
     ? comparison.path
@@ -55,7 +61,11 @@ export function DiffViewer({ source }: { source: DiffSource }) {
   const changeStaged = changeSelection?.staged ?? false;
   const files = useGitSelect(state =>
     changePath ? state.snapshot?.status[changeStaged ? "staged" : "unstaged"] : null);
-  const changeKind = useMemo(() => files?.find(file => file.path === changePath)?.kind, [changePath, files]);
+  const selectedFiles = source === "changes" ? files : source === "stash" ? stashDetails?.files
+    : comparing ? comparison.files : commitDetails?.files;
+  const selectedPath = selection?.path;
+  const selectedKind = useMemo(() => selectedFiles?.find(file => file.path === selectedPath)?.kind, [selectedFiles, selectedPath]);
+  const changeKind = source === "changes" ? selectedKind : undefined;
   const conflicted = changeKind === "conflicted";
   const fingerprint = changeDiff?.fingerprint;
   const lineActions = useMemo<DiffLineActions | undefined>(() => {
@@ -97,13 +107,7 @@ export function DiffViewer({ source }: { source: DiffSource }) {
   }
 
   if (source === "stash") {
-    if (!stashSelection) {
-      return (
-        <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-muted-foreground">
-          {t("git-files.selectStash")}
-        </div>
-      );
-    }
+    if (!stashSelection) return null;
     if (!stashDetails || stashDetails.id !== stashSelection.id) {
       return <DiffSkeleton fill label={t("git-files.loadingFiles")} />;
     }
@@ -127,9 +131,19 @@ export function DiffViewer({ source }: { source: DiffSource }) {
       selection?.type === "commit" &&
       (!commitDetails || commitDetails.commit.id !== selection.id);
     if (loadingFiles) return <DiffSkeleton fill label={t("git-files.loadingFiles")} />;
+    if (source === "history" && !selection) return null;
+    if (empty && operation) return null;
+    if (empty) {
+      return <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+        <p role="status">{t("git.ui.working_tree_is_clean")}</p>
+        {hasHistory && <Button size="sm" variant="outline" onClick={() => setView("history")}>
+          <HistoryIcon />{t("git.ui.viewHistory")}
+        </Button>}
+      </div>;
+    }
     return (
       <div className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
-        {t("git-files.selectDiff")}
+        {source === "history" && !commitDetails?.files.length ? t("git-files.noDifferences") : t("git-files.selectDiff")}
       </div>
     );
   }
@@ -139,13 +153,16 @@ export function DiffViewer({ source }: { source: DiffSource }) {
   return (
     <DiffSearchScope lines={diff} enabled={textual} className="absolute inset-0">
       <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b px-3">
-        <div className="min-w-0">
-          <div className="truncate font-mono text-sm">{title}</div>
-          {diff?.oldPath ? (
-            <div className="truncate text-[11px] text-muted-foreground">
-              {t("git-files.renamedFrom", { path: diff.oldPath })}
-            </div>
-          ) : null}
+        <div className="flex min-w-0 items-center gap-2">
+          <FileStatusIcon status={selectedKind} withTip />
+          <div className="min-w-0">
+            <PathLabel path={title} className="text-sm" />
+            {diff?.oldPath ? (
+              <div className="truncate text-[11px] text-muted-foreground">
+                {t(selectedKind === "copied" ? "git-files.copiedFrom" : "git-files.renamedFrom", { path: diff.oldPath })}
+              </div>
+            ) : null}
+          </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {selection.type === "change" ? (

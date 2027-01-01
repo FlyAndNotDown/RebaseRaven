@@ -2,13 +2,14 @@ import { ChangelistMarker } from "@/components/p4/change-badge";
 import { useTranslation } from "@/i18n";
 import { p4DisplayText } from "@/lib/p4-display";
 import {
+  ArrowDownIcon,
+  ArrowRightIcon,
   CheckIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleHelpIcon,
   CloudIcon,
   FolderTreeIcon,
-  GitMergeIcon,
   HardDriveIcon,
   HistoryIcon,
   InfoIcon,
@@ -16,7 +17,6 @@ import {
   MinusIcon,
   PencilIcon,
   PlusIcon,
-  TriangleAlertIcon,
   UserIcon,
   UsersIcon,
 } from "lucide-react";
@@ -67,9 +67,9 @@ function iconFor(line: string) {
   if (line === "Checked out, no changes") return CheckIcon;
   if (line === "Marked for add") return PlusIcon;
   if (line === "Marked for delete") return MinusIcon;
-  if (line === "Opened for integrate") return GitMergeIcon;
-  if (line === "Needs resolve") return TriangleAlertIcon;
-  if (line === "Not latest" || line === "Not synced") return CircleAlertIcon;
+  if (line === "Opened for integrate") return ArrowRightIcon;
+  if (line === "Needs resolve") return CircleAlertIcon;
+  if (line === "Not latest" || line === "Not synced") return ArrowDownIcon;
   if (line === "Up to date") return CircleCheckIcon;
   if (line === "Not in the depot") return CircleHelpIcon;
   return InfoIcon;

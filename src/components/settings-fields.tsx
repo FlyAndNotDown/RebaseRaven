@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { CheckIcon, ChevronDownIcon, CircleAlertIcon, InfoIcon, ListIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { CheckIcon, ChevronDownIcon, CircleAlertIcon, ListIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import {
@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Label } from "@/components/ui/label";
+import { SettingsRow } from "./settings-row";
 import { gitApi } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import type { TerminalOption } from "@/types/git";
@@ -21,6 +21,7 @@ import { t, useTranslation } from "@/i18n";
 export type GuiTool = { id: string; name: string; installed: boolean };
 export function AppPicker({
   id,
+  label,
   options,
   catalog,
   value,
@@ -29,6 +30,7 @@ export function AppPicker({
   ready,
 }: {
   id: string;
+  label: string;
   options: TerminalOption[];
   catalog: TerminalOption[];
   value: string;
@@ -37,10 +39,9 @@ export function AppPicker({
   ready: boolean;
 }) {
   useTranslation();
-  if (!ready) return <PickerSkeleton id={id} label={t("desktop.settingsDialog.application")} accessory />;
+  if (!ready) return <PickerSkeleton label={label} accessory />;
   return (
-    <div className="grid gap-2">
-      <Label htmlFor={id}>{t("desktop.settingsDialog.application")}</Label>
+    <SettingsRow htmlFor={id} label={label}>
       <div className="flex items-center gap-2">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -60,7 +61,7 @@ export function AppPicker({
         </DropdownMenu>
         <SupportList items={catalog} />
       </div>
-    </div>
+    </SettingsRow>
   );
 }
 
@@ -112,26 +113,6 @@ function SupportGroup({
   );
 }
 
-export function FieldGroup({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
-  useTranslation();
-  return (
-    <section className="grid gap-4">
-      <h3 className="flex items-center gap-3 text-sm font-semibold tracking-wide text-foreground">
-        <span>{title}</span>
-        {hint ? (
-          <HoverTip label={hint}>
-            <Button variant="ghost" size="icon-xs" aria-label={t("common.aboutNamed", { name: title })} className="text-muted-foreground">
-              <InfoIcon />
-            </Button>
-          </HoverTip>
-        ) : null}
-        <span className="h-px flex-1 bg-border" />
-      </h3>
-      {children}
-    </section>
-  );
-}
-
 const CUSTOM_TOOL = "__custom__";
 
 export function ToolPicker({
@@ -142,8 +123,10 @@ export function ToolPicker({
   ready,
   onChange,
   emptyLabel,
+  hint,
 }: {
   emptyLabel?: string;
+  hint?: string;
   id: string;
   label: string;
   value: string;
@@ -185,12 +168,11 @@ export function ToolPicker({
     : (tools.find((tool) => tool.id === value)?.name ?? (value ? value : (emptyLabel ?? t("desktop.settingsDialog.none"))));
 
   if (!ready) {
-    return <PickerSkeleton id={id} label={label} accessory />;
+    return <PickerSkeleton label={label} accessory />;
   }
 
   return (
-    <div className="grid gap-2">
-      <Label htmlFor={id}>{label}</Label>
+    <SettingsRow htmlFor={id} label={label} hint={hint}>
       <div className="flex items-center gap-2">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -251,12 +233,13 @@ export function ToolPicker({
           <CircleAlertIcon className="size-3.5 shrink-0" />
           {t("desktop.settingsDialog.executable_not_found")}</p>
       ) : null}
-    </div>
+    </SettingsRow>
   );
 }
 
 export function SelectField<T extends string>({
   id,
+  hint,
   label,
   value,
   options,
@@ -265,15 +248,15 @@ export function SelectField<T extends string>({
 }: {
   id: string;
   label: string;
+  hint?: string;
   value: T;
   options: { id: T; label: string }[];
   onChange: (value: T) => void;
   ready?: boolean;
 }) {
-  if (!ready) return <PickerSkeleton id={id} label={label} />;
+  if (!ready) return <PickerSkeleton label={label} />;
   return (
-    <div className="grid gap-2">
-      <Label htmlFor={id}>{label}</Label>
+    <SettingsRow htmlFor={id} label={label} hint={hint}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -297,13 +280,17 @@ export function SelectField<T extends string>({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>
+    </SettingsRow>
   );
 }
 
-export function PickerSkeleton({id, label, accessory = false}: {id:string; label:string; accessory?:boolean}) {
-  return <div className="grid gap-2" role="status" aria-label={t("common.loadingNamed", {name:label})}>
-    <Label htmlFor={id}>{label}</Label>
-    <div className="flex items-center gap-2"><Skeleton className="h-8 min-w-0 flex-1" />{accessory ? <Skeleton className="size-8 shrink-0" /> : null}</div>
-  </div>;
+export function PickerSkeleton({ label, accessory = false }: { label: string; accessory?: boolean }) {
+  return (
+    <SettingsRow label={label}>
+      <div className="flex items-center gap-2" role="status" aria-label={t("common.loadingNamed", { name: label })}>
+        <Skeleton className="h-8 min-w-0 flex-1" />
+        {accessory && <Skeleton className="size-8 shrink-0" />}
+      </div>
+    </SettingsRow>
+  );
 }

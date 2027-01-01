@@ -107,8 +107,20 @@ it.each(["Windows", "Linux"])("reveals the exact depot path and status on %s", a
   await render();
   await showIn("/workspace/output.tmp", "Depot");
   expect(container.querySelector("[data-file-view]")?.getAttribute("data-file-view")).toBe(depot);
-  expect(rows(other)[0].querySelector(".lucide-pencil")).not.toBeNull();
-  expect(rows(depot)[0].querySelector(".lucide-plus")).not.toBeNull();
+  expect(rows(other)[0].querySelector('[role="img"]')?.getAttribute("aria-label")).toBe("Checked out for edit");
+  expect(rows(depot)[0].querySelector('[role="img"]')?.getAttribute("aria-label")).toBe("Marked for add");
+  expect(container.querySelectorAll('[role="img"][aria-label="Marked for add"]')).toHaveLength(2);
+});
+
+it("updates the selected file when Perforce reports a lock after the directory names", async () => {
+  const status = deferred<P4EntryStatus[]>();
+  actions.status.mockReturnValue(status.promise);
+  await render();
+  const path = "/workspace/output.tmp";
+  await act(async () => rows(path)[0].click());
+  expect(rows(path)[0].querySelector('[role="img"]')).toBeNull();
+  await act(async () => status.resolve([{ path, status: "other", detail: "//depot/output.tmp\nLocked by Pat" }]));
+  expect(container.querySelectorAll('[aria-label="Locked by another user"]')).toHaveLength(2);
 });
 
 it("does not mistake a literal backslash in a POSIX file name for a parent folder", async () => {

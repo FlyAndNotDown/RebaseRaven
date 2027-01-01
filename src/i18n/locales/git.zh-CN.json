@@ -160,7 +160,9 @@
     "deleteBranchesTitle_other": "删除 {{count}} 个分支？",
     "deleteRemoteDescription": "从当前仓库移除远端 {{name}} 及其远端跟踪分支。",
     "tagLabel": "标签 {{name}}",
-    "branchLabel": "分支 {{name}}"
+    "branchLabel": "分支 {{name}}",
+    "currentBranchLabel": "当前分支 {{name}}",
+    "remoteBranchLabel": "远端分支 {{name}}"
   },
   "rebasePlan": {
     "loadFailed": "无法加载变基计划。",
@@ -215,7 +217,7 @@
     "unstage_all": "全部取消暂存",
     "stage_all": "全部暂存",
     "no_staged_files": "没有已暂存的文件",
-    "working_tree_is_clean": "工作区没有更改",
+    "working_tree_is_clean": "工作区干净",
     "changed_files_layout": "更改文件布局",
     "show_as_list": "列表视图",
     "group_by_folder": "按文件夹分组",
@@ -235,7 +237,6 @@
     "copied_commit_hash": "已复制提交哈希",
     "copied_commit_hashes": "已复制提交哈希",
     "could_not_copy": "无法复制",
-    "search_commits_author_path_content_since": "搜索提交 · author: path: content: since:",
     "reflog": "引用日志",
     "searching": "正在搜索",
     "loading_history": "正在加载历史",
@@ -385,13 +386,18 @@
     "fixup": "合并并丢弃说明",
     "new_worktree_menu": "新建工作树…",
     "remove_menu": "移除…",
-    "tag_name": "标签名称"
+    "tag_name": "标签名称",
+    "expandMessage": "展开提交说明",
+    "collapseMessage": "收起提交说明",
+    "noUnstaged": "没有未暂存的文件",
+    "viewHistory": "查看历史",
+    "searchCommits": "搜索提交"
   },
   "dynamic": {
     "fileCount_one": "{{count}} 个文件",
     "fileCount_other": "{{count}} 个文件",
-    "changedFileCount_one": "{{count}} 个更改文件",
-    "changedFileCount_other": "{{count}} 个更改文件",
+    "changedFileCount_one": "{{count}} 个文件有更改",
+    "changedFileCount_other": "{{count}} 个文件有更改",
     "selectedCount": "已选 {{count}} 项",
     "discardFile": "丢弃 {{name}} 的更改？",
     "discardFiles": "丢弃 {{count}} 个文件的更改？",
@@ -440,7 +446,10 @@
     "tagExample": "v1.0.0",
     "untrackedIncluded": "包含未跟踪文件。",
     "remoteExample": "origin",
-    "resetHere": "将 {{branch}} 重置到此处"
+    "resetHere": "将 {{branch}} 重置到此处",
+    "commitFiles_other": "提交 {{count}} 个文件",
+    "partialCount": "部分暂存 {{count}} 个",
+    "commitFiles_one": "提交 {{count}} 个文件"
   },
   "worktree": {
     "lockTitle": "锁定工作树",

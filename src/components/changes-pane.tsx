@@ -23,6 +23,7 @@ import {
   MinusIcon,
   PlusIcon,
   Trash2Icon,
+  Undo2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -58,8 +59,10 @@ import {
   type ChangeRow,
   type ChangeSection,
 } from "@/lib/change-tree";
-import { fileKindClass, fileKindLabel } from "@/lib/file-kind";
-import { fileName, parentPath } from "@/lib/format";
+import { FileStatusIcon, gitFileLabel } from "@/components/file-status-icon";
+import { PathLabel } from "@/components/path-label";
+import { WindowedActionList } from "@/components/windowed-action-list";
+import { duplicateFilePaths, fileName, parentPath } from "@/lib/format";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 import { filesStillMatch, reviewFiles, stagingPaths } from "@/state/change-selection";
@@ -71,7 +74,7 @@ import { useDialogSave } from "./use-dialog-save";
 
 const ROW_HEIGHT = 28;
 const SECTIONS: ChangeSection[] = ["unstaged", "staged"];
-const SECTION_TITLE: Record<ChangeSection, string> = { unstaged: "git.ui.changes", staged: "git.ui.staged" };
+const SECTION_TITLE: Record<ChangeSection, string> = { unstaged: "git-files.unstaged", staged: "git.ui.staged" };
 
 type ListRow =
   | { kind: "section"; section: ChangeSection; count: number; open: boolean }
@@ -168,6 +171,10 @@ export function ChangesPane() {
     };
   }, [files]);
 
+  const duplicatePaths = useMemo(() => tree ? null : duplicateFilePaths(
+    [...byPath.unstaged.keys(), ...byPath.staged.keys()],
+  ), [byPath, tree]);
+
   function confirmFiles(action: FileReview["action"], paths: string[]) {
     const files = reviewFiles(paths, byPath);
     if (!files || !snapshot) return;
@@ -198,7 +205,7 @@ export function ChangesPane() {
       const open = sectionOpen[section];
       rows.push({ kind: "section", section, count: files[section].length, open });
       if (!open) continue;
-      if (files[section].length === 0) rows.push({ kind: "empty", section });
+      if (changedCount && files[section].length === 0) rows.push({ kind: "empty", section });
       for (const row of changeRows(section, sources[section], collapsed)) {
         rows.push(row);
         if (row.kind === "file") {
@@ -208,7 +215,7 @@ export function ChangesPane() {
       }
     }
     return { rows, order, combined };
-  }, [collapsed, files, sectionOpen, sources]);
+  }, [changedCount, collapsed, files, sectionOpen, sources]);
   const windowed = useWindowedRows(rows.length, ROW_HEIGHT);
 
   const activeSection: ChangeSection | null = changeSelection
@@ -495,6 +502,15 @@ export function ChangesPane() {
             <span className="text-xs font-medium">{t(SECTION_TITLE[row.section])}</span>
             <span className="tabular-nums text-xs text-muted-foreground">{count}</span>
           </button>
+          {count > 0 && row.section === "unstaged" && (
+            <HoverTip label={t("git.ui.discard_all")}>
+              <Button variant="ghost" size="icon-xs" className="text-muted-foreground hover:text-destructive"
+                aria-label={t("git.ui.discard_all")}
+                onClick={() => confirmFiles("discard", files.unstaged.map(file => file.path))}>
+                <Undo2Icon />
+              </Button>
+            </HoverTip>
+          )}
           {count > 0 ? (
             <Button
               variant="ghost"
@@ -510,7 +526,7 @@ export function ChangesPane() {
     if (row.kind === "empty") {
       return (
         <p className="flex h-7 items-center px-4 text-xs text-muted-foreground">
-          {row.section === "staged" ? t("git.ui.no_staged_files") : t("git.ui.working_tree_is_clean")}
+          {row.section === "staged" ? t("git.ui.no_staged_files") : t("git.ui.noUnstaged")}
         </p>
       );
     }
@@ -531,7 +547,7 @@ export function ChangesPane() {
                 <ChevronRightIcon
                   className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", row.open && "rotate-90")}
                 />
-                <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                {row.open ? <FolderOpenIcon className="size-4 shrink-0" /> : <FolderIcon className="size-4 shrink-0" />}
                 <span className="truncate">{row.dir.label}</span>
                 <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{row.dir.count}</span>
               </button>
@@ -552,6 +568,7 @@ export function ChangesPane() {
     }
     const { file, section } = row;
     const directory = parentPath(file.path);
+    const duplicate = duplicatePaths?.get(file.path);
     const selected = isSelected(section, file.path);
     return (
       <LazyContextMenu content={() => fileMenu(section, file)}>
@@ -566,22 +583,24 @@ export function ChangesPane() {
               if (!selected) selectOnly(section, file.path);
             }}
           >
-            <HoverTip label={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
-            <button
-              type="button"
-              data-change-file=""
-              tabIndex={-1}
-              className="flex min-w-0 flex-1 items-baseline gap-2 text-left"
-              onClick={(event) => clickFile(event, section, file.path)}
-            >
-              <span className={cn("w-3 shrink-0 font-mono text-[11px] font-medium", fileKindClass(file.kind))}>
-                {fileKindLabel(file.kind)}
-              </span>
-              <span className="shrink-0 truncate">{fileName(file.path)}</span>
-              {!tree && directory ? (
-                <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{directory}</span>
-              ) : null}
-            </button>
+            <HoverTip label={gitFileLabel(file, t)}>
+              <button
+                type="button"
+                data-change-file=""
+                tabIndex={-1}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                onClick={(event) => clickFile(event, section, file.path)}
+              >
+                <FileStatusIcon status={file.kind} />
+                {duplicate ? <PathLabel path={duplicate} title={file.path} className="font-sans" /> : (
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="max-w-full shrink-0 truncate">{fileName(file.path)}</span>
+                    {!tree && directory ? (
+                      <PathLabel path={directory} className="text-[11px] text-muted-foreground" />
+                    ) : null}
+                  </span>
+                )}
+              </button>
             </HoverTip>
             <Button
               type="button"
@@ -601,15 +620,15 @@ export function ChangesPane() {
   }
 
   const totalSelected = selectedPaths.length;
+  const partial = byPath.staged.size + byPath.unstaged.size - changedCount;
+  const summary = totalSelected > 1
+    ? t("git.dynamic.selectedCount", { count: totalSelected })
+    : [plural(changedCount, "changed file"), partial > 0 && t("git.dynamic.partialCount", { count: partial })].filter(Boolean).join(" · ");
 
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b px-3">
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-          {totalSelected > 1
-            ? t("git.dynamic.selectedCount", { count: totalSelected })
-            : plural(changedCount, "changed file")}
-        </span>
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={summary}>{summary}</span>
         <SegmentedControl
           label={t("git.ui.changed_files_layout")}
           dense
@@ -641,7 +660,7 @@ export function ChangesPane() {
         </div>
       </ScrollArea>
 
-      <CommitForm onDiscardAll={() => confirmFiles("discard", files.unstaged.map(file => file.path))} />
+      <CommitForm />
 
       <Dialog open={!!discardTarget} onOpenChange={(open) => !open && setReview(null)}>
         <DialogContent>
@@ -653,6 +672,18 @@ export function ChangesPane() {
             </DialogTitle>
             <DialogDescription>{t("git.ui.this_restores_the_selected_files_to_head_and_deletes_untracked_files_this_cannot_be_undone")}</DialogDescription>
           </DialogHeader>
+          {discardTarget && <WindowedActionList
+            items={discardTarget.files}
+            rowHeight={28}
+            fallbackHeight={224}
+            className="max-h-56 overflow-auto rounded-md border p-1"
+            renderItem={({ unstaged }) => (
+              <div key={unstaged.path} className="flex h-7 items-center gap-2 px-2 text-xs">
+                <FileStatusIcon status={unstaged.kind} />
+                <PathLabel path={unstaged.path} className="flex-1" />
+              </div>
+            )}
+          />}
           <DialogFooter>
             <Button variant="outline" onClick={() => setReview(null)}>{t("git.ui.cancel")}</Button>
             <Button

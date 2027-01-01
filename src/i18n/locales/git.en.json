@@ -160,7 +160,9 @@
     "deleteBranchesTitle_other": "Delete {{count}} branches?",
     "deleteRemoteDescription": "This removes {{name}} and its remote-tracking branches from this repository.",
     "tagLabel": "Tag {{name}}",
-    "branchLabel": "Branch {{name}}"
+    "branchLabel": "Branch {{name}}",
+    "currentBranchLabel": "Current branch {{name}}",
+    "remoteBranchLabel": "Remote branch {{name}}"
   },
   "rebasePlan": {
     "loadFailed": "Could not load the rebase plan.",
@@ -235,7 +237,6 @@
     "copied_commit_hash": "Copied commit hash",
     "copied_commit_hashes": "Copied commit hashes",
     "could_not_copy": "Could not copy",
-    "search_commits_author_path_content_since": "Search commits · author: path: content: since:",
     "reflog": "Reflog",
     "searching": "Searching",
     "loading_history": "Loading history",
@@ -385,7 +386,12 @@
     "fixup": "Fixup",
     "new_worktree_menu": "New worktree…",
     "remove_menu": "Remove…",
-    "tag_name": "Tag name"
+    "tag_name": "Tag name",
+    "expandMessage": "Expand commit message",
+    "collapseMessage": "Collapse commit message",
+    "noUnstaged": "No unstaged files",
+    "viewHistory": "View history",
+    "searchCommits": "Search commits"
   },
   "dynamic": {
     "fileCount_one": "{{count}} file",
@@ -440,7 +446,10 @@
     "tagExample": "v1.0.0",
     "untrackedIncluded": " Untracked files are included.",
     "remoteExample": "origin",
-    "resetHere": "Reset {{branch}} here"
+    "resetHere": "Reset {{branch}} here",
+    "commitFiles_one": "Commit {{count}} file",
+    "commitFiles_other": "Commit {{count}} files",
+    "partialCount": "{{count}} partially staged"
   },
   "worktree": {
     "lockTitle": "Lock worktree",

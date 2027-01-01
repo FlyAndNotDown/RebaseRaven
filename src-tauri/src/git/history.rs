@@ -160,9 +160,10 @@ pub(super) fn prepare_history(
     let in_log = query.is_none()
         && revs.is_empty()
         && tips.upstream.iter().all(|tip| {
-            labels
-                .get(tip)
-                .is_some_and(|refs| refs.iter().any(|r| r.kind == "branch"))
+            labels.get(tip).is_some_and(|refs| {
+                refs.iter()
+                    .any(|r| matches!(r.kind.as_str(), "branch" | "remote"))
+            })
         });
     Ok(LogQuery {
         root: repo.workdir().to_owned(),
@@ -504,8 +505,9 @@ pub(super) fn ref_kind_rank(kind: &str) -> u8 {
     match kind {
         "head" => 0,
         "branch" => 1,
-        "tag" => 2,
-        _ => 3,
+        "remote" => 2,
+        "tag" => 3,
+        _ => 4,
     }
 }
 
@@ -529,7 +531,7 @@ fn history_labels(
         let kind = match namespace {
             "heads" => "branch",
             "tags" => "tag",
-            "remotes" if catalog.is_remote_branch(name) => "branch",
+            "remotes" if catalog.is_remote_branch(name) => "remote",
             _ => continue,
         };
         let oid = if entry.peeled.is_empty() {

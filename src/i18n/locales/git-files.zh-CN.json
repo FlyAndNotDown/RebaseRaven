@@ -1,6 +1,16 @@
 {
   "submodule": "子模块",
   "files": "文件",
+  "status": {
+    "added": "已新增",
+    "deleted": "已删除",
+    "modified": "已修改",
+    "typechange": "文件类型已更改",
+    "renamed": "已重命名",
+    "copied": "已复制",
+    "conflicted": "合并冲突",
+    "untracked": "未跟踪"
+  },
   "selectFile": "选择一个文件",
   "openEditor": "在编辑器中打开",
   "fileView": "文件视图",
@@ -92,6 +102,7 @@
   "incomingMarker": ">>>>>>> {{side}}",
   "diff": "差异",
   "renamedFrom": "重命名前：{{path}}",
+  "copiedFrom": "复制自 {{path}}",
   "selectLine": "选择第 {{number}} 行",
   "addedLine": "新增行",
   "deletedLine": "删除行",
@@ -123,5 +134,10 @@
   "beforeEdits": "编辑前",
   "mergedResult": "合并结果",
   "expandFolder": "展开 {{name}}",
-  "collapseFolder": "收起 {{name}}"
+  "collapseFolder": "收起 {{name}}",
+  "expandDiff": "放大差异",
+  "restoreDiff": "还原差异",
+  "expandSplitHint": "放大差异。也可关闭并排显示，改用单栏。",
+  "blameToggle": "逐行作者",
+  "expand": "放大"
 }

@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { ContextMenuContent, ContextMenuItem } from "@/components/ui/context-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { PendingDragFile } from "@/state/p4-mutations";
+import { changeFilePaths } from "./p4-path-labels";
 import { PendingFiles, indexPendingRows, rowKey, type PendingFile } from "./p4-pending-files";
 
 const files: PendingFile[] = ["edit", "add", "delete"].map((action, index) => ({
@@ -13,6 +14,13 @@ const files: PendingFile[] = ["edit", "add", "delete"].map((action, index) => ({
 }));
 const changeId = "52";
 const drag = (entry: PendingFile): PendingDragFile => ({ path: entry.depotPath, change: changeId, shelved: entry.shelved });
+
+it("prefixes repeated file names with the shortest distinct path", () => {
+  const paths = ["ui/index.ts", "renderer/index.ts", "lib/ui/index.ts", "ui/panel.ts"]
+    .map(name => ({ depotPath: "//main/" + name }));
+  const labels = changeFilePaths(paths);
+  expect(paths.map(file => labels.get(file.depotPath))).toEqual(["main/ui/index.ts", "renderer/index.ts", "lib/ui/index.ts", undefined]);
+});
 
 it.each([["52", 1000, 0], ["default", 4096, 2]] as const)("windows change %s and selects its last file", async (id, size, action) => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

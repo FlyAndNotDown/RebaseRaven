@@ -1,12 +1,12 @@
 import { useMemo } from "react";
-import { FileStatusIcon } from "@/components/p4/file-status-icon";
+import { FileStatusIcon } from "@/components/file-status-icon";
 import { ShelfFilePath } from "@/components/p4/p4-path-labels";
 import { PathLabel } from "@/components/path-label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Label } from "@/components/ui/label";
 import { useTranslation } from "@/i18n";
-import { p4ActionStatus, sharedDepotDirectory } from "@/lib/p4";
+import { p4FileStatus, sharedDepotDirectory } from "@/lib/p4";
 import { useFileWindow } from "@/lib/use-file-window";
 import type { P4File } from "@/types/p4";
 
@@ -46,7 +46,7 @@ export function P4FilePicker({ files, picked, disabled, onChange, sourceRoot }: 
             <Label key={file.depotPath} className="h-8 px-3 py-1 font-normal hover:bg-muted/50">
               <Checkbox aria-label={file.depotPath} checked={picked.has(file.depotPath)} disabled={disabled}
                 onCheckedChange={checked => toggle(file.depotPath, checked === true)} />
-              <FileStatusIcon status={p4ActionStatus(file.action)} />
+              <FileStatusIcon status={p4FileStatus(file)} withTip />
               <ShelfFilePath path={file.depotPath} directory={directory} />
             </Label>
           ))}

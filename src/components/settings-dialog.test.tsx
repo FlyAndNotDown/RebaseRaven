@@ -50,12 +50,36 @@ it("shows loading placeholders instead of temporary application and preference v
   await render();
   expect(document.querySelector('#editor-app')).toBeNull();expect(document.querySelector('#terminal-app')).toBeNull();
   expect(document.querySelector('#language-choice')).toBeNull();expect(document.querySelector('#theme-choice')).toBeNull();
-  expect(document.querySelectorAll('[role="status"][aria-label="Loading Application"]')).toHaveLength(2);
+  expect(document.querySelector('[role="status"][aria-label="Loading External Editor"]')).not.toBeNull();
+  expect(document.querySelector('[role="status"][aria-label="Loading Terminal"]')).not.toBeNull();
   expect(document.body.textContent).not.toContain("System default app");
   await act(async () => resolve(data()));
   expect(document.querySelector('#editor-app')?.textContent).toContain("Visual Studio Code");
   expect(document.querySelector('#terminal-app')?.textContent).toContain("Terminal");
   expect(document.body.textContent).not.toContain("Author avatars");expect(actions.update).not.toHaveBeenCalled();
+});
+
+it("shows proxy preferences directly in General without a separate Network page", async () => {
+  await render();
+  await act(async () => resolve(data()));
+  expect([...document.querySelectorAll("aside button")].map(button => button.textContent)).not.toContain("Network");
+  const mode = document.querySelector<HTMLButtonElement>('button[id$="-mode"]')!;
+  expect(mode.labels?.[0].textContent).toBe("Proxy");
+  await act(async () => mode.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(item => item.textContent === "Manual proxy")!.click());
+  expect(document.querySelector('input[type="url"]')).not.toBeNull();
+  expect(actions.update).not.toHaveBeenCalled();
+});
+
+it("saves the prune preference when its label is clicked", async () => {
+  actions.update.mockImplementation(async value => value);
+  await render("git");
+  await act(async () => resolve(data()));
+  const toggle = document.querySelector<HTMLButtonElement>('#fetch-prune[role="switch"]')!;
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle.labels![0].click());
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(actions.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fetchPrune: true }));
 });
 
 it("preserves the configured application label when it is unavailable", async () => {

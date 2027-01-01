@@ -2,10 +2,13 @@ import { t, useTranslation } from "@/i18n";
 import { memo, useMemo } from "react";
 import {
   ArrowLeftRightIcon,
+  BookmarkIcon,
+  CloudIcon,
   CopyIcon,
   CopyPlusIcon,
   FileDiffIcon,
   GitBranchIcon,
+  GitCommitHorizontalIcon,
   ListOrderedIcon,
   TagIcon,
   HashIcon,
@@ -16,7 +19,10 @@ import {
   UndoDotIcon,
   UserIcon,
 } from "lucide-react";
+import { PathLabel } from "@/components/path-label";
 import { HistoryMetadata } from "@/components/revision-meta";
+import { Badge } from "@/components/ui/badge";
+import { HoverTip } from "@/components/ui/tooltip";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -65,6 +71,7 @@ export const CommitList = memo(function CommitList({
   end,
   before,
   after,
+  currentBranch,
   canResetBranch,
   canRebase,
   onSelect,
@@ -79,6 +86,7 @@ export const CommitList = memo(function CommitList({
   end: number;
   before: number;
   after: number;
+  currentBranch?: string | null;
   canResetBranch: boolean;
   canRebase: boolean;
   onSelect: (id: string, mode: "single" | "toggle" | "range") => void;
@@ -99,6 +107,7 @@ export const CommitList = memo(function CommitList({
           multi={multi && selected.has(commit.id)}
           graph={showGraph ? graph[start + offset] : undefined}
           previous={showGraph ? graph[start + offset - 1] : undefined}
+          currentBranch={currentBranch}
           canResetBranch={canResetBranch}
           canRebase={canRebase}
           onSelect={onSelect}
@@ -117,6 +126,7 @@ const CommitRow = memo(function CommitRow({
   multi,
   graph,
   previous,
+  currentBranch,
   canResetBranch,
   canRebase,
   onSelect,
@@ -128,6 +138,7 @@ const CommitRow = memo(function CommitRow({
   multi: boolean;
   graph?: GraphRow;
   previous?: GraphRow;
+  currentBranch?: string | null;
   canResetBranch: boolean;
   canRebase: boolean;
   onSelect: (id: string, mode: "single" | "toggle" | "range") => void;
@@ -175,7 +186,7 @@ const CommitRow = memo(function CommitRow({
             />
           ) : null}
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
-            <CommitRefs refs={commit.refs ?? []} />
+            <CommitRefs refs={commit.refs ?? []} currentBranch={currentBranch} />
             <span
               title={commit.summary}
               className={cn(
@@ -286,26 +297,54 @@ function MultiCommitMenu({
   );
 }
 
-function CommitRefs({ refs }: { refs: CommitRef[] }) {
-  useTranslation();
-  if (refs.length === 0) return null;
+const refBadge = "h-[18px] min-w-0 shrink gap-1 rounded-sm bg-foreground/6 px-1.5 py-0 font-mono text-[11px] leading-none font-normal text-foreground/80";
 
+function CommitRefs({ refs, currentBranch }: { refs: CommitRef[]; currentBranch?: string | null }) {
+  const { t } = useTranslation();
+  if (!refs.length) return null;
+
+  // Keep HEAD and its branch together, even when other refs point to the same commit.
+  const head = refs.find(ref => ref.kind === "head");
+  const current = head && refs.find(ref => ref.kind === "branch" && ref.name === currentBranch);
+  const labels = head && current ? [head, current, ...refs.filter(ref => ref !== head && ref !== current)] : refs;
+  function describe(ref: CommitRef) {
+    const options = { name: ref.name };
+    switch (ref.kind) {
+      case "branch": return {
+        Icon: GitBranchIcon,
+        title: t(ref === current ? "git.sidebar.currentBranchLabel" : "git.sidebar.branchLabel", options),
+      };
+      case "remote": return { Icon: CloudIcon, title: t("git.sidebar.remoteBranchLabel", options) };
+      case "tag": return { Icon: TagIcon, title: t("git.sidebar.tagLabel", options) };
+      case "head": return { Icon: GitCommitHorizontalIcon, title: ref.name };
+      default: return { Icon: BookmarkIcon, title: ref.name };
+    }
+  }
+
+  // Two long, often identical suffixes leave very little of either name readable.
+  const limit = !head && labels.length > 1 && labels[0].name.length + labels[1].name.length > 32 ? 1 : 2;
+  const overflow = labels.slice(limit).map(ref => describe(ref).title).join("\n");
   return (
-    <span className="flex max-w-[45%] shrink-0 items-center gap-1 overflow-hidden" title={refs.map(ref => ref.name).join(", ")}>
-      {refs.map((ref) => (
-        <span
-          key={`${ref.kind}:${ref.name}`}
-          className={cn(
-            "h-4 truncate rounded px-1.5 font-sans text-[10px] leading-4 font-medium",
-            ref.kind === "head" && "bg-[var(--ref-head)] text-[var(--ref-head-fg)]",
-            ref.kind === "branch" && "bg-[var(--ref-branch)] text-[var(--ref-branch-fg)]",
-            ref.kind === "tag" && "bg-[var(--ref-tag)] text-[var(--ref-tag-fg)]",
-            ref.kind !== "head" && ref.kind !== "branch" && ref.kind !== "tag" && "bg-muted text-muted-foreground",
-          )}
-        >
-          {ref.name}
-        </span>
-      ))}
+    <span className="flex max-w-[45%] shrink-0 items-center gap-1 overflow-hidden">
+      {labels.slice(0, limit).map(ref => {
+        const { Icon, title } = describe(ref);
+        return (
+          <HoverTip key={`${ref.kind}:${ref.name}`} label={title}>
+            <Badge variant="secondary" role="img" aria-label={title}
+              className={cn(refBadge, ref === head && "shrink-0")}>
+              <Icon className="shrink-0" strokeWidth={1.75} aria-hidden />
+              <PathLabel path={ref.name} title="" />
+            </Badge>
+          </HoverTip>
+        );
+      })}
+      {overflow && (
+        <HoverTip label={overflow} className="max-h-64 overflow-y-auto">
+          <Badge variant="secondary" role="img" aria-label={overflow} className={cn(refBadge, "shrink-0")}>
+            +{labels.length - limit}
+          </Badge>
+        </HoverTip>
+      )}
     </span>
   );
 }

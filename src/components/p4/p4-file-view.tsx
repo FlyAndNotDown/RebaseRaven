@@ -10,7 +10,7 @@ import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { useP4Pick } from "@/state/p4-context";
 
 /** Browse the latest submitted content independently of the selected history revision. */
-export function P4FileView({ path }: { path: string }) {
+export function P4FileView({ path, authors = true }: { path: string; authors?: boolean }) {
   const { t } = useTranslation();
   const { filelog, selectSubmitted, setView } = useP4Pick(["filelog", "selectSubmitted", "setView"]);
   const load = useCallback(async (signal: AbortSignal) =>
@@ -29,5 +29,5 @@ export function P4FileView({ path }: { path: string }) {
       head: { kind: "revision", depotPath: revision.depotPath, revision: revision.rev },
     },
   }} refreshIdentity={revision} captions={["", `${revision.depotPath}#${revision.rev}`]} />;
-  return <P4Blame revision={revision} openChange={openChange} />;
+  return <P4Blame authors={authors} revision={revision} openChange={openChange} />;
 }

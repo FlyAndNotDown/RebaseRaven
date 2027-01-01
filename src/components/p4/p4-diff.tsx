@@ -1,4 +1,6 @@
 import { DiffToolbar } from "@/components/diff-toolbar";
+import { FileStatusIcon } from "@/components/file-status-icon";
+import { p4FileStatus } from "@/lib/p4";
 import { PathLabel } from "@/components/path-label";
 import { useP4Pick } from "@/state/p4-context";
 import type { TextPair, DiffToolSource } from "@/lib/diff-tools";
@@ -7,7 +9,7 @@ import { DiffLines } from "@/components/diff-viewer";
 import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
 import { P4ImageDiff } from "@/components/p4/p4-image-diff";
 import { isImagePath } from "@/components/image-diff";
-import type { P4FileSource, P4OpenedDiff } from "@/types/p4";
+import type { P4File, P4FileSource, P4OpenedDiff } from "@/types/p4";
 import { toast } from "sonner";
 import { DiffSkeleton } from "@/components/skeletons";
 import { cn } from "@/lib/utils";
@@ -33,6 +35,7 @@ export function P4Diff({
   empty,
   captions,
   chrome = true,
+  file,
   fileSource,
   textSource,
   textCompared = false,
@@ -42,6 +45,7 @@ export function P4Diff({
   empty: string;
   captions?: [string, string];
   chrome?: boolean;
+  file?: P4File;
   fileSource?: P4FileSource;
   textSource?: TextPair;
   textCompared?: boolean;
@@ -80,9 +84,10 @@ export function P4Diff({
         <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b px-3">
           <button
             type="button"
-            className="min-w-0 text-left font-mono text-sm hover:underline"
+            className="flex min-w-0 items-center gap-2 text-left font-mono text-sm hover:underline"
             onClick={() => void copyPath(diff.path)}
           >
+            {file && diff.path ? <FileStatusIcon status={p4FileStatus(file)} withTip /> : null}
             {diff.path ? <PathLabel path={diff.path} /> : t("p4.diff")}
           </button>
           <DiffToolbar textual={!diff.binary && !image} source={source} line={diff.lines.find(line => line.newLineno)?.newLineno ?? null} split={sideBySide} />

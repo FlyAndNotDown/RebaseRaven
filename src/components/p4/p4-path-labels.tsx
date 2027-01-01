@@ -1,15 +1,19 @@
 import { PathLabel } from "@/components/path-label";
+import { duplicateFilePaths } from "@/lib/format";
 import { depotBase } from "@/lib/p4";
+
+export function changeFilePaths(files: readonly { depotPath: string }[]) {
+  return duplicateFilePaths(files.map(file => file.depotPath));
+}
+
+export function ChangeFilePath({ path, label }: { path: string; label?: string }) {
+  return <PathLabel path={label ?? depotBase(path)} title={path} className="flex-1" />;
+}
 
 export function P4StreamName({ path }: { path: string }) {
   return <PathLabel path={path} className="max-w-[60%] text-[11px] text-muted-foreground" />;
 }
 
 export function ShelfFilePath({ path, directory }: { path: string; directory: string }) {
-  const name = depotBase(path);
-  const parent = path.slice(directory.length, path.lastIndexOf("/"));
-  return <span title={path} className="flex min-w-0 flex-1 items-baseline gap-2 font-mono text-[11px]">
-    <span className="max-w-full shrink-0 truncate">{name}</span>
-    {parent && <PathLabel path={parent} title={path} className="text-muted-foreground" />}
-  </span>;
+  return <PathLabel path={path.slice(directory.length)} title={path} className="flex-1 text-[11px]" />;
 }

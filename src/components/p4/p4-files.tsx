@@ -1,10 +1,11 @@
-import { FileViewSwitch, type FileView } from "@/components/file-view-switch";
+import { isImagePath } from "@/components/image-diff";
+import { AuthorToggle, FileViewSwitch, type FileView } from "@/components/file-view-switch";
 import { PathLabel } from "@/components/path-label";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { ArrowRightLeftIcon, BrushCleaningIcon, DownloadIcon, FilePenIcon, FolderIcon, FolderOpenIcon, FolderSearchIcon, FolderTreeIcon, GitMergeIcon, HistoryIcon, ListChecksIcon, PlusIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { VirtualFileTree, FileTreeFilter, FileTreeRoot, FilteredFileTree, type FileTreeEntry } from "@/components/file-tree";
-import { FileStatusIcon } from "@/components/p4/file-status-icon";
+import { FileStatusIcon } from "@/components/file-status-icon";
 import { FileStatusTip } from "@/components/p4/file-status-tip";
 import { P4GetRevisionDialog, type P4RevisionTarget } from "@/components/p4/p4-get-revision-dialog";
 import { P4MoveDialog } from "@/components/p4/p4-move-dialog";
@@ -29,7 +30,7 @@ import { foldRepoPath, normalizeRepoPath, pathsIgnoreCase, sameRepoPath } from "
 import { notifyP4Error } from "@/lib/p4-output-notice";
 import { errorMessage, gitApi, isCancelled } from "@/lib/git";
 import { joinRoot, rootFolderName, trimRootSeparators, type SearchNode } from "@/lib/file-search";
-import { p4Api, relativeToRoot, workspaceFilePath } from "@/lib/p4";
+import { p4Api, p4FileStatus, relativeToRoot, workspaceFilePath } from "@/lib/p4";
 import { p4DisplayText } from "@/lib/p4-display";
 import { useWorkspaceSearch } from "./use-workspace-search";
 import { Button } from "@/components/ui/button";
@@ -122,7 +123,9 @@ export function P4Files() {
   if (!seenModes.has(mode)) setSeenModes((current) => new Set(current).add(mode));
   const [revisionTarget, setRevisionTarget] = useState<Extract<P4RevisionTarget, { path: string }> | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedEntry, setSelectedEntry] = useState<FileTreeEntry>();
   const [selectedIsFile, setSelectedIsFile] = useState(false);
+  const [authors, setAuthors] = useState(true);
   const [fileView, setFileView] = useState<FileView>("browse");
   const revealId = useRef(0);
   const [reveal, setReveal] = useState<TreeReveal | null>(null);
@@ -285,6 +288,7 @@ export function P4Files() {
                       mode="workspace"
                       key={connectionKey}
                       selected={selected}
+                      onSelectedEntry={!fileQuery.active && mode === "workspace" ? setSelectedEntry : undefined}
                       onSelect={choose}
                       onSelectDirectory={chooseDirectory}
                       onResolved={setSelected}
@@ -301,6 +305,7 @@ export function P4Files() {
                       mode="depot"
                       key={connectionKey}
                       selected={selected}
+                      onSelectedEntry={!fileQuery.active && mode === "depot" ? setSelectedEntry : undefined}
                       onSelect={choose}
                       onSelectDirectory={chooseDirectory}
                       onResolved={setSelected}
@@ -334,6 +339,7 @@ export function P4Files() {
                         nodes={searchNodes}
                         toPath={searchPath}
                         selected={selected}
+                        onSelectedEntry={setSelectedEntry}
                         onOpenFile={choose}
                         onOpenDirectory={chooseDirectory}
                         decorate={decorateSearchEntry}
@@ -355,17 +361,20 @@ export function P4Files() {
       <ResizableHandle />
       <ResizablePanel id="p4-file-main" defaultSize="72%" minSize="40%">
         <div className="absolute inset-0 flex min-h-0 flex-col">
-          <div className="flex h-10 shrink-0 items-center gap-3 border-b px-3">
+          <div className="flex h-10 shrink-0 items-center gap-2 border-b px-3">
+            {selected && selectedIsFile && <FileStatusIcon status={selectedEntry?.path === selected ? selectedEntry.status : undefined} withTip />}
             {selected ? (
               <PathLabel path={shownPath(mode, root, selected)} className="flex-1 text-xs" />
             ) : (
               <span className="truncate font-mono text-xs">{t("p4.selectAFileOrFolder")}</span>
             )}
+            {selected && selectedIsFile && fileView === "browse" && !isImagePath(selected) &&
+              <AuthorToggle visible={authors} onChange={setAuthors} />}
             {selected && selectedIsFile ? <FileViewSwitch value={fileView} onChange={setFileView} /> : null}
           </div>
           {selected ? (
             selectedIsFile ? fileView === "browse"
-              ? <P4FileView key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
+              ? <P4FileView authors={authors} key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
               : <P4FileHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
             : <P4DirectoryHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
           ) : (
@@ -485,6 +494,7 @@ function withoutPath(paths: ReadonlySet<string>, path: string) {
 function P4DirectoryTree({
   mode,
   selected,
+  onSelectedEntry,
   onSelect,
   onSelectDirectory,
   onResolved,
@@ -493,6 +503,7 @@ function P4DirectoryTree({
 }: {
   mode: "workspace" | "depot";
   selected: string | null;
+  onSelectedEntry?: (entry: FileTreeEntry) => void;
   onSelect: (path: string) => void;
   onSelectDirectory: (path: string) => void;
   onResolved: (path: string) => void;
@@ -534,6 +545,7 @@ function P4DirectoryTree({
       entries={displayedEntries}
       open={open}
       selected={selected}
+      onSelectedEntry={onSelectedEntry}
       onToggle={(path) => void toggle(path)}
       onOpenFile={onSelect}
       onOpenDirectory={onSelectDirectory}
@@ -674,8 +686,8 @@ function keepKnownStatus(previous: P4TreeEntry[] | undefined, next: P4TreeEntry[
   const prior = new Map(previous.map((entry) => [entry.path, entry]));
   return next.map((entry) => {
     const known = prior.get(entry.path);
-    if (!known?.p4Status) return entry;
-    return { ...entry, p4Status: known.p4Status, ignored: entry.ruleIgnored && !isVersioned(known.p4Status), icon: known.icon, iconTitle: known.iconTitle };
+    if (!known?.status) return entry;
+    return { ...entry, status: known.status, ignored: entry.ruleIgnored && !isVersioned(known.status), iconTitle: known.iconTitle };
   });
 }
 
@@ -699,9 +711,8 @@ function mergeListingStatus(entries: P4TreeEntry[], statuses: P4EntryStatus[], d
     const detail = found?.detail || (found ? "" : "Not in the depot");
     return {
       ...entry,
-      p4Status: status,
+      status: p4FileStatus({ status, detail }),
       ignored: entry.ruleIgnored && !isVersioned(status),
-      icon: <FileStatusIcon status={status} />,
       iconTitle: detail ? <FileStatusTip text={detail} /> : undefined,
     };
   });
@@ -717,7 +728,7 @@ function includeVersionedParents(entries: Record<string, P4TreeEntry[]>) {
   const parents = new Set<string>();
   const separator = pathsIgnoreCase() ? "\\" : "/";
   for (const children of Object.values(entries)) {
-    const file = children.find(entry => !entry.dir && isVersioned(entry.p4Status));
+    const file = children.find(entry => !entry.dir && isVersioned(entry.status));
     if (!file) continue;
     let path = normalizeRepoPath(file.path);
     for (let slash = path.lastIndexOf(separator); slash > 0; slash = path.lastIndexOf(separator)) {
@@ -738,7 +749,7 @@ function includeVersionedParents(entries: Record<string, P4TreeEntry[]>) {
 }
 
 function decorateSearchEntry(node: SearchNode, entry: FileTreeEntry): FileTreeEntry {
-  return { ...entry, icon: node.dir ? undefined : <FileStatusIcon status={node.status} />,
+  return { ...entry, status: p4FileStatus(node),
     iconTitle: node.detail ? <FileStatusTip text={node.detail} /> : undefined };
 }
 
@@ -748,9 +759,8 @@ function presentFile(entry: P4DirEntry): P4TreeEntry {
     name: entry.name,
     dir: entry.dir,
     ruleIgnored: entry.ignored,
-    p4Status: entry.status,
+    status: p4FileStatus(entry),
     ignored: entry.ignored && !isVersioned(entry.status),
-    icon: entry.dir ? undefined : <FileStatusIcon status={entry.status} />,
     iconTitle: entry.detail ? <FileStatusTip text={entry.detail} /> : undefined,
   };
 }

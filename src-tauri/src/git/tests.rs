@@ -2418,6 +2418,11 @@ fn history_keeps_selected_branches_and_upstreams_when_a_saved_branch_is_deleted(
     expected.sort_unstable();
     for query in [None, Some("change")] {
         let rows = commits(&repo, 10, 0, query, &selections, |_| {}).unwrap();
+        let mut labels = rows.iter().flat_map(|commit| &commit.refs);
+        assert!(labels
+            .clone()
+            .any(|label| label.name == "origin/stable" && label.kind == "remote"));
+        assert!(labels.any(|label| label.name == "stable" && label.kind == "branch"));
         let mut subjects = rows
             .iter()
             .map(|commit| commit.summary.as_str())

@@ -217,12 +217,13 @@ export function HistoryPane() {
   useHistoryPaging(rows.viewport, visible, visible.length > 0 && hasMore && !loading && !searchError && !readError, loadMore);
 
   return (
-    <div className="absolute inset-0 flex min-h-0 flex-col">
+    <div data-has-commits={visible.length ? "" : undefined} className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
         <HistoryFilter
           ref={filter}
+          applied={selectionScope?.query ?? ""}
           className="min-w-0 flex-1"
-          placeholder={t("git.ui.search_commits_author_path_content_since")}
+          placeholder={t("git.ui.searchCommits")}
           help={t("git.dynamic.searchHelp") + "\n" +
             "author:name  path:src/file.cs  content:\"text added or removed\"\n" +
             "regex:pattern  since:2.weeks  until:2026-01-01"}
@@ -275,6 +276,7 @@ export function HistoryPane() {
               end={rows.end}
               before={rows.before}
               after={rows.after}
+              currentBranch={snapshot?.repo.isDetached ? null : currentBranch}
               canResetBranch={canResetBranch}
               canRebase={canRebase}
               onSelect={selectRows}

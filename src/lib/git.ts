@@ -109,9 +109,12 @@ function readGitDiff(
 }
 
 /** Release every Git process for this read, including when the view closes during startup. */
-async function withGitReader<T>(signal: AbortSignal, read: (rid: number) => Promise<T>) {
+async function withGitReader<T>(
+  signal: AbortSignal, read: (rid: number) => Promise<T>,
+  open = async () => new Resource(await call<number>("open_git_reader")),
+) {
   signal.throwIfAborted();
-  const reader = new Resource(await call<number>("open_git_reader"));
+  const reader = await open();
   let closing: Promise<void> | undefined;
   const close = () => closing ??= reader.close().catch(() => {});
   signal.addEventListener("abort", close, { once: true });
@@ -149,6 +152,8 @@ export const gitApi = {
     call<WorkspaceSnapshot>("refresh_workspace", { repoPath, includeRemote }),
   refreshStatus: (repoPath: string) => call<StatusSnapshot>("refresh_git_status", { repoPath }),
   openHistorySearch: async () => new Resource(await call<number>("open_git_history_search")),
+  searchCommits: (repoPath: string, query: string, limit: number, signal: AbortSignal): Promise<CommitSummary[]> =>
+    withGitReader(signal, rid => gitApi.getCommits(repoPath, limit, 0, { query, rid }), gitApi.openHistorySearch),
   getCommits: async (repoPath: string, limit = 80, skip = 0, query?: string | {query: string; rid: number}, revs?: string[] | null, onPreview?: (items: CommitSummary[]) => void, onBranches?: (branches: BranchList) => void) => {
     const preview = onPreview || onBranches
       ? new Channel<{ kind: "commits"; value: CommitSummary[] } | { kind: "branches"; value: BranchList }>()

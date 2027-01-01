@@ -65,6 +65,40 @@ export function fileName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1) || path;
 }
 
+/** Resolve collisions against the entire list, including rows outside the viewport. */
+export function duplicateFilePaths(paths: Iterable<string>) {
+  const seen = new Map<string, string>();
+  const duplicates = new Set<string>();
+  for (const path of paths) {
+    const name = fileName(path);
+    const previous = seen.get(name);
+    if (previous === path) continue;
+    if (previous) {
+      duplicates.add(previous);
+      duplicates.add(path);
+    } else {
+      seen.set(name, path);
+    }
+  }
+
+  const labels = new Map<string, string>();
+  let remaining = [...duplicates].map(path => ({ path, parts: path.split("/").filter(Boolean) }));
+  for (let depth = 2; remaining.length; depth++) {
+    const counts = new Map<string, number>();
+    const candidates = remaining.map(({ path, parts }) => {
+      const suffix = parts.slice(-depth).join("/");
+      counts.set(suffix, (counts.get(suffix) ?? 0) + 1);
+      return { path, parts, suffix };
+    });
+    remaining = [];
+    for (const { path, parts, suffix } of candidates) {
+      if (depth >= parts.length || counts.get(suffix) === 1) labels.set(path, suffix);
+      else remaining.push({ path, parts });
+    }
+  }
+  return labels;
+}
+
 export function parentPath(path: string): string {
   const idx = path.lastIndexOf("/");
   return idx === -1 ? "" : path.slice(0, idx);
